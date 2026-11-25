@@ -1,0 +1,434 @@
+use serde_json::{Value, json};
+
+use crate::{Result, checkpoint, output::Output};
+
+use super::{
+    Attempt, AttemptState, Execution, clear_unused_steps, disposition, load_run,
+    ports::{Executor, LaunchError, Observation, RunContext, RunStore},
+    receipt::{Coverage, Evidence, Exit, Logs, Outcome, Receipt},
+    record_request, record_run, replay, repository_for_run,
+    scope::attempt_eligible,
+    validate_id,
+};
+
+pub(super) fn launch(
+    context: RunContext<'_>,
+    request_id: &str,
+    payload: &str,
+    run_id: &str,
+    attempt_id: &str,
+    executor: Option<Executor<'_>>,
+) -> Result<Value> {
+    validate_id(request_id)?;
+    let store = context.store;
+    let tx = store.begin()?;
+    if let Some(result) = replay(tx.as_ref(), request_id, payload)? {
+        return Ok(result);
+    }
+    let Some(mut run) = load_run(tx.as_ref(), run_id)? else {
+        return Ok(disposition("pending", "run does not exist"));
+    };
+    let Some(attempt) = run
+        .attempts
+        .iter_mut()
+        .find(|attempt| attempt.id == attempt_id)
+    else {
+        return Ok(disposition("pending", "attempt does not exist"));
+    };
+    let Some(executor) =
+        executor.filter(|executor| attempt.runner.as_deref() == Some(&executor.identity()))
+    else {
+        let result = disposition("pending", "the approved local runner is unavailable");
+        record_request(tx.as_ref(), request_id, payload, &result)?;
+        tx.commit()?;
+        return Ok(result);
+    };
+    if attempt.disposition != AttemptState::Approved {
+        let result = json!({"schema_version": 1, "disposition": "attempt_already_disposed", "attempt_id": attempt_id, "state": attempt.disposition});
+        record_request(tx.as_ref(), request_id, payload, &result)?;
+        tx.commit()?;
+        return Ok(result);
+    }
+    let boundary = checkpoint::before_launch(&mut run.checkpoints, &attempt.binding.id, attempt_id);
+    if !boundary.blocking_ids.is_empty() {
+        if boundary.newly_held {
+            record_run(tx.as_ref(), &mut run, "checkpoint_reached")?;
+        }
+        let result = json!({
+            "schema_version": 1, "disposition": "checkpoint_held", "run_id": run_id,
+            "attempt_id": attempt_id, "checkpoint_ids": boundary.blocking_ids,
+            "decided_revision": run.revision.to_string(),
+        });
+        record_request(tx.as_ref(), request_id, payload, &result)?;
+        tx.commit()?;
+        return Ok(result);
+    }
+    let repository = run.repository.clone();
+    let subject = attempt.subject.clone();
+    let argv = attempt.binding.argv.clone();
+    attempt.disposition = AttemptState::Running;
+    record_run(tx.as_ref(), &mut run, "launch_claimed")?;
+    let result = json!({"schema_version": 1, "disposition": "launch_claimed", "run_id": run_id, "attempt_id": attempt_id, "decided_revision": run.revision.to_string()});
+    record_request(tx.as_ref(), request_id, payload, &result)?;
+    tx.commit()?;
+
+    let handoff = context.ids.new_id();
+    let prepare = || -> Result<Execution> {
+        let snapshot = executor.stager.allocate()?;
+        context
+            .repositories
+            .open(&repository)?
+            .materialize(&subject, snapshot.path())?;
+        let execution_id = executor
+            .backend
+            .create(attempt_id, snapshot.path(), &argv)?;
+        let execution = Execution {
+            execution_id,
+            snapshot: snapshot.path().to_owned(),
+            deadline_exceeded: false,
+            supervisor_pid: None,
+        };
+        if let Err(error) = record_execution(
+            store,
+            run_id,
+            attempt_id,
+            &execution,
+            Some(handoff.clone()),
+            "execution_created",
+        ) {
+            executor.cleanup(&execution.execution_id, &execution.snapshot);
+            return Err(error);
+        }
+        snapshot.retain();
+        Ok(execution)
+    };
+    let error = match prepare() {
+        Ok(execution) => {
+            let error = executor
+                .supervisor
+                .spawn(run_id, attempt_id, &handoff)
+                .err();
+            if matches!(&error, Some(LaunchError::Preparation(_))) {
+                executor.cleanup(&execution.execution_id, &execution.snapshot);
+            }
+            error
+        }
+        Err(error) => Some(LaunchError::Preparation(error.to_string())),
+    };
+    if error.is_some() {
+        observe_execution(store, run_id, attempt_id, Some(executor), None, error)?;
+    }
+    Ok(result)
+}
+
+pub fn supervise(
+    context: RunContext<'_>,
+    run_id: &str,
+    attempt_id: &str,
+    handoff: &str,
+    supervisor_pid: u32,
+    executor: Executor<'_>,
+) -> Result<()> {
+    let store = context.store;
+    let tx = store.begin()?;
+    let mut run = load_run(tx.as_ref(), run_id)?.ok_or("unknown supervision run")?;
+    if run.supervision_handoff.as_deref() != Some(handoff) {
+        return Err("supervision handoff is unavailable".into());
+    }
+    let Some(attempt) = run.attempts.last_mut().filter(|attempt| {
+        attempt.id == attempt_id
+            && attempt.disposition == AttemptState::Running
+            && attempt.runner.as_deref() == Some(&executor.identity())
+    }) else {
+        return Err("supervision requires the approved current attempt and runner".into());
+    };
+    let mut execution = attempt
+        .execution
+        .clone()
+        .ok_or("supervision requires a recorded execution")?;
+    execution.supervisor_pid = Some(supervisor_pid);
+    attempt.execution = Some(execution.clone());
+    run.supervision_handoff = None;
+    record_run(tx.as_ref(), &mut run, "supervision_claimed")?;
+    tx.commit()?;
+
+    // The durable supervisor claim precedes the backend start so a lost outcome stays attributable.
+    // Serialize the actual start with scope revisions, keeping the longer wait outside the lock.
+    let tx = store.begin()?;
+    let mut run = load_run(tx.as_ref(), run_id)?.ok_or("unknown supervision run")?;
+    let attempt = run
+        .attempts
+        .last()
+        .filter(|attempt| attempt.id == attempt_id && attempt.disposition == AttemptState::Running)
+        .ok_or("supervision attempt changed before start")?;
+    let repo = repository_for_run(context.repositories, &run)?;
+    if attempt.scope_start_revoked
+        || !attempt_eligible(
+            repo.as_ref(),
+            &run.baseline,
+            attempt,
+            &run.bindings,
+            &run.scope,
+        )?
+    {
+        let attempt = run
+            .attempts
+            .last_mut()
+            .ok_or("supervision attempt disappeared")?;
+        attempt.disposition = AttemptState::Retired;
+        attempt.receipt = Some(Receipt {
+            attempt_id: attempt_id.to_owned(),
+            subject: attempt.subject.clone(),
+            outcome: Outcome::ScopeChangedBeforeStart,
+            evidence: Evidence::Withdrawn {
+                provider_execution_id: execution.execution_id.clone(),
+            },
+        });
+        clear_unused_steps(&mut run.checkpoints, attempt_id);
+        record_run(tx.as_ref(), &mut run, "start_withdrawn_for_scope")?;
+        tx.commit()?;
+        executor.cleanup(&execution.execution_id, &execution.snapshot);
+        return Ok(());
+    }
+    let started = executor.backend.start(&execution.execution_id);
+    tx.commit()?;
+
+    let execute = || -> Result<()> {
+        started?;
+        if executor
+            .backend
+            .wait_for_deadline(&execution.execution_id)?
+        {
+            execution.deadline_exceeded = true;
+            let recorded = record_execution(
+                store,
+                run_id,
+                attempt_id,
+                &execution,
+                None,
+                "execution_deadline_exceeded",
+            );
+            let stopped = executor.backend.stop_after_timeout(&execution.execution_id);
+            recorded?;
+            stopped?;
+        }
+        Ok(())
+    };
+    let error = execute()
+        .err()
+        .map(|error| LaunchError::Uncertain(error.to_string()));
+    observe_execution(store, run_id, attempt_id, Some(executor), None, error)?;
+    Ok(())
+}
+
+fn record_execution(
+    store: &dyn RunStore,
+    run_id: &str,
+    attempt_id: &str,
+    execution: &Execution,
+    handoff: Option<String>,
+    event: &str,
+) -> Result<()> {
+    let tx = store.begin()?;
+    let mut run = load_run(tx.as_ref(), run_id)?.ok_or("run disappeared during launch")?;
+    let attempt = run
+        .attempts
+        .iter_mut()
+        .find(|attempt| attempt.id == attempt_id)
+        .ok_or("attempt disappeared during launch")?;
+    if attempt.disposition != AttemptState::Running {
+        return Err("attempt changed while running".into());
+    }
+    attempt.execution = Some(execution.clone());
+    run.supervision_handoff = handoff;
+    record_run(tx.as_ref(), &mut run, event)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(super) fn observe_execution(
+    store: &dyn RunStore,
+    run_id: &str,
+    attempt_id: &str,
+    executor: Option<Executor<'_>>,
+    request: Option<(&str, &str)>,
+    launch_error: Option<LaunchError>,
+) -> Result<Value> {
+    let before = if store.exists() {
+        let records = store.read()?;
+        if let Some((id, payload)) = request
+            && let Some(result) = replay(records.as_ref(), id, payload)?
+        {
+            return Ok(result);
+        }
+        load_run(records.as_ref(), run_id)?.and_then(|run| {
+            run.attempts
+                .into_iter()
+                .find(|attempt| attempt.id == attempt_id)
+        })
+    } else {
+        None
+    };
+    let observation = match before.as_ref() {
+        Some(attempt) => probe_attempt(attempt, executor),
+        None => Observation::Pending("attempt does not exist".to_owned()),
+    };
+    let tx = store.begin()?;
+    if let Some((id, payload)) = request
+        && let Some(result) = replay(tx.as_ref(), id, payload)?
+    {
+        return Ok(result);
+    }
+
+    let mut cleanup = None;
+    let result = if let Some(mut run) = load_run(tx.as_ref(), run_id)?
+        && let Some(attempt) = run
+            .attempts
+            .iter_mut()
+            .find(|attempt| attempt.id == attempt_id)
+    {
+        let same_execution = before.as_ref().is_some_and(|before| {
+            before
+                .execution
+                .as_ref()
+                .map(|execution| &execution.execution_id)
+                == attempt
+                    .execution
+                    .as_ref()
+                    .map(|execution| &execution.execution_id)
+        });
+        let changed = if attempt.disposition.settled() {
+            false
+        } else if let (
+            Observation::Exited {
+                source,
+                exit_code,
+                logs,
+            },
+            Some(execution),
+        ) = (&observation, &attempt.execution)
+            && same_execution
+        {
+            attempt.disposition = AttemptState::Finished;
+            attempt.receipt = Some(exit_receipt(
+                attempt,
+                execution,
+                source,
+                *exit_code,
+                logs.as_ref(),
+            ));
+            cleanup = attempt.execution.clone();
+            true
+        } else if let Some(error) = launch_error {
+            let (state, outcome, error) = match error {
+                LaunchError::Preparation(error) => {
+                    (AttemptState::Finished, Outcome::LaunchUnavailable, error)
+                }
+                LaunchError::Uncertain(error) => {
+                    (AttemptState::OutcomeUnknown, Outcome::Unknown, error)
+                }
+            };
+            attempt.disposition = state;
+            run.supervision_handoff = None;
+            attempt.receipt = Some(Receipt {
+                attempt_id: attempt_id.to_owned(),
+                subject: attempt.subject.clone(),
+                outcome,
+                evidence: Evidence::Launch {
+                    argv: attempt.binding.argv.clone(),
+                    detail: error.to_string(),
+                },
+            });
+            true
+        } else {
+            false
+        };
+        let finished = attempt.disposition == AttemptState::Finished;
+        let receipt = attempt.receipt.clone();
+        if changed {
+            record_run(tx.as_ref(), &mut run, "observation_recorded")?;
+        }
+        if finished {
+            json!({"schema_version": 1, "disposition": "observed", "run_id": run_id,
+                "attempt_id": attempt_id, "observed_revision": run.revision.to_string(), "receipt": receipt})
+        } else {
+            let reason = match observation {
+                Observation::Pending(reason) => reason,
+                Observation::Exited { .. } => "attempt changed during observation".to_owned(),
+            };
+            disposition("pending", &reason)
+        }
+    } else {
+        disposition("pending", "attempt does not exist")
+    };
+    if let Some((id, payload)) = request {
+        record_request(tx.as_ref(), id, payload, &result)?;
+    }
+    tx.commit()?;
+    if let (Some(execution), Some(executor)) = (cleanup, executor) {
+        executor.cleanup(&execution.execution_id, &execution.snapshot);
+    }
+    Ok(result)
+}
+
+fn probe_attempt(attempt: &Attempt, executor: Option<Executor<'_>>) -> Observation {
+    if !matches!(
+        attempt.disposition,
+        AttemptState::Running | AttemptState::OutcomeUnknown
+    ) {
+        return Observation::Pending("attempt has no unresolved launch".to_owned());
+    }
+    let Some(executor) =
+        executor.filter(|executor| attempt.runner.as_deref() == Some(&executor.identity()))
+    else {
+        return Observation::Pending("the approved local runner is unavailable".to_owned());
+    };
+    let Some(execution) = &attempt.execution else {
+        return Observation::Pending("no provider execution identity was recorded".to_owned());
+    };
+    executor
+        .backend
+        .observe(&execution.execution_id, &attempt.id)
+        .unwrap_or_else(|error| Observation::Pending(error.to_string()))
+}
+
+fn exit_receipt(
+    attempt: &Attempt,
+    execution: &Execution,
+    source: &str,
+    exit_code: i32,
+    logs: Option<&(Output, Output)>,
+) -> Receipt {
+    let outcome = if execution.deadline_exceeded {
+        Outcome::DeadlineExceeded
+    } else if exit_code == 0 {
+        Outcome::CommandSucceeded
+    } else {
+        Outcome::CommandFailed
+    };
+    let case_report =
+        attempt.binding.case_report.as_ref().map(|report| {
+            report.observe(logs.map(|(stdout, _)| stdout), execution.deadline_exceeded)
+        });
+    Receipt {
+        attempt_id: attempt.id.clone(),
+        subject: attempt.subject.clone(),
+        outcome,
+        evidence: Evidence::Exit(Box::new(Exit {
+            argv: attempt.binding.argv.clone(),
+            runner: attempt.runner.clone(),
+            provider_execution_id: execution.execution_id.clone(),
+            exit_code,
+            source: source.to_owned(),
+            stdout: logs.map(|(stdout, _)| stdout.receipt()),
+            stderr: logs.map(|(_, stderr)| stderr.receipt()),
+            logs: if logs.is_some() {
+                Logs::BoundedRetainedOutput
+            } else {
+                Logs::Unavailable
+            },
+            coverage: Coverage::CommandExecution,
+            case_report,
+        })),
+    }
+}

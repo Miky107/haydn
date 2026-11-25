@@ -1,0 +1,139 @@
+//! The receipt an attempt settles with. Its JSON fields are the published wire shape, so every
+//! field name and value below stays stable; readers use the typed accessors instead of indexing.
+
+use serde::{Deserialize, Serialize};
+
+use crate::cases::{self, CaseState};
+use crate::output::ReceiptOutput;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Outcome {
+    CommandSucceeded,
+    CommandFailed,
+    DeadlineExceeded,
+    LaunchUnavailable,
+    #[serde(rename = "outcome_unknown")]
+    Unknown,
+    ScopeChangedBeforeStart,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub(super) struct Receipt {
+    pub attempt_id: String,
+    pub subject: String,
+    pub outcome: Outcome,
+    #[serde(flatten)]
+    pub evidence: Evidence,
+}
+
+/// What the attempt produced. Variants are told apart by their fields, most specific first.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub(super) enum Evidence {
+    Exit(Box<Exit>),
+    Launch { argv: Vec<String>, detail: String },
+    Withdrawn { provider_execution_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub(super) struct Exit {
+    pub argv: Vec<String>,
+    pub runner: Option<String>,
+    pub provider_execution_id: String,
+    pub exit_code: i32,
+    pub source: String,
+    pub stdout: Option<ReceiptOutput>,
+    pub stderr: Option<ReceiptOutput>,
+    pub logs: Logs,
+    pub coverage: Coverage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_report: Option<cases::Report>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Logs {
+    BoundedRetainedOutput,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Coverage {
+    CommandExecution,
+}
+
+impl Receipt {
+    pub fn exit(&self) -> Option<&Exit> {
+        match &self.evidence {
+            Evidence::Exit(exit) => Some(exit),
+            _ => None,
+        }
+    }
+
+    /// The exit's case report, only when the suite and the exit status agree: a clean exit with
+    /// no failed points, or a failing exit with at least one.
+    pub fn agreeing_case_report(&self) -> Option<&cases::Report> {
+        let exit = self.exit()?;
+        let report = exit.case_report.as_ref()?;
+        let agrees = match (self.outcome, exit.exit_code, report.failed_points?) {
+            (Outcome::CommandSucceeded, 0, 0) => true,
+            (Outcome::CommandFailed, code, failed) => code != 0 && failed > 0,
+            _ => false,
+        };
+        agrees.then_some(report)
+    }
+
+    /// Whether the agreeing case report shows this case as passed.
+    pub fn case_passed(&self, name: &str) -> bool {
+        self.agreeing_case_report()
+            .and_then(|report| report.case(name))
+            == Some(CaseState::Passed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn round_trip(value: Value) -> Receipt {
+        let receipt: Receipt = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&receipt).unwrap(), value);
+        receipt
+    }
+
+    #[test]
+    fn every_published_shape_round_trips_unchanged() {
+        let exit = round_trip(json!({
+            "attempt_id": "a", "subject": "s", "argv": ["make", "test"], "runner": null,
+            "provider_execution_id": "e", "outcome": "command_failed", "exit_code": 9,
+            "source": "docker_inspect", "stdout": {"text": "x", "truncated": false},
+            "stderr": null, "logs": "bounded_retained_output", "coverage": "command_execution"
+        }));
+        assert_eq!(exit.exit().unwrap().exit_code, 9);
+        let launch = round_trip(json!({
+            "attempt_id": "a", "subject": "s", "argv": ["make"],
+            "outcome": "launch_unavailable", "detail": "no runtime"
+        }));
+        assert!(matches!(launch.evidence, Evidence::Launch { .. }));
+        let suite = round_trip(json!({
+            "attempt_id": "a", "subject": "s", "argv": ["make"], "runner": "docker",
+            "provider_execution_id": "e", "outcome": "command_succeeded", "exit_code": 0,
+            "source": "docker_inspect", "stdout": {"text": "TAP version 13\n", "truncated": false},
+            "stderr": {"text": "", "truncated": false}, "logs": "bounded_retained_output",
+            "coverage": "command_execution",
+            "case_report": {"format": "tap13", "disposition": "required_cases_reported_pass",
+                "cases": [{"name": "parses", "disposition": "passed"}], "failed_points": 0}
+        }));
+        assert!(suite.case_passed("parses"));
+        assert!(!suite.case_passed("absent"));
+        let withdrawn = round_trip(json!({
+            "attempt_id": "a", "subject": "s",
+            "outcome": "scope_changed_before_start", "provider_execution_id": "e"
+        }));
+        assert!(matches!(withdrawn.evidence, Evidence::Withdrawn { .. }));
+    }
+}

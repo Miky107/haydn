@@ -1,0 +1,104 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{checkpoint::Control, repository::Binding};
+
+use super::evaluation::ReviewerAttestation;
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Request {
+    Inspect {
+        schema_version: u32,
+        run_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        verification_subject: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delivery_subject: Option<String>,
+    },
+    Submit {
+        schema_version: u32,
+        run_id: Option<String>,
+        request_id: String,
+        expected_revision: Option<String>,
+        input: Input,
+    },
+    Launch {
+        schema_version: u32,
+        run_id: String,
+        request_id: String,
+        attempt_id: String,
+    },
+    Reconcile {
+        schema_version: u32,
+        run_id: String,
+        request_id: String,
+        attempt_id: String,
+    },
+    Evaluate {
+        schema_version: u32,
+        run_id: String,
+        request_id: String,
+        subject: String,
+        evaluator: serde_json::Value,
+    },
+    PrepareReview {
+        schema_version: u32,
+        run_id: String,
+        request_id: String,
+        subject: String,
+    },
+    RecordReview {
+        schema_version: u32,
+        run_id: String,
+        request_id: String,
+        assignment_id: String,
+        review: String,
+        attestation: Option<ReviewerAttestation>,
+    },
+    Deliver {
+        schema_version: u32,
+        run_id: String,
+        request_id: String,
+        subject: String,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Input {
+    Open {
+        repository: PathBuf,
+        baseline: String,
+        policy_ref: String,
+        #[serde(default)]
+        scope: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        instruction_files: Vec<String>,
+    },
+    Reserve {
+        verifier: String,
+        subject: String,
+    },
+    Propose {
+        binding: Binding,
+        source: String,
+        subject: String,
+    },
+    ArmCheckpoint {
+        verifier: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    ControlCheckpoint {
+        hold_id: String,
+        control: Control,
+    },
+    ReviseScope {
+        scope: Vec<String>,
+        reason: String,
+    },
+}
