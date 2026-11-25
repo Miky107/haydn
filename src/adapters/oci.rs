@@ -1,0 +1,345 @@
+//! Execution adapter for a local, Docker-compatible OCI command-line client.
+//!
+//! [`OciCli`] owns the hardened container invocation shared by verifier attempts and
+//! analysis sessions. [`OciBackend`] implements the core [`ExecutionBackend`] port on top of it.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::Result;
+use crate::adapters::process::{Capture, capture};
+use crate::coordinator::ports::{ExecutionBackend, Observation};
+
+#[derive(Debug)]
+pub struct OciCli {
+    docker: PathBuf,
+    socket: PathBuf,
+    image: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Container {
+    id: String,
+    image: String,
+    config: ContainerConfig,
+    state: ContainerState,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ContainerConfig {
+    labels: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ContainerState {
+    status: String,
+    exit_code: i32,
+    started_at: String,
+}
+
+impl OciCli {
+    pub fn local(docker: &Path, socket: &Path, image: String) -> Result<Self> {
+        if !docker.is_absolute() || !socket.is_absolute() {
+            return Err("runner executable and socket must be absolute local paths".into());
+        }
+        let docker = fs::canonicalize(docker)?;
+        let socket = fs::canonicalize(socket)?;
+        if !fs::metadata(&docker)?.is_file() || !fs::metadata(&socket)?.file_type().is_socket() {
+            return Err("runner requires a local Docker executable and Unix socket".into());
+        }
+        if image
+            .strip_prefix("sha256:")
+            .is_none_or(|digest| !is_digest(digest))
+        {
+            return Err("runner image must be pinned to a full local sha256 image ID".into());
+        }
+        Ok(Self {
+            docker,
+            socket,
+            image,
+        })
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.docker);
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .arg("--host")
+            .arg(format!("unix://{}", self.socket.display()));
+        command
+    }
+
+    fn control(&self, args: &[&str]) -> Result<Capture> {
+        let mut command = self.command();
+        command.args(args);
+        capture(command, Duration::from_secs(8), 256 * 1024, 256 * 1024)
+    }
+
+    fn remove(&self, id: &str) -> Result<()> {
+        check(&self.control(&["container", "rm", id])?, "rm")
+    }
+
+    pub fn image(&self) -> &str {
+        &self.image
+    }
+
+    pub fn binding(&self) -> serde_json::Value {
+        serde_json::json!({"executable": self.docker, "socket": self.socket, "image": self.image})
+    }
+
+    pub fn run_session<T>(
+        &self,
+        snapshot: &Path,
+        argv: &[String],
+        observe: impl FnOnce(Command) -> Result<T>,
+    ) -> Result<T> {
+        let attempt = uuid::Uuid::new_v4().to_string();
+        let command =
+            self.isolated_command(&["run", "--rm", "--interactive"], &attempt, snapshot, argv)?;
+        observe(command).or_else(|error| {
+            self.remove_session(&attempt).map_err(|cleanup| {
+                format!(
+                    "{error}\nContainer cleanup for {attempt} could not be confirmed: {cleanup}"
+                )
+            })?;
+            Err(error)
+        })
+    }
+
+    fn remove_session(&self, attempt: &str) -> Result<()> {
+        let filter = format!("name=^/haydn-{attempt}$");
+        let listed = self.control(&[
+            "container",
+            "ls",
+            "--all",
+            "--quiet",
+            "--no-trunc",
+            "--filter",
+            &filter,
+        ])?;
+        check(&listed, "list analysis container")?;
+        let output = listed.stdout.text();
+        let id = output.trim();
+        if id.is_empty() {
+            return Ok(());
+        }
+        if !is_digest(id) {
+            return Err("Docker returned an invalid analysis container ID".into());
+        }
+        check(
+            &self.control(&["container", "rm", "--force", id])?,
+            "remove analysis container",
+        )
+    }
+
+    /// The command-line flags that select this client again in a re-executed process.
+    pub fn cli_args(&self) -> Vec<OsString> {
+        vec![
+            "--docker-bin".into(),
+            self.docker.clone().into_os_string(),
+            "--docker-socket".into(),
+            self.socket.clone().into_os_string(),
+            "--runner-image".into(),
+            self.image.clone().into(),
+        ]
+    }
+
+    fn isolated_command(
+        &self,
+        operation: &[&str],
+        attempt: &str,
+        snapshot: &Path,
+        argv: &[String],
+    ) -> Result<Command> {
+        let metadata = self.control(&[
+            "image",
+            "inspect",
+            "--format",
+            "{{json .Config.Volumes}}",
+            &self.image,
+        ])?;
+        check(&metadata, "image inspect")?;
+        let volumes: Option<HashMap<String, serde_json::Value>> =
+            serde_json::from_slice(&metadata.stdout.bytes)?;
+        if volumes.is_some_and(|volumes| !volumes.is_empty()) {
+            return Err("runner images with declared writable volumes are unavailable".into());
+        }
+        let mount_path = snapshot.to_str().ok_or("snapshot path is not UTF-8")?;
+        if mount_path
+            .chars()
+            .any(|character| character.is_control() || character == ',')
+        {
+            return Err("invalid snapshot path for container mount".into());
+        }
+        let (program, arguments) = argv.split_first().ok_or("empty verifier command")?;
+        fs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))?;
+        let name = format!("haydn-{attempt}");
+        let label = format!("org.haydn.attempt={attempt}");
+        let mut command = self.command();
+        command
+            .arg("container")
+            .args(operation)
+            .args([
+                "--pull=never",
+                "--restart=no",
+                "--network=none",
+                "--read-only",
+                "--no-healthcheck",
+                "--ipc=none",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
+                "--pids-limit=64",
+                "--memory=256m",
+                "--cpus=1",
+                "--user=65534:65534",
+                "--log-driver=local",
+                "--log-opt=max-size=1m",
+                "--log-opt=max-file=2",
+                "--workdir=/repo",
+                "--env=HOME=/tmp",
+                "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m",
+                "--name",
+                &name,
+                "--label",
+                &label,
+                "--mount",
+                &format!("type=bind,source={mount_path},target=/repo,readonly"),
+                "--entrypoint",
+                program,
+                &self.image,
+            ])
+            .args(arguments);
+        Ok(command)
+    }
+}
+
+/// Runs each approved attempt as one hardened, network-less container.
+#[derive(Debug)]
+pub struct OciBackend {
+    cli: OciCli,
+}
+
+impl OciBackend {
+    pub fn new(cli: OciCli) -> Self {
+        Self { cli }
+    }
+
+    pub fn cli(&self) -> &OciCli {
+        &self.cli
+    }
+}
+
+impl ExecutionBackend for OciBackend {
+    fn identity(&self) -> String {
+        format!(
+            "{}:{}:{}",
+            self.cli.docker.display(),
+            self.cli.socket.display(),
+            self.cli.image
+        )
+    }
+
+    fn create(&self, attempt: &str, snapshot: &Path, argv: &[String]) -> Result<String> {
+        let command = self
+            .cli
+            .isolated_command(&["create"], attempt, snapshot, argv)?;
+        let created = capture(command, Duration::from_secs(15), 4096, 8192)?;
+        check(&created, "create")?;
+        let id = created.stdout.text().trim().to_owned();
+        if !is_digest(&id) {
+            return Err("Docker did not return a full container ID".into());
+        }
+        Ok(id)
+    }
+
+    fn start(&self, id: &str) -> Result<()> {
+        check(&self.cli.control(&["container", "start", id])?, "start")
+    }
+
+    fn wait_for_deadline(&self, id: &str) -> Result<bool> {
+        let mut command = self.cli.command();
+        command.args(["container", "wait", id]);
+        let waited = capture(command, Duration::from_secs(60), 4096, 8192)?;
+        if waited.timed_out {
+            return Ok(true);
+        }
+        check(&waited, "wait")?;
+        Ok(false)
+    }
+
+    fn stop_after_timeout(&self, id: &str) -> Result<()> {
+        check(&self.cli.control(&["container", "kill", id])?, "kill")
+    }
+
+    fn observe(&self, id: &str, attempt: &str) -> Result<Observation> {
+        if !is_digest(id) {
+            return Err("invalid recorded Docker container ID".into());
+        }
+        let output = self
+            .cli
+            .control(&["container", "inspect", "--format", "{{json .}}", id])?;
+        check(&output, "inspect")?;
+        let container: Container = serde_json::from_slice(&output.stdout.bytes)?;
+        if container.id != id
+            || container.image != self.cli.image
+            || container
+                .config
+                .labels
+                .get("org.haydn.attempt")
+                .map(String::as_str)
+                != Some(attempt)
+        {
+            return Err("Docker observation does not match the recorded attempt".into());
+        }
+        if container.state.status != "exited"
+            || container.state.started_at.is_empty()
+            || container.state.started_at.starts_with("0001-")
+        {
+            return Ok(Observation::Pending(format!(
+                "Docker status: {}",
+                container.state.status
+            )));
+        }
+        let logs = self
+            .cli
+            .control(&["container", "logs", id])
+            .ok()
+            .filter(|logs| logs.exit_code == Some(0) && !logs.timed_out)
+            .map(|logs| (logs.stdout, logs.stderr));
+        Ok(Observation::Exited {
+            source: "docker_container_inspect",
+            exit_code: container.state.exit_code,
+            logs,
+        })
+    }
+
+    fn remove(&self, id: &str) -> Result<()> {
+        self.cli.remove(id)
+    }
+}
+
+fn is_digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn check(output: &Capture, operation: &str) -> Result<()> {
+    if output.timed_out || output.stdout.truncated || output.exit_code != Some(0) {
+        return Err(format!(
+            "Docker {operation} unavailable: {}",
+            output.stderr.text().trim()
+        )
+        .into());
+    }
+    Ok(())
+}
