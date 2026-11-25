@@ -1,0 +1,281 @@
+//! Delivery evidence: which verifier receipts, reviews and target refs a
+//! subject tree has, and the confirmed local delivery record.
+
+use super::*;
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct Delivery {
+    id: String,
+    evidence: DeliveryEvidence,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct DeliveryEvidence {
+    subject: String,
+    baseline: String,
+    policy_tree: String,
+    #[serde(default)]
+    scope: Vec<String>,
+    target_ref: Option<String>,
+    observed_target_tree: Option<String>,
+    policy_ref: Option<String>,
+    observed_policy_tree: Option<String>,
+    verifier_attempts: Vec<(String, String)>,
+    independent_evaluation_id: Option<String>,
+    blockers: Vec<DeliveryBlocker>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct DeliveryBlocker {
+    requirement: String,
+    reason: String,
+}
+
+impl DeliveryEvidence {
+    pub(super) fn block(&mut self, requirement: impl Into<String>, reason: impl Into<String>) {
+        self.blockers.push(DeliveryBlocker {
+            requirement: requirement.into(),
+            reason: reason.into(),
+        });
+    }
+
+    pub(super) fn preview(&self, run: &Run) -> Value {
+        json!({"schema_version": 1, "disposition": if self.blockers.is_empty() { "delivery_ready" } else { "delivery_pending" },
+            "run_id": run.id, "revision": run.revision.to_string(), "evidence": self})
+    }
+}
+
+pub(super) fn approved_attempt<'a>(
+    run: &'a Run,
+    subject: &str,
+    binding: &Binding,
+) -> Option<&'a Attempt> {
+    run.attempts.iter().rev().find(|attempt| {
+        attempt.binding == *binding
+            && attempt.subject == subject
+            && attempt.source == ".haydn.toml"
+            && attempt.disposition != AttemptState::Retired
+    })
+}
+
+pub(super) fn verification_disposition<'a>(
+    binding: &'a Binding,
+    attempt: Option<&Attempt>,
+    changes: &[Change],
+    policy_files: &[String],
+) -> (&'static str, Vec<&'a str>) {
+    let Some(attempt) = attempt else {
+        return ("receipt_missing", Vec::new());
+    };
+    let Some(receipt) = attempt
+        .receipt
+        .as_ref()
+        .filter(|_| attempt.disposition == AttemptState::Finished)
+    else {
+        return ("attempt_pending", Vec::new());
+    };
+    if receipt.outcome != Outcome::CommandSucceeded {
+        return ("command_unsuccessful", Vec::new());
+    }
+    let Some(report) = &binding.case_report else {
+        return ("case_report_unconfigured", Vec::new());
+    };
+    let Some(cases) = receipt.exit().and_then(|exit| exit.case_report.as_ref()) else {
+        return ("case_evidence_pending", Vec::new());
+    };
+    if cases.disposition != ReportState::RequiredCasesReportedPass {
+        return ("case_evidence_pending", Vec::new());
+    }
+    if cases.failed_points != Some(0) {
+        return ("suite_report_conflicts_with_exit", Vec::new());
+    }
+    verifier_input_status(&report.verifier_inputs, changes, policy_files)
+}
+
+pub(super) fn verifier_input_status<'a>(
+    inputs: &'a [String],
+    changes: &[Change],
+    policy_files: &[String],
+) -> (&'static str, Vec<&'a str>) {
+    if inputs.is_empty()
+        || inputs.iter().any(|input| {
+            !policy_files
+                .iter()
+                .any(|path| Path::new(path).starts_with(input))
+        })
+    {
+        return ("verifier_inputs_unavailable", Vec::new());
+    }
+    let affected: Vec<_> = inputs
+        .iter()
+        .filter(|input| {
+            changes
+                .iter()
+                .any(|change| Path::new(&change.path).starts_with(input))
+        })
+        .map(String::as_str)
+        .collect();
+    if !affected.is_empty() {
+        return ("verifier_inputs_changed", affected);
+    }
+    (CASES_PASSED, Vec::new())
+}
+
+pub(super) fn delivery_evidence(
+    repositories: &dyn RepositoryProvider,
+    run: &Run,
+    subject: &str,
+) -> Result<DeliveryEvidence> {
+    let repository = repository_for_run(repositories, run)?;
+    let subject = repository.tree(subject)?;
+    let mut evidence = DeliveryEvidence {
+        subject,
+        baseline: run.baseline.clone(),
+        policy_tree: run.policy_tree.clone(),
+        scope: run.scope.clone(),
+        target_ref: None,
+        observed_target_tree: None,
+        policy_ref: None,
+        observed_policy_tree: None,
+        verifier_attempts: Vec::new(),
+        independent_evaluation_id: None,
+        blockers: Vec::new(),
+    };
+    let Some(policy) = &run.delivery_policy else {
+        evidence.block("delivery_policy", "approved_policy_unavailable");
+        return Ok(evidence);
+    };
+    let policy_ref = policy.policy_ref.as_deref().unwrap_or(&policy.target_ref);
+    evidence.target_ref = Some(policy.target_ref.clone());
+    evidence.policy_ref = Some(policy_ref.to_owned());
+    evidence.observed_target_tree = repository.tree(&policy.target_ref).ok();
+    evidence.observed_policy_tree = if policy_ref == policy.target_ref {
+        evidence.observed_target_tree.clone()
+    } else {
+        repository.tree(policy_ref).ok()
+    };
+    match evidence.observed_target_tree.as_deref() {
+        None => evidence.block("target", "target_unavailable"),
+        Some(tree) if tree != run.baseline => evidence.block("target", "target_changed"),
+        Some(_) => {}
+    }
+    match evidence.observed_policy_tree.as_deref() {
+        None => evidence.block("policy", "policy_unavailable"),
+        Some(tree) if tree != run.policy_tree => evidence.block("policy", "policy_changed"),
+        Some(_) => {}
+    }
+    if !scope_exclusions(
+        repository.as_ref(),
+        &run.baseline,
+        &evidence.subject,
+        &run.scope,
+    )?
+    .is_empty()
+    {
+        evidence.block("scope", "candidate_outside_run_scope");
+    }
+    if !policy.required_verifiers.is_empty() {
+        let policy_files = repository.tracked_files(&run.policy_tree)?;
+        let changes = repository.changes(&run.policy_tree, &evidence.subject)?;
+        for required in &policy.required_verifiers {
+            let Some(binding) = run
+                .bindings
+                .iter()
+                .find(|binding| binding.id == *required && binding.stage == "verify")
+            else {
+                evidence.block(required, "required_verifier_unavailable");
+                continue;
+            };
+            let attempt = approved_attempt(run, &evidence.subject, binding);
+            let (status, _) = verification_disposition(binding, attempt, &changes, &policy_files);
+            if let Some(attempt) = attempt.filter(|_| status == CASES_PASSED) {
+                evidence
+                    .verifier_attempts
+                    .push((required.clone(), attempt.id.clone()));
+            } else {
+                evidence.block(required, status);
+            }
+        }
+    }
+    if policy.independent_review {
+        match review_for_delivery(run, &evidence.subject) {
+            Ok(id) => evidence.independent_evaluation_id = Some(id.to_owned()),
+            Err(reason) => evidence.block("independent_review", reason),
+        }
+    }
+    Ok(evidence)
+}
+
+pub fn deliver(
+    context: RunContext<'_>,
+    operator: &dyn Operator,
+    run_id: &str,
+    subject: &str,
+    request_id: &str,
+) -> Result<Value> {
+    let store = context.store;
+    validate_id(request_id)?;
+    let payload = serde_json::to_string(&Request::Deliver {
+        schema_version: 1,
+        run_id: run_id.to_owned(),
+        request_id: request_id.to_owned(),
+        subject: subject.to_owned(),
+    })?;
+    let conn = store.read()?;
+    if let Some(result) = replay(conn.as_ref(), request_id, &payload)? {
+        return Ok(result);
+    }
+    let run = load_run(conn.as_ref(), run_id)?.ok_or("unknown run")?;
+    let preview = delivery_evidence(context.repositories, &run, subject)?;
+    if !preview.blockers.is_empty() {
+        return Ok(preview.preview(&run));
+    }
+    operator.require_available()?;
+    let presentation = format!(
+        "Confirm the local delivery record after comparing the applicable evidence.\nRepository: {:?}\nEvidence: {}",
+        run.repository,
+        serde_json::to_string(&preview)?
+    );
+    if !operator.confirm(&presentation, "deliver")? {
+        return Ok(disposition("cancelled", "local delivery declined"));
+    }
+    drop(conn);
+    let tx = store.begin()?;
+    if let Some(result) = replay(tx.as_ref(), request_id, &payload)? {
+        return Ok(result);
+    }
+    let mut current = load_run(tx.as_ref(), run_id)?.ok_or("run disappeared before delivery")?;
+    if current.revision != run.revision {
+        return Ok(disposition(
+            "stale",
+            "run changed before delivery confirmation",
+        ));
+    }
+    let evidence = delivery_evidence(context.repositories, &current, &preview.subject)?;
+    let result = if !evidence.blockers.is_empty() {
+        evidence.preview(&current)
+    } else if evidence != preview {
+        disposition("stale", "delivery evidence changed before confirmation")
+    } else {
+        let id = if let Some(existing) = current
+            .deliveries
+            .iter()
+            .find(|delivery| delivery.evidence == evidence)
+        {
+            existing.id.clone()
+        } else {
+            let id = context.ids.new_id();
+            current.deliveries.push(Delivery {
+                id: id.clone(),
+                evidence,
+            });
+            record_run(tx.as_ref(), &mut current, "local_delivery_recorded")?;
+            id
+        };
+        json!({"schema_version": 1, "disposition": "local_delivery_recorded", "run_id": run_id, "delivery_id": id,
+            "decided_revision": current.revision.to_string(), "evidence": preview})
+    };
+    record_request(tx.as_ref(), request_id, &payload, &result)?;
+    tx.commit()?;
+    Ok(result)
+}
