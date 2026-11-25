@@ -1,0 +1,11 @@
+{
+  "name": "haydn-local",
+  "plugins": [
+    {
+      "name": "haydn",
+      "source": {"source": "local", "path": "./plugins/haydn"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+      "category": "Developer Tools"
+    }
+  ]
+}
