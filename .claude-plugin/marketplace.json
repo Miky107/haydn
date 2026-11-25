@@ -1,0 +1,21 @@
+{
+  "name": "haydn",
+  "description": "Deterministic engineering facts for coding agents: discover a repository's own rules and verifiers, pin exact Git trees, and record verification, review, and delivery evidence.",
+  "owner": {
+    "name": "Miguel Cárdenas",
+    "url": "https://github.com/miguelcsx"
+  },
+  "plugins": [
+    {
+      "name": "haydn",
+      "description": "Deterministic engineering facts for coding agents: discover a repository's own rules and verifiers, pin exact Git trees, and record verification, review, and delivery evidence.",
+      "category": "development",
+      "source": {
+        "source": "git-subdir",
+        "url": "miguelcsx/haydn",
+        "path": "plugins/claude",
+        "ref": "marketplace"
+      }
+    }
+  ]
+}
