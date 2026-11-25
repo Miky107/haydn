@@ -1,0 +1,132 @@
+name: Release
+
+# On a vX.Y.Z tag: build the executables for every platform, publish them as a
+# GitHub release with SHA256SUMS, prove the skill wrapper downloads and runs
+# them, then publish the `marketplace` branch that the root catalogs point at.
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.27.4"
+
+jobs:
+  identity:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh scripts/release/check-version.sh "$GITHUB_REF_NAME"
+
+  build:
+    needs: identity
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-14 }
+          - { target: x86_64-apple-darwin, os: macos-14 }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build and pack
+        env:
+          SOURCE_DATE_EPOCH: "0"
+        run: sh scripts/release/build.sh "${{ matrix.target }}" release
+      - name: Prove the archive runs here
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: |
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar -xzf release/*.tar.gz -C "$RUNNER_TEMP/unpacked"
+          test "$("$RUNNER_TEMP"/unpacked/*/bin/haydn --version)" = "haydn ${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.target }}
+          path: release/*.tar.gz
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: archive-*
+          path: release
+          merge-multiple: true
+      - name: Pack the skills for OpenCode and .agents
+        env:
+          SOURCE_DATE_EPOCH: "0"
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          (cd release && sha256sum haydn_*.tar.gz > "$RUNNER_TEMP/executables.sha256")
+          for host in opencode agents; do
+            python3 scripts/package.py "$host" --no-binaries \
+              --checksums "$RUNNER_TEMP/executables.sha256" --output "$RUNNER_TEMP/packages"
+          done
+          python3 scripts/release/pack.py "$RUNNER_TEMP/packages/opencode/.opencode" \
+            "release/haydn-opencode_${version}.tar.gz"
+          python3 scripts/release/pack.py "$RUNNER_TEMP/packages/agents/.agents" \
+            "release/haydn-agents_${version}.tar.gz"
+          (cd release && sha256sum ./*.tar.gz | sed 's# \./# #' > SHA256SUMS)
+          cat release/SHA256SUMS
+      - name: Build the marketplace tree
+        run: |
+          python3 scripts/package.py marketplace \
+            --checksums "$RUNNER_TEMP/executables.sha256" --output "$RUNNER_TEMP/marketplace"
+          python3 scripts/validate-packages.py --dist "$RUNNER_TEMP/none" \
+            --marketplace "$RUNNER_TEMP/marketplace"
+      - name: Publish the GitHub release
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Haydn $GITHUB_REF_NAME" \
+              --notes "Executables for the Haydn plugin. The skill wrapper downloads the archive for its platform on first use and checks it against SHA256SUMS."
+          gh release upload "$GITHUB_REF_NAME" --clobber release/SHA256SUMS release/*.tar.gz
+      - name: Prove the published plugin downloads, checks and runs the release
+        run: |
+          export HAYDN_HOME="$RUNNER_TEMP/haydn-home"
+          wrapper="$RUNNER_TEMP/marketplace/plugins/claude/skills/haydn/scripts/haydn"
+          test "$(env -u HAYDN_BIN PATH=/usr/bin:/bin "$wrapper" --version)" = "haydn ${GITHUB_REF_NAME#v}"
+          test -x "$HAYDN_HOME/${GITHUB_REF_NAME#v}/bin/haydn-go-complexity"
+          sh plugin/scripts/install.sh --opencode --version "$GITHUB_REF_NAME"
+      - name: Publish the marketplace branch
+        run: |
+          cd "$RUNNER_TEMP/marketplace"
+          git init -q
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add --all
+          tree=$(git write-tree)
+          parent=""
+          if git ls-remote --exit-code --heads origin marketplace >/dev/null; then
+            git fetch -q --depth=1 origin marketplace
+            parent=$(git rev-parse FETCH_HEAD)
+          fi
+          if [ -n "$parent" ] && [ "$(git rev-parse "$parent^{tree}")" = "$tree" ]; then
+            commit=$parent
+          else
+            commit=$(git commit-tree "$tree" ${parent:+-p "$parent"} -m "release: Haydn marketplace ${GITHUB_REF_NAME}")
+          fi
+          git push origin "$commit:refs/heads/marketplace" "$commit:refs/tags/marketplace-${GITHUB_REF_NAME}"
