@@ -72,19 +72,17 @@ Or:
 
 ## Getting started
 
-Build a package for your host from a source checkout. You need Rust (edition 2024) and Go 1.27.4 for the bundled complexity providers:
-
-```sh
-python3 scripts/package.py HOST        # claude, codex, cursor, opencode, omp, agents
-```
-
-The package lands in `dist/` and is self-contained. Each skill calls the bundled executables through `scripts/haydn`. Set `HAYDN_BIN` to use another `haydn`.
+Install Haydn from its marketplace. Nothing is compiled on your machine: the
+first time a skill runs, its `scripts/haydn` wrapper downloads the executables
+for your platform (macOS or Linux, arm64 or x86-64) from the GitHub release
+that matches the plugin version. It checks the archive against the SHA256SUMS
+published with the plugin and keeps it in `~/.local/share/haydn/VERSION/`.
 
 ### Claude Code
 
 ```sh
-python3 scripts/package.py claude
-claude --plugin-dir dist/claude/haydn
+claude plugin marketplace add miguelcsx/haydn
+claude plugin install haydn@haydn
 ```
 
 Invoke `/haydn:haydn`, `/haydn:review`, and the other skills, or ask in plain language.
@@ -92,46 +90,78 @@ Invoke `/haydn:haydn`, `/haydn:review`, and the other skills, or ask in plain la
 ### Codex
 
 ```sh
-python3 scripts/package.py codex
-codex plugin marketplace add dist/codex
-codex plugin add haydn@haydn-local
+codex plugin marketplace add miguelcsx/haydn --ref marketplace
+codex plugin add haydn@haydn
 ```
 
 Start a new chat and invoke `$haydn` or `$review`.
 
-### Cursor
+### Oh My Pi
 
 ```sh
-python3 scripts/package.py cursor
-cp -R dist/cursor/haydn ~/.cursor/plugins/local/haydn
+omp plugin marketplace add miguelcsx/haydn
+omp plugin install haydn@haydn
+```
+
+Oh My Pi installs the same package as Claude Code. Its extension adds typed
+displays for handoffs and structural, complexity, discovery, and dependency
+facts.
+
+### Cursor
+
+Add `https://github.com/miguelcsx/haydn` on the `marketplace` branch as a
+plugin marketplace, or install the package locally:
+
+```sh
+git clone --depth 1 --branch marketplace https://github.com/miguelcsx/haydn.git /tmp/haydn
+cp -R /tmp/haydn/plugins/cursor ~/.cursor/plugins/local/haydn
 ```
 
 ### OpenCode
 
 ```sh
-python3 scripts/package.py opencode
-cp -R dist/opencode/.opencode /path/to/your/repo/
+curl -fsSL https://raw.githubusercontent.com/miguelcsx/haydn/main/plugin/scripts/install.sh | sh -s -- --opencode
 ```
 
-### Oh My Pi
-
-```sh
-python3 scripts/package.py omp
-omp --extension dist/omp/haydn/index.ts
-```
-
-The OMP package is also a Claude-format plugin directory. The extension adds typed displays for handoffs and structural, complexity, discovery, and dependency facts.
+This installs the executables and puts the skills and the `haydn-reviewer`
+agent in `~/.config/opencode`.
 
 ### Any agent with Agent Skills
 
 ```sh
-python3 scripts/package.py agents
-cp -R dist/agents/.agents /path/to/your/repo/
+curl -fsSL https://raw.githubusercontent.com/miguelcsx/haydn/main/plugin/scripts/install.sh | sh -s -- --agents
 ```
+
+The skills land in `~/.agents/skills`.
+
+### Executables only
+
+The same script installs just the executables, and with `--link` puts `haydn`
+on your `PATH`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/miguelcsx/haydn/main/plugin/scripts/install.sh | sh -s -- --link ~/.local/bin
+```
+
+Set `HAYDN_BIN` to make every skill use another `haydn` executable.
+
+### From source
+
+You need Rust (edition 2024) and Go 1.27.4 for the bundled complexity
+providers. `scripts/package.py HOST` builds a package with the executables in
+`libexec/`, which the wrapper prefers over any download:
+
+```sh
+python3 scripts/package.py claude      # claude, codex, cursor, opencode, omp, agents
+claude --plugin-dir dist/claude/haydn
+```
+
+`python3 scripts/package.py marketplace` writes the tree that the release
+workflow publishes on the `marketplace` branch.
 
 ### Requirements at run time
 
-Verification needs a local Docker daemon and an approved runner image that already contains the repository's toolchain. Run state lives in `~/.local/state/haydn` unless you pass `--store`. Haydn calls no network service and needs no API key.
+Verification needs a local Docker daemon and an approved runner image that already contains the repository's toolchain. Run state lives in `~/.local/state/haydn` unless you pass `--store`. The core calls no network service and needs no API key; only the plugin wrapper downloads the release, once per version.
 
 ## What's inside
 

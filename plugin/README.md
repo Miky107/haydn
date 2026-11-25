@@ -19,9 +19,10 @@ Hosts that install skills into one shared directory (OpenCode, `.agents/skills`)
 
 - `skills/NAME/SKILL.md`: the skill. Each skill carries `scripts/haydn` and the references it links.
 - `agents/`: the reviewer role, in the host's native format.
-- `libexec/`: the Haydn executables. Skills call them through `scripts/haydn`, which also passes the coding-agent instruction file names (`AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`) to `discover`.
+- `skills/NAME/scripts/install.sh`: downloads the release executables for this plugin's version, checked against `scripts/SHA256SUMS` when the package carries it.
+- `libexec/`: the Haydn executables, only in packages built from source.
 
-Set `HAYDN_BIN` to use another `haydn` executable. Otherwise the wrapper uses `libexec/haydn`, then `haydn` on `PATH`.
+Skills call Haydn through `scripts/haydn`, which also passes the coding-agent instruction file names (`AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`) to `discover`. The wrapper uses, in order: `HAYDN_BIN`; `libexec/haydn`; the release cache in `${HAYDN_HOME:-~/.local/share/haydn}/VERSION/bin`; `haydn` on `PATH` when it reports this version; and otherwise runs `install.sh` once to fill the cache.
 
 ## Operator commands
 
