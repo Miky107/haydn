@@ -1,0 +1,173 @@
+<div align="center">
+
+<img src="assets/haydn.svg" width="112" alt="Haydn: a white outline of a conductor's hand gripping a baton" />
+
+# Haydn
+
+**Deterministic engineering facts for the coding agent you already use.**
+
+_Conduct the change. Prove it. Deliver it._
+
+[Getting started](#getting-started) · [How it works](#how-it-works) · [Workflows](#workflows) · [Development](#development)
+
+</div>
+
+---
+
+A coding agent reasons well, but it still infers many things it should look up. It guesses which tests apply, recalls a file from an earlier read, judges whether a diff touched a contract, and reports a verification it never ran. **Haydn replaces those guesses with commands that return facts.**
+
+Haydn is a local CLI plus a plugin. The CLI computes answers from exact Git trees: the rules and verifiers a repository declares, what changed between two trees, which functions and callers a change affects, what an isolated verifier observed, and whether a candidate meets its delivery requirements. The plugin's skills tell the agent when to call each command. The model keeps the judgment, and Haydn supplies the evidence.
+
+The core knows nothing about models or hosts. One plugin source is packaged for Claude Code, Codex, Cursor, OpenCode, Oh My Pi, and any agent that reads `.agents/skills`.
+
+## See it in practice
+
+| Your request | What Haydn establishes |
+| :--- | :--- |
+| “What do I have to run before this is done?” | The verifiers and rules this repository declares for the touched paths, read from the pinned policy tree. |
+| “Review this branch.” | Tree IDs for base and candidate, the changed functions and callers, and review findings whose cited lines are checked against those trees. |
+| “Did the tests pass?” | A receipt from an approved runner in an isolated container, tied to the exact candidate tree, or a recorded refusal. |
+| “Is this getting more complex?” | Per-function complexity changes between two trees, with coverage gaps for unsupported languages. |
+| “Get an independent review.” | A pinned packet for a fresh reviewer that has none of the implementer's reasoning, validated on return. |
+| “Can we ship it?” | The delivery requirements still open for that candidate, so the operator records delivery only when they are met. |
+
+> **The agent decides what to do. Haydn decides what is true.**
+
+## How it works
+
+<div align="center">
+
+**Discover → Pin → Verify → Review → Deliver**
+
+</div>
+
+1. **Discover.** Read the repository's own rules, verifiers, and instruction files from a pinned policy tree.
+2. **Pin.** Resolve refs once to Git tree IDs, so every later fact refers to the same content.
+3. **Verify.** Reserve a declared verifier. The operator approves the runner, and Haydn launches it in isolation and records a receipt.
+4. **Review.** Compute structural and complexity facts, write findings, and validate each cited location against the trees. Optionally hand a released packet to an independent reviewer.
+5. **Deliver.** Compare the evidence with the run's requirements. The operator records delivery at an interactive terminal.
+
+Every command prints one JSON document. A refusal is evidence, not an obstacle: the skills tell the agent to report it, not to retry with different inputs. Decisions that grant authority, such as approving a runner, revising scope, attesting a review, or delivering, are operator commands that ask for confirmation at a terminal. The agent shows you the exact command and waits.
+
+## Workflows
+
+| Skill | Use it to |
+| :--- | :--- |
+| **`haydn`** | Continue a run: read its handoff and route to the next step. |
+| **`design`** | Develop a design decision from the repository's own rules and code. |
+| **`investigate`** | Collect facts about code or a failure before reasoning about it. |
+| **`verify`** | Find the repository's verifier, reserve it, and read the isolated receipt. |
+| **`review`** | Review a candidate tree with validated source locations. |
+| **`deliver`** | Check delivery requirements and have the operator record delivery. |
+
+Hosts that install all skills into one shared directory (OpenCode and `.agents/skills`) name them `haydn-design`, `haydn-verify`, and so on. The `haydn-reviewer` role runs independent reviews and can only read.
+
+### Try asking
+
+> Use Haydn to review `feature/csv-export` against `main`. Pin both trees and cite only locations that validate.
+
+Or:
+
+> Use Haydn to verify this branch with the repository's own test command, then tell me what is still missing before delivery.
+
+## Getting started
+
+Build a package for your host from a source checkout. You need Rust (edition 2024) and Go 1.27.4 for the bundled complexity providers:
+
+```sh
+python3 scripts/package.py HOST        # claude, codex, cursor, opencode, omp, agents
+```
+
+The package lands in `dist/` and is self-contained. Each skill calls the bundled executables through `scripts/haydn`. Set `HAYDN_BIN` to use another `haydn`.
+
+### Claude Code
+
+```sh
+python3 scripts/package.py claude
+claude --plugin-dir dist/claude/haydn
+```
+
+Invoke `/haydn:haydn`, `/haydn:review`, and the other skills, or ask in plain language.
+
+### Codex
+
+```sh
+python3 scripts/package.py codex
+codex plugin marketplace add dist/codex
+codex plugin add haydn@haydn-local
+```
+
+Start a new chat and invoke `$haydn` or `$review`.
+
+### Cursor
+
+```sh
+python3 scripts/package.py cursor
+cp -R dist/cursor/haydn ~/.cursor/plugins/local/haydn
+```
+
+### OpenCode
+
+```sh
+python3 scripts/package.py opencode
+cp -R dist/opencode/.opencode /path/to/your/repo/
+```
+
+### Oh My Pi
+
+```sh
+python3 scripts/package.py omp
+omp --extension dist/omp/haydn/index.ts
+```
+
+The OMP package is also a Claude-format plugin directory. The extension adds typed displays for handoffs and structural, complexity, discovery, and dependency facts.
+
+### Any agent with Agent Skills
+
+```sh
+python3 scripts/package.py agents
+cp -R dist/agents/.agents /path/to/your/repo/
+```
+
+### Requirements at run time
+
+Verification needs a local Docker daemon and an approved runner image that already contains the repository's toolchain. Run state lives in `~/.local/state/haydn` unless you pass `--store`. Haydn calls no network service and needs no API key.
+
+## What's inside
+
+| Component | Purpose |
+| :--- | :--- |
+| **Core** (`src/`) | Hexagonal Rust library: discovery, pinning, review facts, run state, and verification behind ports, with no knowledge of models or hosts. Adapters (Git, SQLite, OCI runtimes, terminal, providers) live in `src/adapters/`; `main.rs` wires them. |
+| **Providers** (`providers/`) | Structural facts (tree-sitter), complexity for Rust, C-family, and Go, and C/C++ definitions through an approved clangd image. |
+| **Plugin** (`plugin/`) | The single source for skills, shared references, the reviewer role, the `scripts/haydn` wrapper, and the host manifests. |
+| **Packaging** (`scripts/package.py`) | One host table that turns the plugin source into each host's layout. |
+| **Design** (`docs/`) | Architecture, workflows, tool contracts, security, validation, and the ADRs. |
+
+## Development
+
+```sh
+cargo build --release
+cargo test
+cargo clippy --all-targets -- -D warnings
+python3 scripts/package.py claude             # bundles haydn with its complexity providers
+python3 scripts/validate-packages.py          # core boundary, plugin source, built packages
+for suite in conformance discovery structural complexity dependencies scope_revisions definitions repository_metrics; do
+  HAYDN_TEST_BINARY=dist/claude/haydn/libexec/haydn PYTHONPATH=tests python3 tests/$suite.py
+done
+```
+
+The suites use the packaged binary because the complexity tests need the providers installed next to it. Tests that launch verifiers need Docker and a runner (`HAYDN_TEST_RUNNER`) and are skipped without one; `tests/host_handoff.py` drives installed hosts. See [validation](docs/validation.md).
+
+`validate-packages.py` fails if the core names a coding agent or model vendor, if code outside `src/adapters/` touches the filesystem, processes, or an adapter, if a skill calls a command the CLI does not have, or if two host packages differ in anything but their layout. With Claude Code installed, also run `claude plugin validate dist/claude/haydn`.
+
+Start with the [design overview](docs/README.md), [ADR 0051 · Harness-neutral host contract](docs/adr/0051-harness-neutral-host-contract.md), and [ADR 0052 · Hexagonal core](docs/adr/0052-hexagonal-core-and-composition-root.md).
+
+---
+
+<div align="center">
+
+<img src="assets/haydn.svg" width="40" alt="" />
+
+**Haydn**: conduct the change, prove it, deliver it.
+
+</div>
