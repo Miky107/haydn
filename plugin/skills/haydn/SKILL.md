@@ -1,0 +1,50 @@
+---
+name: haydn
+description: Continue or inspect a Haydn engineering run, and route repository questions to Haydn's deterministic commands. Use when the user names a Haydn run, asks to resume work from another session, or asks what changed, what applies, or what is verified for a Git tree.
+---
+
+# Continue a Haydn run
+
+Haydn is a command-line tool that answers engineering questions with recorded facts: which rules apply to a tree, what changed between two trees, which verifier ran on which exact content, and what remains before delivery. Every command prints JSON. Call it through `scripts/haydn` in this skill's directory.
+
+## Use a command before you reason
+
+When a question has a Haydn command, run the command and use its answer. Do not reconstruct the answer from memory, from file listings, or from the conversation.
+
+| You need to know | Run |
+| --- | --- |
+| What state a run is in for a candidate | `handoff --repo . --run RUN_UUID --subject TREE_ID` |
+| Which rules and verifiers apply | `discover --repo . --policy-ref REF` |
+| What changed, pinned to tree IDs | `review --repo . --base REF --candidate REF` |
+| Which functions and calls changed | `structural --repo . --base TREE_ID --candidate TREE_ID` |
+| What a file says on an exact tree | `read-source --repo . --tree TREE_ID --path PATH` |
+
+The full catalog, identities, and error handling are in [the command reference](references/cli.md). Read it before your first state-changing request.
+
+## Resume a run
+
+1. Get the run ID and the exact candidate tree from the user or from the latest output. If either is ambiguous, ask. Do not pick the most recent run on your own.
+2. Run `scripts/haydn handoff --repo . --run RUN_UUID --subject TREE_ID`. Use `--store PATH` if the run used a non-default store.
+3. Read the result: recorded verifications, evaluations, delivery status, scope revision, and outstanding attempts. Each receipt names the tree it applies to. A receipt for another tree is not evidence for this one.
+4. Decide the next step from the result:
+   - an attempt with an unknown outcome: reconcile it with its original attempt ID ([coordinator requests](references/coordinator.md)),
+   - a missing verification: follow the `verify` skill,
+   - a missing or unverified review: follow the `review` skill,
+   - everything recorded: follow the `deliver` skill.
+5. Report the run ID, candidate tree, the evidence IDs you relied on, and what is still pending.
+
+## Operator decisions stay with the operator
+
+`approve`, `revise-scope`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, and `deliver` ask for confirmation at an interactive terminal. Do not run them yourself, answer their prompts, or pipe input into them. Show the exact command and wait for the operator to report the result.
+
+## When Haydn cannot answer
+
+A refusal, an unsupported language, or a missing provider is a fact to report, not a gap to fill. Say which command refused and why, keep the requirement visible as pending, and continue only with what the evidence supports.
+
+## Other skills
+
+- `design`: decide how to make a change.
+- `investigate`: understand code or find the cause of a failure.
+- `verify`: run a repository verifier on an exact tree.
+- `review`: review a candidate against its baseline.
+- `deliver`: record delivery of a verified, reviewed candidate.

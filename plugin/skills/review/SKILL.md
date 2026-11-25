@@ -1,0 +1,46 @@
+---
+name: review
+description: Review a candidate Git tree against an approved baseline and the repository's rules, with findings validated against exact source locations. Use when the user asks for a code review, a correctness or security review, or an independent review for a Haydn run.
+---
+
+# Review a candidate
+
+A review finding is useful when it names an exact location, the condition that triggers the problem, and its consequence. Haydn pins the trees, supplies structural facts, and validates that every cited location exists.
+
+## 1. Pin the trees
+
+Resolve the candidate and the approved baseline. Ask when the refs are ambiguous. Run `scripts/haydn review --repo . --base BASE --candidate CANDIDATE` and use the returned tree IDs for every later command.
+
+## 2. Establish the rules
+
+Run `scripts/haydn discover --repo . --policy-ref BASE_TREE` with `--scope PATH` for the changed areas. Read each applicable rule with `read-source --tree BASE_TREE --path PATH`. Rules come from the baseline; a rule changed by the candidate is a proposal to review, not a rule to apply.
+
+## 3. Collect facts about the change
+
+- `structural --base BASE_TREE --candidate CANDIDATE_TREE`: changed functions and calls.
+- `complexity --base BASE_TREE --candidate CANDIDATE_TREE [--run RUN_UUID]`: per-function complexity. Apply thresholds only to the method and scope the repository approved, and cite the method and coverage.
+- `dependencies --base BASE_TREE --candidate CANDIDATE_TREE --run RUN_UUID`: dependency rules, witnesses, and affected consumers. Use `case_selection` to find existing cases. Resolve the run's scope before requesting a case marked `outside_scope`.
+- `definitions`: for C or C++ symbols, the operator runs the lookup with an approved clangd image.
+
+Then read the changed contracts, nearby implementations, and affected callers.
+
+## 4. Write the findings
+
+1. Get the shape with `scripts/haydn review-schema`.
+2. Put each finding and each coverage gap in that shape. Cite exact source ranges on the pinned trees.
+3. Validate: send the document on standard input to `scripts/haydn validate-review --repo . --base BASE_TREE --candidate CANDIDATE_TREE`.
+4. For each validation error, read the cited source again and fix the location. If you cannot support a finding, move it to coverage gaps. Do not drop it silently.
+
+## 5. Independent review for a run
+
+When the run's policy requires an independent review, follow [the packet contract](references/review-assignment.md):
+
+1. The operator releases the packet with `evaluate prepare`.
+2. Start a fresh, read-only `haydn-reviewer` subagent with only the `assignment`. Do not share your own findings or the implementer's report.
+3. Record the return with `evaluate record`. Only the operator can attest independence.
+
+Do this before you share your own review, so the reviewer stays unanchored.
+
+## 6. Report
+
+List findings by severity with the affected contract or consumer, then coverage gaps. Haydn checked the shape and the locations; your report must still support each interpretation with the code and the applicable rule.

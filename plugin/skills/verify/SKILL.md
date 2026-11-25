@@ -1,0 +1,43 @@
+---
+name: verify
+description: Find the repository's own verifier for an exact Git tree, reserve it in a Haydn run, and read its isolated execution receipt. Use when the user asks to test, check, lint, or verify a change, or when a run is missing a verification.
+---
+
+# Verify a Git tree
+
+A verification is evidence only when it names the command, the exact tree, and the observed result. Haydn runs the repository's own command in an isolated container and records that receipt. Do not report a check as passed from a local run.
+
+Keep the same store for the whole run. Exact request shapes are in [coordinator requests](references/coordinator.md); flags are in [the command reference](references/cli.md).
+
+## 1. Pin the inputs
+
+Establish the baseline, the policy ref that holds the approved rules, the candidate tree, and the authorized paths. Resolve refs to tree IDs with `scripts/haydn review --repo . --base BASE --candidate CANDIDATE`.
+
+## 2. Find the repository's verifier
+
+1. Run `scripts/haydn discover --repo . --policy-ref POLICY_TREE --scope PATH` for the affected paths. Add `--intent TERM` to narrow the search. Add `--instruction-source PATH` only for a Markdown guide that the task or the repository names.
+2. Read the cited source with `scripts/haydn read-source --repo . --tree POLICY_TREE --path PATH`. Confirm the command's working directory, setup, and conditions before you use it.
+3. Prefer a declared verifier binding. Propose a new binding only from a command the repository already documents, quoting that source. Never invent a command.
+
+## 3. Open or select the run
+
+Use the run the user named. Otherwise open one with an `open` request to `scripts/haydn coordinator`. Copy the `instruction_files` list from the template exactly. Keep the returned run ID.
+
+## 4. Reserve and get approval
+
+1. Reserve the declared verifier by ID, or submit a `propose` request with the exact argument vector and criterion.
+2. Inspect the run and show the operator the subject tree, verifier, policy source, and command.
+3. The operator approves the attempt and runner in a terminal with `approve` (operator-only). Pause until they report it. If no runner image is available, stop and say so; keep the run ID for later.
+
+## 5. Launch and read the receipt
+
+1. Arm a checkpoint first if the user asked for one or a concrete condition warrants a pause. Record the reason.
+2. Submit `launch` with a fresh request ID. On `checkpoint_held`, show the hold and let the operator decide with `checkpoint`.
+3. Inspect the run. If the outcome is unknown, `reconcile` the original attempt ID. Never start a second attempt to replace an unknown one.
+4. If the binding declares a case report, inspect with `verification_subject` to read per-case statuses.
+
+## 6. Report
+
+State which command ran, on which tree, with which exit status, and which cases passed, failed, or were skipped. Coverage comes only from attributable observations. A missing required verifier stays visible as pending.
+
+Recover a lost response by replaying the same request ID with the identical payload.

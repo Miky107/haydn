@@ -1,0 +1,51 @@
+# Haydn commands
+
+Every command prints one JSON document on standard output and exits non-zero with a message on standard error when it refuses. Call the wrapper `scripts/haydn` from the skill directory. Pass each ref, path, and ID as a separate shell argument.
+
+## Read-only facts
+
+| Question | Command |
+| --- | --- |
+| Which rules, verifiers, and instruction sources apply to a tree? | `discover --repo . --policy-ref REF [--scope PATH]... [--intent TERM] [--instruction-source PATH]...` |
+| What exactly is this source on that tree? | `read-source --repo . --tree TREE_ID --path PATH` |
+| What changed between two trees, pinned to tree IDs? | `review --repo . --base REF --candidate REF` |
+| Which functions and calls changed? | `structural --repo . --base TREE_ID --candidate TREE_ID` |
+| Did per-function complexity change? | `complexity --repo . --base TREE_ID --candidate TREE_ID [--run RUN_UUID --store PATH]` |
+| Which dependency rules and consumers are affected? | `dependencies --repo . --base TREE_ID --candidate TREE_ID --run RUN_UUID [--full]` |
+| Where does a C or C++ symbol resolve on each side? | `definitions --help`; needs an approved local clangd image |
+| What does a valid review look like? | `review-schema` |
+| Are a review's cited locations real? | `validate-review --repo . --base TREE_ID --candidate TREE_ID < review.json` |
+| What is the state of a run for a candidate? | `handoff --repo . --run RUN_UUID --subject TREE_ID [--store PATH]` |
+
+`discover` through the wrapper also reads `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, and `GEMINI.md` at any depth. The core alone reads only tool-neutral sources.
+
+## Run state
+
+`coordinator [--store PATH]` reads one versioned JSON request on standard input. It opens runs, reserves and proposes verifiers, launches and reconciles attempts, arms checkpoints, and inspects state. See [coordinator requests](coordinator.md).
+
+## Operator-only commands
+
+These ask for confirmation at an interactive terminal. A model must not run them on the operator's behalf, answer their prompts, or pipe input into them. Present the exact command and wait.
+
+| Decision | Command |
+| --- | --- |
+| Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID --docker-bin PATH --docker-socket PATH --runner-image sha256:ID` |
+| Change the run's allowed paths | `revise-scope --run RUN_UUID --revision REV --request-id UUID (--scope PATH... \| --all) --reason TEXT` |
+| Control a held checkpoint | `checkpoint --run RUN_UUID --hold HOLD_UUID --revision REV --request-id UUID (continue \| withdraw \| step --attempt ATTEMPT_UUID)` |
+| Release a review packet | `evaluate prepare --run RUN_UUID --subject TREE_ID --request-id UUID` |
+| Attest an independent review | `evaluate record ... --draft FILE --reviewer-session ID --reviewer-evidence LOCATOR` |
+| Record delivery of a candidate | `deliver --run RUN_UUID --subject TREE_ID --request-id UUID` |
+
+## Identities
+
+- A **tree ID** is a 40- or 64-character hex Git tree ID. Resolve refs once with `review`, then use tree IDs so every later fact refers to the same content.
+- A **run ID** names one engineering run in the store. Keep it for the whole task.
+- A **request ID** is a fresh UUID for every state change. Reuse it with the identical payload only to recover a lost response.
+- A **revision** is the run's current revision string. Read it from the latest `inspect` before a state change.
+- The **store** defaults to `~/.local/state/haydn`. Pass `--store` whenever the run used another path.
+
+## Errors
+
+- A refusal is evidence. Report it with the command, do not retry with altered inputs to get a different answer, and do not substitute your own judgment for the refused fact.
+- `conflict`, `stale`, or a revision mismatch means the run moved. Inspect again and decide from the new state.
+- An unsupported language or missing provider is a coverage gap. Report it as such.

@@ -1,0 +1,95 @@
+# Local coordinator requests
+
+Send one JSON object per invocation to `scripts/haydn coordinator` on standard input. Generate a fresh UUID for each new state-changing request. Reuse the UUID and identical payload to recover a previous result. Treat returned revisions as strings. Resolve template fields from the task, approved repository evidence, and the latest coordinator response.
+
+Provide the authorized repository-relative paths in `scope`. Use an empty array only when the entire repository is in scope. Copy `instruction_files` exactly as shown: it is the same list the wrapper passes to `discover`, so the run and discovery read the same repository instructions.
+
+```json
+{"schema_version":1,"operation":"submit","request_id":"REQUEST_UUID","input":{"kind":"open","repository":"REPOSITORY_PATH","baseline":"BASE_REF","policy_ref":"APPROVED_REF","scope":["AUTHORIZED_PATH"],"instruction_files":["AGENTS.md","CLAUDE.md","CLAUDE.local.md","GEMINI.md"]}}
+```
+
+```json
+{"schema_version":1,"operation":"inspect","run_id":"RUN_UUID"}
+```
+
+```json
+{"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"reserve","verifier":"VERIFIER_ID","subject":"SUBJECT_REF"}}
+```
+
+```json
+{"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"propose","source":"SOURCE_PATH","subject":"SUBJECT_REF","binding":{"id":"VERIFIER_ID","stage":"verify","argv":["PROGRAM","ARGUMENT"],"criterion":"CRITERION_SOURCE"}}}
+```
+
+Use `scripts/haydn approve --run RUN_UUID --attempt ATTEMPT_UUID` in a local interactive terminal. Supply `--docker-bin`, `--docker-socket`, and `--runner-image` to approval and launch. The image is an already installed SHA-256 image ID and must include the repository command's runtime. The snapshot is read-only, the network is disabled, and only container scratch space is writable.
+
+```json
+{"schema_version":1,"operation":"launch","run_id":"RUN_UUID","request_id":"REQUEST_UUID","attempt_id":"ATTEMPT_UUID"}
+```
+
+Inspect after launch for the current disposition and recorded observation. When the attempt is running or its outcome is unknown, use the same runner options and original attempt ID to recover its provider observation.
+
+```json
+{"schema_version":1,"operation":"reconcile","run_id":"RUN_UUID","request_id":"REQUEST_UUID","attempt_id":"ATTEMPT_UUID"}
+```
+
+If the observation remains pending, keep the original attempt. Use a fresh request ID when checking again. A terminal result contains the original container ID and process exit. Any recovered logs are bounded by retention. A preparation failure with `outcome: launch_unavailable` means the launch owner did not issue start.
+
+Supply `request_id` on `inspect` to recover the recorded decision for a request in the identified run, including a confirmed terminal control. This read provides no launch authority.
+
+## Revise the selected run's paths
+
+Use the same run when the operator changes the allowed repository paths. Inspect the current revision and present the complete requested scope and reason. The operator confirms the change at a local interactive terminal.
+
+```sh
+scripts/haydn revise-scope --run RUN_UUID --revision REVISION --request-id REQUEST_UUID \
+  --scope REQUESTED_PATH --reason "OPERATOR_REASON"
+```
+
+Use `--all` for an explicitly requested whole-repository scope and `--store` for a non-default store. Inspect the result, including retired and reconciling attempts. Handoff reports the latest accepted scope revision. Active launch and delivery permissions remain governed by their own checks.
+
+## Inspect configured case coverage
+
+For an approved repository binding that already emits flat TAP 13, an optional `[verifications.case_report]` table in `.haydn.toml` can declare case names and verifier input paths.
+
+```toml
+[verifications.case_report]
+format = "tap13"
+required_cases = ["REQUIRED_CASE_NAME"]
+verifier_inputs = ["VERIFIER_INPUT_PATH"]
+```
+
+Inspect the exact candidate tree and its recorded evidence without launching a command.
+
+```json
+{"schema_version":1,"operation":"inspect","run_id":"RUN_UUID","verification_subject":"CANDIDATE_TREE"}
+```
+
+Read each check's disposition alongside the process result and per-case report. Passing configured cases still need an applicable verifier and the rest of the workflow's evidence. Keep skipped, missing, contradictory, and changed-verifier cases visible.
+
+## Compare paired metric receipts
+
+An existing verifier that emits the versioned metric JSON report can declare the following object in its binding. Supply a stable provider identity and the repository inputs that configure or implement the meter.
+
+```json
+{"metric_report":{"schema_version":1,"provider":{"name":"PROVIDER_ID","version":"PROVIDER_VERSION","method":"METHOD_ID","configuration":"CONFIGURATION_ID"},"verifier_inputs":["VERIFIER_INPUT_PATH"]}}
+```
+
+For a discovered command, submit the same proposal ID, source, and binding for the exact baseline and candidate trees, and use the usual approval path for each attempt. Read the comparison with `scripts/haydn complexity --base BASE_TREE --candidate CANDIDATE_TREE --run RUN_UUID`. Cite the attached attempt IDs and provider identity. Applicable declared metric bindings govern their scopes.
+
+## Verifier checkpoints
+
+Arm a one-shot checkpoint for the next eligible launch of a selected verifier. Omit `verifier` to match any verifier in this run. Include a concrete reason when Haydn proposes the checkpoint.
+
+```json
+{"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"arm_checkpoint","verifier":"VERIFIER_ID","reason":"CHECKPOINT_REASON"}}
+```
+
+A matching launch returns `checkpoint_held` and the current hold IDs. Show them with the attempt and its exact verifier. When arming returns `claimed_attempt_ids`, preserve those attempts for observation because their dispatch already passed the checkpoint boundary. An operator uses an interactive terminal to continue a named hold, allow one approved launch through it, or withdraw a checkpoint before it is reached.
+
+```sh
+scripts/haydn checkpoint --run RUN_UUID --hold HOLD_UUID --revision REVISION --request-id REQUEST_UUID step --attempt ATTEMPT_UUID
+scripts/haydn checkpoint --run RUN_UUID --hold HOLD_UUID --revision REVISION --request-id REQUEST_UUID continue
+scripts/haydn checkpoint --run RUN_UUID --hold HOLD_UUID --revision REVISION --request-id REQUEST_UUID withdraw
+```
+
+Inspect the latest revision before proposing a new control. A step preserves the hold and only allows the selected attempt. Other matching holds and the verifier's own approval still apply. Continuing before an allowed step launches retires that attempt and its approval. Reserve and approve a new attempt if the verifier is still needed. Start a new launch request after an operator changes the hold. Use the previous launch request ID to recover its original disposition.

@@ -1,0 +1,30 @@
+# Haydn plugin
+
+This package gives a coding agent the `haydn` command and the skills that tell it when to call it. Haydn answers engineering questions with facts computed from exact Git trees: which rules and verifiers a repository declares, what changed, what a verifier observed, and whether a candidate meets its delivery requirements.
+
+## Skills
+
+| Skill | Use it to |
+| --- | --- |
+| `haydn` | Continue a run: read its handoff and route to the next step. |
+| `design` | Develop a design decision from the repository's own rules and code. |
+| `investigate` | Collect facts about code or a failure before reasoning about it. |
+| `verify` | Find the repository's verifier, reserve it, and read the isolated receipt. |
+| `review` | Review a candidate tree with validated source locations. |
+| `deliver` | Check delivery requirements and have the operator record delivery. |
+
+Hosts that install skills into one shared directory (OpenCode, `.agents/skills`) name them `haydn-design`, `haydn-verify`, and so on. The `haydn-reviewer` role runs independent reviews from a released packet.
+
+## Layout
+
+- `skills/NAME/SKILL.md`: the skill. Each skill carries `scripts/haydn` and the references it links.
+- `agents/`: the reviewer role, in the host's native format.
+- `libexec/`: the Haydn executables. Skills call them through `scripts/haydn`, which also passes the coding-agent instruction file names (`AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`) to `discover`.
+
+Set `HAYDN_BIN` to use another `haydn` executable. Otherwise the wrapper uses `libexec/haydn`, then `haydn` on `PATH`.
+
+## Operator commands
+
+`approve`, `revise-scope`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, and `deliver` ask for confirmation at an interactive terminal. The skills show you the exact command and wait; run it yourself.
+
+Verification needs a local Docker daemon and an approved runner image that already contains the repository's toolchain. Run state lives in `~/.local/state/haydn` unless you pass `--store`.

@@ -1,0 +1,38 @@
+{
+  "claude": {
+    "file": "agents/haydn-reviewer.md",
+    "frontmatter": {
+      "tools": "Read"
+    }
+  },
+  "cursor": {
+    "file": "agents/haydn-reviewer.md",
+    "frontmatter": {
+      "readonly": true
+    }
+  },
+  "opencode": {
+    "file": "agents/haydn-reviewer.md",
+    "frontmatter": {
+      "mode": "subagent",
+      "permission": {
+        "edit": "deny",
+        "bash": "deny",
+        "webfetch": "deny"
+      }
+    }
+  },
+  "omp": {
+    "file": "agents/haydn-reviewer.md",
+    "frontmatter": {
+      "tools": [],
+      "spawns": []
+    }
+  },
+  "codex": {
+    "file": "adapters/codex/agents/haydn-reviewer.toml",
+    "toml": {
+      "sandbox_mode": "read-only"
+    }
+  }
+}
