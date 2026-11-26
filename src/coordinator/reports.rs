@@ -315,7 +315,7 @@ pub fn dependency_evidence(
     baseline: &str,
     candidate: &str,
     full: bool,
-) -> Result<Value> {
+) -> Result<dependencies::Evidence> {
     let repository = context.repositories.open(path)?;
     let baseline = repository.tree(baseline)?;
     let candidate = repository.tree(candidate)?;
@@ -376,12 +376,7 @@ pub fn dependency_evidence(
                     status: change.status.clone(),
                 })
                 .collect();
-            let mut entry = json!({
-                "verifier": binding.id, "provider": profile.provider, "proposal_source": pair.proposal_source,
-                "before_attempt_id": pair.before.map(|attempt| &attempt.id),
-                "after_attempt_id": pair.after.map(|attempt| &attempt.id),
-            });
-            let comparison = (|| -> Result<Value> {
+            let comparison = (|| -> Result<dependencies::Comparison> {
                 for changes in [&before_changes, &after_changes] {
                     let (state, _) =
                         verifier_input_status(&profile.verifier_inputs, changes, &policy_files);
@@ -411,29 +406,40 @@ pub fn dependency_evidence(
                     full,
                 ))
             })();
-            match comparison {
-                Ok(comparison) => {
-                    entry["status"] = json!("compared");
-                    entry["comparison"] = comparison;
-                }
-                Err(error) => {
-                    entry["status"] = json!("receipt_unavailable");
-                    entry["reason"] = json!(error.to_string());
-                    entry["pending_rules"] = json!(rules);
-                }
-            }
-            reports.push(entry);
+            reports.push(dependencies::VerifierReport {
+                verifier: binding.id.clone(),
+                provider: profile.provider.clone(),
+                proposal_source: pair.proposal_source.map(str::to_owned),
+                before_attempt_id: pair.before.map(|attempt| attempt.id.clone()),
+                after_attempt_id: pair.after.map(|attempt| attempt.id.clone()),
+                outcome: match comparison {
+                    Ok(comparison) => dependencies::ReportOutcome::Compared { comparison },
+                    Err(error) => dependencies::ReportOutcome::ReceiptUnavailable {
+                        reason: error.to_string(),
+                        pending_rules: rules.into_iter().cloned().collect(),
+                    },
+                },
+            });
         }
     }
-    Ok(json!({
-        "schema_version": 1,
-        "run_id": run.id, "revision": run.revision.to_string(), "policy_tree": run.policy_tree,
-        "repository": repository.root(), "baseline": baseline, "candidate": candidate,
-        "disposition": if reports.iter().any(|report| report["status"] == "compared") {
-            "dependency_evidence_observed"
-        } else { "dependency_evidence_pending" },
-        "reports": reports,
-    }))
+    let observed = reports
+        .iter()
+        .any(|report| matches!(report.outcome, dependencies::ReportOutcome::Compared { .. }));
+    Ok(dependencies::Evidence {
+        schema_version: 1,
+        revision: run.revision.to_string(),
+        repository: repository.root().to_path_buf(),
+        baseline,
+        candidate,
+        disposition: if observed {
+            dependencies::EvidenceDisposition::DependencyEvidenceObserved
+        } else {
+            dependencies::EvidenceDisposition::DependencyEvidencePending
+        },
+        reports,
+        run_id: run.id,
+        policy_tree: run.policy_tree,
+    })
 }
 
 fn dependency_verification_cases<'a>(

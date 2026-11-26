@@ -27,11 +27,12 @@ pub const SCHEMAS: [(&str, &str); 3] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 4] = [
+pub const OUTPUTS: [(&str, &str); 5] = [
     ("discover-output", "discover"),
     ("review-output", "review"),
     ("read-source-output", "read-source"),
     ("validate-review-output", "validate-review"),
+    ("dependencies-output", "dependencies"),
 ];
 
 pub fn schema(name: &str) -> Result<Value> {
@@ -43,6 +44,7 @@ pub fn schema(name: &str) -> Result<Value> {
         "review-output" => output::<repository::TreeDiff>(),
         "read-source-output" => output::<repository::SourceText>(),
         "validate-review-output" => output::<review::ValidatedReview>(),
+        "dependencies-output" => output::<crate::dependencies::Evidence>(),
         _ => Err(format!("unknown schema {name}; see haydn version").into()),
     }
 }

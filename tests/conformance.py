@@ -904,6 +904,10 @@ exit "$failed"
                 "validate-review": fixture.cli(
                     "validate-review", "--repo", ".", *trees, payload=json.dumps(draft),
                 ),
+                "dependencies": fixture.cli(
+                    "dependencies", "--repo", ".", *trees, "--store", fixture.store,
+                    "--run", fixture.request(opening(baseline))["run_id"],
+                ),
             }
             published = json.loads(fixture.cli("version", "--json").stdout)["outputs"]
             self.assertEqual({entry["command"] for entry in published}, set(outputs))

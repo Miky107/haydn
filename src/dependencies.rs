@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::{source::SourceLines, syntax_protocol::Span};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use crate::{
     Result,
@@ -18,7 +17,7 @@ pub const MAX_RULES: usize = 32;
     Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
-enum Relation {
+pub enum Relation {
     DeclaredImport,
     ResolvedImport,
     ConfiguredDependency,
@@ -28,7 +27,7 @@ enum Relation {
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Scope {
+pub struct Scope {
     configuration: String,
     query: String,
     relation: Relation,
@@ -42,7 +41,7 @@ impl Scope {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum Reach {
+pub enum Reach {
     Direct,
     Transitive,
 }
@@ -92,33 +91,33 @@ struct WireReport {
     graphs: Vec<Graph>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Graph {
+pub struct Graph {
     scope: Scope,
     coverage: Coverage,
     vertices: Vec<Vertex>,
     edges: Vec<Edge>,
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum Coverage {
+pub enum Coverage {
     Partial,
     Complete,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Vertex {
+pub struct Vertex {
     id: String,
     #[serde(default)]
     sources: Vec<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Edge {
+pub struct Edge {
     from: String,
     to: String,
     path: String,
@@ -210,44 +209,146 @@ pub fn compare(
     rules: &[&Rule],
     cases: &[VerificationCase<'_>],
     full: bool,
-) -> Value {
+) -> Comparison {
     let scopes: BTreeSet<_> = before.graphs.keys().chain(after.graphs.keys()).collect();
-    let graphs = scopes.into_iter().map(|scope| {
-        let old = before.graphs.get(scope);
-        let new = after.graphs.get(scope);
-        let old_edges = edge_index(old);
-        let new_edges = edge_index(new);
-        let mut result = json!({
-            "scope": scope,
-            "before_coverage": old.map(|graph| graph.coverage),
-            "after_coverage": new.map(|graph| graph.coverage),
-            "observed_only_before": old_edges.iter().filter(|(edge, _)| !new_edges.contains_key(edge)).map(|(_, edge)| edge).collect::<Vec<_>>(),
-            "observed_only_after": new_edges.iter().filter(|(edge, _)| !old_edges.contains_key(edge)).map(|(_, edge)| edge).collect::<Vec<_>>(),
-            "impact": impact(old, new, &old_edges, &new_edges, changes, cases),
-        });
-        if full {
-            result["before"] = json!(old);
-            result["after"] = json!(new);
-        }
-        result
-    }).collect::<Vec<_>>();
+    let graphs = scopes
+        .into_iter()
+        .map(|scope| {
+            let old = before.graphs.get(scope);
+            let new = after.graphs.get(scope);
+            let old_edges = edge_index(old);
+            let new_edges = edge_index(new);
+            let only = |left: &EdgeIndex<'_>, right: &EdgeIndex<'_>| {
+                left.iter()
+                    .filter(|(edge, _)| !right.contains_key(edge))
+                    .map(|(_, edge)| (*edge).clone())
+                    .collect()
+            };
+            GraphComparison {
+                scope: scope.clone(),
+                before_coverage: old.map(|graph| graph.coverage),
+                after_coverage: new.map(|graph| graph.coverage),
+                observed_only_before: only(&old_edges, &new_edges),
+                observed_only_after: only(&new_edges, &old_edges),
+                impact: impact(old, new, &old_edges, &new_edges, changes, cases),
+                graphs: full.then(|| GraphPair {
+                    before: old.cloned(),
+                    after: new.cloned(),
+                }),
+            }
+        })
+        .collect();
     let rules = rules
         .iter()
         .map(|rule| {
             let old = rule_result(before.graphs.get(&rule.scope), rule);
             let new = rule_result(after.graphs.get(&rule.scope), rule);
             let disposition = match (&old, &new) {
-                (Finding::Violation { .. }, Finding::Violation { .. }) => "existing",
-                (Finding::Clear, Finding::Violation { .. }) => "introduced",
-                (_, Finding::Violation { .. }) => "introduction_unresolved",
-                (Finding::Violation { .. }, Finding::Clear) => "resolved",
-                (_, Finding::Clear) => "clear_within_reported_scope",
-                _ => "unresolved",
+                (Finding::Violation { .. }, Finding::Violation { .. }) => RuleDisposition::Existing,
+                (Finding::Clear, Finding::Violation { .. }) => RuleDisposition::Introduced,
+                (_, Finding::Violation { .. }) => RuleDisposition::IntroductionUnresolved,
+                (Finding::Violation { .. }, Finding::Clear) => RuleDisposition::Resolved,
+                (_, Finding::Clear) => RuleDisposition::ClearWithinReportedScope,
+                _ => RuleDisposition::Unresolved,
             };
-            json!({"rule": rule, "disposition": disposition, "before": old, "after": new})
+            RuleComparison {
+                rule: (*rule).clone(),
+                disposition,
+                before: old,
+                after: new,
+            }
         })
-        .collect::<Vec<_>>();
-    json!({"graphs": graphs, "rules": rules})
+        .collect();
+    Comparison { graphs, rules }
+}
+
+/// What `dependencies` reports for one run: each dependency verifier's
+/// comparison of its baseline and candidate graphs.
+#[derive(Serialize, JsonSchema)]
+pub struct Evidence {
+    pub schema_version: u32,
+    pub run_id: String,
+    pub revision: String,
+    pub policy_tree: String,
+    pub repository: PathBuf,
+    pub baseline: String,
+    pub candidate: String,
+    pub disposition: EvidenceDisposition,
+    pub reports: Vec<VerifierReport>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceDisposition {
+    DependencyEvidenceObserved,
+    DependencyEvidencePending,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct VerifierReport {
+    pub verifier: String,
+    pub provider: Provider,
+    pub proposal_source: Option<String>,
+    pub before_attempt_id: Option<String>,
+    pub after_attempt_id: Option<String>,
+    #[serde(flatten)]
+    pub outcome: ReportOutcome,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ReportOutcome {
+    Compared {
+        comparison: Comparison,
+    },
+    ReceiptUnavailable {
+        reason: String,
+        pending_rules: Vec<Rule>,
+    },
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Comparison {
+    graphs: Vec<GraphComparison>,
+    rules: Vec<RuleComparison>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct GraphComparison {
+    scope: Scope,
+    before_coverage: Option<Coverage>,
+    after_coverage: Option<Coverage>,
+    observed_only_before: Vec<Edge>,
+    observed_only_after: Vec<Edge>,
+    impact: Impact,
+    /// Present only with `--full`.
+    #[serde(flatten)]
+    graphs: Option<GraphPair>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct GraphPair {
+    before: Option<Graph>,
+    after: Option<Graph>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct RuleComparison {
+    rule: Rule,
+    disposition: RuleDisposition,
+    before: Finding,
+    after: Finding,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum RuleDisposition {
+    Existing,
+    Introduced,
+    IntroductionUnresolved,
+    Resolved,
+    ClearWithinReportedScope,
+    Unresolved,
 }
 
 type EdgeIndex<'a> = BTreeMap<(&'a str, &'a str), &'a Edge>;
@@ -260,25 +361,33 @@ fn edge_index(graph: Option<&Graph>) -> EdgeIndex<'_> {
         .collect()
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
-enum Finding<'a> {
-    Violation { path: Vec<&'a Edge> },
+enum Finding {
+    Violation { path: Vec<Edge> },
     Clear,
-    Unresolved { reason: &'static str },
+    Unresolved { reason: Unresolved },
 }
 
-fn rule_result<'a>(graph: Option<&'a Graph>, rule: &Rule) -> Finding<'a> {
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Unresolved {
+    GraphScopeMissing,
+    RuleEndpointUncovered,
+    PartialGraphCoverage,
+}
+
+fn rule_result(graph: Option<&Graph>, rule: &Rule) -> Finding {
     let Some(graph) = graph else {
         return Finding::Unresolved {
-            reason: "graph_scope_missing",
+            reason: Unresolved::GraphScopeMissing,
         };
     };
     if !graph.vertices.iter().any(|vertex| vertex.id == rule.from)
         || !graph.vertices.iter().any(|vertex| vertex.id == rule.to)
     {
         return Finding::Unresolved {
-            reason: "rule_endpoint_uncovered",
+            reason: Unresolved::RuleEndpointUncovered,
         };
     }
     let mut forward = BTreeMap::<&str, Vec<&Edge>>::new();
@@ -308,7 +417,9 @@ fn rule_result<'a>(graph: Option<&'a Graph>, rule: &Rule) -> Finding<'a> {
                     path.push(previous);
                 }
                 path.reverse();
-                return Finding::Violation { path };
+                return Finding::Violation {
+                    path: path.into_iter().cloned().collect(),
+                };
             }
             if matches!(rule.reach, Reach::Transitive) {
                 queue.push_back(&edge.to);
@@ -319,17 +430,121 @@ fn rule_result<'a>(graph: Option<&'a Graph>, rule: &Rule) -> Finding<'a> {
         Finding::Clear
     } else {
         Finding::Unresolved {
-            reason: "partial_graph_coverage",
+            reason: Unresolved::PartialGraphCoverage,
         }
     }
 }
 
-#[derive(Clone, Copy, Serialize)]
-struct Consumer<'a> {
+#[derive(Clone, Copy)]
+struct Reached<'a> {
     root: &'a str,
     distance: usize,
     via: &'a Edge,
-    basis: &'static str,
+    basis: Basis,
+}
+
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Basis {
+    ChangedVertexSource,
+    ChangedEdgeSource,
+    CompleteGraphDelta,
+}
+
+/// How a consumer reaches a changed vertex on one side.
+#[derive(Serialize, JsonSchema)]
+struct Consumer {
+    root: String,
+    distance: usize,
+    via: Edge,
+    basis: Basis,
+}
+
+impl From<&Reached<'_>> for Consumer {
+    fn from(reached: &Reached<'_>) -> Self {
+        Self {
+            root: reached.root.to_owned(),
+            distance: reached.distance,
+            via: reached.via.clone(),
+            basis: reached.basis,
+        }
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Impact {
+    before_roots: Vec<String>,
+    after_roots: Vec<String>,
+    consumers: Vec<ConsumerChange>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ConsumerChange {
+    vertex: String,
+    before: Option<Consumer>,
+    after: Option<Consumer>,
+    case_selection: CaseSelection,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct CaseSelection {
+    status: SelectionStatus,
+    candidates: Vec<CaseCandidate>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum SelectionStatus {
+    Unmapped,
+    CandidatesFound,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct CaseCandidate {
+    verifier: String,
+    criterion: String,
+    case: String,
+    run_binding: RunBinding,
+    profile_match: ProfileMatch,
+    declared_inputs: Vec<String>,
+    matched_sources: Sides<Vec<String>>,
+    execution: Sides<CaseStatus>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum RunBinding {
+    Bound,
+    OutsideScope,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ProfileMatch {
+    DeclaredMatch,
+    ConfigurationUnconfirmed,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Sides<T> {
+    before: T,
+    after: T,
+}
+
+/// A verification case's execution state on one side.
+#[derive(Serialize, JsonSchema)]
+struct CaseStatus {
+    status: String,
+    attempt_id: Option<String>,
+}
+
+impl From<&CaseExecution<'_>> for CaseStatus {
+    fn from(execution: &CaseExecution<'_>) -> Self {
+        Self {
+            status: execution.status.to_owned(),
+            attempt_id: execution.attempt_id.map(str::to_owned),
+        }
+    }
 }
 
 pub struct VerificationCase<'a> {
@@ -342,7 +557,6 @@ pub struct VerificationCase<'a> {
     pub after: CaseExecution<'a>,
 }
 
-#[derive(Serialize)]
 pub struct CaseExecution<'a> {
     pub status: &'a str,
     pub attempt_id: Option<&'a str>,
@@ -355,7 +569,7 @@ fn impact(
     new_edges: &EdgeIndex<'_>,
     changes: &[Change],
     cases: &[VerificationCase<'_>],
-) -> Value {
+) -> Impact {
     let complete_pair = [before, after]
         .into_iter()
         .all(|side| side.is_some_and(|graph| graph.coverage == Coverage::Complete));
@@ -374,17 +588,28 @@ fn impact(
             let current = new.get(id);
             let old_sources = previous.map(|_| old_vertices[id]);
             let new_sources = current.map(|_| new_vertices[id]);
-            let selected = select_cases(configuration, old_sources, new_sources, cases);
-            json!({
-                "vertex": id, "before": previous, "after": current,
-                "case_selection": {
-                    "status": if selected.is_empty() { "unmapped" } else { "candidates_found" },
-                    "candidates": selected
+            let candidates = select_cases(configuration, old_sources, new_sources, cases);
+            ConsumerChange {
+                vertex: (*id).to_owned(),
+                before: previous.map(Consumer::from),
+                after: current.map(Consumer::from),
+                case_selection: CaseSelection {
+                    status: if candidates.is_empty() {
+                        SelectionStatus::Unmapped
+                    } else {
+                        SelectionStatus::CandidatesFound
+                    },
+                    candidates,
                 },
-            })
+            }
         })
-        .collect::<Vec<_>>();
-    json!({"before_roots": old_roots, "after_roots": new_roots, "consumers": consumers})
+        .collect();
+    let owned = |roots: Vec<&str>| roots.into_iter().map(str::to_owned).collect();
+    Impact {
+        before_roots: owned(old_roots),
+        after_roots: owned(new_roots),
+        consumers,
+    }
 }
 
 fn vertex_index(graph: Option<&Graph>) -> BTreeMap<&str, &[String]> {
@@ -400,29 +625,51 @@ fn select_cases(
     old_sources: Option<&[String]>,
     new_sources: Option<&[String]>,
     cases: &[VerificationCase<'_>],
-) -> Vec<Value> {
-    cases.iter().filter_map(|case| {
-        let profile = match case.configurations {
-            Some(profiles) if profiles.iter().any(|profile| Some(profile.as_str()) == configuration) => "declared_match",
-            Some(_) => return None,
-            None => "configuration_unconfirmed",
-        };
-        let old = matched_sources(old_sources, case);
-        let new = matched_sources(new_sources, case);
-        if old.is_empty() && new.is_empty() {
-            return None;
-        }
-        Some(json!({
-            "verifier": case.verifier.id, "criterion": case.verifier.criterion, "case": case.name,
-            "run_binding": if case.bound_to_run { "bound" } else { "outside_scope" },
-            "profile_match": profile, "declared_inputs": case.inputs,
-            "matched_sources": {"before": old, "after": new},
-            "execution": {"before": case.before, "after": case.after},
-        }))
-    }).collect()
+) -> Vec<CaseCandidate> {
+    cases
+        .iter()
+        .filter_map(|case| {
+            let profile = match case.configurations {
+                Some(profiles)
+                    if profiles
+                        .iter()
+                        .any(|profile| Some(profile.as_str()) == configuration) =>
+                {
+                    ProfileMatch::DeclaredMatch
+                }
+                Some(_) => return None,
+                None => ProfileMatch::ConfigurationUnconfirmed,
+            };
+            let old = matched_sources(old_sources, case);
+            let new = matched_sources(new_sources, case);
+            if old.is_empty() && new.is_empty() {
+                return None;
+            }
+            Some(CaseCandidate {
+                verifier: case.verifier.id.clone(),
+                criterion: case.verifier.criterion.clone(),
+                case: case.name.to_owned(),
+                run_binding: if case.bound_to_run {
+                    RunBinding::Bound
+                } else {
+                    RunBinding::OutsideScope
+                },
+                profile_match: profile,
+                declared_inputs: case.inputs.to_vec(),
+                matched_sources: Sides {
+                    before: old,
+                    after: new,
+                },
+                execution: Sides {
+                    before: (&case.before).into(),
+                    after: (&case.after).into(),
+                },
+            })
+        })
+        .collect()
 }
 
-fn matched_sources<'a>(sources: Option<&'a [String]>, case: &VerificationCase<'_>) -> Vec<&'a str> {
+fn matched_sources(sources: Option<&[String]>, case: &VerificationCase<'_>) -> Vec<String> {
     sources
         .into_iter()
         .flatten()
@@ -433,7 +680,7 @@ fn matched_sources<'a>(sources: Option<&'a [String]>, case: &VerificationCase<'_
                     .iter()
                     .any(|input| Path::new(source).starts_with(input))
         })
-        .map(String::as_str)
+        .cloned()
         .collect()
 }
 
@@ -443,7 +690,7 @@ fn consumers<'a>(
     complete_pair: bool,
     changes: &[Change],
     excluded: &str,
-) -> (Vec<&'a str>, BTreeMap<&'a str, Consumer<'a>>) {
+) -> (Vec<&'a str>, BTreeMap<&'a str, Reached<'a>>) {
     let Some(graph) = graph.filter(|graph| {
         !matches!(
             graph.scope.relation,
@@ -471,7 +718,7 @@ fn consumers<'a>(
     let mut seen: BTreeSet<_> = roots.iter().copied().collect();
     let mut queue: VecDeque<_> = roots
         .iter()
-        .map(|root| (*root, *root, 0, "changed_vertex_source"))
+        .map(|root| (*root, *root, 0, Basis::ChangedVertexSource))
         .collect();
     let mut incoming = BTreeMap::<&str, Vec<&Edge>>::new();
     let mut result = BTreeMap::new();
@@ -483,13 +730,13 @@ fn consumers<'a>(
             continue;
         }
         let basis = if relevant.contains(edge.path.as_str()) {
-            "changed_edge_source"
+            Basis::ChangedEdgeSource
         } else if complete_pair && !changes.is_empty() {
-            "complete_graph_delta"
+            Basis::CompleteGraphDelta
         } else {
             continue;
         };
-        let consumer = Consumer {
+        let consumer = Reached {
             root: &edge.to,
             distance: 1,
             via: edge,
@@ -503,7 +750,7 @@ fn consumers<'a>(
     while let Some((id, root, distance, basis)) = queue.pop_front() {
         for edge in incoming.get(id).into_iter().flatten() {
             if seen.insert(edge.from.as_str()) {
-                let found = Consumer {
+                let found = Reached {
                     root,
                     distance: distance + 1,
                     via: edge,

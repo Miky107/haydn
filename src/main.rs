@@ -505,14 +505,14 @@ fn run(cli: Cli) -> Result<()> {
             run,
             store,
             full,
-        } => coordinator::dependency_evidence(
+        } => serde_json::to_value(coordinator::dependency_evidence(
             run_context(&run_store(store)?),
             &run,
             &repo,
             &base,
             &candidate,
             full,
-        )?,
+        )?)?,
         Command::ReadSource { repo, tree, path } => serde_json::to_value(
             repository::SourceText::read(&git::Repository::open(&repo)?, &tree, &path)?,
         )?,

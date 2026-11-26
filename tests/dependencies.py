@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from conformance import Fixture, opening, request
+from conformance import Fixture, opening, request, schema_errors
 
 
 GRAPH_SPEC = {
@@ -192,10 +192,13 @@ class DependencyTests(unittest.TestCase):
 
     def compare(self, target=None, *, full=False):
         flags = ["--full"] if full else []
-        return json.loads(self.fixture.cli(
+        result = json.loads(self.fixture.cli(
             "dependencies", "--base", self.baseline, "--candidate", target or self.candidate,
             "--run", self.run, "--store", self.fixture.store, *flags,
         ).stdout)
+        schema = json.loads(self.fixture.cli("schema", "dependencies-output").stdout)
+        self.assertEqual(schema_errors(result, schema), [])
+        return result
 
     def state(self):
         return self.fixture.request(request("inspect", run_id=self.run))
