@@ -49,6 +49,9 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Which restrictions were proposed, here and in other runs of the repository, and was each adopted? | `restrictions [--store PATH] --run RUN_UUID` |
 | Which identity must a transfer bundle name to enter this store? | `transfer identity [--store PATH]` |
 | What does a catalogued artifact hold, and is its payload intact? | `artifact show [--store PATH] --digest sha256:HEX` |
+| Which result did each attempt give each required case, and which failing inputs are kept? | `cases [--store PATH] --run RUN_UUID [--case NAME]` |
+| Did the candidate break a case under matched conditions? | `attribute [--store PATH] --run RUN_UUID --case NAME [--verifier ID] [--candidate TREE_ID]` |
+| Keep the input that made a case fail | `keep-input [--store PATH] --run RUN_UUID --revision REV --attempt ATTEMPT_UUID --case NAME --input FILE --kind concrete\|seed\|replay_token\|reference --generator NAME [--minimized-from sha256:HEX]` |
 
 A refusal naming `store upgrade` means the store predates this build: report it and upgrade only when the operator asks. A store under maintenance keeps state changes pending; retry after it ends. A backup passed as `--store` answers reads but never admits or launches work.
 
@@ -65,6 +68,8 @@ You may pause a run or cancel an attempt whenever the user asks or the work must
 A run has one owning store. After `transfer export` the source keeps a read-only copy and refuses every change to the run; continue it in the store that imported it.
 
 `run archive` makes a settled run read-only: `runs list` then reports it as `archived`. The archive catalogues the run record and each attempt's output as artifacts and removes only the containers that carry the attempt's ownership label. `artifact show` reports a payload as `available`, `missing`, or `corrupt`; never repair a missing or corrupt payload yourself.
+
+`attribute` compares a case's baseline and candidate observations under the same binding, runner and declared inputs. One divergent pair is not a regression: follow `needed`, which asks for repeats of both, a missing observation, or a control. `keep-input` keeps only an input from an attempt that reported the case failed. A seed or replay token stays `replay_qualified` only while the verifier runs under the conditions it failed under.
 
 ## Performance comparisons
 
