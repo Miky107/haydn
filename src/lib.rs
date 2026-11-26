@@ -15,6 +15,7 @@ pub mod contract;
 pub mod coordinator;
 pub mod dependencies;
 pub mod output;
+pub mod packages;
 pub mod provider_report;
 pub mod repository;
 pub mod repository_metrics;
