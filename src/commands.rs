@@ -1,10 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 use marked_yaml::{LoaderOptions, Node, parse_yaml_with_options};
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
 
 use crate::source::SourceLines;
 
@@ -220,7 +221,7 @@ impl Report {
             SourceKind::Make | SourceKind::Just => targets(kind, path, text),
             SourceKind::Task | SourceKind::Package | SourceKind::Workflow => {
                 let manifest = if kind == SourceKind::Package {
-                    let Ok(manifest) = serde_json::from_str::<serde_json::Value>(text) else {
+                    let Ok(manifest) = serde_json::from_str::<PackageManifest>(text) else {
                         self.gap(path, "invalid_project_manifest");
                         return;
                     };
@@ -501,14 +502,46 @@ fn target_name(name: &str) -> bool {
             .all(|letter| letter.is_ascii_alphanumeric() || b"_./+-".contains(&letter))
 }
 
-fn scripts(path: &str, document: &Node, manifest: &serde_json::Value) -> Vec<Candidate> {
+/// The `package.json` members discovery reads. Any valid JSON parses; a
+/// non-object manifest, `scripts` member, or script command reads as absent.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PackageManifest {
+    Object(BTreeMap<String, Member>),
+    Other(IgnoredAny),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Member {
+    Map(BTreeMap<String, Member>),
+    Text(String),
+    Other(IgnoredAny),
+}
+
+impl PackageManifest {
+    fn script(&self, name: &str) -> Option<&str> {
+        let Self::Object(members) = self else {
+            return None;
+        };
+        let Some(Member::Map(scripts)) = members.get("scripts") else {
+            return None;
+        };
+        match scripts.get(name)? {
+            Member::Text(command) => Some(command),
+            _ => None,
+        }
+    }
+}
+
+fn scripts(path: &str, document: &Node, manifest: &PackageManifest) -> Vec<Candidate> {
     let Some(entries) = field(document, "scripts").and_then(Node::as_mapping) else {
         return Vec::new();
     };
     entries
         .iter()
         .filter_map(|(name, _)| {
-            let command = manifest.get("scripts")?.get(name.as_str())?.as_str()?;
+            let command = manifest.script(name.as_str())?;
             let mut item = Candidate::new("package_script", path, name.span().start()?.line());
             item.name = Some(name.as_str().to_owned());
             item.command = Some(command.to_owned());
