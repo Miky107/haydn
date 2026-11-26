@@ -324,6 +324,11 @@ enum Command {
         #[command(subcommand)]
         action: RunAction,
     },
+    /// Declare, record and report a run's performance comparisons.
+    Performance {
+        #[command(subcommand)]
+        action: PerformanceAction,
+    },
     /// Read a retained artifact by its digest.
     Artifact {
         #[command(subcommand)]
@@ -588,6 +593,35 @@ enum ArtifactAction {
         store: Option<PathBuf>,
         #[arg(long)]
         digest: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum PerformanceAction {
+    /// Record a comparison protocol from stdin before its measurements.
+    Protocol {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+    },
+    /// Publish a measurement set from stdin to the comparison.
+    Record {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        comparison: String,
+    },
+    /// Assess the run's comparisons against their protocols.
+    Report {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        comparison: Option<String>,
     },
 }
 
@@ -1214,6 +1248,7 @@ fn run(cli: Cli) -> Result<()> {
             let artifacts = FsArtifactStore::beside(store.path())?;
             emit(&coordinator::show_artifact(&store, &artifacts, &digest)?)
         }
+        Command::Performance { action } => performance(action),
         Command::Transfer { action } => transfer(action),
         Command::Store { action } => match action {
             StoreAction::Status { store } => emit(&sqlite::status(run_store(store)?.path())?),
@@ -1524,6 +1559,55 @@ fn command_paths() -> Vec<String> {
     let mut paths = Vec::new();
     walk(&Cli::command(), "", &mut paths);
     paths
+}
+
+fn performance(action: PerformanceAction) -> Result<()> {
+    let input = || -> Result<Vec<u8>> {
+        let bytes = read_input()?;
+        haydn::strict_json::validate(&bytes)?;
+        Ok(bytes)
+    };
+    match action {
+        PerformanceAction::Protocol { store, run } => {
+            let store = run_store(store)?;
+            let protocol = serde_json::from_slice(&input()?)?;
+            emit(&coordinator::declare_protocol(
+                run_context(&store)?,
+                &run,
+                protocol,
+            )?)
+        }
+        PerformanceAction::Record {
+            store,
+            run,
+            comparison,
+        } => {
+            let store = run_store(store)?;
+            let artifacts = FsArtifactStore::beside(store.path())?;
+            let set = serde_json::from_slice(&input()?)?;
+            emit(&coordinator::record_measurement(
+                run_context(&store)?,
+                &artifacts,
+                &run,
+                &comparison,
+                set,
+            )?)
+        }
+        PerformanceAction::Report {
+            store,
+            run,
+            comparison,
+        } => {
+            let store = run_store(store)?;
+            let artifacts = FsArtifactStore::beside(store.path())?;
+            emit(&coordinator::performance_report(
+                run_context(&store)?,
+                &artifacts,
+                &run,
+                comparison.as_deref(),
+            )?)
+        }
+    }
 }
 
 fn read_input() -> Result<Vec<u8>> {

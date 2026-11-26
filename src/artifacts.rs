@@ -69,6 +69,9 @@ pub enum Role {
     Stdout,
     /// An attempt's retained standard error.
     Stderr,
+    /// A performance measurement set; the reference's attempt field holds
+    /// `<comparison>.<measurement>`.
+    Measurement,
 }
 
 impl Role {
@@ -77,6 +80,7 @@ impl Role {
             Self::RunRecord => "run_record",
             Self::Stdout => "stdout",
             Self::Stderr => "stderr",
+            Self::Measurement => "measurement",
         }
     }
 
@@ -85,6 +89,7 @@ impl Role {
             "run_record" => Self::RunRecord,
             "stdout" => Self::Stdout,
             "stderr" => Self::Stderr,
+            "measurement" => Self::Measurement,
             _ => return Err(format!("unknown artifact role {text}").into()),
         })
     }
