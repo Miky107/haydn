@@ -1,8 +1,10 @@
 use std::{fs, process::Command, time::Duration};
 
 use crate::{
-    analysis::ports::{MetricIdentity, MetricLocation, MetricProvider, Providers, SyntaxProvider},
-    complexity_protocol as metrics, syntax_protocol as syntax,
+    analysis::ports::{
+        MetricIdentity, MetricLocation, MetricProvider, Providers, SyntaxProvider, UnitProvider,
+    },
+    complexity_protocol as metrics, syntax_protocol as syntax, unit_protocol as units,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -37,6 +39,32 @@ impl SyntaxProvider for TreeSitter {
     }
 
     fn compare(&self, request: &syntax::Request) -> Result<syntax::Response> {
+        invoke(syntax::PROVIDER_ID, "structural", request)
+    }
+}
+
+/// The bundled syntax provider's declared-unit extraction.
+pub fn units() -> &'static dyn UnitProvider {
+    &TreeSitter
+}
+
+impl UnitProvider for TreeSitter {
+    fn identity(&self) -> syntax::Provider {
+        syntax::Provider {
+            method: units::METHOD.to_owned(),
+            ..SyntaxProvider::identity(self)
+        }
+    }
+
+    fn dialect(&self, path: &str) -> Option<syntax::Dialect> {
+        syntax::Dialect::for_path(path)
+    }
+
+    fn grammar(&self, dialect: syntax::Dialect) -> (&'static str, &'static str) {
+        dialect.grammar_identity()
+    }
+
+    fn extract(&self, request: &units::Request) -> Result<units::Response> {
         invoke(syntax::PROVIDER_ID, "structural", request)
     }
 }

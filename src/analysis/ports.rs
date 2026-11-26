@@ -1,7 +1,9 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{Result, complexity_protocol as metrics, syntax_protocol as syntax};
+use crate::{
+    Result, complexity_protocol as metrics, syntax_protocol as syntax, unit_protocol as units,
+};
 
 use super::definitions::{DefinitionInput, DefinitionObservation};
 
@@ -18,6 +20,14 @@ pub trait SyntaxProvider {
     fn dialect(&self, path: &str) -> Option<syntax::Dialect>;
     fn grammar(&self, dialect: syntax::Dialect) -> (&'static str, &'static str);
     fn compare(&self, request: &syntax::Request) -> Result<syntax::Response>;
+}
+
+/// The syntax provider's declared-unit extraction for one tree.
+pub trait UnitProvider {
+    fn identity(&self) -> syntax::Provider;
+    fn dialect(&self, path: &str) -> Option<syntax::Dialect>;
+    fn grammar(&self, dialect: syntax::Dialect) -> (&'static str, &'static str);
+    fn extract(&self, request: &units::Request) -> Result<units::Response>;
 }
 
 pub trait MetricProvider {
