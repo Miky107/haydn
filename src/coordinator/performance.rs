@@ -168,6 +168,7 @@ pub fn record_measurement(
             run_id: run.id.clone(),
             role: Role::Measurement,
             attempt_id: Some(format!("{comparison}.{}", set.id)),
+            preview_id: None,
             digest: digest.clone(),
         },
     )?;

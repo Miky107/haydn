@@ -27,7 +27,7 @@ The full catalog, identities, and error handling are in [the command reference](
 
 ## Resume a run
 
-1. Get the run ID and the exact candidate tree from the user or from the latest output. If either is ambiguous, ask. Do not pick the most recent run on your own. `scripts/haydn runs list` shows the runs a store holds so the user can choose; `scripts/haydn request show --request-id UUID` recovers a lost response; `scripts/haydn artifact show --digest sha256:HEX` reads an archived artifact. `scripts/haydn preview --run RUN_UUID --working-tree` (or `--staged`, `--subject TREE_ID`, `--patch FILE --base TREE_ID`) shows which checks an uncommitted candidate would still need, without running them.
+1. Get the run ID and the exact candidate tree from the user or from the latest output. If either is ambiguous, ask. Do not pick the most recent run on your own. `scripts/haydn runs list` shows the runs a store holds so the user can choose; `scripts/haydn request show --request-id UUID` recovers a lost response; `scripts/haydn artifact show --digest sha256:HEX` reads an archived artifact. `scripts/haydn preview --run RUN_UUID --request-id UUID --working-tree` (or `--staged`, `--subject TREE_ID`, `--patch FILE --base TREE_ID`) shows which checks an uncommitted candidate would still need, without running them.
 2. Run `scripts/haydn handoff --repo . --run RUN_UUID --subject TREE_ID`. Use `--store PATH` if the run used a non-default store.
 3. Read the result: recorded verifications, evaluations, delivery status, scope revision, and outstanding attempts. Each receipt names the tree it applies to. A receipt for another tree is not evidence for this one.
 4. Decide the next step from the result:

@@ -164,6 +164,7 @@ pub fn archive_run(
                 run_id: run_id.to_owned(),
                 role: payload.role,
                 attempt_id: payload.attempt_id.clone(),
+                preview_id: None,
                 digest: digest.clone(),
             },
         )?;

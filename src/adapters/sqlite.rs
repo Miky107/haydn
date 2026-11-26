@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 9;
+pub const FORMAT: u32 = 10;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -72,6 +72,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 8,
         to: 9,
         apply: format_9,
+    },
+    Step {
+        from: 9,
+        to: 10,
+        apply: format_10,
     },
 ];
 
@@ -159,6 +164,21 @@ fn format_9(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
              FROM artifact_references;
          DROP TABLE artifact_references;
          ALTER TABLE artifact_references_9 RENAME TO artifact_references;
+         CREATE INDEX artifact_references_digest ON artifact_references(digest);",
+    )
+}
+
+/// Each preview keeps its own artifact references, so earlier previews stay readable.
+fn format_10(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE artifact_references_10(run_id TEXT NOT NULL, role TEXT NOT NULL,
+             attempt_id TEXT NOT NULL DEFAULT '', preview_id TEXT NOT NULL DEFAULT '',
+             digest TEXT NOT NULL REFERENCES artifacts(digest),
+             PRIMARY KEY(run_id, role, attempt_id, preview_id, digest));
+         INSERT INTO artifact_references_10(rowid, run_id, role, attempt_id, digest)
+             SELECT rowid, run_id, role, attempt_id, digest FROM artifact_references;
+         DROP TABLE artifact_references;
+         ALTER TABLE artifact_references_10 RENAME TO artifact_references;
          CREATE INDEX artifact_references_digest ON artifact_references(digest);",
     )
 }
@@ -253,6 +273,10 @@ impl Records for Session {
 
     fn artifact_references(&self, digest: &str) -> Result<Vec<ArtifactReference>> {
         archive::references(&self.0, digest)
+    }
+
+    fn previews(&self, run: &str) -> Result<Vec<ArtifactReference>> {
+        archive::previews(&self.0, run)
     }
 
     fn archive(&self, run: &str) -> Result<Option<ArchiveRecord>> {
@@ -1067,6 +1091,7 @@ mod tests {
                     run_id: "run".into(),
                     role,
                     attempt_id: attempt_id.map(Into::into),
+                    preview_id: None,
                     digest: digest.clone(),
                 },
             )?;
@@ -1114,6 +1139,7 @@ mod tests {
                 run_id: "run".into(),
                 role: Role::FailingInput,
                 attempt_id: Some("attempt".into()),
+                preview_id: None,
                 digest,
             };
             tx.save_artifact(&record, &reference)?;
@@ -1130,6 +1156,60 @@ mod tests {
                 .artifact_references(&format!("sha256:{}", "a".repeat(64)))?
                 .len(),
             1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn format_10_keeps_each_preview_and_the_earlier_reference() -> Result<()> {
+        use crate::artifacts::Role;
+        let directory = tempfile::tempdir()?;
+        let path = format_1(directory.path())?;
+        upgrade_with(&path, &MIGRATIONS[..8])?;
+        let digest = |byte: &str| format!("sha256:{}", byte.repeat(64));
+        open(&path, Mode::Write)?.execute_batch(&format!(
+            "INSERT INTO artifacts VALUES ('{0}', 1, 'text/x-diff', 'haydn', 1);
+             INSERT INTO artifact_references(run_id, role, digest) VALUES ('{RUN}', 'patch', '{0}');",
+            digest("a")
+        ))?;
+        let store = SqliteRunStore::new(path.clone());
+        let earlier = store.read()?.artifact_references(&digest("a"))?;
+        assert_eq!(earlier[0].preview_id, None);
+
+        assert_eq!(upgrade(&path)?.to_format, 10);
+        assert_eq!(store.read()?.artifact_references(&digest("a"))?, earlier);
+        let tx = store.begin()?;
+        for (byte, preview) in [("c", "second"), ("b", "first"), ("c", "second")] {
+            let record = ArtifactRecord {
+                digest: digest(byte),
+                size: 1,
+                media_type: "text/x-diff".into(),
+                producer: "haydn".into(),
+                published_ms: 2,
+            };
+            let reference = ArtifactReference {
+                run_id: RUN.into(),
+                role: Role::Patch,
+                attempt_id: None,
+                preview_id: Some(preview.into()),
+                digest: digest(byte),
+            };
+            tx.save_artifact(&record, &reference)?;
+        }
+        tx.commit()?;
+        let previews: Vec<_> = store
+            .read()?
+            .previews(RUN)?
+            .into_iter()
+            .map(|reference| (reference.preview_id, reference.digest))
+            .collect();
+        assert_eq!(
+            previews,
+            [
+                (None, digest("a")),
+                (Some("second".into()), digest("c")),
+                (Some("first".into()), digest("b")),
+            ]
         );
         Ok(())
     }

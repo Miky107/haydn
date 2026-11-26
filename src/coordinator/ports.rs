@@ -84,6 +84,8 @@ pub trait Records {
     fn artifact(&self, digest: &str) -> Result<Option<ArtifactRecord>>;
     /// Every run reference to a payload, ordered by run, role and attempt.
     fn artifact_references(&self, digest: &str) -> Result<Vec<ArtifactReference>>;
+    /// A run's references to previewed manifests and patches, oldest first.
+    fn previews(&self, run: &str) -> Result<Vec<ArtifactReference>>;
     /// Present once the run is read-only.
     fn archive(&self, run: &str) -> Result<Option<ArchiveRecord>>;
     fn cleanups(&self, run: &str) -> Result<Vec<CleanupRecord>>;

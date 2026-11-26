@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import uuid
 
 from conformance import Fixture, opening, request, schema_errors
 
@@ -50,9 +51,10 @@ class PreviewTests(unittest.TestCase):
         self.assertNotEqual(schema_errors({}, schema), [], name)
         return output
 
-    def preview(self, *candidate):
+    def preview(self, *candidate, request_id=None):
         return self.checked("preview-output", json.loads(self.fixture.cli(
-            "preview", "--store", self.fixture.store, "--run", self.run, *candidate,
+            "preview", "--store", self.fixture.store, "--run", self.run,
+            "--request-id", request_id or str(uuid.uuid4()), *candidate,
         ).stdout))
 
     def show(self, digest):
@@ -157,6 +159,31 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(entries["notes.txt"]["object"], blob("one\ntwo\n"))
         deltas = {item["path"]: item["subject_object"] for item in report["checks"][0]["verifier_inputs"]}
         self.assertEqual(deltas, {"src/empty.csv": blob("ID,TOTAL\n"), "src/populated.csv": blob("ID,TOTAL\n1,7\n")})
+
+    def test_each_preview_keeps_its_artifacts(self):
+        repo = Path(self.fixture.repo)
+        (repo / "notes.txt").write_text("first\n")
+        first = self.preview("--working-tree", "--include", "notes.txt", request_id="first")
+        (repo / "notes.txt").write_text("second\n")
+        second = self.preview("--working-tree", "--include", "notes.txt", request_id="second")
+        self.assertNotEqual(first["preview_id"], second["preview_id"])
+        [one], [two] = first["subject"]["artifacts"], second["subject"]["artifacts"]
+        self.assertNotEqual(one["digest"], two["digest"])
+        for report, manifest in ((first, one), (second, two)):
+            [reference] = self.show(manifest["digest"])["references"]
+            self.assertEqual(reference["preview_id"], report["preview_id"])
+        self.assertEqual(self.entries(first)["notes.txt"]["object"], blob("first\n"))
+
+        (repo / "notes.txt").write_text("first\n")
+        again = self.preview("--working-tree", "--include", "notes.txt", request_id="first")
+        self.assertEqual(again["preview_id"], first["preview_id"])
+        status = self.checked("status-output", json.loads(self.fixture.cli(
+            "status", "--store", self.fixture.store, "--run", self.run,
+        ).stdout))
+        self.assertEqual(
+            [(item["preview_id"], item["digest"]) for item in status["previews"]],
+            [(first["preview_id"], one["digest"]), (second["preview_id"], two["digest"])],
+        )
 
     def test_staged_view_reports_unmerged_paths(self):
         before = self.fixture.git("ls-files", "--stage", "src/empty.csv").split()[1]

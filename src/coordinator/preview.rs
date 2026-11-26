@@ -7,13 +7,15 @@ use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::archive::refuse_closed;
 use super::ports::{ArtifactStore, RunContext};
 use super::response::{CaseDisposition, CaseHandoff};
 use super::{
     Attempt, AttemptState, Binding, Change, RepositoryView, Run, in_scope, load_run,
-    regeneration_check, repository_for_run, reuse_scoped_cases, verification_disposition,
+    regeneration_check, repository_for_run, reuse_scoped_cases, validate_id,
+    verification_disposition,
 };
 use crate::Result;
 use crate::artifacts::{ArtifactRecord, ArtifactReference, LIMIT, Role, digest};
@@ -27,6 +29,8 @@ const VERSION: u32 = 1;
 pub struct PreviewReport {
     pub schema_version: u32,
     pub run_id: String,
+    /// Derived from the run and the request; repeating the request keeps it.
+    pub preview_id: String,
     pub revision: String,
     pub policy_tree: String,
     pub subject: PreviewSubject,
@@ -112,8 +116,10 @@ pub fn preview(
     context: RunContext<'_>,
     artifacts: &dyn ArtifactStore,
     run_id: &str,
+    request_id: &str,
     selection: Selection,
 ) -> Result<PreviewReport> {
+    validate_id(request_id)?;
     if !context.store.exists() {
         return Err("run store does not exist".into());
     }
@@ -182,10 +188,12 @@ pub fn preview(
     if let Some(bytes) = patch {
         payloads.push((Role::Patch, bytes));
     }
-    let subject_artifacts = publish(context, artifacts, run_id, closed, payloads)?;
+    let preview_id = preview_id(run_id, request_id);
+    let subject_artifacts = publish(context, artifacts, run_id, &preview_id, closed, payloads)?;
     Ok(PreviewReport {
         schema_version: VERSION,
         run_id: run.id.clone(),
+        preview_id,
         revision: run.revision.to_string(),
         policy_tree: run.policy_tree.clone(),
         subject: PreviewSubject {
@@ -351,10 +359,20 @@ fn input_deltas(binding: &Binding, changes: &[Change], objects: &Objects) -> Vec
     deltas
 }
 
+fn preview_id(run_id: &str, request_id: &str) -> String {
+    let digest = Sha256::digest(format!("{run_id}\0preview\0{request_id}"));
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    uuid::Builder::from_custom_bytes(bytes)
+        .into_uuid()
+        .to_string()
+}
+
 fn publish(
     context: RunContext<'_>,
     artifacts: &dyn ArtifactStore,
     run_id: &str,
+    preview_id: &str,
     closed: bool,
     payloads: Vec<(Role, Vec<u8>)>,
 ) -> Result<Vec<SubjectArtifact>> {
@@ -385,6 +403,7 @@ fn publish(
                         run_id: run_id.to_owned(),
                         role,
                         attempt_id: None,
+                        preview_id: Some(preview_id.to_owned()),
                         digest: digest.clone(),
                     },
                 )?;

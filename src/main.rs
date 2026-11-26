@@ -393,6 +393,9 @@ enum Command {
         store: Option<PathBuf>,
         #[arg(long)]
         run: String,
+        /// Names this preview; repeating it replaces the preview's references.
+        #[arg(long)]
+        request_id: String,
         #[arg(long, group = "candidate")]
         subject: Option<String>,
         #[arg(long, group = "candidate")]
@@ -1436,6 +1439,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Preview {
             store,
             run,
+            request_id,
             subject,
             staged,
             working_tree,
@@ -1459,6 +1463,7 @@ fn run(cli: Cli) -> Result<()> {
                 run_context(&store)?,
                 &artifacts,
                 &run,
+                &request_id,
                 selection,
             )?)
         }

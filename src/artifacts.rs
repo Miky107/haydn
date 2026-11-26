@@ -57,6 +57,9 @@ pub struct ArtifactReference {
     pub role: Role,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt_id: Option<String>,
+    /// The preview that published the payload, derived from its request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_id: Option<String>,
     pub digest: String,
 }
 
@@ -74,9 +77,9 @@ pub enum Role {
     Measurement,
     /// An input kept because the attempt failed a named case with it.
     FailingInput,
-    /// The manifest of the latest previewed candidate that is not a stored tree.
+    /// The manifest of a previewed candidate that is not a stored tree.
     SubjectManifest,
-    /// The bytes of the latest previewed patch.
+    /// The bytes of a previewed patch.
     Patch,
 }
 

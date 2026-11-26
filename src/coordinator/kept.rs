@@ -266,6 +266,7 @@ pub fn keep_input(ports: Keeping<'_>, request: &KeepInput<'_>) -> Result<KeptInp
             run_id: run.id.clone(),
             role: Role::FailingInput,
             attempt_id: Some(input.attempt_id.clone()),
+            preview_id: None,
             digest,
         },
     )?;

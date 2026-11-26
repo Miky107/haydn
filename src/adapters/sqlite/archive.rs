@@ -35,29 +35,59 @@ pub(super) fn artifact(connection: &Connection, digest: &str) -> Result<Option<A
 }
 
 pub(super) fn references(connection: &Connection, digest: &str) -> Result<Vec<ArtifactReference>> {
+    select_references(
+        connection,
+        "WHERE digest=?1 ORDER BY run_id, role, attempt_id, 4",
+        digest,
+    )
+}
+
+/// A run's preview references, in the order they were first recorded.
+pub(super) fn previews(connection: &Connection, run: &str) -> Result<Vec<ArtifactReference>> {
+    select_references(
+        connection,
+        "WHERE run_id=?1 AND role IN ('subject_manifest', 'patch') ORDER BY rowid",
+        run,
+    )
+}
+
+fn select_references(
+    connection: &Connection,
+    filter: &str,
+    value: &str,
+) -> Result<Vec<ArtifactReference>> {
     if !table(connection, "artifact_references")? {
         return Ok(Vec::new());
     }
-    let mut statement = connection.prepare(
-        "SELECT run_id, role, attempt_id FROM artifact_references WHERE digest=?1
-         ORDER BY run_id, role, attempt_id",
+    let previewed: i64 = connection.query_row(
+        "SELECT count(*) FROM pragma_table_info('artifact_references') WHERE name='preview_id'",
+        [],
+        |row| row.get(0),
     )?;
+    // Stores older than format 8 keep one preview, without an identifier.
+    let preview_id = if previewed == 0 { "''" } else { "preview_id" };
+    let mut statement = connection.prepare(&format!(
+        "SELECT run_id, role, attempt_id, {preview_id}, digest FROM artifact_references {filter}"
+    ))?;
     let rows = statement
-        .query_map([digest], |row| {
+        .query_map([value], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.into_iter()
-        .map(|(run_id, role, attempt_id)| {
+        .map(|(run_id, role, attempt_id, preview_id, digest)| {
             Ok(ArtifactReference {
                 run_id,
                 role: Role::parse(&role)?,
                 attempt_id: (!attempt_id.is_empty()).then_some(attempt_id),
-                digest: digest.to_owned(),
+                preview_id: (!preview_id.is_empty()).then_some(preview_id),
+                digest,
             })
         })
         .collect()
@@ -142,21 +172,25 @@ pub(super) fn save_artifact(
     )?;
     if matches!(reference.role, Role::SubjectManifest | Role::Patch) {
         connection.execute(
-            "DELETE FROM artifact_references WHERE run_id=?1 AND role=?2 AND attempt_id=?3",
+            "DELETE FROM artifact_references
+             WHERE run_id=?1 AND role=?2 AND attempt_id=?3 AND preview_id=?4 AND digest<>?5",
             params![
                 reference.run_id,
                 reference.role.as_str(),
-                reference.attempt_id.as_deref().unwrap_or_default()
+                reference.attempt_id.as_deref().unwrap_or_default(),
+                reference.preview_id.as_deref().unwrap_or_default(),
+                reference.digest
             ],
         )?;
     }
     connection.execute(
-        "INSERT OR IGNORE INTO artifact_references(run_id, role, attempt_id, digest)
-         VALUES (?1, ?2, ?3, ?4)",
+        "INSERT OR IGNORE INTO artifact_references(run_id, role, attempt_id, preview_id, digest)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             reference.run_id,
             reference.role.as_str(),
             reference.attempt_id.as_deref().unwrap_or_default(),
+            reference.preview_id.as_deref().unwrap_or_default(),
             reference.digest
         ],
     )?;

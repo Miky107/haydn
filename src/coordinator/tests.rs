@@ -130,6 +130,17 @@ impl Records for Session {
             .collect())
     }
 
+    fn previews(&self, run: &str) -> Result<Vec<ArtifactReference>> {
+        Ok(self
+            .tables
+            .borrow()
+            .references
+            .iter()
+            .filter(|reference| reference.run_id == run && reference.preview_id.is_some())
+            .cloned()
+            .collect())
+    }
+
     fn archive(&self, run: &str) -> Result<Option<ArchiveRecord>> {
         Ok(self.tables.borrow().archives.get(run).cloned())
     }

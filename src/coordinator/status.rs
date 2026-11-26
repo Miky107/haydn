@@ -29,7 +29,18 @@ pub struct StatusReport {
     /// Review findings without a disposition, or left unresolved; each
     /// holds delivery.
     open_findings: Vec<OpenFinding>,
+    /// Previewed manifests and patches, oldest first, readable with `artifact show`.
+    previews: Vec<PreviewArtifact>,
     next_action: NextAction,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct PreviewArtifact {
+    /// Absent for the one preview a store kept before format 10.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview_id: Option<String>,
+    role: crate::artifacts::Role,
+    digest: String,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -226,6 +237,15 @@ pub fn status(
                 title: found.finding.title().to_owned(),
                 path: found.finding.path().to_owned(),
                 unresolved,
+            })
+            .collect(),
+        previews: records
+            .previews(run_id)?
+            .into_iter()
+            .map(|reference| PreviewArtifact {
+                preview_id: reference.preview_id,
+                role: reference.role,
+                digest: reference.digest,
             })
             .collect(),
         next_action: next_action(records.as_ref(), &run, &ownership, runner, store)?,
