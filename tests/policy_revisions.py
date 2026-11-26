@@ -102,6 +102,15 @@ class PolicyRevisionTests(unittest.TestCase):
         self.assertEqual(sorted(binding["id"] for binding in after["verifications"]), ["check", "lint"])
         self.assertEqual(self.next_action()["workflow_step"]["verifier"], "lint")
 
+    def test_the_workflow_step_skips_a_check_whose_gate_is_off(self):
+        tree = self.fixture.tree({
+            ".haydn.toml": HEADER + CHECK.format(script="verify.sh") + LINT
+            + WORKFLOW.format(checks='"lint", "check"')
+            + '[[gates.verifiers]]\nverifier = "lint"\nmode = "off"\n',
+        })
+        run = self.fixture.request(opening(tree))["run_id"]
+        self.assertEqual(self.next_action(run)["workflow_step"]["verifier"], "check")
+
     def test_removing_a_verifier_retires_its_reserved_attempt(self):
         reserved = self.submit("reserve", verifier="check", subject=self.baseline)
         self.assertEqual(reserved["disposition"], "reserved", reserved)

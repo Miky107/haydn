@@ -12,6 +12,7 @@ use super::{
 use crate::{
     Result,
     coordinator::ports::{Clock, Operator, RunContext, Transaction},
+    gates::{GateClass, GateMode},
     repository::{RepositoryPolicy, RepositoryProvider, policy_on_tree},
 };
 
@@ -32,7 +33,8 @@ pub(super) struct PolicyRevision {
 }
 
 /// The next check of the run's workflow, in declared order, that has no
-/// successful receipt. The agent still reserves it explicitly.
+/// successful receipt and whose gate is not off. The agent still
+/// reserves it explicitly.
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 pub struct WorkflowStep {
     pub stage: String,
@@ -261,6 +263,9 @@ pub(super) fn apply_policy_change(
 pub(super) fn workflow_step(run: &Run) -> Option<WorkflowStep> {
     let workflow = run.workflow.as_ref()?;
     workflow.checks().find_map(|(stage, check)| {
+        if run.gates.requirement(GateClass::Verification, check) == GateMode::Off {
+            return None;
+        }
         let binding = run.bindings.iter().find(|binding| binding.id == check)?;
         let passed = run.attempts.iter().any(|attempt| {
             attempt.binding == *binding
