@@ -598,6 +598,8 @@ mod tests {
                 "{limit} is not stated as {stated}"
             );
         }
+        let playbook = include_str!("../../../plugin/references/playbook.md");
+        assert!(playbook.contains("the command hit the [container limits]"));
     }
 
     #[test]
