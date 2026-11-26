@@ -405,6 +405,7 @@ fn discover_tree(
         outbound: None,
         handoff: crate::relay::HandoffPolicy::default(),
         diagnostics: Vec::new(),
+        warnings: Vec::new(),
     };
     let files = policy_files(&entries, scope, &mut discovery.diagnostics);
     for entry in &entries {
@@ -451,6 +452,7 @@ fn discover_tree(
         }
         found
     });
+    discovery.warnings = delivery_warnings(&discovery);
     discovery.dependency_rules.retain(|rule| {
         let (found, criterion) = present(&rule.criterion);
         if !found {
@@ -996,6 +998,62 @@ pub struct RepositoryPolicy {
     #[serde(skip_serializing_if = "crate::relay::HandoffPolicy::is_default")]
     pub handoff: crate::relay::HandoffPolicy,
     pub diagnostics: Vec<String>,
+    /// Policy gaps that will hold delivery whatever the verifiers report.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<PolicyWarning>,
+}
+
+/// A policy gap discover can name before any run reaches delivery.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq, JsonSchema)]
+pub struct PolicyWarning {
+    /// The reason delivery will report, such as `case_report_unconfigured`.
+    pub code: String,
+    pub verifier: String,
+    /// The policy change that clears it.
+    pub fix: String,
+}
+
+fn delivery_warnings(policy: &RepositoryPolicy) -> Vec<PolicyWarning> {
+    use crate::gates::{GateClass, GateMode};
+    let Some(delivery) = &policy.delivery else {
+        return Vec::new();
+    };
+    let warning = |code: &str, verifier: &str, fix: String| PolicyWarning {
+        code: code.into(),
+        verifier: verifier.into(),
+        fix,
+    };
+    policy
+        .verifications
+        .iter()
+        .filter(|binding| delivery.required_verifiers.contains(&binding.id))
+        .filter(|binding| {
+            policy
+                .gates
+                .requirement(GateClass::Verification, &binding.id)
+                == GateMode::Error
+        })
+        .filter_map(|binding| match &binding.case_report {
+            None => Some(warning(
+                "case_report_unconfigured",
+                &binding.id,
+                format!(
+                    "declare [verifications.case_report] with verifier_inputs for {}, \
+                     or set its verification gate to warning",
+                    binding.id
+                ),
+            )),
+            Some(report) if report.verifier_inputs.is_empty() => Some(warning(
+                "verifier_inputs_unavailable",
+                &binding.id,
+                format!(
+                    "list verifier_inputs in [verifications.case_report] for {}",
+                    binding.id
+                ),
+            )),
+            Some(_) => None,
+        })
+        .collect()
 }
 
 /// One applicable policy file, the directory it governs and the verifiers
@@ -1230,6 +1288,28 @@ independent_review = false
             ["verifier lint has an unavailable criterion file: docs/missing.md"]
         );
         assert_eq!(policy.delivery.unwrap().target_ref, "refs/heads/main");
+    }
+
+    #[test]
+    fn a_required_verifier_without_a_case_report_is_warned_early() {
+        let policy = policy_on_tree(&tree(), "tree", &[], &[]).unwrap();
+        assert_eq!(policy.warnings.len(), 1);
+        assert_eq!(policy.warnings[0].code, "case_report_unconfigured");
+        assert_eq!(policy.warnings[0].verifier, "unit");
+        assert!(
+            policy.warnings[0]
+                .fix
+                .contains("[verifications.case_report]")
+        );
+        let mut tree = tree();
+        let text = format!("{POLICY_TEXT}\n[gates]\nverification = \"warning\"\n");
+        tree.0
+            .insert(POLICY, (EntryKind::File, Box::leak(text.into_boxed_str())));
+        let policy = policy_on_tree(&tree, "tree", &[], &[]).unwrap();
+        assert!(
+            policy.warnings.is_empty(),
+            "a warning gate already waives it"
+        );
     }
 
     #[test]

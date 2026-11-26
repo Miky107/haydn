@@ -1520,6 +1520,50 @@ fn a_warning_gate_cites_the_passing_attempt_delivery_relies_on() {
 }
 
 #[test]
+fn discover_warns_of_the_case_report_a_passing_check_will_still_need() {
+    let policy = format!(
+        "{POLICY_TEXT}\n[delivery]\ntarget_ref = \"refs/heads/main\"\n\
+         required_verifiers = [\"unit\"]\nindependent_review = false\n"
+    );
+    let world = World::with_policy(Backend::default(), &policy);
+    let discovered =
+        crate::repository::policy_on_tree(&*world.repositories.0, "tree", &[], &[]).unwrap();
+    assert_eq!(discovered.warnings.len(), 1);
+    assert_eq!(discovered.warnings[0].verifier, "unit");
+    let run = world.opened(Vec::new(), Vec::new());
+    let reserved = world.reserve(&run, "reserve", "unit");
+    let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
+        panic!("{}", shown(&reserved));
+    };
+    approve(
+        &world.store,
+        &world.clock,
+        &Confirm,
+        &run,
+        &attempt_id,
+        &world.backend,
+        None,
+    )
+    .unwrap();
+    continued(&world, &run, 8, Some(world.executor()));
+    let preview = world.send(
+        Request::Inspect {
+            schema_version: 1,
+            run_id: run.clone(),
+            request_id: None,
+            verification_subject: None,
+            delivery_subject: Some("main".into()),
+        },
+        None,
+    );
+    let preview = serde_json::to_value(preview).unwrap();
+    assert_eq!(
+        preview["evidence"]["blockers"][0]["reason"], discovered.warnings[0].code,
+        "the passing check is held for the reason discover named: {preview}"
+    );
+}
+
+#[test]
 fn an_unmet_check_says_whether_its_receipt_is_missing_pending_or_failed() {
     let policy = format!(
         "{POLICY_TEXT}\n[delivery]\ntarget_ref = \"refs/heads/main\"\n\

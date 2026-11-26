@@ -5,7 +5,7 @@ import shlex
 import tempfile
 import unittest
 
-from conformance import Fixture, opening, request
+from conformance import Fixture, opening, request, schema_errors
 
 
 def discover(fixture, baseline, *options):
@@ -53,6 +53,28 @@ class DiscoveryTests(unittest.TestCase):
                                   "--instruction-source", "../elsewhere.md", check=False)
             self.assertNotEqual(invalid.returncode, 0)
             self.assertIn("invalid repository-relative path", invalid.stderr)
+
+    def test_a_required_verifier_without_a_case_report_is_warned(self):
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = Fixture(folder)
+            policy = (
+                "schema_version = 1\n[delivery]\ntarget_ref = \"refs/heads/main\"\n"
+                'required_verifiers = ["unit"]\nindependent_review = false\n'
+                '[[verifications]]\nid = "unit"\nstage = "verify"\n'
+                'argv = ["/bin/sh", "test.sh"]\ncriterion = "CONTRIBUTING.md"\n'
+            )
+            baseline = fixture.tree({
+                ".haydn.toml": policy,
+                "CONTRIBUTING.md": "Run /bin/sh test.sh.\n",
+                "test.sh": "true\n",
+            })
+            result = discover(fixture, baseline)
+            schema = json.loads(fixture.cli("schema", "discover-output").stdout)
+            self.assertEqual(schema_errors(result, schema), [])
+            warning, = result["warnings"]
+            self.assertEqual((warning["code"], warning["verifier"]),
+                             ("case_report_unconfigured", "unit"))
+            self.assertIn("[verifications.case_report]", warning["fix"])
 
     def test_pinned_sources_and_scope(self):
         with tempfile.TemporaryDirectory() as folder:
