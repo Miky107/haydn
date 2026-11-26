@@ -1,0 +1,583 @@
+//! Independent receipt verification: the document alone, a signer when one
+//! is expected, and the verifier's own clone of the repository.
+
+use std::path::Path;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{Body, Document, FORMAT, Signer, VERSION, body_digest};
+use crate::artifacts::digest;
+use crate::repository::{RepositoryProvider, RepositoryView, TreeEntry};
+
+/// How far a receipt can be trusted, ordered from best to worst.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// Every check passed and the candidate is the current tree.
+    Valid,
+    /// The receipt is intact, but the candidate is no longer the HEAD tree or the index.
+    StaleSubject,
+    /// A check could not run: the format is unknown, or the repository lacks a cited tree.
+    Unverifiable,
+    /// The receipt does not match its own digests or signature.
+    Tampered,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Reason {
+    /// The verdict this finding alone implies.
+    pub verdict: Verdict,
+    pub detail: String,
+}
+
+/// The `receipt verify` output.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct VerifyReport {
+    pub schema_version: u32,
+    /// The worst verdict among the reasons, `valid` when there are none.
+    pub verdict: Verdict,
+    pub reasons: Vec<Reason>,
+    /// The digest the receipt claims, when it could be read.
+    pub digest: Option<String>,
+    /// `verification` or `delivery`, when the receipt could be read.
+    pub kind: Option<String>,
+    pub run_id: Option<String>,
+    /// The signer the receipt names, when it is signed.
+    pub signer: Option<String>,
+}
+
+/// The fields every receipt version carries, read before the typed body.
+#[derive(Deserialize)]
+struct Header {
+    format: Option<String>,
+    schema_version: Option<u32>,
+}
+
+/// Verify a receipt against the repository at `repository`.
+pub fn verify(
+    bytes: &[u8],
+    repositories: &dyn RepositoryProvider,
+    repository: &Path,
+    signer: Option<&dyn Signer>,
+) -> VerifyReport {
+    let mut report = VerifyReport {
+        schema_version: VERSION,
+        verdict: Verdict::Valid,
+        reasons: Vec::new(),
+        digest: None,
+        kind: None,
+        run_id: None,
+        signer: None,
+    };
+    if let Some(document) = read(bytes, &mut report) {
+        report.digest = Some(document.digest.clone());
+        report.kind = Some(
+            match document.body {
+                Body::Verification { .. } => "verification",
+                Body::Delivery { .. } => "delivery",
+            }
+            .to_owned(),
+        );
+        report.run_id = Some(document.body.run().run_id.clone());
+        report.signer = document
+            .signature
+            .as_ref()
+            .map(|signature| signature.signer.clone());
+        if integrity(&document, signer, &mut report) {
+            subject(&document, repositories, repository, &mut report);
+        }
+    }
+    report.verdict = report
+        .reasons
+        .iter()
+        .map(|reason| reason.verdict)
+        .max()
+        .unwrap_or(Verdict::Valid);
+    report
+}
+
+fn note(report: &mut VerifyReport, verdict: Verdict, detail: impl Into<String>) {
+    report.reasons.push(Reason {
+        verdict,
+        detail: detail.into(),
+    });
+}
+
+fn read(bytes: &[u8], report: &mut VerifyReport) -> Option<Document> {
+    let header: Header = match serde_json::from_slice(bytes) {
+        Ok(header) => header,
+        Err(error) => {
+            note(
+                report,
+                Verdict::Unverifiable,
+                format!("not a JSON receipt: {error}"),
+            );
+            return None;
+        }
+    };
+    if header.format.as_deref() != Some(FORMAT) || header.schema_version != Some(VERSION) {
+        note(
+            report,
+            Verdict::Unverifiable,
+            format!(
+                "unsupported receipt format {:?} version {:?}; this verifier reads {FORMAT} version {VERSION}",
+                header.format, header.schema_version
+            ),
+        );
+        return None;
+    }
+    match serde_json::from_slice(bytes) {
+        Ok(document) => Some(document),
+        Err(error) => {
+            note(
+                report,
+                Verdict::Tampered,
+                format!("the receipt does not match its schema: {error}"),
+            );
+            None
+        }
+    }
+}
+
+/// Check the document against itself and its signature; false when it is tampered.
+fn integrity(document: &Document, signer: Option<&dyn Signer>, report: &mut VerifyReport) -> bool {
+    let before = report.reasons.len();
+    match body_digest(&document.format, document.schema_version, &document.body) {
+        Ok(computed) if computed == document.digest => {}
+        Ok(computed) => note(
+            report,
+            Verdict::Tampered,
+            format!(
+                "the body digest is {computed}, not the {} the receipt claims",
+                document.digest
+            ),
+        ),
+        Err(error) => note(
+            report,
+            Verdict::Tampered,
+            format!("the body has no canonical form: {error}"),
+        ),
+    }
+    for attempt in document.body.attempts() {
+        for output in &attempt.outputs {
+            let computed = digest(output.text.as_bytes());
+            if computed != output.digest {
+                note(
+                    report,
+                    Verdict::Tampered,
+                    format!(
+                        "attempt {} {:?} output digests to {computed}, not {}",
+                        attempt.attempt_id, output.stream, output.digest
+                    ),
+                );
+            }
+        }
+    }
+    if let Body::Delivery {
+        delivery, attempts, ..
+    } = &document.body
+    {
+        for cited in &delivery.verifier_attempts {
+            match attempts
+                .iter()
+                .find(|attempt| attempt.attempt_id == cited.attempt_id)
+            {
+                None => note(
+                    report,
+                    Verdict::Tampered,
+                    format!(
+                        "the delivery cites attempt {} for {}, which the receipt omits",
+                        cited.attempt_id, cited.verifier
+                    ),
+                ),
+                Some(attempt) if attempt.candidate_tree != delivery.candidate_tree => note(
+                    report,
+                    Verdict::Tampered,
+                    format!(
+                        "attempt {} verified {}, not the delivered tree {}",
+                        attempt.attempt_id, attempt.candidate_tree, delivery.candidate_tree
+                    ),
+                ),
+                Some(_) => {}
+            }
+        }
+    }
+    match (&document.signature, signer) {
+        (Some(signature), Some(signer)) => match signer.verify(signature, &document.digest) {
+            Ok(true) => {}
+            Ok(false) => note(
+                report,
+                Verdict::Tampered,
+                format!(
+                    "the signature by {} does not verify with {}",
+                    signature.signer,
+                    signer.identity()
+                ),
+            ),
+            Err(error) => note(
+                report,
+                Verdict::Unverifiable,
+                format!("the signature could not be checked: {error}"),
+            ),
+        },
+        (None, Some(signer)) => note(
+            report,
+            Verdict::Unverifiable,
+            format!(
+                "a signature by {} was expected, but the receipt is unsigned",
+                signer.identity()
+            ),
+        ),
+        (Some(signature), None) => note(
+            report,
+            Verdict::Valid,
+            format!(
+                "signature by {} not checked: no signer was given",
+                signature.signer
+            ),
+        ),
+        (None, None) => {}
+    }
+    !report.reasons[before..]
+        .iter()
+        .any(|reason| reason.verdict == Verdict::Tampered)
+}
+
+/// Check that the cited trees exist and that the candidate is still current.
+fn subject(
+    document: &Document,
+    repositories: &dyn RepositoryProvider,
+    path: &Path,
+    report: &mut VerifyReport,
+) {
+    let repository = match repositories.open(path) {
+        Ok(repository) => repository,
+        Err(error) => {
+            note(
+                report,
+                Verdict::Unverifiable,
+                format!("cannot open the repository at {}: {error}", path.display()),
+            );
+            return;
+        }
+    };
+    let mut trees: Vec<(&str, &str)> = Vec::new();
+    if let Body::Delivery { delivery, .. } = &document.body {
+        trees.push(("delivered candidate", &delivery.candidate_tree));
+        trees.push(("delivery base", &delivery.base_tree));
+        trees.push(("delivery policy", &delivery.policy_tree));
+    }
+    for attempt in document.body.attempts() {
+        trees.push(("candidate", &attempt.candidate_tree));
+        trees.push(("base", &attempt.base_tree));
+        trees.push(("policy", &attempt.policy_tree));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut missing = false;
+    for (role, tree) in trees {
+        if !seen.insert(tree) {
+            continue;
+        }
+        match repository.tree(tree) {
+            Ok(found) if found == tree => {}
+            _ => {
+                missing = true;
+                note(
+                    report,
+                    Verdict::Unverifiable,
+                    format!("the repository has no {role} tree {tree}"),
+                );
+            }
+        }
+    }
+    if missing {
+        return;
+    }
+    let candidate = document.body.candidate_tree();
+    if current(repository.as_ref(), candidate) {
+        return;
+    }
+    note(
+        report,
+        Verdict::StaleSubject,
+        format!("the candidate tree {candidate} is neither the HEAD tree nor the index"),
+    );
+}
+
+/// Whether `candidate` is the HEAD tree or exactly what the index stages.
+fn current(repository: &dyn RepositoryView, candidate: &str) -> bool {
+    if repository.tree("HEAD").is_ok_and(|head| head == candidate) {
+        return true;
+    }
+    let Ok(staged) = repository.staged() else {
+        return false;
+    };
+    if !staged.unresolved.is_empty() {
+        return false;
+    }
+    let Ok(expected) = repository.entries(candidate) else {
+        return false;
+    };
+    sorted(staged.entries) == sorted(expected)
+}
+
+fn sorted(entries: Vec<TreeEntry>) -> Vec<(String, crate::repository::EntryKind, String)> {
+    let mut entries: Vec<_> = entries
+        .into_iter()
+        .map(|entry| (entry.path, entry.kind, entry.object))
+        .collect();
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::super::tests::{attempt, run, verification};
+    use super::super::{CitedAttempt, DeliverySection, Signature};
+    use super::*;
+    use crate::Result;
+    use crate::repository::{Change, EntryKind, Listing};
+
+    const CANDIDATE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+    const BASE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// A repository holding `trees`, whose HEAD is `head` and whose index stages `staged`.
+    struct Repository {
+        trees: Vec<&'static str>,
+        head: &'static str,
+        staged: &'static str,
+    }
+
+    impl haydn_analysis::ports::SnapshotReader for Repository {
+        fn text_sources(&self, _: &str, _: &[&str]) -> Result<Vec<(String, Option<String>)>> {
+            unimplemented!()
+        }
+    }
+
+    impl RepositoryView for Repository {
+        fn root(&self) -> &Path {
+            Path::new("/clone")
+        }
+        fn tree(&self, reference: &str) -> Result<String> {
+            let reference = if reference == "HEAD" {
+                self.head
+            } else {
+                reference
+            };
+            if self.trees.contains(&reference) {
+                Ok(reference.into())
+            } else {
+                Err("unknown tree".into())
+            }
+        }
+        fn entries(&self, tree: &str) -> Result<Vec<TreeEntry>> {
+            Ok(vec![TreeEntry {
+                path: "src/lib.rs".into(),
+                kind: EntryKind::File,
+                object: tree.into(),
+            }])
+        }
+        fn staged(&self) -> Result<Listing> {
+            Ok(Listing {
+                entries: self.entries(self.staged)?,
+                unresolved: Vec::new(),
+            })
+        }
+        fn blob(&self, _: &str, _: usize) -> Result<Vec<u8>> {
+            unimplemented!()
+        }
+        fn check_ref_name(&self, _: &str) -> Result<()> {
+            unimplemented!()
+        }
+        fn changes(&self, _: &str, _: &str) -> Result<Vec<Change>> {
+            unimplemented!()
+        }
+        fn materialize(&self, _: &str, _: &Path) -> Result<()> {
+            unimplemented!()
+        }
+    }
+
+    struct Clone(Option<(&'static str, &'static str)>);
+
+    impl RepositoryProvider for Clone {
+        fn open(&self, _: &Path) -> Result<Box<dyn RepositoryView>> {
+            let (head, staged) = self.0.ok_or("not a repository")?;
+            Ok(Box::new(Repository {
+                trees: vec![CANDIDATE, BASE, "dddddddddddddddddddddddddddddddddddddddd"],
+                head,
+                staged,
+            }))
+        }
+    }
+
+    struct Key(&'static str);
+
+    impl Signer for Key {
+        fn identity(&self) -> String {
+            format!("test:{}", self.0)
+        }
+        fn sign(&self, digest: &str) -> Result<String> {
+            Ok(format!("{}:{digest}", self.0))
+        }
+        fn verify(&self, signature: &Signature, digest: &str) -> Result<bool> {
+            Ok(signature.value == self.sign(digest)?)
+        }
+    }
+
+    fn check(bytes: &[u8], clone: Clone, signer: Option<&dyn Signer>) -> VerifyReport {
+        verify(bytes, &clone, &PathBuf::from("/clone"), signer)
+    }
+
+    fn current() -> Clone {
+        Clone(Some((CANDIDATE, CANDIDATE)))
+    }
+
+    fn bytes(document: &Document) -> Vec<u8> {
+        document.to_canonical().unwrap()
+    }
+
+    #[test]
+    fn an_intact_receipt_for_the_current_tree_is_valid() {
+        let report = check(&bytes(&verification(CANDIDATE)), current(), None);
+        assert_eq!(report.verdict, Verdict::Valid, "{:?}", report.reasons);
+        assert_eq!(report.kind.as_deref(), Some("verification"));
+        assert_eq!(report.run_id.as_deref(), Some("run"));
+        // A staged candidate is current even when HEAD has moved.
+        let staged = Clone(Some((
+            "dddddddddddddddddddddddddddddddddddddddd",
+            CANDIDATE,
+        )));
+        let report = check(&bytes(&verification(CANDIDATE)), staged, None);
+        assert_eq!(report.verdict, Verdict::Valid, "{:?}", report.reasons);
+    }
+
+    #[test]
+    fn a_candidate_that_is_no_longer_current_is_stale() {
+        let moved = "dddddddddddddddddddddddddddddddddddddddd";
+        let report = check(
+            &bytes(&verification(CANDIDATE)),
+            Clone(Some((moved, moved))),
+            None,
+        );
+        assert_eq!(report.verdict, Verdict::StaleSubject);
+    }
+
+    #[test]
+    fn edits_to_the_body_or_outputs_are_tampering() {
+        let mut document = verification(CANDIDATE);
+        document.body = match document.body {
+            Body::Verification { run, mut attempt } => {
+                attempt.exit_code = Some(1);
+                Body::Verification { run, attempt }
+            }
+            body @ Body::Delivery { .. } => body,
+        };
+        let report = check(&bytes(&document), current(), None);
+        assert_eq!(report.verdict, Verdict::Tampered);
+
+        let text = String::from_utf8(bytes(&verification(CANDIDATE))).unwrap();
+        let edited = text.replace(r#""text":"ok\n""#, r#""text":"ko\n""#);
+        assert_ne!(edited, text);
+        let report = check(edited.as_bytes(), current(), None);
+        assert_eq!(report.verdict, Verdict::Tampered);
+        assert!(report.reasons.iter().any(|r| r.detail.contains("output")));
+
+        let unknown = text.replacen('{', r#"{"extra":1,"#, 1);
+        assert_eq!(
+            check(unknown.as_bytes(), current(), None).verdict,
+            Verdict::Tampered
+        );
+    }
+
+    #[test]
+    fn unreadable_receipts_and_missing_trees_are_unverifiable() {
+        for text in ["not json", r#"{"format":"other","schema_version":1}"#] {
+            let report = check(text.as_bytes(), current(), None);
+            assert_eq!(report.verdict, Verdict::Unverifiable, "{text}");
+        }
+        let receipt = bytes(&verification(CANDIDATE));
+        assert_eq!(
+            check(&receipt, Clone(None), None).verdict,
+            Verdict::Unverifiable
+        );
+        let foreign = bytes(&verification("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"));
+        let report = check(&foreign, current(), None);
+        assert_eq!(report.verdict, Verdict::Unverifiable);
+        assert!(report.reasons[0].detail.contains("candidate"));
+    }
+
+    #[test]
+    fn signatures_verify_only_with_the_signing_key() {
+        let body = verification(CANDIDATE).body;
+        let signed = bytes(&Document::seal(body, Some(&Key("k1"))).unwrap());
+        let report = check(&signed, current(), Some(&Key("k1")));
+        assert_eq!(report.verdict, Verdict::Valid, "{:?}", report.reasons);
+        assert_eq!(report.signer.as_deref(), Some("test:k1"));
+        assert_eq!(
+            check(&signed, current(), Some(&Key("k2"))).verdict,
+            Verdict::Tampered
+        );
+        let unchecked = check(&signed, current(), None);
+        assert_eq!(unchecked.verdict, Verdict::Valid);
+        assert!(unchecked.reasons[0].detail.contains("not checked"));
+        let unsigned = bytes(&verification(CANDIDATE));
+        assert_eq!(
+            check(&unsigned, current(), Some(&Key("k1"))).verdict,
+            Verdict::Unverifiable
+        );
+    }
+
+    #[test]
+    fn a_delivery_must_carry_every_attempt_it_cites() {
+        let delivery = |attempts| {
+            Document::seal(
+                Body::Delivery {
+                    run: run(),
+                    delivery: Box::new(DeliverySection {
+                        delivery_id: "d1".into(),
+                        request_id: None,
+                        base_tree: BASE.into(),
+                        candidate_tree: CANDIDATE.into(),
+                        policy_tree: BASE.into(),
+                        task_revision: 0,
+                        target_ref: Some("refs/heads/main".into()),
+                        observed_target_tree: Some(BASE.into()),
+                        policy_ref: None,
+                        observed_policy_tree: None,
+                        verifier_attempts: vec![CitedAttempt {
+                            verifier: "check".into(),
+                            attempt_id: "a1".into(),
+                        }],
+                        independent_evaluation_id: None,
+                        recorded_ms: Some(5),
+                    }),
+                    attempts,
+                },
+                None,
+            )
+            .unwrap()
+        };
+        let whole = check(
+            &bytes(&delivery(vec![attempt("a1", CANDIDATE)])),
+            current(),
+            None,
+        );
+        assert_eq!(whole.verdict, Verdict::Valid, "{:?}", whole.reasons);
+        assert_eq!(whole.kind.as_deref(), Some("delivery"));
+        let omitted = check(&bytes(&delivery(Vec::new())), current(), None);
+        assert_eq!(omitted.verdict, Verdict::Tampered);
+        let elsewhere = delivery(vec![attempt(
+            "a1",
+            "dddddddddddddddddddddddddddddddddddddddd",
+        )]);
+        assert_eq!(
+            check(&bytes(&elsewhere), current(), None).verdict,
+            Verdict::Tampered
+        );
+    }
+}

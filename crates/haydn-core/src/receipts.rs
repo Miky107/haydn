@@ -6,6 +6,8 @@
 //! object keys sorted by byte order, no insignificant whitespace, and no
 //! floating-point numbers.
 
+mod verify;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,6 +15,8 @@ use serde_json::Value;
 use crate::Result;
 use crate::artifacts::digest;
 use crate::coordinator::Outcome;
+
+pub use verify::{Reason, Verdict, VerifyReport, verify};
 
 pub const FORMAT: &str = "haydn.receipt";
 pub const VERSION: u32 = 1;
