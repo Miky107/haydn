@@ -1,6 +1,7 @@
 //! Operating-system adapters: processes, supervision, staging directories,
 //! artifact files, host-process execution, the clock and identifiers, the
-//! terminal operator, trials, change grouping, and directory catalogs. Only
+//! terminal operator, trials, change grouping, directory catalogs, and a fake
+//! receipt signer. Only
 //! the binaries name them; the core reaches them through its ports.
 
 pub mod artifacts;
@@ -8,6 +9,7 @@ pub mod catalogs;
 pub mod grouping;
 pub mod host;
 pub mod process;
+pub mod signing;
 pub mod staging;
 pub mod supervisor;
 pub mod system;

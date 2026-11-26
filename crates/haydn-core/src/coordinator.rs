@@ -82,7 +82,8 @@ pub use performance::{
 use policy::{PolicyRevision, apply_policy_change, workflow_step};
 pub use policy::{WorkflowStep, revise_policy};
 pub use preview::{PreviewReport, preview};
-use receipt::{Outcome, Receipt};
+pub use receipt::Outcome;
+use receipt::Receipt;
 pub use reports::{
     Metrics, compare_references, dependency_evidence, repository_metrics, repository_syntax,
     structural_references,

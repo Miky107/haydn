@@ -9,7 +9,7 @@ use crate::output::ReceiptOutput;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Outcome {
+pub enum Outcome {
     CommandSucceeded,
     CommandFailed,
     DeadlineExceeded,
