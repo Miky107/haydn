@@ -60,6 +60,8 @@ enum Stop {
     NeedsOperator,
     /// Another store owns the run.
     Transferred,
+    /// The run was archived and is read-only.
+    Archived,
     /// `max_transitions` steps were taken.
     TransitionLimit,
     /// The run and its next action are the same as after
@@ -119,6 +121,9 @@ pub fn continue_run(
             | NextAction::Paused { .. }
             | NextAction::RevisionHeld { .. } => {
                 return Ok(stop(Stop::NeedsOperator, transitions, action));
+            }
+            NextAction::Archived { .. } => {
+                return Ok(stop(Stop::Archived, transitions, action));
             }
             NextAction::Transferred { .. } => {
                 return Ok(stop(Stop::Transferred, transitions, action));

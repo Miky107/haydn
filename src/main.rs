@@ -5,7 +5,8 @@ use std::sync::OnceLock;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use haydn::adapters::{analysis, git, lsp, system, terminal::TerminalOperator};
 use haydn::adapters::{
-    oci::{OciBackend, OciCli, OciRunnerOptions},
+    artifacts::FsArtifactStore,
+    oci::{OciBackend, OciCli, OciRunnerOptions, OciRuntime},
     sqlite::{self, SqliteRunStore, default_path},
     staging::TempDirStager,
     supervisor::ProcessSupervisor,
@@ -305,6 +306,16 @@ enum Command {
         #[command(flatten)]
         runner: RunnerOptions,
     },
+    /// Close a settled run to change.
+    Run {
+        #[command(subcommand)]
+        action: RunAction,
+    },
+    /// Read a retained artifact by its digest.
+    Artifact {
+        #[command(subcommand)]
+        action: ArtifactAction,
+    },
     /// Move a run's ownership to another store.
     Transfer {
         #[command(subcommand)]
@@ -521,6 +532,33 @@ enum RunsAction {
         /// Only runs with an attempt or evaluation for this subject.
         #[arg(long)]
         subject: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum RunAction {
+    /// Confirm, clean up owned containers, retain outputs and archive one settled run.
+    Archive {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        /// The runtime that held the run's containers. Required once an attempt launched.
+        #[arg(long, requires = "docker_socket")]
+        docker_bin: Option<PathBuf>,
+        #[arg(long, requires = "docker_bin")]
+        docker_socket: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ArtifactAction {
+    /// Report a catalogued artifact, its references, and its content when it is intact.
+    Show {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        digest: String,
     },
 }
 
@@ -1096,6 +1134,39 @@ fn run(cli: Cli) -> Result<()> {
                 &run,
                 max_transitions,
             )?)
+        }
+        Command::Run {
+            action:
+                RunAction::Archive {
+                    store,
+                    run,
+                    docker_bin,
+                    docker_socket,
+                },
+        } => {
+            let store = run_store(store)?;
+            let artifacts = FsArtifactStore::beside(store.path())?;
+            let runtime = match (docker_bin, docker_socket) {
+                (Some(bin), Some(socket)) => Some(OciRuntime::local(&bin, &socket)?),
+                _ => None,
+            };
+            emit(&coordinator::archive_run(
+                coordinator::Archival {
+                    store: &store,
+                    artifacts: &artifacts,
+                    clock: clock()?,
+                    runtime: runtime.as_ref().map(|runtime| runtime as _),
+                },
+                &TerminalOperator,
+                &run,
+            )?)
+        }
+        Command::Artifact {
+            action: ArtifactAction::Show { store, digest },
+        } => {
+            let store = run_store(store)?;
+            let artifacts = FsArtifactStore::beside(store.path())?;
+            emit(&coordinator::show_artifact(&store, &artifacts, &digest)?)
         }
         Command::Transfer { action } => transfer(action),
         Command::Store { action } => match action {

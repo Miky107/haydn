@@ -149,6 +149,8 @@ pub enum NextAction {
     },
     /// Another store owns the run; this store takes no further step.
     Transferred { store_id: String, revision: String },
+    /// The run was archived at `revision` and is read-only; no step remains.
+    Archived { revision: String, archived_ms: u64 },
 }
 
 pub fn status(
@@ -187,7 +189,7 @@ pub fn status(
         run_id: run.id.clone(),
         store_id: records.store_id()?,
         revision: run.revision.to_string(),
-        status: RunStatus::of(&run, &ownership),
+        status: RunStatus::of(&run, &ownership, records.archive(run_id)?.is_some()),
         holds,
         current_attempt: attempt.map(|attempt| CurrentAttempt {
             attempt_id: attempt.id.clone(),
@@ -225,6 +227,12 @@ pub(super) fn next_action(
         return Ok(NextAction::Transferred {
             store_id: store_id.clone(),
             revision: revision.clone(),
+        });
+    }
+    if let Some(archive) = records.archive(&run.id)? {
+        return Ok(NextAction::Archived {
+            revision: archive.revision.to_string(),
+            archived_ms: archive.archived_ms,
         });
     }
     let line = Line { store, run };

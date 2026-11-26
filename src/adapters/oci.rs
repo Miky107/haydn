@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 
 use crate::Result;
 use crate::adapters::process::{Capture, capture};
-use crate::coordinator::ports::{ExecutionBackend, Observation, RunnerOptions};
+use crate::coordinator::ports::{
+    Container as Named, ContainerRuntime, ExecutionBackend, Observation, RunnerOptions,
+};
 
 #[derive(Debug)]
 pub struct OciCli {
@@ -57,14 +59,7 @@ struct ContainerState {
 
 impl OciCli {
     pub fn local(docker: &Path, socket: &Path, image: String) -> Result<Self> {
-        if !docker.is_absolute() || !socket.is_absolute() {
-            return Err("runner executable and socket must be absolute local paths".into());
-        }
-        let docker = fs::canonicalize(docker)?;
-        let socket = fs::canonicalize(socket)?;
-        if !fs::metadata(&docker)?.is_file() || !fs::metadata(&socket)?.file_type().is_socket() {
-            return Err("runner requires a local Docker executable and Unix socket".into());
-        }
+        let (docker, socket) = local_paths(docker, socket)?;
         if image
             .strip_prefix("sha256:")
             .is_none_or(|digest| !is_digest(digest))
@@ -373,6 +368,89 @@ impl RunnerOptions for OciRunnerOptions {
             .map(str::to_owned)
             .to_vec()
         })
+    }
+}
+
+fn local_paths(docker: &Path, socket: &Path) -> Result<(PathBuf, PathBuf)> {
+    if !docker.is_absolute() || !socket.is_absolute() {
+        return Err("runner executable and socket must be absolute local paths".into());
+    }
+    let docker = fs::canonicalize(docker)?;
+    let socket = fs::canonicalize(socket)?;
+    if !fs::metadata(&docker)?.is_file() || !fs::metadata(&socket)?.file_type().is_socket() {
+        return Err("runner requires a local Docker executable and Unix socket".into());
+    }
+    Ok((docker, socket))
+}
+
+/// The local runtime that held attempt containers, for cleanup once they settled. Its identity
+/// is the runtime part of the runner identity [`OciBackend`] records.
+#[derive(Debug)]
+pub struct OciRuntime {
+    cli: OciCli,
+}
+
+impl OciRuntime {
+    pub fn local(docker: &Path, socket: &Path) -> Result<Self> {
+        let (docker, socket) = local_paths(docker, socket)?;
+        Ok(Self {
+            cli: OciCli {
+                docker,
+                socket,
+                image: String::new(),
+            },
+        })
+    }
+}
+
+impl ContainerRuntime for OciRuntime {
+    fn identity(&self) -> String {
+        format!(
+            "{}:{}",
+            self.cli.docker.display(),
+            self.cli.socket.display()
+        )
+    }
+
+    fn named_for(&self, attempt: &str) -> Result<Vec<Named>> {
+        let filter = format!("name=^/haydn-{attempt}$");
+        let listed = self.cli.control(&[
+            "container",
+            "ls",
+            "--all",
+            "--no-trunc",
+            "--filter",
+            &filter,
+            "--format",
+            "{{.ID}}\t{{.Label \"org.haydn.attempt\"}}",
+        ])?;
+        check(&listed, "list attempt containers")?;
+        listed
+            .stdout
+            .text()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let (id, label) = line.split_once('\t').unwrap_or((line, ""));
+                if !is_digest(id) {
+                    return Err("Docker returned an invalid container ID".into());
+                }
+                Ok(Named {
+                    id: id.to_owned(),
+                    attempt: (!label.is_empty()).then(|| label.to_owned()),
+                })
+            })
+            .collect()
+    }
+
+    fn remove(&self, id: &str) -> Result<()> {
+        if !is_digest(id) {
+            return Err("container removal requires a full container ID".into());
+        }
+        check(
+            &self.cli.control(&["container", "rm", "--force", id])?,
+            "remove attempt container",
+        )
     }
 }
 

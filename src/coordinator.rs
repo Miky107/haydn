@@ -1,3 +1,4 @@
+mod archive;
 mod continuation;
 mod control;
 mod delivery;
@@ -40,6 +41,7 @@ use ports::{
     Clock, ExecutionBackend, Executor, Operator, Records, RunContext, RunStore, Transaction,
 };
 
+pub use archive::{Archival, archive_run, show_artifact};
 pub use continuation::{ContinueReport, approved_runner, continue_run};
 pub use delivery::deliver;
 use delivery::{

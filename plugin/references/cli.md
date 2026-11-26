@@ -45,18 +45,21 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] --run RUN_UUID --max-transitions N` |
 | Which review findings does a run hold, and how was each settled? | `findings [--store PATH] --run RUN_UUID` |
 | Which identity must a transfer bundle name to enter this store? | `transfer identity [--store PATH]` |
+| What does a catalogued artifact hold, and is its payload intact? | `artifact show [--store PATH] --digest sha256:HEX` |
 
 A refusal naming `store upgrade` means the store predates this build: report it and upgrade only when the operator asks. A store under maintenance keeps state changes pending; retry after it ends. A backup passed as `--store` answers reads but never admits or launches work.
 
 `status` reports a run's holds, current attempt, lease and `next_action`. The next action comes from the stored run alone, so the same records give the same action. It names who runs it (`agent` or `operator`), the exact `argv`, and the request for standard input. Its request ID derives from the run, its revision and the step, so run the command exactly as written; running it again replays the recorded response. Run `status` or `continue` instead of sleeping or polling. The lease is renewed by every recorded change and reads `expired` after 30 minutes without one. It is advisory and never moves ownership.
 
-`continue` takes the steps the coordinator owns, launch and reconcile, with the request each `next_action` offers, and stops at the first action for the agent or the operator, at a transferred run, or after `--max-transitions` steps. It reports each transition with its request and response, the `stop` reason, and the final `next_action`. It stops with `repeated` when a step leaves the run and its next action as they were, such as a reconcile still pending, rather than retrying. It never waits, approves, resumes, or lifts a checkpoint. Approved runner options come from the run unless you pass them.
+`continue` takes the steps the coordinator owns, launch and reconcile, with the request each `next_action` offers, and stops at the first action for the agent or the operator, at a transferred or archived run, or after `--max-transitions` steps. It reports each transition with its request and response, the `stop` reason, and the final `next_action`. It stops with `repeated` when a step leaves the run and its next action as they were, such as a reconcile still pending, rather than retrying. It never waits, approves, resumes, or lifts a checkpoint. Approved runner options come from the run unless you pass them.
 
 `runs list` reports the next step for each run, or `transferred` when another store owns it. Use it to find a run the user names, not to choose one for them. `request show` recovers a lost response by its request ID. Every request input must be strict JSON: no duplicate or unknown members, no trailing data, valid UTF-8, and integers only up to 9007199254740991.
 
 You may pause a run or cancel an attempt whenever the user asks or the work must stop. A pause holds new reservations, proposals, launches and deliveries until the operator continues it; executions already running keep running, so cancel them by attempt. Cancelling a launched attempt needs the runner options it was approved with. Only the operator resumes a pause, with `checkpoint ... continue` on the pause's hold ID; never try to resume it yourself.
 
 A run has one owning store. After `transfer export` the source keeps a read-only copy and refuses every change to the run; continue it in the store that imported it.
+
+`run archive` makes a settled run read-only: `runs list` then reports it as `archived`. The archive catalogues the run record and each attempt's output as artifacts and removes only the containers that carry the attempt's ownership label. `artifact show` reports a payload as `available`, `missing`, or `corrupt`; never repair a missing or corrupt payload yourself.
 
 ## Operator-only commands
 
@@ -75,6 +78,7 @@ These ask for confirmation at an interactive terminal. A model must not run them
 | Record delivery of a candidate | `deliver --run RUN_UUID --subject TREE_ID --request-id UUID` |
 | Hand a run to another store | `transfer export --run RUN_UUID --to-store STORE_ID --to NEW_PATH` |
 | Take a run handed to this store | `transfer import --from BUNDLE_PATH` |
+| Close a settled run and clean up its containers | `run archive --run RUN_UUID [--docker-bin PATH --docker-socket PATH]` |
 
 ## Identities
 

@@ -26,7 +26,7 @@ The full catalog, identities, and error handling are in [the command reference](
 
 ## Resume a run
 
-1. Get the run ID and the exact candidate tree from the user or from the latest output. If either is ambiguous, ask. Do not pick the most recent run on your own. `scripts/haydn runs list` shows the runs a store holds so the user can choose; `scripts/haydn request show --request-id UUID` recovers a lost response.
+1. Get the run ID and the exact candidate tree from the user or from the latest output. If either is ambiguous, ask. Do not pick the most recent run on your own. `scripts/haydn runs list` shows the runs a store holds so the user can choose; `scripts/haydn request show --request-id UUID` recovers a lost response; `scripts/haydn artifact show --digest sha256:HEX` reads an archived artifact.
 2. Run `scripts/haydn handoff --repo . --run RUN_UUID --subject TREE_ID`. Use `--store PATH` if the run used a non-default store.
 3. Read the result: recorded verifications, evaluations, delivery status, scope revision, and outstanding attempts. Each receipt names the tree it applies to. A receipt for another tree is not evidence for this one.
 4. Decide the next step from the result:
@@ -43,6 +43,7 @@ When you would wait for a run to move on, never sleep, sleep in a loop, or poll 
 - `actor: agent`: run `argv` with `stdin` as the request, exactly as written. Its request ID is already filled in; replace only an upper-case placeholder such as `VERIFIER_ID` with the value it names.
 - `actor: operator`: show the command and wait for the operator to report the result. Then run `status` again.
 - `transferred`: continue in the store that owns the run.
+- `archived`: the run is read-only; report it and take no further step.
 
 `continue` launches and reconciles on its own, at most N steps, and stops at the first action that needs you or the operator. Its `stop` says why. `repeated` means a step changed nothing, such as an observation still pending: report it and run `continue` again later; never retry in a loop. `continue` never approves, resumes, or lifts a checkpoint.
 
@@ -50,7 +51,7 @@ When you would wait for a run to move on, never sleep, sleep in a loop, or poll 
 
 ## Operator decisions stay with the operator
 
-`approve`, `revise-scope`, `revise-task`, `decide`, `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, and `transfer export` or `transfer import` ask for confirmation at an interactive terminal. Do not run them yourself, answer their prompts, or pipe input into them. Show the exact command and wait for the operator to report the result.
+`approve`, `revise-scope`, `revise-task`, `decide`, `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, `transfer export` or `transfer import`, and `run archive` ask for confirmation at an interactive terminal. Do not run them yourself, answer their prompts, or pipe input into them. Show the exact command and wait for the operator to report the result.
 
 ## When Haydn cannot answer
 

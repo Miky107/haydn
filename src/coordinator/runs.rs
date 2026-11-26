@@ -6,8 +6,8 @@ use crate::transfer::{Ownership, TransferRecord};
 
 const VERSION: u32 = 1;
 
-/// Where a run stands: the next step its records call for, or that another
-/// store owns it now.
+/// Where a run stands: the next step its records call for, that another
+/// store owns it now, or that it was archived and is read-only.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
@@ -20,10 +20,14 @@ pub enum RunStatus {
     ReconcileAttempt,
     InterpretReceipt,
     Transferred,
+    Archived,
 }
 
 impl RunStatus {
-    pub(super) fn of(run: &Run, ownership: &Ownership) -> Self {
+    pub(super) fn of(run: &Run, ownership: &Ownership, archived: bool) -> Self {
+        if archived {
+            return Self::Archived;
+        }
         if matches!(ownership, Ownership::Transferred { .. }) {
             return Self::Transferred;
         }
@@ -93,7 +97,7 @@ pub fn list_runs(store: &dyn RunStore, filter: &RunFilter) -> Result<RunList> {
         let run: Run = serde_json::from_str(&state)
             .map_err(|error| format!("run {id} has an unreadable record: {error}"))?;
         let ownership = Ownership::from_records(&records.transfers(&id)?);
-        let status = RunStatus::of(&run, &ownership);
+        let status = RunStatus::of(&run, &ownership, records.archive(&id)?.is_some());
         let subjects = || {
             run.attempts
                 .iter()
