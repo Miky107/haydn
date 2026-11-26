@@ -17,6 +17,7 @@ Run `scripts/haydn continue --run RUN_UUID --request-id NEW_UUID --max-transitio
 - A verifier to select or a check still missing: follow the `verify` skill.
 - `interpret_receipt`: run its `inspect` once and read the receipt. The action stays the same until another attempt or delivery, so do not run it again; go on to the next item that applies.
 - `interpret_receipt`: run its `inspect` and read the latest attempt's `receipt.outcome`. `command_succeeded`: go on to the next missing check or to delivery. `command_failed` or `deadline_exceeded`: read the logs, fix the candidate and reserve the verifier again on the new tree. `launch_unavailable` or an outcome ending in `_before_start`: the command never ran; see the runner case below.
+- `interpret_receipt`: run its `inspect` and read the latest attempt's `receipt.outcome`. `command_succeeded`: go on to the next missing check or to delivery; `handoff` gives each check's `disposition`, and only `configured_cases_reported_pass` satisfies delivery. `command_failed` or `deadline_exceeded`: read the logs, fix the candidate and reserve the verifier again on the new tree. `launch_unavailable` or an outcome ending in `_before_start`: the command never ran; see the runner case below.
 - A review missing, unverified or with findings: follow the `review` skill. Settle each `finding:` hold with `scripts/haydn findings --run RUN_UUID` and a `dispose_finding` request.
 - A `scope` hold: record `reconcile_scope` for the candidate, read `scripts/haydn scope-review --run RUN_UUID --subject TREE_ID`, and revert the run's own out-of-scope changes ([settle scope and review findings](coordinator.md#settle-scope-and-review-findings)).
 - `assignment_held`: retire the assignment with its reason and replan ([parallel assignments](coordinator.md#parallel-assignments)).
@@ -32,6 +33,7 @@ Stop and do nothing further when the following happens. Tell the person in one l
 - a budget or deadline is exhausted: `budget_held`, `budget_exhausted` or `deadline_expired`. Raising it is the operator's decision;
 - a gate blocks and you cannot act on it: `integration_held`, a refusal, or a missing runner image;
 - the runner could not run the command (`launch_unavailable`, `command_failed` with exit 127, or a tool missing in the runner). Reserve one new attempt for the same tree, report the receipt's `detail`, and let the operator approve it with a runner that works. Never open the run again in another store or edit the environment to get around the runner;
+- a check passed but stays `case_report_unconfigured` or `verifier_inputs_unavailable`: the binding lacks the case report delivery needs. Another attempt cannot change it; the operator declares a `[verifications.case_report]` or sets the gate mode ([case coverage](coordinator.md#inspect-configured-case-coverage));
 - `continue` stops with `repeated`: an outcome is still pending. Run it again later, never in a loop;
 - the run is `transferred` (continue in the store that owns it) or `archived` (read-only).
 
