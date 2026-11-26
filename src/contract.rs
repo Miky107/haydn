@@ -28,13 +28,23 @@ pub const SCHEMAS: [(&str, &str); 3] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 6] = [
+pub const OUTPUTS: [(&str, &str); 16] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("review-output", "review"),
     ("read-source-output", "read-source"),
     ("validate-review-output", "validate-review"),
     ("dependencies-output", "dependencies"),
+    ("coordinator-output", "coordinator"),
+    ("approve-output", "approve"),
+    ("handoff-output", "handoff"),
+    ("deliver-output", "deliver"),
+    ("revise-scope-output", "revise-scope"),
+    ("evaluate-prepare-output", "evaluate prepare"),
+    ("evaluate-record-output", "evaluate record"),
+    ("checkpoint-continue-output", "checkpoint continue"),
+    ("checkpoint-withdraw-output", "checkpoint withdraw"),
+    ("checkpoint-step-output", "checkpoint step"),
 ];
 
 pub fn schema(name: &str) -> Result<Value> {
@@ -48,6 +58,16 @@ pub fn schema(name: &str) -> Result<Value> {
         "read-source-output" => output::<repository::SourceText>(),
         "validate-review-output" => output::<review::ValidatedReview>(),
         "dependencies-output" => output::<crate::dependencies::Evidence>(),
+        "coordinator-output" => output::<coordinator::Response>(),
+        "approve-output" => output::<coordinator::Response>(),
+        "handoff-output" => output::<coordinator::Response>(),
+        "deliver-output" => output::<coordinator::Response>(),
+        "revise-scope-output" => output::<coordinator::Response>(),
+        "evaluate-prepare-output" => output::<coordinator::Response>(),
+        "evaluate-record-output" => output::<coordinator::Response>(),
+        "checkpoint-continue-output" => output::<coordinator::Response>(),
+        "checkpoint-withdraw-output" => output::<coordinator::Response>(),
+        "checkpoint-step-output" => output::<coordinator::Response>(),
         _ => Err(format!("unknown schema {name}; see haydn version").into()),
     }
 }

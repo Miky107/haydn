@@ -8,6 +8,7 @@ from pathlib import Path
 import pty
 import select
 import signal
+import socket
 import subprocess
 import tempfile
 import time
@@ -30,7 +31,9 @@ def schema_errors(value, schema, root=None, at="$"):
     root = root or schema
     if schema is True:
         return []
-    if "$ref" in schema:
+    if schema.get("$ref") == "#":
+        schema = root
+    elif "$ref" in schema:
         schema = root["$defs"][schema["$ref"].rsplit("/", 1)[1]]
     errors = []
     kinds = schema.get("type")
@@ -883,7 +886,7 @@ exit "$failed"
         with tempfile.TemporaryDirectory() as directory:
             fixture = Fixture(directory)
             baseline = fixture.tree({
-                "CONTRIBUTING.md": "Verify with `make test`.\n", "src/export": "id,total\n",
+                "CONTRIBUTING.md": "Verify with /bin/sh test.sh.\n", "src/export": "id,total\n",
             })
             candidate = fixture.tree({"src/export": "total,id\n"})
             location = {"side": "candidate", "path": "src/export", "start_line": 1, "end_line": 1}
@@ -892,17 +895,21 @@ exit "$failed"
                 "coverage_gaps": [],
             }
             trees = ("--base", baseline, "--candidate", candidate)
+
+            def report(*argv, payload=None):
+                return json.loads(fixture.cli(*argv, payload=payload).stdout)
+
             outputs = {
-                "version": fixture.cli("version", "--json"),
-                "discover": fixture.cli(
+                "version": report("version", "--json"),
+                "discover": report(
                     "discover", "--repo", ".", "--policy-ref", baseline,
                     "--instruction-file", "CONTRIBUTING.md",
                 ),
-                "review": fixture.cli("review", "--repo", ".", *trees),
-                "read-source": fixture.cli(
+                "review": report("review", "--repo", ".", *trees),
+                "read-source": report(
                     "read-source", "--repo", ".", "--tree", candidate, "--path", "src/export",
                 ),
-                "validate-review": fixture.cli(
+                "validate-review": report(
                     "validate-review", "--repo", ".", *trees, payload=json.dumps(draft),
                 ),
                 "dependencies": fixture.cli(
@@ -910,12 +917,60 @@ exit "$failed"
                     "--run", fixture.request(opening(baseline))["run_id"],
                 ),
             }
+            outputs["coordinator"] = fixture.request(opening(baseline))
+            run = outputs["coordinator"]["run_id"]
+
+            def revision():
+                return fixture.request(request("inspect", run_id=run))["revision"]
+
+            def submit(kind, **inputs):
+                return fixture.request(request(
+                    "submit", run_id=run, expected_revision=revision(), input={"kind": kind, **inputs},
+                ))
+
+            attempt = submit(
+                "propose", source="CONTRIBUTING.md", subject=candidate,
+                binding={"id": "export", "stage": "verify", "argv": ["/bin/sh", "test.sh"],
+                         "criterion": "CONTRIBUTING.md"},
+            )["attempt_id"]
+            with socket.socket(socket.AF_UNIX) as runner_socket:
+                runner_socket.bind(str(Path(directory) / "runner.sock"))
+                runner = ("--docker-bin", "/bin/sh", "--docker-socket", str(Path(directory) / "runner.sock"),
+                          "--runner-image", "sha256:" + "0" * 64)
+                outputs["approve"] = fixture.approve(run, attempt, runner)
+            hold = submit("arm_checkpoint", verifier="export")["checkpoint_id"]
+
+            def control(action, *args):
+                return fixture.confirm((
+                    "checkpoint", "--store", fixture.store, "--run", run, "--hold", hold,
+                    "--revision", revision(), "--request-id", str(uuid.uuid4()), action, *args,
+                ), "confirm")
+
+            outputs["checkpoint continue"] = control("continue")
+            outputs["checkpoint step"] = control("step", "--attempt", attempt)
+            outputs["checkpoint withdraw"] = control("withdraw")
+            outputs["revise-scope"] = fixture.confirm(fixture.scope_revision_argv(
+                run, revision(), ["src", "docs"], "Cover the documented export",
+            ), "revise")
+            outputs["evaluate prepare"] = fixture.confirm(
+                (*review_args(fixture, "prepare", run), "--subject", candidate), "review",
+            )
+            outputs["evaluate record"] = submit_review(
+                fixture, run, outputs["evaluate prepare"]["evaluation_id"], draft, attested=False,
+            )
+            outputs["deliver"] = report(
+                "deliver", "--store", fixture.store, "--run", run, "--subject", candidate,
+                "--request-id", str(uuid.uuid4()),
+            )
+            outputs["handoff"] = report(
+                "handoff", "--store", fixture.store, "--run", run, "--subject", candidate,
+            )
             published = json.loads(fixture.cli("version", "--json").stdout)["outputs"]
             self.assertEqual({entry["command"] for entry in published}, set(outputs))
             for entry in published:
                 schema = json.loads(fixture.cli("schema", entry["name"]).stdout)
-                report = json.loads(outputs[entry["command"]].stdout)
-                self.assertEqual(schema_errors(report, schema), [], entry["name"])
+                output = outputs[entry["command"]]
+                self.assertEqual(schema_errors(output, schema), [], entry["name"])
                 self.assertNotEqual(schema_errors({}, schema), [], entry["name"])
 
     def test_policy_proposal_scope_and_request_replay(self):
