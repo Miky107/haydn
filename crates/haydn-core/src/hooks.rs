@@ -1,0 +1,263 @@
+//! The hook protocol `haydn hook` speaks: a host's hook payload on stdin
+//! and its decision on stdout. Unknown payload fields are ignored, so a
+//! host that adds fields keeps working; an allow prints nothing, except
+//! at a stop, where hosts that require a reply get `{"continue":true}`.
+
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::coordinator::{HookEvent, HookVerdict};
+
+/// The hook point a host calls `haydn hook` from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookPoint {
+    /// The agent, or a delegated agent, is about to end its turn.
+    Stop,
+    /// A tool call is about to run.
+    PreToolUse,
+}
+
+impl FromStr for HookPoint {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, String> {
+        match name {
+            "stop" => Ok(Self::Stop),
+            "pre-tool-use" => Ok(Self::PreToolUse),
+            _ => Err(format!(
+                "unknown hook event `{name}`; use stop or pre-tool-use"
+            )),
+        }
+    }
+}
+
+/// The fields of a host hook payload a decision reads.
+#[derive(Debug, Deserialize)]
+pub struct HookInput {
+    pub cwd: PathBuf,
+    #[serde(default)]
+    pub stop_hook_active: bool,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub tool_input: Option<ToolInput>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ToolInput {
+    #[serde(default)]
+    file_path: Option<PathBuf>,
+    #[serde(default)]
+    notebook_path: Option<PathBuf>,
+    #[serde(default)]
+    command: Option<CommandLine>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum CommandLine {
+    Text(String),
+    Argv(Vec<String>),
+}
+
+impl CommandLine {
+    fn text(&self) -> String {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::Argv(argv) => argv.join(" "),
+        }
+    }
+}
+
+impl HookInput {
+    /// The event this payload reports at `point`, or `None` for a tool
+    /// call no policy looks at. Relative paths are joined to `cwd`.
+    pub fn event(&self, point: HookPoint) -> Option<HookEvent> {
+        if point == HookPoint::Stop {
+            return Some(HookEvent::Stop {
+                active: self.stop_hook_active,
+            });
+        }
+        let input = self.tool_input.as_ref()?;
+        let command = input.command.as_ref().map(CommandLine::text);
+        let paths: Vec<PathBuf> = match self.tool_name.as_deref()? {
+            "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => input
+                .file_path
+                .iter()
+                .chain(&input.notebook_path)
+                .cloned()
+                .collect(),
+            "apply_patch" => patch_paths(&command?),
+            "Bash" => return Some(HookEvent::Shell { command: command? }),
+            _ => return None,
+        };
+        Some(HookEvent::Edit {
+            paths: paths.iter().map(|path| self.cwd.join(path)).collect(),
+        })
+    }
+}
+
+/// The files a patch envelope adds, updates, deletes, or moves to.
+fn patch_paths(patch: &str) -> Vec<PathBuf> {
+    const MARKERS: [&str; 4] = [
+        "*** Add File: ",
+        "*** Update File: ",
+        "*** Delete File: ",
+        "*** Move to: ",
+    ];
+    patch
+        .lines()
+        .filter_map(|line| {
+            MARKERS
+                .iter()
+                .find_map(|marker| line.strip_prefix(marker))
+                .map(|path| PathBuf::from(path.trim()))
+        })
+        .collect()
+}
+
+/// What `haydn hook` prints for the host.
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(untagged)]
+pub enum HookOutput {
+    /// Keep the agent working at a stop.
+    Hold(Hold),
+    /// Refuse a tool call.
+    Deny(Deny),
+    /// Let a stop through.
+    Proceed(Proceed),
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Hold {
+    pub decision: Block,
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Block {
+    Block,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Deny {
+    pub hook_specific_output: ToolDecision,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolDecision {
+    pub hook_event_name: ToolHook,
+    pub permission_decision: Permission,
+    pub permission_decision_reason: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+pub enum ToolHook {
+    PreToolUse,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    Deny,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Proceed {
+    #[serde(rename = "continue")]
+    pub proceed: bool,
+}
+
+/// The reply for a verdict at `point`; `None` prints nothing.
+pub fn reply(point: HookPoint, verdict: HookVerdict) -> Option<HookOutput> {
+    match (point, verdict) {
+        (HookPoint::Stop, HookVerdict::Block(reason)) => Some(HookOutput::Hold(Hold {
+            decision: Block::Block,
+            reason,
+        })),
+        (HookPoint::Stop, HookVerdict::Allow) => {
+            Some(HookOutput::Proceed(Proceed { proceed: true }))
+        }
+        (HookPoint::PreToolUse, HookVerdict::Block(reason)) => Some(HookOutput::Deny(Deny {
+            hook_specific_output: ToolDecision {
+                hook_event_name: ToolHook::PreToolUse,
+                permission_decision: Permission::Deny,
+                permission_decision_reason: reason,
+            },
+        })),
+        (HookPoint::PreToolUse, HookVerdict::Allow) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(point: &str, payload: &str) -> Option<HookEvent> {
+        serde_json::from_str::<HookInput>(payload)
+            .unwrap()
+            .event(point.parse().unwrap())
+    }
+
+    #[test]
+    fn tool_payloads_become_edits_and_shell_commands() {
+        let edit = event(
+            "pre-tool-use",
+            r#"{"cwd":"/r","tool_name":"Edit","tool_input":{"file_path":"src/a.rs","old_string":"x"}}"#,
+        );
+        assert!(
+            matches!(edit, Some(HookEvent::Edit { paths }) if paths == [PathBuf::from("/r/src/a.rs")])
+        );
+        let patch = event(
+            "pre-tool-use",
+            r#"{"cwd":"/r","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Update File: a.rs\n*** Move to: b.rs\n*** Add File: /abs/c.rs\n*** End Patch"}}"#,
+        );
+        let expected = ["/r/a.rs", "/r/b.rs", "/abs/c.rs"].map(PathBuf::from);
+        assert!(matches!(patch, Some(HookEvent::Edit { paths }) if paths == expected));
+        let shell = event(
+            "pre-tool-use",
+            r#"{"cwd":"/r","tool_name":"Bash","tool_input":{"command":["git","push"]}}"#,
+        );
+        assert!(matches!(shell, Some(HookEvent::Shell { command }) if command == "git push"));
+        assert!(
+            event(
+                "pre-tool-use",
+                r#"{"cwd":"/r","tool_name":"Read","tool_input":{}}"#
+            )
+            .is_none()
+        );
+        let stop = event(
+            "stop",
+            r#"{"cwd":"/r","stop_hook_active":true,"session_id":"s"}"#,
+        );
+        assert!(matches!(stop, Some(HookEvent::Stop { active: true })));
+        assert!("Stop".parse::<HookPoint>().is_err());
+    }
+
+    #[test]
+    fn replies_match_the_host_shapes() {
+        let text = |point, verdict| serde_json::to_string(&reply(point, verdict)).unwrap();
+        assert_eq!(
+            text(HookPoint::Stop, HookVerdict::Block("r".into())),
+            r#"{"decision":"block","reason":"r"}"#
+        );
+        assert_eq!(
+            text(HookPoint::PreToolUse, HookVerdict::Block("r".into())),
+            r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"r"}}"#
+        );
+        assert_eq!(
+            text(HookPoint::Stop, HookVerdict::Allow),
+            r#"{"continue":true}"#
+        );
+        assert_eq!(reply(HookPoint::PreToolUse, HookVerdict::Allow), None);
+        assert!(serde_json::from_str::<HookOutput>("{}").is_err());
+    }
+}

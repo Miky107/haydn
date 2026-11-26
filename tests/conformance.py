@@ -1049,6 +1049,9 @@ exit "$failed"
             outputs["continue"] = report(
                 "continue", "--store", fixture.store, "--run", run, "--request-id", "c", "--max-transitions", "1",
             )
+            outputs["hook"] = report(
+                "hook", "stop", "--store", fixture.store, payload=json.dumps({"cwd": str(fixture.repo)}),
+            )
             def commit(tree, *parents):
                 header = "".join(f"parent {parent}\n" for parent in parents)
                 person = "Fixture <fixture@example.invalid> 0 +0000"

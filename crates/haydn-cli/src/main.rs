@@ -385,6 +385,14 @@ enum Command {
         #[arg(long)]
         minimized_from: Option<String>,
     },
+    /// Answer a host hook: read its payload on stdin and print its decision.
+    Hook {
+        /// The hook point: stop or pre-tool-use.
+        event: haydn_core::hooks::HookPoint,
+        /// The run store; defaults to $HAYDN_RUN_STORE, then the usual path.
+        #[arg(long)]
+        store: Option<PathBuf>,
+    },
     /// Report where a run stands, its holds and lease, and the next command to run.
     Status {
         #[arg(long)]
@@ -1630,6 +1638,30 @@ fn run(cli: Cli) -> Result<()> {
                 },
             )?)
         }
+        Command::Hook { event, store } => {
+            let input: haydn_core::hooks::HookInput = serde_json::from_slice(&read_input()?)?;
+            let Some(mut decision) = input.event(event) else {
+                return Ok(());
+            };
+            if let coordinator::HookEvent::Edit { paths } = &mut decision {
+                for path in paths.iter_mut() {
+                    *path = resolved(path);
+                }
+            }
+            let store = store.or_else(|| std::env::var_os("HAYDN_RUN_STORE").map(PathBuf::from));
+            let records = run_store(store.clone())?;
+            let verdict = coordinator::hook(
+                &records,
+                &OciRunnerOptions,
+                store.as_deref(),
+                &resolved(&input.cwd),
+                &decision,
+            )?;
+            match haydn_core::hooks::reply(event, verdict) {
+                Some(output) => emit(&output),
+                None => Ok(()),
+            }
+        }
         Command::Status { store, run } => {
             let records = run_store(store.clone())?;
             emit(&coordinator::status(
@@ -2137,6 +2169,16 @@ fn performance(action: PerformanceAction) -> Result<()> {
             )?)
         }
     }
+}
+
+/// The path with symbolic links resolved; a file that does not exist yet
+/// keeps its name under its resolved parent.
+fn resolved(path: &std::path::Path) -> PathBuf {
+    path.canonicalize()
+        .unwrap_or_else(|_| match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => resolved(parent).join(name),
+            _ => path.to_path_buf(),
+        })
 }
 
 fn read_input() -> Result<Vec<u8>> {

@@ -102,9 +102,31 @@ pub enum Actor {
 /// One command line, and the request to write to its standard input.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub struct Invocation {
-    actor: Actor,
-    argv: Vec<String>,
+    pub(super) actor: Actor,
+    pub(super) argv: Vec<String>,
     pub(super) stdin: Option<Request>,
+}
+
+impl NextAction {
+    /// The commands that take this step, in the order offered.
+    pub(super) fn commands(&self) -> Vec<&Invocation> {
+        match self {
+            Self::SelectVerifier { command, .. }
+            | Self::AwaitApproval { command, .. }
+            | Self::Launch { command, .. }
+            | Self::ReconcileAttempt { command, .. }
+            | Self::InterpretReceipt { command, .. } => vec![command],
+            Self::CheckpointHeld { commands, .. }
+            | Self::RevisionHeld { commands, .. }
+            | Self::Paused { commands, .. }
+            | Self::ResolveScope { commands, .. }
+            | Self::DisposeFindings { commands, .. }
+            | Self::IntegrationHeld { commands, .. }
+            | Self::AssignmentHeld { commands, .. }
+            | Self::BudgetHeld { commands, .. } => commands.iter().collect(),
+            Self::Transferred { .. } | Self::Archived { .. } => Vec::new(),
+        }
+    }
 }
 
 impl Invocation {

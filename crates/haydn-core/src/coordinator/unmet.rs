@@ -1,5 +1,6 @@
 //! The delivery gates a run's records leave unmet for its latest
-//! candidate, read without the repository: what `status` warns about.
+//! candidate, read without the repository: what `status` warns about and
+//! what `haydn hook` holds a session on.
 
 use super::*;
 use crate::gates::{Gate, GateWarning, Mode};
@@ -8,6 +9,8 @@ pub(super) struct Unmet {
     pub gate: Gate,
     pub requirement: String,
     pub reason: String,
+    /// The agent can meet it; otherwise only the operator can.
+    pub agent: bool,
 }
 
 /// The candidate tree the run worked on last.
@@ -33,11 +36,12 @@ pub(super) fn delivered(run: &Run) -> bool {
 
 pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
     let mut unmet = Vec::new();
-    let mut push = |gate, requirement: &str, reason: &str, _agent: bool| {
+    let mut push = |gate, requirement: &str, reason: &str, agent| {
         unmet.push(Unmet {
             gate,
             requirement: requirement.to_owned(),
             reason: reason.to_owned(),
+            agent,
         })
     };
     for held in run.limits.metered_held(None) {
@@ -112,5 +116,13 @@ pub(super) fn warnings(run: &Run) -> Vec<GateWarning> {
             requirement: unmet.requirement,
             reason: unmet.reason,
         })
+        .collect()
+}
+
+/// Unmet `error` requirements the agent can act on.
+pub(super) fn holding(run: &Run) -> Vec<Unmet> {
+    unmet(run)
+        .into_iter()
+        .filter(|unmet| unmet.agent && run.gates.enforced(unmet.gate))
         .collect()
 }

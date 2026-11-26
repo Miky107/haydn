@@ -17,6 +17,7 @@ pub mod coordinator;
 pub mod dependencies;
 pub mod gates;
 pub mod generated;
+pub mod hooks;
 pub mod isolation;
 pub mod limits;
 pub mod output;
