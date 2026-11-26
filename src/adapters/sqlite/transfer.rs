@@ -4,8 +4,8 @@
 //! serialized with every state change, including launch claims.
 
 use super::*;
-use crate::coordinator::{request_run_id, transferable, validate_id};
-use crate::transfer::{
+use haydn_core::coordinator::{request_run_id, transferable, validate_id};
+use haydn_core::transfer::{
     BUNDLE_FORMAT, Bundle, BundleContent, BundleEvent, BundleRequest, StoreIdentity,
     TransferExport, TransferImport, VERSION as TRANSFER_VERSION,
 };

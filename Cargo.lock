@@ -356,19 +356,15 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "haydn-analysis",
- "marked-yaml",
+ "haydn-core",
  "percent-encoding",
- "pulldown-cmark",
  "rusqlite",
- "schemars",
  "serde",
  "serde_json",
- "serde_path_to_error",
  "sha1",
  "sha2",
  "shlex",
  "tempfile",
- "toml",
  "tree-sitter",
  "tree-sitter-go",
  "tree-sitter-java",
@@ -385,6 +381,22 @@ version = "0.1.0"
 dependencies = [
  "schemars",
  "serde",
+]
+
+[[package]]
+name = "haydn-core"
+version = "0.1.0"
+dependencies = [
+ "haydn-analysis",
+ "marked-yaml",
+ "pulldown-cmark",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "sha2",
+ "toml",
+ "uuid",
 ]
 
 [[package]]

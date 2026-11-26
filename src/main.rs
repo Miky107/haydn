@@ -11,17 +11,17 @@ use haydn::adapters::{
     staging::TempDirStager,
     supervisor::ProcessSupervisor,
 };
-use haydn::analysis::units;
-use haydn::coordinator::{
+use haydn_analysis::definitions::{self, DefinitionSide, Occurrence};
+use haydn_core::analysis::units;
+use haydn_core::coordinator::{
     ports::{Clock, Executor, Operator, RunContext, RunnerOptions as _, TrialRunner},
     respond,
 };
-use haydn_analysis::definitions::{self, DefinitionSide, Occurrence};
 use serde::Serialize;
 
-use haydn::repository::{self, RepositoryView};
-use haydn::subject::Selection;
-use haydn::{Result, checkpoint, commands, contract, coordinator, review};
+use haydn_core::repository::{self, RepositoryView};
+use haydn_core::subject::Selection;
+use haydn_core::{Result, checkpoint, commands, contract, coordinator, review};
 
 #[derive(Parser)]
 #[command(version, about = "Repository engineering workflows")]
@@ -1121,7 +1121,7 @@ fn run(cli: Cli) -> Result<()> {
             repo,
             base,
             candidate,
-        } => emit(&haydn::packages::compare(
+        } => emit(&haydn_core::packages::compare(
             &git::Repository::open(&repo)?,
             &base,
             &candidate,
@@ -1204,7 +1204,7 @@ fn run(cli: Cli) -> Result<()> {
                     Some(path) => read_bounded(std::fs::File::open(path)?)?,
                     None => read_input()?,
                 };
-                haydn::strict_json::validate(&bytes)?;
+                haydn_core::strict_json::validate(&bytes)?;
                 let submission = serde_json::from_slice(&bytes)?;
                 let evidence =
                     reviewer_session
@@ -1286,7 +1286,7 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let store = run_store(store)?;
             let input = read_input()?;
-            haydn::strict_json::validate(&input)?;
+            haydn_core::strict_json::validate(&input)?;
             emit(&coordinator::propose_restriction(
                 run_context(&store)?,
                 trials()?.as_ref(),
@@ -1388,7 +1388,7 @@ fn run(cli: Cli) -> Result<()> {
             let store = run_store(store)?;
             let artifacts = FsArtifactStore::beside(store.path())?;
             let mut bytes = Vec::new();
-            let limit = haydn::artifacts::LIMIT as u64;
+            let limit = haydn_core::artifacts::LIMIT as u64;
             std::fs::File::open(&input)?
                 .take(limit + 1)
                 .read_to_end(&mut bytes)?;
@@ -1788,7 +1788,7 @@ fn transfer(action: TransferAction) -> Result<()> {
             if bytes.len() as u64 > LIMIT {
                 return Err("transfer bundle exceeds 64 MiB".into());
             }
-            let bundle = haydn::transfer::Bundle::open(&bytes)?;
+            let bundle = haydn_core::transfer::Bundle::open(&bytes)?;
             let content = &bundle.content;
             let presentation = format!(
                 "Take ownership of run {} at revision {} from store {}?\n\
@@ -1837,7 +1837,7 @@ fn command_paths() -> Vec<String> {
 fn performance(action: PerformanceAction) -> Result<()> {
     let input = || -> Result<Vec<u8>> {
         let bytes = read_input()?;
-        haydn::strict_json::validate(&bytes)?;
+        haydn_core::strict_json::validate(&bytes)?;
         Ok(bytes)
     };
     match action {
@@ -1888,7 +1888,7 @@ fn read_input() -> Result<Vec<u8>> {
 }
 
 fn read_patch(reader: impl Read) -> Result<Vec<u8>> {
-    let limit = haydn::artifacts::LIMIT;
+    let limit = haydn_core::artifacts::LIMIT;
     let mut input = Vec::new();
     reader.take(limit as u64 + 1).read_to_end(&mut input)?;
     if input.len() > limit {

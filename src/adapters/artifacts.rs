@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use tempfile::NamedTempFile;
 
-use crate::Result;
-use crate::artifacts::validate_digest;
-use crate::coordinator::ports::ArtifactStore;
+use haydn_core::Result;
+use haydn_core::artifacts::validate_digest;
+use haydn_core::coordinator::ports::ArtifactStore;
 
 /// Holds payloads in `<store>.artifacts/sha256/<first two hex digits>/<hex>`.
 pub struct FsArtifactStore {
@@ -83,7 +83,7 @@ impl ArtifactStore for FsArtifactStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::artifacts::digest;
+    use haydn_core::artifacts::digest;
 
     #[test]
     fn payloads_are_private_files_addressed_by_digest() -> Result<()> {

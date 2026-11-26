@@ -12,12 +12,12 @@ use super::{
     DidOpenTextDocumentParams, GeneralCapabilities, InitializedParams, Location, ROOT, ServerInfo,
     TextDocumentIdentifier, TextDocumentItem, file_uri, local_path,
 };
-use crate::{Result, repository::validate_path};
 use haydn_analysis::{
     definitions::{Encoding, Range},
     ports::SymbolLister,
     symbols::{MAX_SYMBOLS, ServerSymbol, SymbolInput, SymbolObservation},
 };
+use haydn_core::{Result, repository::validate_path};
 
 const MAX_DEPTH: usize = 32;
 

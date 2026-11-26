@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::Result;
-use crate::coordinator::{ChangeGroup, GroupingRequest, ports::ChangeGrouper};
+use haydn_core::Result;
+use haydn_core::coordinator::{ChangeGroup, GroupingRequest, ports::ChangeGrouper};
 
 /// Groups paths by their parent directory, in path order, and explains none.
 pub struct ByDirectory;

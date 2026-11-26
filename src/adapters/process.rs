@@ -4,8 +4,8 @@ use std::process::{Child, Command, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::Result;
-pub use crate::output::Output;
+use haydn_core::Result;
+pub use haydn_core::output::Output;
 
 #[derive(Debug)]
 pub struct Capture {

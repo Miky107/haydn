@@ -12,9 +12,9 @@ use sha2::Digest;
 
 use haydn_analysis::ports::SnapshotReader;
 
-use crate::{
+use crate::adapters::process;
+use haydn_core::{
     Result,
-    adapters::process,
     coordinator::ports::Refs,
     repository::{
         Change, EntryKind, Listing, RepositoryProvider, RepositoryView, TreeEntry, Unresolved,

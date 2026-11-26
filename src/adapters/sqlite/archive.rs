@@ -2,7 +2,7 @@
 //! hold none.
 
 use super::*;
-use crate::artifacts::{CleanupDisposition, CleanupPolicy, Role};
+use haydn_core::artifacts::{CleanupDisposition, CleanupPolicy, Role};
 
 pub(super) fn artifact(connection: &Connection, digest: &str) -> Result<Option<ArtifactRecord>> {
     if !table(connection, "artifacts")? {

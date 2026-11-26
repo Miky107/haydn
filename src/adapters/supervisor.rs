@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::coordinator::ports::{LaunchError, Supervisor};
+use haydn_core::coordinator::ports::{LaunchError, Supervisor};
 
 /// Spawns `haydn supervise` in its own process group and hands it the one-use token on stdin.
 pub struct ProcessSupervisor {

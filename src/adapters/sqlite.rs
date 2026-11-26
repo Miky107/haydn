@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
-use crate::{
+use haydn_core::{
     Result,
     artifacts::{
         ArchiveRecord, ArtifactRecord, ArtifactReference, CleanupObligation, CleanupRecord,
@@ -413,7 +413,7 @@ impl Transaction for Session {
 
     fn save_request(&self, id: &str, payload: &str, result: &str) -> Result<()> {
         // A record that is not a coordinator request names no run to fence.
-        if let Some(run) = crate::coordinator::request_run_id(payload, result)
+        if let Some(run) = haydn_core::coordinator::request_run_id(payload, result)
             .ok()
             .flatten()
         {
@@ -1124,7 +1124,7 @@ mod tests {
 
     #[test]
     fn an_archive_catalogues_artifacts_and_closes_the_run() -> Result<()> {
-        use crate::artifacts::{CleanupDisposition, CleanupPolicy, Role};
+        use haydn_core::artifacts::{CleanupDisposition, CleanupPolicy, Role};
         let directory = tempfile::tempdir()?;
         let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
         let digest = format!("sha256:{}", "a".repeat(64));
@@ -1187,7 +1187,7 @@ mod tests {
 
     #[test]
     fn one_attempt_keeps_several_failing_inputs() -> Result<()> {
-        use crate::artifacts::Role;
+        use haydn_core::artifacts::Role;
         let directory = tempfile::tempdir()?;
         let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
         let tx = store.begin()?;
@@ -1227,7 +1227,7 @@ mod tests {
 
     #[test]
     fn format_10_keeps_each_preview_and_the_earlier_reference() -> Result<()> {
-        use crate::artifacts::Role;
+        use haydn_core::artifacts::Role;
         let directory = tempfile::tempdir()?;
         let path = format_1(directory.path())?;
         upgrade_with(&path, &MIGRATIONS[..8])?;
@@ -1281,7 +1281,7 @@ mod tests {
 
     #[test]
     fn format_11_records_obligations_expirations_and_retired_requests() -> Result<()> {
-        use crate::artifacts::{CleanupObligation, CleanupPolicy, Role};
+        use haydn_core::artifacts::{CleanupObligation, CleanupPolicy, Role};
         let directory = tempfile::tempdir()?;
         let path = format_1(directory.path())?;
         upgrade_with(&path, &MIGRATIONS[..9])?;

@@ -41,12 +41,11 @@ CORE_DENY = re.compile(
     r"(?i:\b(claude|anthropic|codex|openai|opencode|gemini|copilot|"
     r"llm|subagent|native[_-]role|AGENTS\.md|CLAUDE\.md)\b)|\bCursor\b")
 # The hexagonal dependency rule (ADR 0052): only adapters and the composition
-# roots (main.rs and the bin/ entry points) may name adapters or touch the
-# filesystem, processes, the database, the environment, or a clock. The core
-# reaches all of them through ports in coordinator/ports.rs,
-# haydn-analysis's ports.rs, and repository.rs. Each core source root lists
-# the composition paths inside it that are exempt.
-CORE_ROOTS = {"src": {"adapters", "bin", "main.rs"}, "crates/haydn-analysis/src": set()}
+# roots (the binaries) may name adapters or touch the filesystem, processes,
+# the database, the environment, or a clock. The core crates reach all of
+# them through ports in coordinator/ports.rs, haydn-analysis's ports.rs, and
+# repository.rs, so no file in them is exempt.
+CORE_CRATES = ("haydn-core", "haydn-analysis")
 INFRASTRUCTURE = re.compile(
     r"\badapters::|\bstd::(process|fs|env|net)\b|\bCommand::new\b|\brusqlite\b|"
     r"\btempfile\b|\bSystemTime\b|\bInstant::now\b|\bthread::sleep\b")
@@ -100,16 +99,13 @@ def check_core():
     require(not hits, "Core names a host or AI concept (ADR 0051):\n  " + "\n  ".join(hits))
 
     crossings = []
-    for root, composition in CORE_ROOTS.items():
-        for path in sorted((ROOT / root).rglob("*.rs")):
-            relative = path.relative_to(ROOT / root)
-            if relative.parts[0] in composition or relative.as_posix() in composition:
-                continue
+    for crate in CORE_CRATES:
+        for path in sorted((ROOT / "crates" / crate).rglob("*.rs")):
             for number, line in enumerate(path.read_text().splitlines(), 1):
                 if INFRASTRUCTURE.search(line):
-                    crossings.append(f"{root}/{relative}:{number}: {line.strip()}")
+                    crossings.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()}")
     require(not crossings,
-            "Core reaches past its ports (ADR 0052); move this into src/adapters:\n  "
+            "Core reaches past its ports (ADR 0052); move this into an adapter:\n  "
             + "\n  ".join(crossings))
 
 

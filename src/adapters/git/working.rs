@@ -14,7 +14,7 @@ use std::time::Duration;
 use super::{
     INDEX_LISTING, NulRecords, TREE_LIMIT, blob_identity, hex_name, index_records, run, unresolved,
 };
-use crate::{
+use haydn_core::{
     Result,
     repository::{
         EntryKind, Listing, TreeEntry,

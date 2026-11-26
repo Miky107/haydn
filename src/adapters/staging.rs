@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
-use crate::Result;
-use crate::coordinator::ports::{Snapshot, SnapshotStager};
+use haydn_core::Result;
+use haydn_core::coordinator::ports::{Snapshot, SnapshotStager};
 
 /// Allocates snapshot directories in the directory that holds the run store,
 /// so they share its filesystem and permissions.

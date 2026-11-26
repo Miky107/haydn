@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::{Result, repository::validate_path};
+use haydn_core::{Result, repository::validate_path};
 
 use super::{Language, ROOT};
 

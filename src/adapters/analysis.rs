@@ -9,7 +9,8 @@ use haydn_analysis::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Result, adapters::process};
+use crate::adapters::process;
+use haydn_core::Result;
 
 /// The bundled syntax and metric providers, each run as a sibling executable.
 pub fn providers() -> Providers<'static> {

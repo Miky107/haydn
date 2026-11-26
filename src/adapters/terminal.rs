@@ -1,6 +1,6 @@
 use std::io::{self, BufRead, IsTerminal, Write};
 
-use crate::{Result, coordinator::ports::Operator};
+use haydn_core::{Result, coordinator::ports::Operator};
 
 pub struct TerminalOperator;
 

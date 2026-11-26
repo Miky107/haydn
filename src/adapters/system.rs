@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use uuid::Uuid;
 
-use crate::coordinator::ports::{Clock, Ids};
+use haydn_core::coordinator::ports::{Clock, Ids};
 
 /// Random version-4 UUIDs.
 pub struct RandomIds;

@@ -1563,7 +1563,7 @@ fn record_request(
     tx.save_request(request_id, payload, &serde_json::to_string(result)?)
 }
 
-pub(crate) fn validate_id(id: &str) -> Result<()> {
+pub fn validate_id(id: &str) -> Result<()> {
     if id.is_empty()
         || id.len() > 128
         || !id

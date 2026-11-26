@@ -2,8 +2,8 @@
 //! no model or grader; the composition root selects a scripted runner for
 //! reproducible tests.
 
-use crate::Result;
-use crate::coordinator::{FactCase, TrialGrade, ports::TrialRunner};
+use haydn_core::Result;
+use haydn_core::coordinator::{FactCase, TrialGrade, ports::TrialRunner};
 
 /// No runner configured: every evaluation stays a coverage gap.
 pub struct Unconfigured;
