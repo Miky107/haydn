@@ -19,6 +19,7 @@ pub mod generated;
 pub mod limits;
 pub mod output;
 pub mod packages;
+pub mod performance;
 pub mod provider_report;
 pub mod repository;
 pub mod repository_metrics;
