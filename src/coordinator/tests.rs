@@ -1500,3 +1500,229 @@ fn offered_request_ids_are_derived_and_run_as_written() {
         "running the command again replays its result"
     );
 }
+
+fn revise_task(world: &World, run: &str, request_id: &str, outcome: &str) -> Response {
+    super::revise_task(
+        world.context(),
+        &Confirm,
+        run.into(),
+        world.revision(run),
+        request_id.into(),
+        outcome.into(),
+        vec!["the export keeps its column order".into()],
+        "the request changed".into(),
+    )
+    .unwrap()
+}
+
+/// Revise the task and return the decision it raised: (id, digest).
+fn revised(world: &World, run: &str, request_id: &str, outcome: &str) -> (String, String) {
+    let revised = revise_task(world, run, request_id, outcome);
+    let Disposition::TaskRevised {
+        decision: Some(ref decision),
+        ..
+    } = revised.disposition
+    else {
+        panic!("{}", shown(&revised));
+    };
+    (decision.id().to_owned(), decision.digest().to_owned())
+}
+
+fn decide(
+    world: &World,
+    run: &str,
+    decision: &str,
+    digest: &str,
+    option: u32,
+    id: &str,
+) -> Response {
+    super::decide(
+        world.context(),
+        &Confirm,
+        run.into(),
+        decision.into(),
+        digest.into(),
+        option,
+        id.into(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_task_revision_holds_earlier_work_until_the_operator_keeps_it() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    let (decision, digest) = revised(&world, &run, "revise", "export totals first");
+
+    let held = world.launch(&run, &attempt, Some(world.executor()));
+    assert!(
+        matches!(
+            held.disposition,
+            Disposition::RevisionHeld {
+                task_revision: 0,
+                ..
+            }
+        ),
+        "{}",
+        shown(&held)
+    );
+    let status = status_of(&world, &run);
+    assert_eq!(status["status"], "revision_held");
+    assert_eq!(status["next_action"]["action"], "revision_held");
+    assert_eq!(status["next_action"]["digest"], digest.as_str());
+    let argv = &status["next_action"]["commands"][0]["argv"];
+    assert_eq!(argv[1], "decide");
+    assert!(argv.as_array().unwrap().iter().any(|arg| arg == "1"));
+
+    let wrong = "0".repeat(64);
+    assert!(matches!(
+        decide(&world, &run, &decision, &wrong, 1, "wrong").disposition,
+        Disposition::Stale(_)
+    ));
+    let kept = decide(&world, &run, &decision, &digest, 1, "keep");
+    assert!(
+        matches!(
+            kept.disposition,
+            Disposition::DecisionSettled { option: 1, .. }
+        ),
+        "{}",
+        shown(&kept)
+    );
+    assert_eq!(
+        shown(&decide(&world, &run, &decision, &digest, 1, "keep")),
+        shown(&kept)
+    );
+    assert_eq!(
+        shown(&decide(&world, &run, &decision, &digest, 1, "keep-again")),
+        shown(&kept),
+        "a second answer with the same option recovers the first"
+    );
+    assert!(matches!(
+        decide(&world, &run, &decision, &digest, 2, "retire").disposition,
+        Disposition::Conflict(_)
+    ));
+    assert_eq!(world.state(&run).attempts[0].task_revision, 1);
+    let launched = world.send(
+        Request::Launch {
+            schema_version: 1,
+            run_id: run.clone(),
+            request_id: "launch-kept".into(),
+            attempt_id: attempt.clone(),
+        },
+        Some(world.executor()),
+    );
+    assert!(
+        matches!(launched.disposition, Disposition::LaunchClaimed(_)),
+        "{}",
+        shown(&launched)
+    );
+}
+
+#[test]
+fn retiring_held_work_frees_the_run_for_new_work() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    let (decision, digest) = revised(&world, &run, "revise", "export totals first");
+    decide(&world, &run, &decision, &digest, 2, "retire");
+    let state = world.state(&run);
+    assert_eq!(state.attempts[0].id, attempt);
+    assert!(state.attempts[0].disposition == AttemptState::Retired);
+    assert_eq!(
+        status_of(&world, &run)["next_action"]["action"],
+        "select_verifier"
+    );
+    let reserved = world.reserve(&run, "again", "unit");
+    assert!(matches!(reserved.disposition, Disposition::Reserved(_)));
+    assert_eq!(world.state(&run).attempts[1].task_revision, 1);
+}
+
+#[test]
+fn an_answer_to_a_changed_premise_is_represented_not_applied() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    let (first, digest) = revised(&world, &run, "revise", "export totals first");
+    let (second, _) = revised(&world, &run, "revise-again", "export ids first");
+    let late = decide(&world, &run, &first, &digest, 1, "late");
+    assert!(
+        matches!(late.disposition, Disposition::Stale(_)) && shown(&late).contains(&second),
+        "{}",
+        shown(&late)
+    );
+
+    cancel(&world, &run, &attempt, "cancel");
+    let state = world.state(&run);
+    let pending = state.decisions.last().unwrap();
+    let represented = decide(
+        &world,
+        &run,
+        pending.id(),
+        pending.digest(),
+        1,
+        "after-cancel",
+    );
+    assert!(
+        matches!(
+            represented.disposition,
+            Disposition::DecisionRepresented {
+                replacement: None,
+                ..
+            }
+        ),
+        "{}",
+        shown(&represented)
+    );
+    assert!(world.state(&run).attempts[0].disposition == AttemptState::Retired);
+}
+
+#[test]
+fn a_task_revision_withdraws_a_launch_that_has_not_started() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    world.launch(&run, &attempt, Some(world.executor()));
+    let handoff = world.supervisor.0.borrow()[0].2.clone();
+    let revised = revise_task(&world, &run, "revise", "export totals first");
+    assert!(
+        matches!(
+            revised.disposition,
+            Disposition::TaskRevised { decision: None, .. }
+        ),
+        "{}",
+        shown(&revised)
+    );
+    supervise(
+        world.context(),
+        &run,
+        &attempt,
+        &handoff,
+        42,
+        world.executor(),
+    )
+    .unwrap();
+    assert_eq!(world.receipt(&run).outcome, Outcome::TaskRevisedBeforeStart);
+}
+
+#[test]
+fn a_task_revision_needs_the_local_operator() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    let unconfirmed = world.send(
+        Request::Submit {
+            schema_version: 1,
+            run_id: Some(run.clone()),
+            request_id: "agent".into(),
+            expected_revision: Some(world.revision(&run)),
+            input: Input::ReviseTask {
+                outcome: "anything".into(),
+                criteria: Vec::new(),
+                reason: "agent".into(),
+            },
+        },
+        None,
+    );
+    assert!(matches!(unconfirmed.disposition, Disposition::Rejected(_)));
+    revise_task(&world, &run, "revise", "export totals first");
+    assert!(matches!(
+        revise_task(&world, &run, "same", "export totals first").disposition,
+        Disposition::Unchanged(_)
+    ));
+}
