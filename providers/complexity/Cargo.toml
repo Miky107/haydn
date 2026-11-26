@@ -14,3 +14,6 @@ tree-sitter = "=0.20.9"
 
 [lints.rust]
 unsafe_code = "forbid"
+
+# Its own workspace, so a checkout nested in another workspace still builds.
+[workspace]
