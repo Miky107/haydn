@@ -43,3 +43,9 @@ name = "java-maven"
 version = "1.0.0"
 path = "presets/java-maven.toml"
 description = "A Java project built and tested with Maven."
+
+[[presets]]
+name = "java-maven"
+version = "1.1.0"
+path = "presets/java-maven-1.1.0.toml"
+description = "A Java project built and tested with Maven, offline in a writable /work."

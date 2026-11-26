@@ -1,0 +1,27 @@
+schema_version = 1
+name = "java-maven"
+version = "1.1.0"
+description = "A Java project built and tested with Maven."
+
+[[verifications]]
+id = "verify"
+stage = "verify"
+argv = ["sh", "-c", "cp -R /repo /work/src && cd /work/src && exec mvn --batch-mode --offline -Dmaven.repo.local=/opt/m2 -Daether.syncContext.named.factory=noop verify"]
+criterion = "pom.xml"
+
+[verifications.resources]
+memory_mib = 1024
+processes = 256
+work_mib = 1024
+
+[[workflow.stages]]
+stage = "verify"
+checks = ["verify"]
+
+[[runners]]
+image = "docker.io/library/maven:3-eclipse-temurin-21"
+purpose = "Maven with a JDK; the container has no network, so build an image from it that holds the build's plugins and dependencies in /opt/m2"
+
+[[gates]]
+verifier = "verify"
+mode = "error"

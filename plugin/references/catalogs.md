@@ -1,6 +1,6 @@
 # Presets, extensions and catalogs
 
-A **preset** is a named, versioned policy fragment: verifiers, runner suggestions, gate modes, generated rules and workflow stages for one kind of project. Haydn ships `rust-cli`, `node-ts-lib`, `python-uv`, `go-module` and `java-maven`. `rust-cli` 1.1.0 and `go-module` 1.1.0 declare the container limits their builds need and copy the tree into a writable `/work`; `rust-cli` 1.1.0 suggests a runner image that has rustfmt and clippy. A pin to 1.0.0 still resolves to the unchanged 1.0.0 manifest and digest.
+A **preset** is a named, versioned policy fragment: verifiers, runner suggestions, gate modes, generated rules and workflow stages for one kind of project. Haydn ships `rust-cli`, `node-ts-lib`, `python-uv`, `go-module` and `java-maven`. `rust-cli` 1.1.0, `go-module` 1.1.0 and `java-maven` 1.1.0 declare the container limits their builds need and copy the tree into a writable `/work`; `rust-cli` 1.1.0 suggests a runner image that has rustfmt and clippy. `java-maven` 1.1.0 builds offline, so its runner image must hold the plugins and dependencies in `/opt/m2`; the stock Maven image does not. A pin to 1.0.0 still resolves to the unchanged 1.0.0 manifest and digest.
 
 An **extension** is a packaged skill or playbook, with optional verifiers. Its `extension.toml` names each file the agent reads.
 

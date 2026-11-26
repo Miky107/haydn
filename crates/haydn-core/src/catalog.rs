@@ -327,6 +327,10 @@ const BUILTIN: &[(&str, &str)] = &[
         "presets/java-maven.toml",
         include_str!("catalog/builtin/presets/java-maven.toml"),
     ),
+    (
+        "presets/java-maven-1.1.0.toml",
+        include_str!("catalog/builtin/presets/java-maven-1.1.0.toml"),
+    ),
 ];
 
 impl Catalog {

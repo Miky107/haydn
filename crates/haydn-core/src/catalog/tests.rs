@@ -95,6 +95,7 @@ fn builtin_presets_resolve_and_validate() {
             "python-uv",
             "go-module",
             "go-module",
+            "java-maven",
             "java-maven"
         ]
     );
@@ -115,6 +116,10 @@ fn new_builtin_versions_leave_old_pins_unchanged() {
         (
             "go-module",
             "sha256:dbe88b16f4d993e64e94bb5611e2a0bd22b5e8a7b177a925fd807d1ec062b979",
+        ),
+        (
+            "java-maven",
+            "sha256:f7482cbfe1380171064ed913130508af12f29d316383afc6b7d98c1d07ea1cc0",
         ),
     ] {
         let old = catalog.preset(name, Some("1.0.0"), None).unwrap();
@@ -139,6 +144,10 @@ fn new_builtin_versions_leave_old_pins_unchanged() {
         rust.preset.runners[0].image,
         "mcr.microsoft.com/devcontainers/rust:1"
     );
+    let java = catalog.preset("java-maven", Some("1.1.0"), None).unwrap();
+    let command = java.preset.verifications[0].argv.join(" ");
+    assert!(command.starts_with("sh -c cp -R /repo /work/src && cd /work/src && "));
+    assert!(command.contains("--offline -Dmaven.repo.local=/opt/m2"));
 }
 
 #[test]
