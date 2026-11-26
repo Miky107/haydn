@@ -2,8 +2,8 @@
 //! artifact files, host-process execution, the clock and identifiers, the
 //! terminal operator, trials, provider approvals (a file for tests, GitHub
 //! through `gh`), change grouping, directory catalogs, version probes, and
-//! a fake receipt signer. Only the binaries name them; the core reaches
-//! them through its ports.
+//! receipt signing (SSH signatures, plus a fake signer for tests). Only the
+//! binaries name them; the core reaches them through its ports.
 
 pub mod approvals;
 pub mod artifacts;
