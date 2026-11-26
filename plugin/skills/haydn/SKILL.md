@@ -14,6 +14,7 @@ When a question has a Haydn command, run the command and use its answer. Do not 
 | You need to know | Run |
 | --- | --- |
 | What state a run is in for a candidate | `handoff --repo . --run RUN_UUID --subject TREE_ID` |
+| What to run next for a run | `status --run RUN_UUID` |
 | Which rules and verifiers apply | `discover --repo . --policy-ref REF` |
 | What changed, pinned to tree IDs | `review --repo . --base REF --candidate REF` |
 | Which functions and calls changed | `structural --repo . --base TREE_ID --candidate TREE_ID` |
@@ -33,6 +34,16 @@ The full catalog, identities, and error handling are in [the command reference](
    - a missing or unverified review: follow the `review` skill,
    - everything recorded: follow the `deliver` skill.
 5. Report the run ID, candidate tree, the evidence IDs you relied on, and what is still pending.
+
+## Never wait by sleeping
+
+When you would wait for a run to move on, never sleep, sleep in a loop, or poll on a timer. Run `scripts/haydn status --run RUN_UUID` and follow its `next_action`:
+
+- `actor: agent`: run `argv` with `stdin` as the request. Replace `REQUEST_UUID` with a fresh UUID, and any other upper-case placeholder with the value it names.
+- `actor: operator`: show the command and wait for the operator to report the result. Then run `status` again.
+- `transferred`: continue in the store that owns the run.
+
+`status` reports the same next action for the same records. Its `lease` is advisory: an `expired` lease means no change was recorded for a while. Report it; it does not stop you.
 
 ## Operator decisions stay with the operator
 

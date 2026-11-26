@@ -33,7 +33,7 @@ Use the run the user named. Otherwise open one with an `open` request to `script
 
 1. Arm a checkpoint first if the user asked for one or a concrete condition warrants a pause. Record the reason.
 2. Submit `launch` with a fresh request ID. On `checkpoint_held`, show the hold and let the operator decide with `checkpoint`.
-3. Inspect the run. If the outcome is unknown, `reconcile` the original attempt ID. Never start a second attempt to replace an unknown one.
+3. Inspect the run. If the outcome is unknown, `reconcile` the original attempt ID. To wait for a running attempt, run `scripts/haydn status --run RUN_UUID` and follow its `next_action`; never sleep or poll. Never start a second attempt to replace an unknown one.
 4. For a `generated.ID` verifier, the receipt shows the regenerated outputs. Run `generated --base BASE_TREE --candidate CANDIDATE_TREE --run RUN_UUID --store PATH` to compare them with the candidate. `regenerated_outputs_differ` names each output that is stale, missing, or not produced by the generator. Fix the sources or generator and regenerate; do not edit the outputs by hand.
 5. If the binding declares a case report, inspect with `verification_subject` to read per-case statuses.
 

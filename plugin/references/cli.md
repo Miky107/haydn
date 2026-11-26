@@ -38,9 +38,12 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Which runs does the store hold, and where does each stand? | `runs list [--store PATH] [--repository PATH] [--status STATUS] [--subject TREE_ID]` |
 | What did a recorded request ask, and what was decided? | `request show [--store PATH] --request-id UUID` |
 | How did a run reach its current state? | `history [--store PATH] --run RUN_UUID` |
+| Where does a run stand, and what runs next? | `status [--store PATH] --run RUN_UUID` |
 | Which identity must a transfer bundle name to enter this store? | `transfer identity [--store PATH]` |
 
 A refusal naming `store upgrade` means the store predates this build: report it and upgrade only when the operator asks. A store under maintenance keeps state changes pending; retry after it ends. A backup passed as `--store` answers reads but never admits or launches work.
+
+`status` reports a run's holds, current attempt, lease and `next_action`. The next action comes from the stored run alone, so the same records give the same action. It names who runs it (`agent` or `operator`), the exact `argv`, and the request for standard input. Replace `REQUEST_UUID` with a fresh UUID. Run `status` instead of sleeping or polling. The lease is renewed by every recorded change and reads `expired` after 30 minutes without one. It is advisory and never moves ownership.
 
 `runs list` reports the next step for each run, or `transferred` when another store owns it. Use it to find a run the user names, not to choose one for them. `request show` recovers a lost response by its request ID. Every request input must be strict JSON: no duplicate or unknown members, no trailing data, valid UTF-8, and integers only up to 9007199254740991.
 
