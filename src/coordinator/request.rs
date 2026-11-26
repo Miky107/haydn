@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint::{Control, Transition};
-use crate::limits::{Budget, Deadline};
+use crate::limits::{Budget, Deadline, Unit};
 use crate::repository::Binding;
 
 use super::evaluation::ReviewerAttestation;
@@ -233,6 +233,15 @@ pub(super) enum Input {
     RetireAssignment {
         assignment_id: String,
         reason: String,
+    },
+    /// Metered usage the agent or host observed, charged once per request id.
+    /// It needs no run revision: a report can arrive while the run moves on.
+    ReportUsage {
+        unit: Unit,
+        amount: u64,
+        /// The attempt the usage belongs to; absent for work outside any attempt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt_id: Option<String>,
     },
 }
 

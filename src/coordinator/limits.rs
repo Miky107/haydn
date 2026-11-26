@@ -5,10 +5,13 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::ports::Clock;
-use super::{Attempt, AttemptState};
+use super::ports::{Clock, Transaction};
+use super::response::{Disposition, Response, refuse, reject};
+use super::{Attempt, AttemptState, Run, record_run};
 use crate::Result;
-use crate::limits::{Budget, Deadline, Governs, Kind, Start, validate_budgets, validate_deadlines};
+use crate::limits::{
+    Budget, Deadline, Governs, Kind, Start, Unit, validate_budgets, validate_deadlines,
+};
 
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct RunLimits {
@@ -27,6 +30,22 @@ pub(super) struct RunLimits {
     starts: Vec<Started>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     observations: Vec<Observation>,
+    /// Metered usage the agent or host reported, in arrival order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reported: Vec<UsageReport>,
+}
+
+/// One metered usage report, charged to every budget in its unit that
+/// covers its attempt's verifier.
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+pub struct UsageReport {
+    pub request_id: String,
+    pub unit: Unit,
+    pub amount: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -185,13 +204,17 @@ impl RunLimits {
         Ok(())
     }
 
-    /// The first enforced ceiling the counted usage plus `adding` exceeds.
+    /// The first enforced ceiling the counted usage plus `adding` exceeds,
+    /// or a metered ceiling reported usage has reached.
     pub fn exhausted(
         &self,
         attempts: &[Attempt],
         verifier: &str,
         adding: u64,
     ) -> Option<Exhausted> {
+        if let Some(held) = self.metered_held(Some(verifier)).into_iter().next() {
+            return Some(held);
+        }
         self.applicable(verifier)
             .filter(|declared| declared.budget.kind == Kind::Ceiling)
             .find_map(|declared| {
@@ -204,6 +227,50 @@ impl RunLimits {
                     outstanding: counted.outstanding,
                 })
             })
+    }
+
+    /// Record a metered usage report. A charge without a qualified bound
+    /// cannot be refused, so it is recorded even past the ceiling.
+    pub fn report_usage(&mut self, report: UsageReport) {
+        self.reported.push(report);
+    }
+
+    /// Metered ceilings whose reported usage has reached the limit, so no
+    /// new work fits. `None` takes only run-wide budgets; a verifier also
+    /// takes its assignment budgets.
+    pub fn metered_held(&self, verifier: Option<&str>) -> Vec<Exhausted> {
+        self.budgets
+            .iter()
+            .filter(|declared| {
+                !declared.budget.unit.managed()
+                    && declared.budget.kind == Kind::Ceiling
+                    && declared
+                        .budget
+                        .verifier
+                        .as_deref()
+                        .is_none_or(|id| Some(id) == verifier)
+            })
+            .filter_map(|declared| {
+                let reported = self.reported_for(&declared.budget)?;
+                (reported >= declared.budget.limit).then(|| Exhausted {
+                    budget_id: declared.budget.id.clone(),
+                    limit: declared.budget.limit,
+                    settled: reported,
+                    outstanding: 0,
+                })
+            })
+            .collect()
+    }
+
+    /// The reported usage a metered budget covers, or `None` before any report.
+    fn reported_for(&self, budget: &Budget) -> Option<u64> {
+        let mut covered = self
+            .reported
+            .iter()
+            .filter(|report| covers(budget, report))
+            .peekable();
+        covered.peek()?;
+        Some(covered.fold(0u64, |sum, report| sum.saturating_add(report.amount)))
     }
 
     fn applicable(&self, verifier: &str) -> impl Iterator<Item = &Declared> {
@@ -351,6 +418,60 @@ impl RunLimits {
     }
 }
 
+fn covers(budget: &Budget, report: &UsageReport) -> bool {
+    report.unit == budget.unit
+        && budget
+            .verifier
+            .as_ref()
+            .is_none_or(|id| report.verifier.as_ref() == Some(id))
+}
+
+/// Record a metered usage report against the run's budgets. The request id
+/// makes it idempotent: a replay reads the recorded response.
+pub(super) fn report_usage(
+    clock: &dyn Clock,
+    tx: &dyn Transaction,
+    run: &mut Run,
+    request_id: &str,
+    unit: Unit,
+    amount: u64,
+    attempt_id: Option<String>,
+) -> Result<Response> {
+    if unit.managed() {
+        return Ok(reject("the coordinator counts attempts itself"));
+    }
+    if amount == 0 {
+        return Ok(reject("a usage report charges at least one unit"));
+    }
+    let verifier = match &attempt_id {
+        None => None,
+        Some(id) => match run.attempts.iter().find(|attempt| &attempt.id == id) {
+            Some(attempt) => Some(attempt.binding.id.clone()),
+            None => return Ok(refuse(Disposition::Pending, "attempt does not exist")),
+        },
+    };
+    run.limits.report_usage(UsageReport {
+        request_id: request_id.to_owned(),
+        unit,
+        amount,
+        attempt_id: attempt_id.clone(),
+        verifier: verifier.clone(),
+    });
+    record_run(tx, clock, run, "usage_reported")?;
+    Ok(Disposition::UsageRecorded {
+        run_id: run.id.clone(),
+        attempt_id,
+        decided_revision: run.revision.to_string(),
+        held_budget_ids: run
+            .limits
+            .metered_held(verifier.as_deref())
+            .into_iter()
+            .map(|held| held.budget_id)
+            .collect(),
+    }
+    .into())
+}
+
 #[derive(Default)]
 struct Counted {
     settled: u64,
@@ -395,6 +516,8 @@ pub struct BudgetStatus {
     pub enforcement: Enforcement,
     pub usage: Usage,
     pub charges: Vec<ChargeStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reports: Vec<UsageReport>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -406,6 +529,9 @@ pub enum Enforcement {
     Advisory,
     /// The unit has no qualified per-admission bound; nothing is charged or refused.
     Pending,
+    /// New work holds once reported usage reaches the ceiling. A launch's
+    /// charge is not bounded, so reported usage can pass it.
+    Reported,
     /// Readings are recorded at the boundary, but haydn cannot act on expiry there.
     Observed,
 }
@@ -422,6 +548,12 @@ pub enum Usage {
     },
     /// Usage in a metered unit the host does not observe.
     Unknown,
+    /// The sum of the usage reports this budget covers.
+    Reported {
+        reported: u64,
+        available: u64,
+        breached: bool,
+    },
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -476,11 +608,28 @@ impl RunLimits {
             .map(|declared| {
                 let budget = &declared.budget;
                 if !budget.unit.managed() {
+                    let usage = match self.reported_for(budget) {
+                        None => Usage::Unknown,
+                        Some(reported) => Usage::Reported {
+                            reported,
+                            available: budget.limit.saturating_sub(reported),
+                            breached: reported > budget.limit,
+                        },
+                    };
                     return BudgetStatus {
                         declared: declared.clone(),
-                        enforcement: Enforcement::Pending,
-                        usage: Usage::Unknown,
+                        enforcement: match budget.kind {
+                            Kind::Ceiling => Enforcement::Reported,
+                            Kind::Target => Enforcement::Advisory,
+                        },
+                        usage,
                         charges: Vec::new(),
+                        reports: self
+                            .reported
+                            .iter()
+                            .filter(|report| covers(budget, report))
+                            .cloned()
+                            .collect(),
                     };
                 }
                 let counted = self.counted(&budget.id, attempts);
@@ -508,6 +657,7 @@ impl RunLimits {
                             state: charge_state(attempts, &charge.attempt_id),
                         })
                         .collect(),
+                    reports: Vec::new(),
                 }
             })
             .collect();

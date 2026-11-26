@@ -966,7 +966,22 @@ fn submit(
             let Some(mut run) = load_run(tx.as_ref(), run_id)? else {
                 return Ok(refuse(Disposition::Pending, "run does not exist"));
             };
-            if let Input::Decide {
+            if let Input::ReportUsage {
+                unit,
+                amount,
+                attempt_id,
+            } = input
+            {
+                limits::report_usage(
+                    context.clock,
+                    tx.as_ref(),
+                    &mut run,
+                    request_id,
+                    unit,
+                    amount,
+                    attempt_id,
+                )?
+            } else if let Input::Decide {
                 decision_id,
                 digest,
                 option,
@@ -1087,7 +1102,9 @@ fn submit(
                     | Input::ConcludeExperiment { .. }) => {
                         experiments::submit(context, tx.as_ref(), &mut run, experiment)?
                     }
-                    Input::Open { .. } | Input::Decide { .. } => unreachable!(),
+                    Input::Open { .. } | Input::Decide { .. } | Input::ReportUsage { .. } => {
+                        unreachable!()
+                    }
                     Input::ReconcileScope { subject } => {
                         scope::reconcile_scope(context, tx.as_ref(), &mut run, &subject)?
                     }

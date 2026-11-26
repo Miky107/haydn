@@ -166,6 +166,16 @@ pub(super) enum Disposition {
         settled: u64,
         outstanding: u64,
     },
+    /// A metered usage report is recorded (ADR 0030).
+    UsageRecorded {
+        run_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attempt_id: Option<String>,
+        decided_revision: String,
+        /// Run-wide metered ceilings the reported usage has reached; they
+        /// hold new work.
+        held_budget_ids: Vec<String>,
+    },
     /// A recorded deadline has expired for this boundary (ADR 0045).
     DeadlineExpired {
         run_id: String,
@@ -436,6 +446,7 @@ impl Response {
             | Paused { run_id, .. }
             | CancellationRecorded { run_id, .. }
             | BudgetExhausted { run_id, .. }
+            | UsageRecorded { run_id, .. }
             | ContinuationRecorded { run_id, .. }
             | ContinuationStepped { run_id, .. }
             | DeadlineExpired { run_id, .. }

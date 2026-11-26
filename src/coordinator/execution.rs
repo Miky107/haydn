@@ -58,6 +58,24 @@ pub(super) fn launch(
         return Ok(result);
     }
     let task_revision = attempt.task_revision;
+    if let Some(held) = run
+        .limits
+        .metered_held(Some(&attempt.binding.id))
+        .into_iter()
+        .next()
+    {
+        let result = Response::from(Disposition::BudgetExhausted {
+            run_id: run_id.to_owned(),
+            attempt_id: Some(attempt_id.to_owned()),
+            budget_id: held.budget_id,
+            limit: held.limit,
+            settled: held.settled,
+            outstanding: held.outstanding,
+        });
+        record_request(tx.as_ref(), request_id, payload, &result)?;
+        tx.commit()?;
+        return Ok(result);
+    }
     if task_revision < super::task::current(&run) {
         let result = Response::from(Disposition::RevisionHeld {
             run_id: run_id.to_owned(),

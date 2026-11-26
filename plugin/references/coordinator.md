@@ -46,7 +46,13 @@ Add `budgets` and `deadlines` to the open input only when the user or task state
 "budgets":[{"id":"BUDGET_ID","unit":"attempts","limit":LIMIT}],"deadlines":[{"id":"DEADLINE_ID","governs":"new_launches","limit":{"measure":"elapsed","duration_ms":DURATION_MS}}]
 ```
 
-Each reservation charges every applicable `attempts` budget. A retired attempt releases its charge. `budget_exhausted` and `deadline_expired` are final for that request: report the named budget or deadline and do not retry with a fresh request ID. A `pending` reservation or launch after a clock discontinuity stays pending until the clock passes its last recorded reading. An expiry before the backend start retires the attempt with `outcome: deadline_expired_before_start`. A `running_work` deadline stops the attempt at the next reconcile with the approved runner. `tokens` and `cost_micros` budgets are reported with `enforcement: pending`; nothing meters them yet. Read the state with `scripts/haydn budget --run RUN_UUID`.
+Each reservation charges every applicable `attempts` budget. A retired attempt releases its charge. `budget_exhausted` and `deadline_expired` are final for that request: report the named budget or deadline and do not retry with a fresh request ID. A `pending` reservation or launch after a clock discontinuity stays pending until the clock passes its last recorded reading. An expiry before the backend start retires the attempt with `outcome: deadline_expired_before_start`. A `running_work` deadline stops the attempt at the next reconcile with the approved runner. `tokens` and `cost_micros` budgets are metered: report the usage you or the host observed, once per request ID, with no `expected_revision`. Name the attempt when the usage belongs to one, so its verifier's budgets count it:
+
+```json
+{"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","input":{"kind":"report_usage","unit":"tokens","amount":AMOUNT,"attempt_id":"ATTEMPT_UUID"}}
+```
+
+The answer is `usage_recorded` with the `held_budget_ids` the reports have reached. Usage past a ceiling is still recorded and shows as `breached`. Once a ceiling is reached, reserve and launch answer `budget_exhausted` and `status` answers `budget_held`, which `continue` stops on. Raising the limit is the operator's decision. Read the state with `scripts/haydn budget --run RUN_UUID`.
 
 ## Design experiments
 

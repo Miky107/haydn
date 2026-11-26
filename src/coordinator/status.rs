@@ -181,6 +181,15 @@ pub enum NextAction {
         conflicts: Vec<String>,
         commands: Vec<Invocation>,
     },
+    /// Reported metered usage reached a ceiling, so new work holds (ADR
+    /// 0030). Settled work and its evidence stay as they are; an
+    /// extension follows the applicable authorization.
+    BudgetHeld {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attempt_id: Option<String>,
+        budget_ids: Vec<String>,
+        commands: Vec<Invocation>,
+    },
     /// Another store owns the run; this store takes no further step.
     Transferred { store_id: String, revision: String },
     /// The run was archived at `revision` and is read-only; no step remains.
@@ -295,6 +304,18 @@ pub(super) fn next_action(
         }
         if let Some(action) = line.assignments(records)? {
             return Ok(action);
+        }
+    }
+    let launching = run.attempts.last().filter(|_| matches!(step, Next::Launch));
+    if launching.is_some() || matches!(step, Next::SelectVerifier) || run.attempts.is_empty() {
+        let verifier = launching.map(|attempt| attempt.binding.id.as_str());
+        let held = run.limits.metered_held(verifier);
+        if !held.is_empty() {
+            return Ok(NextAction::BudgetHeld {
+                attempt_id: launching.map(|attempt| attempt.id.clone()),
+                budget_ids: held.into_iter().map(|held| held.budget_id).collect(),
+                commands: vec![line.operator("budget", &[])],
+            });
         }
     }
     let Some(attempt) = run.attempts.last() else {

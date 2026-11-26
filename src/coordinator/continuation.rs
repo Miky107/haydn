@@ -178,7 +178,8 @@ pub fn continue_run(
             | NextAction::CheckpointHeld { .. }
             | NextAction::Paused { .. }
             | NextAction::RevisionHeld { .. }
-            | NextAction::IntegrationHeld { .. } => {
+            | NextAction::IntegrationHeld { .. }
+            | NextAction::BudgetHeld { .. } => {
                 return stop(Stop::NeedsOperator, transitions, action);
             }
             NextAction::Archived { .. } => {
