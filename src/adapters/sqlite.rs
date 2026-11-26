@@ -71,6 +71,8 @@ fn format_3(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
     )
 }
 
+mod transfer;
+pub use transfer::{export, identity, import};
 
 pub struct SqliteRunStore(PathBuf);
 

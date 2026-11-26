@@ -238,6 +238,28 @@ enum Command {
         #[command(flatten)]
         runner: RunnerOptions,
     },
+    /// List the runs a store holds.
+    Runs {
+        #[command(subcommand)]
+        action: RunsAction,
+    },
+    /// Show a recorded request and its disposition.
+    Request {
+        #[command(subcommand)]
+        action: RequestAction,
+    },
+    /// Rebuild a run's history from its recorded revisions.
+    History {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+    },
+    /// Move a run's ownership to another store.
+    Transfer {
+        #[command(subcommand)]
+        action: TransferAction,
+    },
     /// Report, upgrade, or back up the local run store.
     Store {
         #[command(subcommand)]
@@ -329,6 +351,70 @@ enum StoreAction {
         #[arg(long)]
         to: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+enum RunsAction {
+    /// Report each run with its status, repository, subject and last activity.
+    List {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Only runs for this repository.
+        #[arg(long)]
+        repository: Option<PathBuf>,
+        /// Only runs with this status, such as `await_approval` or `transferred`.
+        #[arg(long, value_parser = run_status)]
+        status: Option<coordinator::RunStatus>,
+        /// Only runs with an attempt or evaluation for this subject.
+        #[arg(long)]
+        subject: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum RequestAction {
+    /// Report a request by its identifier, with the run it belongs to.
+    Show {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        request_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum TransferAction {
+    /// Report the identity a transfer bundle must name to enter this store.
+    Identity {
+        #[arg(long)]
+        store: Option<PathBuf>,
+    },
+    /// Confirm, seal and record the handoff of one run to another store.
+    Export {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        /// The destination's identity from `transfer identity`.
+        #[arg(long)]
+        to_store: String,
+        /// New file for the sealed bundle.
+        #[arg(long)]
+        to: PathBuf,
+    },
+    /// Confirm and admit a bundle addressed to this store.
+    Import {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        from: PathBuf,
+    },
+}
+
+fn run_status(value: &str) -> std::result::Result<coordinator::RunStatus, String> {
+    use serde::de::{Deserialize, IntoDeserializer, value::Error};
+    coordinator::RunStatus::deserialize(IntoDeserializer::<Error>::into_deserializer(value))
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Subcommand)]
@@ -691,6 +777,7 @@ fn run(cli: Cli) -> Result<()> {
                     Some(path) => read_bounded(std::fs::File::open(path)?)?,
                     None => read_input()?,
                 };
+                haydn::strict_json::validate(&bytes)?;
                 let submission = serde_json::from_slice(&bytes)?;
                 let evidence =
                     reviewer_session
@@ -752,6 +839,27 @@ fn run(cli: Cli) -> Result<()> {
                 execution.as_ref().map(LocalExecution::executor),
             )?)
         }
+        Command::Runs {
+            action:
+                RunsAction::List {
+                    store,
+                    repository,
+                    status,
+                    subject,
+                },
+        } => emit(&coordinator::list_runs(
+            &run_store(store)?,
+            &coordinator::RunFilter {
+                repository: repository.map(std::fs::canonicalize).transpose()?,
+                status,
+                subject,
+            },
+        )?),
+        Command::Request {
+            action: RequestAction::Show { store, request_id },
+        } => emit(&coordinator::show_request(&run_store(store)?, &request_id)?),
+        Command::History { store, run } => emit(&coordinator::history(&run_store(store)?, &run)?),
+        Command::Transfer { action } => transfer(action),
         Command::Store { action } => match action {
             StoreAction::Status { store } => emit(&sqlite::status(run_store(store)?.path())?),
             StoreAction::Upgrade { store } => emit(&sqlite::upgrade(run_store(store)?.path())?),
@@ -844,6 +952,59 @@ fn run(cli: Cli) -> Result<()> {
                 scope,
                 reason,
             )?)
+        }
+    }
+}
+
+fn transfer(action: TransferAction) -> Result<()> {
+    match action {
+        TransferAction::Identity { store } => emit(&sqlite::identity(run_store(store)?.path())?),
+        TransferAction::Export {
+            store,
+            run,
+            to_store,
+            to,
+        } => {
+            let store = run_store(store)?;
+            let history = coordinator::history(&store, &run)?;
+            let presentation = format!(
+                "Hand run {run} to store {to_store}?\n\
+                 This store ({}) keeps a read-only copy and refuses every further \
+                 change to the run.\n{}",
+                history.store_id().unwrap_or("unknown"),
+                serde_json::to_string_pretty(history.ownership())?
+            );
+            if !TerminalOperator.confirm(&presentation, "transfer")? {
+                return Err("transfer declined at the terminal; nothing was recorded".into());
+            }
+            emit(&sqlite::export(store.path(), &run, &to_store, &to)?)
+        }
+        TransferAction::Import { store, from } => {
+            const LIMIT: u64 = 64 * 1024 * 1024;
+            let mut bytes = Vec::new();
+            std::fs::File::open(&from)?
+                .take(LIMIT + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > LIMIT {
+                return Err("transfer bundle exceeds 64 MiB".into());
+            }
+            let bundle = haydn::transfer::Bundle::open(&bytes)?;
+            let content = &bundle.content;
+            let presentation = format!(
+                "Take ownership of run {} at revision {} from store {}?\n\
+                 The bundle is addressed to store {} and carries {} revisions and {} \
+                 requests.",
+                content.run_id,
+                content.revision,
+                content.source_store,
+                content.destination_store,
+                content.events.len(),
+                content.requests.len()
+            );
+            if !TerminalOperator.confirm(&presentation, "transfer")? {
+                return Err("transfer declined at the terminal; nothing was recorded".into());
+            }
+            emit(&sqlite::import(run_store(store)?.path(), &bytes)?)
         }
     }
 }

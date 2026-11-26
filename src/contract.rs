@@ -27,7 +27,7 @@ pub const SCHEMAS: [(&str, &str); 3] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 26] = [
+pub const OUTPUTS: [(&str, &str); 32] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("review-output", "review"),
@@ -54,6 +54,12 @@ pub const OUTPUTS: [(&str, &str); 26] = [
     ("packages-output", "packages"),
     ("surface-output", "surface"),
     ("similar-output", "similar"),
+    ("runs-list-output", "runs list"),
+    ("request-show-output", "request show"),
+    ("history-output", "history"),
+    ("transfer-identity-output", "transfer identity"),
+    ("transfer-export-output", "transfer export"),
+    ("transfer-import-output", "transfer import"),
 ];
 
 pub fn schema(name: &str) -> Result<Schema> {
@@ -87,6 +93,12 @@ pub fn schema(name: &str) -> Result<Schema> {
         "packages-output" => output::<crate::packages::PackageReport>(),
         "surface-output" => output::<crate::analysis::units::SurfaceReport>(),
         "similar-output" => output::<crate::analysis::units::SimilarReport>(),
+        "runs-list-output" => output::<coordinator::RunList>(),
+        "request-show-output" => output::<coordinator::RequestRecord>(),
+        "history-output" => output::<coordinator::RunHistory>(),
+        "transfer-identity-output" => output::<crate::transfer::StoreIdentity>(),
+        "transfer-export-output" => output::<crate::transfer::TransferExport>(),
+        "transfer-import-output" => output::<crate::transfer::TransferImport>(),
         _ => return Err(format!("unknown schema {name}; see haydn version").into()),
     })
 }
