@@ -7,6 +7,7 @@ use std::path::Path;
 use super::ports::RunnerOptions;
 use super::status::{Actor, next_action};
 use super::*;
+use crate::gates::{GateClass, GateMode};
 use crate::transfer::Ownership;
 
 /// A host hook event, reduced to what a decision needs.
@@ -29,6 +30,7 @@ pub enum HookVerdict {
 
 pub fn hook(
     store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
     runner: &dyn RunnerOptions,
     store_path: Option<&Path>,
     cwd: &Path,
@@ -39,10 +41,16 @@ pub fn hook(
     }
     let records = store.read()?;
     let Some(run) = active_run(records.as_ref(), cwd)? else {
-        return Ok(HookVerdict::Allow);
+        let sibling = bound_elsewhere(records.as_ref(), repositories, cwd)?;
+        return Ok(sibling
+            .and_then(|run| worktree_block(repositories, &run, cwd, event))
+            .map_or(HookVerdict::Allow, HookVerdict::Block));
     };
     if !run.hooks.enabled {
         return Ok(HookVerdict::Allow);
+    }
+    if let Some(reason) = worktree_block(repositories, &run, cwd, event) {
+        return Ok(HookVerdict::Block(reason));
     }
     let id = &run.id;
     Ok(match event {
@@ -111,21 +119,111 @@ pub fn hook(
     })
 }
 
-/// The run whose repository holds `cwd`: the innermost one, preferring
-/// one without a delivery for its latest candidate. Archived and
-/// transferred runs take no part.
-fn active_run(records: &dyn Records, cwd: &Path) -> Result<Option<Run>> {
-    let mut best: Option<Run> = None;
+/// Deny an edit or a commit made outside the checkout and branch an
+/// undelivered run is bound to, when its `worktree` gate is `error`.
+/// Paths outside every checkout of the run's repository are left alone.
+fn worktree_block(
+    repositories: &dyn RepositoryProvider,
+    run: &Run,
+    cwd: &Path,
+    event: &HookEvent,
+) -> Option<String> {
+    let bound = run.checkout.as_ref()?;
+    if !run.hooks.enabled
+        || run.gates.mode(GateClass::Worktree) != GateMode::Error
+        || unmet::delivered(run)
+    {
+        return None;
+    }
+    let mut places: Vec<&Path> = match event {
+        HookEvent::Edit { paths } => paths.iter().filter_map(|path| path.parent()).collect(),
+        HookEvent::Shell { command } if commits_or_pushes(command) => vec![cwd],
+        _ => return None,
+    };
+    places.dedup();
+    let issues: Vec<_> = places
+        .into_iter()
+        .filter_map(|place| checkout_of(repositories, place))
+        .filter(|now| now.common_dir == bound.common_dir)
+        .flat_map(|now| crate::worktree::assess(bound, Some(&now)))
+        .map(|issue| issue.detail)
+        .collect();
+    if issues.is_empty() {
+        return None;
+    }
+    let branch = bound.branch.as_deref().unwrap_or("a detached head");
+    Some(format!(
+        "haydn run {} is bound to {} on {branch}: {}. Work there, or ask the operator to set `[gates] worktree` to `warning`.",
+        run.id,
+        bound.path.display(),
+        issues.join("; ")
+    ))
+}
+
+/// The checkout holding `place`, from its nearest directory that opens.
+fn checkout_of(
+    repositories: &dyn RepositoryProvider,
+    place: &Path,
+) -> Option<crate::worktree::Checkout> {
+    place.ancestors().find_map(|directory| {
+        repositories
+            .open(directory)
+            .and_then(|repository| repository.checkout())
+            .ok()
+            .flatten()
+    })
+}
+
+/// An undelivered run bound to another checkout of the repository that
+/// holds `cwd`, for a session no run's repository contains.
+fn bound_elsewhere(
+    records: &dyn Records,
+    repositories: &dyn RepositoryProvider,
+    cwd: &Path,
+) -> Result<Option<Run>> {
+    let mut runs = eligible_runs(records)?
+        .into_iter()
+        .filter(|run| run.checkout.is_some() && !unmet::delivered(run))
+        .peekable();
+    if runs.peek().is_none() {
+        return Ok(None);
+    }
+    let Some(here) = checkout_of(repositories, cwd) else {
+        return Ok(None);
+    };
+    Ok(runs.find(|run| {
+        run.checkout
+            .as_ref()
+            .is_some_and(|bound| bound.sibling_of(&here))
+    }))
+}
+
+/// Runs neither archived nor transferred away.
+fn eligible_runs(records: &dyn Records) -> Result<Vec<Run>> {
+    let mut runs = Vec::new();
     for (id, state) in records.runs()? {
         let run: Run = serde_json::from_str(&state)
             .map_err(|error| format!("run {id} has an unreadable record: {error}"))?;
-        if !cwd.starts_with(&run.repository)
-            || records.archive(&id)?.is_some()
+        if records.archive(&id)?.is_some()
             || matches!(
                 Ownership::from_records(&records.transfers(&id)?),
                 Ownership::Transferred { .. }
             )
         {
+            continue;
+        }
+        runs.push(run);
+    }
+    Ok(runs)
+}
+
+/// The run whose repository holds `cwd`: the innermost one, preferring
+/// one without a delivery for its latest candidate. Archived and
+/// transferred runs take no part.
+fn active_run(records: &dyn Records, cwd: &Path) -> Result<Option<Run>> {
+    let mut best: Option<Run> = None;
+    for run in eligible_runs(records)? {
+        if !cwd.starts_with(&run.repository) {
             continue;
         }
         let rank = |run: &Run| (run.repository.components().count(), !unmet::delivered(run));

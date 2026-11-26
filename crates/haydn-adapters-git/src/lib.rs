@@ -21,6 +21,7 @@ use haydn_core::{
         UnresolvedReason::{self, *},
         text_sources, validate_path,
     },
+    worktree::Checkout,
 };
 
 pub mod catalogs;
@@ -181,6 +182,52 @@ impl RepositoryView for Repository {
                 .write_all(&data)?;
         }
         Ok(())
+    }
+
+    fn checkout(&self) -> Result<Option<Checkout>> {
+        let line = |bytes: Vec<u8>| -> Result<String> {
+            Ok(String::from_utf8(bytes)?.trim_end_matches('\n').to_owned())
+        };
+        let common = line(git(
+            &self.root,
+            &["rev-parse", "--git-common-dir"],
+            64 * 1024,
+        )?)?;
+        let common_dir = fs::canonicalize(self.root.join(common))?;
+        let symbolic = |reference: &str| -> Result<Option<String>> {
+            git_unless(
+                &self.root,
+                &["symbolic-ref", "-q", "--short", reference],
+                64 * 1024,
+                Some(1),
+            )?
+            .map(line)
+            .transpose()
+        };
+        let branch = symbolic("HEAD")?;
+        let mut default_branch = symbolic("refs/remotes/origin/HEAD")?
+            .map(|name| name.trim_start_matches("origin/").to_owned());
+        if default_branch.is_none() {
+            for candidate in ["main", "master"] {
+                let reference = format!("refs/heads/{candidate}");
+                let found = git_unless(
+                    &self.root,
+                    &["show-ref", "--verify", "-q", &reference],
+                    1024,
+                    Some(1),
+                )?;
+                if found.is_some() {
+                    default_branch = Some(candidate.to_owned());
+                    break;
+                }
+            }
+        }
+        Ok(Some(Checkout {
+            path: self.root.clone(),
+            branch,
+            default_branch,
+            common_dir,
+        }))
     }
 
     fn staged(&self) -> Result<Listing> {

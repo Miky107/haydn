@@ -204,6 +204,9 @@ struct Run {
     /// Provider review states, oldest first; the latest one counts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     provider_approvals: Vec<approvals::ApprovalRecord>,
+    /// The checkout and branch the run opened in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkout: Option<crate::worktree::Checkout>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -1063,6 +1066,7 @@ fn submit(
                 hooks: discovery.hooks,
                 external_drafts: Vec::new(),
                 provider_approvals: Vec::new(),
+                checkout: repo.checkout().ok().flatten(),
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {

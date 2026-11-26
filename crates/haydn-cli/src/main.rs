@@ -1839,6 +1839,7 @@ fn run(cli: Cli) -> Result<()> {
             let records = run_store(store.clone())?;
             let verdict = coordinator::hook(
                 &records,
+                &git::GitRepositories,
                 &OciRunnerOptions,
                 store.as_deref(),
                 &resolved(&input.cwd),

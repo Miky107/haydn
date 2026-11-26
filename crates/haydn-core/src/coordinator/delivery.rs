@@ -136,6 +136,7 @@ impl DeliveryEvidence {
 pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
     match requirement {
         "scope" => Some(GateClass::Scope),
+        "worktree" => Some(GateClass::Worktree),
         "independent_review" => Some(GateClass::Review),
         "external_approvals" => Some(GateClass::ExternalApprovals),
         "delivery_policy" | "target" | "policy" | "task_revision" => None,
@@ -228,6 +229,17 @@ pub(super) fn verifier_input_status<'a>(
     (CASES_PASSED, Vec::new())
 }
 
+/// How the run's repository has drifted from the checkout the run is
+/// bound to; nothing for a run opened without a binding.
+pub(super) fn worktree_drift(
+    repository: &dyn RepositoryView,
+    run: &Run,
+) -> Vec<crate::worktree::WorktreeIssue> {
+    run.checkout.as_ref().map_or_else(Vec::new, |bound| {
+        crate::worktree::assess(bound, repository.checkout().ok().flatten().as_ref())
+    })
+}
+
 pub(super) fn delivery_evidence(
     repositories: &dyn RepositoryProvider,
     run: &Run,
@@ -274,6 +286,9 @@ pub(super) fn delivery_evidence(
         {
             evidence.block("scope", reason);
         }
+    }
+    for issue in worktree_drift(repository.as_ref(), run) {
+        evidence.block("worktree", issue.reason.as_str());
     }
     acceptance(repository.as_ref(), run, policy, &mut evidence)?;
     evidence.apply_gates(run);

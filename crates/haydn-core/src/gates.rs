@@ -37,10 +37,13 @@ pub enum GateClass {
     Budgets,
     /// The reviewers and approvals the provider records for the head.
     ExternalApprovals,
+    /// Work outside the run's bound checkout and branch, or on the
+    /// repository's default branch. Reported, not held, by default.
+    Worktree,
 }
 
 impl GateClass {
-    pub const ALL: [GateClass; 7] = [
+    pub const ALL: [GateClass; 8] = [
         GateClass::Verification,
         GateClass::Generated,
         GateClass::Findings,
@@ -48,6 +51,7 @@ impl GateClass {
         GateClass::Review,
         GateClass::Budgets,
         GateClass::ExternalApprovals,
+        GateClass::Worktree,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -59,6 +63,15 @@ impl GateClass {
             GateClass::Review => "review",
             GateClass::Budgets => "budgets",
             GateClass::ExternalApprovals => "external_approvals",
+            GateClass::Worktree => "worktree",
+        }
+    }
+
+    /// The mode a class takes when no policy names it.
+    pub fn default_mode(self) -> GateMode {
+        match self {
+            GateClass::Worktree => GateMode::Warning,
+            _ => GateMode::Error,
         }
     }
 
@@ -69,7 +82,7 @@ impl GateClass {
 }
 
 /// The `[gates]` table: one mode per requirement class, absent meaning
-/// `error` at the root and unchanged in a nested policy, and a mode per
+/// the class's default mode at the root and unchanged in a nested policy, and a mode per
 /// verifier.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -88,6 +101,8 @@ pub struct GateModes {
     pub budgets: Option<GateMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_approvals: Option<GateMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<GateMode>,
     /// Modes for single verifiers, overriding their class's mode.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verifiers: Vec<Gate>,
@@ -100,7 +115,7 @@ impl GateModes {
 
     /// The mode of a requirement class.
     pub fn mode(&self, class: GateClass) -> GateMode {
-        self.slot(class).unwrap_or(GateMode::Error)
+        self.slot(class).unwrap_or(class.default_mode())
     }
 
     pub fn enforced(&self, class: GateClass) -> bool {
@@ -125,6 +140,7 @@ impl GateModes {
             GateClass::Review => &self.review,
             GateClass::Budgets => &self.budgets,
             GateClass::ExternalApprovals => &self.external_approvals,
+            GateClass::Worktree => &self.worktree,
         }
     }
 
@@ -137,6 +153,7 @@ impl GateModes {
             GateClass::Review => &mut self.review,
             GateClass::Budgets => &mut self.budgets,
             GateClass::ExternalApprovals => &mut self.external_approvals,
+            GateClass::Worktree => &mut self.worktree,
         }
     }
 
@@ -255,6 +272,10 @@ mod tests {
     fn modes_order_off_below_warning_below_error() {
         assert!(GateMode::Off < GateMode::Warning && GateMode::Warning < GateMode::Error);
         assert_eq!(GateModes::default().mode(GateClass::Scope), GateMode::Error);
+        assert_eq!(
+            GateModes::default().mode(GateClass::Worktree),
+            GateMode::Warning
+        );
     }
 
     #[test]

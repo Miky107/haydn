@@ -93,6 +93,11 @@ pub trait RepositoryView: SnapshotReader {
             .collect())
     }
 
+    /// The checkout this view reads and the branch it has checked out.
+    fn checkout(&self) -> Result<Option<crate::worktree::Checkout>> {
+        Ok(None)
+    }
+
     /// The index entries as staged, read without refreshing or writing the index.
     fn staged(&self) -> Result<Listing> {
         Err("this repository offers no staged view".into())

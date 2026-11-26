@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use super::lease::LeaseStatus;
 use super::ports::RunnerOptions;
 use super::*;
+use crate::gates::GateMode;
 use crate::transfer::Ownership;
 
 const VERSION: u32 = 1;
@@ -40,6 +41,10 @@ pub struct StatusReport {
     /// Unmet requirements whose gate runs in `warning` mode; none holds.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     gate_warnings: Vec<crate::gates::GateWarning>,
+    /// How the work has drifted from the checkout and branch the run
+    /// opened in, while the latest candidate is undelivered.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    worktree: Vec<crate::worktree::WorktreeIssue>,
     /// The `warning` requirements the latest delivery was recorded without.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     delivery_waivers: Vec<crate::gates::GateWarning>,
@@ -282,6 +287,15 @@ pub fn status(
                 .is_some_and(|attempt| hold.blocks(&attempt.binding.id, &attempt.id)),
         })
         .collect();
+    let worktree = worktree_issues(context.repositories, &run);
+    let mut gate_warnings = unmet::warnings(&run);
+    if run.gates.mode(GateClass::Worktree) == GateMode::Warning {
+        gate_warnings.extend(worktree.iter().map(|issue| crate::gates::GateWarning {
+            gate: GateClass::Worktree,
+            requirement: "worktree".to_owned(),
+            reason: issue.reason.as_str().to_owned(),
+        }));
+    }
     Ok(StatusReport {
         schema_version: VERSION,
         run_id: run.id.clone(),
@@ -320,7 +334,8 @@ pub fn status(
             })
             .collect(),
         pending_external_writes: pending_writes(records.as_ref(), &run, store)?,
-        gate_warnings: unmet::warnings(&run),
+        gate_warnings,
+        worktree,
         delivery_waivers: run
             .deliveries
             .last()
@@ -383,6 +398,24 @@ fn pending_writes(
         });
     }
     Ok(pending)
+}
+
+fn worktree_issues(
+    repositories: &dyn RepositoryProvider,
+    run: &Run,
+) -> Vec<crate::worktree::WorktreeIssue> {
+    let Some(bound) = &run.checkout else {
+        return Vec::new();
+    };
+    if unmet::delivered(run) || run.gates.mode(GateClass::Worktree) == GateMode::Off {
+        return Vec::new();
+    }
+    let now = repositories
+        .open(&run.repository)
+        .and_then(|repository| repository.checkout())
+        .ok()
+        .flatten();
+    crate::worktree::assess(bound, now.as_ref())
 }
 
 /// The next action for a run, from its records alone.
