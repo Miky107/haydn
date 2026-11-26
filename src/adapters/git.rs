@@ -12,6 +12,7 @@ use crate::analysis::ports::SnapshotReader;
 use crate::{
     Result,
     adapters::process,
+    coordinator::ports::Refs,
     repository::{
         Change, EntryKind, RepositoryProvider, RepositoryView, TreeEntry, text_sources,
         validate_path,
@@ -175,6 +176,86 @@ impl RepositoryView for Repository {
     }
 }
 
+/// Moves integration refs with `git update-ref`'s compare-and-swap.
+pub struct GitRefs;
+
+impl GitRefs {
+    fn root(repository: &Path) -> Result<PathBuf> {
+        Ok(Repository::open(repository)?.root)
+    }
+}
+
+impl Refs for GitRefs {
+    fn commit(&self, repository: &Path, revision: &str) -> Result<Option<String>> {
+        if revision.is_empty() || revision.len() > 512 || revision.chars().any(char::is_control) {
+            return Err("invalid Git revision".into());
+        }
+        let peeled = format!("{revision}^{{commit}}");
+        let args = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &peeled,
+        ];
+        let Some(output) = git_unless(&Self::root(repository)?, &args, 4096, Some(1))? else {
+            return Ok(None);
+        };
+        let commit = String::from_utf8(output)?.trim().to_owned();
+        validate_object(&commit)?;
+        Ok(Some(commit))
+    }
+
+    fn is_ancestor(&self, repository: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
+        validate_object(ancestor)?;
+        validate_object(descendant)?;
+        let args = ["merge-base", "--is-ancestor", ancestor, descendant];
+        Ok(git_unless(&Self::root(repository)?, &args, 4096, Some(1))?.is_some())
+    }
+
+    fn checked_out(&self, repository: &Path, reference: &str) -> Result<bool> {
+        let output = git(
+            &Self::root(repository)?,
+            &["worktree", "list", "--porcelain", "-z"],
+            1024 * 1024,
+        )?;
+        let line = format!("branch {reference}");
+        Ok(output
+            .split_terminator_bytes()
+            .any(|field| field == line.as_bytes()))
+    }
+
+    fn compare_and_swap(
+        &self,
+        repository: &Path,
+        reference: &str,
+        new: &str,
+        old: &str,
+    ) -> Result<bool> {
+        validate_object(new)?;
+        validate_object(old)?;
+        let root = Self::root(repository)?;
+        git(&root, &["check-ref-format", reference], 4096)?;
+        let args = [
+            "update-ref",
+            "--no-deref",
+            "-m",
+            "haydn integrate",
+            reference,
+            new,
+            old,
+        ];
+        match git(&root, &args, 4096) {
+            Ok(_) => Ok(true),
+            // A failed swap is a lost race only when the ref no longer names `old`.
+            Err(error) => match self.commit(&root, reference)? {
+                Some(current) if current == old => Err(error),
+                _ => Ok(false),
+            },
+        }
+    }
+}
+
 impl SnapshotReader for Repository {
     fn text_sources(&self, tree: &str, paths: &[&str]) -> Result<Vec<(String, Option<String>)>> {
         text_sources(self, tree, paths)
@@ -213,6 +294,16 @@ fn git_executable() -> &'static Path {
 }
 
 fn git(root: &Path, args: &[&str], limit: usize) -> Result<Vec<u8>> {
+    Ok(git_unless(root, args, limit, None)?.unwrap_or_default())
+}
+
+/// Run Git, reading exit status `negative` as a `None` answer.
+fn git_unless(
+    root: &Path,
+    args: &[&str],
+    limit: usize,
+    negative: Option<i32>,
+) -> Result<Option<Vec<u8>>> {
     let mut command = Command::new(git_executable());
     command
         .current_dir(root)
@@ -230,7 +321,8 @@ fn git(root: &Path, args: &[&str], limit: usize) -> Result<Vec<u8>> {
             "output limit exceeded".to_owned()
         }
         None => "process terminated without an exit code".to_owned(),
-        Some(0) => return Ok(result.stdout.bytes),
+        Some(0) => return Ok(Some(result.stdout.bytes)),
+        code if code == negative => return Ok(None),
         Some(code) => format!("exit {code}"),
     };
     let detail = result.stderr.text();

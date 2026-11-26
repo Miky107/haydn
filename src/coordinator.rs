@@ -1,4 +1,5 @@
 mod archive;
+mod assignments;
 mod continuation;
 mod control;
 mod delivery;
@@ -140,6 +141,8 @@ struct Run {
     /// Verifier ids that several policy files govern; reserving one waits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     policy_conflicts: Vec<PolicyConflict>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    assignments: Vec<assignments::WorkAssignment>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -891,6 +894,7 @@ fn submit(
                 policy_revisions: Vec::new(),
                 workflow: discovery.workflow,
                 policy_conflicts: discovery.conflicts,
+                assignments: Vec::new(),
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {
@@ -1031,6 +1035,30 @@ fn submit(
                     Input::ReconcileScope { subject } => {
                         scope::reconcile_scope(context, tx.as_ref(), &mut run, &subject)?
                     }
+                    Input::Assign {
+                        target_ref,
+                        writes,
+                        resources,
+                        prerequisites,
+                    } => assignments::admit(
+                        context,
+                        tx.as_ref(),
+                        &mut run,
+                        target_ref,
+                        writes,
+                        resources,
+                        prerequisites,
+                    )?,
+                    Input::RetireAssignment {
+                        assignment_id,
+                        reason,
+                    } => assignments::retire(
+                        context.clock,
+                        tx.as_ref(),
+                        &mut run,
+                        &assignment_id,
+                        reason,
+                    )?,
                     Input::DisposeFinding {
                         finding_id,
                         criterion,

@@ -1,6 +1,8 @@
 //! Drives the coordinator through its ports only: an in-memory store, tree, and execution backend.
 //! No git, container runtime, database, system clock, or randomness takes part.
 
+mod assignments;
+
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

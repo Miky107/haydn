@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
+use super::assignments::{AssignmentDecision, AssignmentRefusal};
 use super::control::Stop;
 use super::delivery::{Delivery, DeliveryEvidence};
 use super::evaluation::{Evaluation, Independence};
@@ -176,6 +177,9 @@ pub(super) enum Disposition {
     /// A limit, the grant or the stop condition ended admission.
     ExperimentStopped(ExperimentStop),
     ExperimentConcluded(ExperimentDecision),
+    AssignmentAdmitted(AssignmentDecision),
+    AssignmentNotAdmitted(AssignmentRefusal),
+    AssignmentRetired(AssignmentDecision),
     Observed {
         run_id: String,
         attempt_id: String,
@@ -433,6 +437,8 @@ impl Response {
             ExperimentAttemptRecorded(record) => Some(&record.run_id),
             ExperimentEffectReconciled(effect) => Some(&effect.run_id),
             ExperimentStopped(stop) => Some(&stop.run_id),
+            AssignmentAdmitted(decision) | AssignmentRetired(decision) => Some(&decision.run_id),
+            AssignmentNotAdmitted(refusal) => Some(&refusal.run_id),
             Unsupported(_)
             | Rejected(_)
             | Cancelled(_)

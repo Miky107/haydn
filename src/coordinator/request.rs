@@ -186,6 +186,22 @@ pub(super) enum Input {
         criterion: String,
         disposition: FindingDisposition,
     },
+    /// Admit parallel work that writes `writes` and integrates into
+    /// `target_ref`, once it overlaps no active assignment and its
+    /// prerequisites are integrated.
+    Assign {
+        target_ref: String,
+        writes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        resources: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        prerequisites: Vec<String>,
+    },
+    /// Retire an active assignment; it can no longer integrate.
+    RetireAssignment {
+        assignment_id: String,
+        reason: String,
+    },
 }
 
 /// The JSON Schema of one `haydn coordinator` request.

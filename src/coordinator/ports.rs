@@ -30,6 +30,25 @@ pub trait RunnerOptions {
     fn arguments(&self, identity: &str) -> Option<Vec<String>>;
 }
 
+/// Reads and moves the repository refs an integration updates.
+pub trait Refs {
+    /// The commit `revision` names, or `None` when it names no commit.
+    fn commit(&self, repository: &Path, revision: &str) -> Result<Option<String>>;
+    fn is_ancestor(&self, repository: &Path, ancestor: &str, descendant: &str) -> Result<bool>;
+    /// A worktree has `reference` checked out, so moving it would strand
+    /// that worktree's files.
+    fn checked_out(&self, repository: &Path, reference: &str) -> Result<bool>;
+    /// Move `reference` from `old` to `new` only while it still names `old`.
+    /// `false` means another writer moved it first.
+    fn compare_and_swap(
+        &self,
+        repository: &Path,
+        reference: &str,
+        new: &str,
+        old: &str,
+    ) -> Result<bool>;
+}
+
 pub trait Operator {
     fn require_available(&self) -> Result<()>;
     fn confirm(&self, presentation: &str, word: &str) -> Result<bool>;
