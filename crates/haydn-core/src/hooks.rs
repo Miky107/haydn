@@ -3,7 +3,7 @@
 //! host that adds fields keeps working; an allow prints nothing, except
 //! at a stop, where hosts that require a reply get `{"continue":true}`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use schemars::JsonSchema;
@@ -40,7 +40,9 @@ impl FromStr for HookPoint {
 /// The fields of a host hook payload a decision reads.
 #[derive(Debug, Deserialize)]
 pub struct HookInput {
-    pub cwd: PathBuf,
+    /// Absent from some payloads; the caller falls back to its own.
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
     #[serde(default)]
     pub stop_hook_active: bool,
     #[serde(default)]
@@ -108,8 +110,9 @@ impl HookInput {
             "Bash" => return Some(HookEvent::Shell { command: command? }),
             _ => return None,
         };
+        let cwd = self.cwd.as_deref().unwrap_or(Path::new("."));
         Some(HookEvent::Edit {
-            paths: paths.iter().map(|path| self.cwd.join(path)).collect(),
+            paths: paths.iter().map(|path| cwd.join(path)).collect(),
         })
     }
 }

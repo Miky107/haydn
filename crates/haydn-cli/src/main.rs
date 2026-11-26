@@ -1846,30 +1846,14 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Doctor { repo, store, host } => doctor(&repo, store, &host),
         Command::Hook { event, store } => {
-            let input: haydn_core::hooks::HookInput = serde_json::from_slice(&read_input()?)?;
-            let Some(mut decision) = input.event(event) else {
-                return Ok(());
-            };
-            if let coordinator::HookEvent::Edit { paths } = &mut decision {
-                for path in paths.iter_mut() {
-                    *path = resolved(path);
+            // A hook that fails must not stop the host: allow, and say why.
+            hook(event, store).or_else(|error| {
+                eprintln!("haydn hook: {error}; allowing");
+                match haydn_core::hooks::reply(event, coordinator::HookVerdict::Allow) {
+                    Some(output) => emit(&output),
+                    None => Ok(()),
                 }
-            }
-            let store = store.or_else(|| std::env::var_os("HAYDN_RUN_STORE").map(PathBuf::from));
-            let records = run_store(store.clone())?;
-            let verdict = coordinator::hook(
-                &records,
-                &git::GitRepositories,
-                &OciRunnerOptions,
-                clock()?,
-                store.as_deref(),
-                &resolved(&input.cwd),
-                &decision,
-            )?;
-            match haydn_core::hooks::reply(event, verdict) {
-                Some(output) => emit(&output),
-                None => Ok(()),
-            }
+            })
         }
         Command::Status { store, run } => {
             let records = run_store(store.clone())?;
@@ -2570,4 +2554,36 @@ fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
         return Err("input exceeds 1 MiB".into());
     }
     Ok(input)
+}
+
+fn hook(event: haydn_core::hooks::HookPoint, store: Option<PathBuf>) -> Result<()> {
+    let mut input: haydn_core::hooks::HookInput = serde_json::from_slice(&read_input()?)?;
+    let cwd = match &input.cwd {
+        Some(cwd) => cwd.clone(),
+        None => std::env::current_dir()?,
+    };
+    input.cwd = Some(cwd.clone());
+    let Some(mut decision) = input.event(event) else {
+        return Ok(());
+    };
+    if let coordinator::HookEvent::Edit { paths } = &mut decision {
+        for path in paths.iter_mut() {
+            *path = resolved(path);
+        }
+    }
+    let store = store.or_else(|| std::env::var_os("HAYDN_RUN_STORE").map(PathBuf::from));
+    let records = run_store(store.clone())?;
+    let verdict = coordinator::hook(
+        &records,
+        &git::GitRepositories,
+        &OciRunnerOptions,
+        clock()?,
+        store.as_deref(),
+        &resolved(&cwd),
+        &decision,
+    )?;
+    match haydn_core::hooks::reply(event, verdict) {
+        Some(output) => emit(&output),
+        None => Ok(()),
+    }
 }

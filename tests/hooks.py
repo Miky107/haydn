@@ -99,6 +99,20 @@ class HookTests(unittest.TestCase):
         self.assertIn("verification unit (receipt_missing)", reason)
         self.assertIn("Next action: `haydn coordinator", reason)
 
+    def test_a_payload_without_cwd_reads_the_process_directory(self):
+        self.open(policy())
+        decision, reason = self.hook("stop", {"stop_hook_active": False}, self.fixture.store)
+        self.assertEqual(decision, "hold")
+        self.assertIn(self.run, reason)
+
+    def test_a_hook_that_fails_allows_and_says_why(self):
+        for event, expected in (("stop", '{"continue":true}'), ("pre-tool-use", "")):
+            result = self.fixture.cli("hook", event, "--store", self.fixture.store,
+                                      payload="not json", check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip().replace(" ", ""), expected)
+            self.assertIn("haydn hook:", result.stderr)
+
     def test_without_a_store_or_run_or_hooks_every_event_is_allowed(self):
         cases = self.cases("claude")
         missing = str(self.fixture.repo.parent / "missing" / "runs.sqlite3")
