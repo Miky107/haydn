@@ -8,16 +8,23 @@ use std::rc::Rc;
 
 use super::limits::{Boundary, ChargeState, DeadlineState, Decision, Source, Usage};
 use super::ports::{
-    Clock, ExecutionBackend, Executor, Ids, LaunchError, Observation, Operator, Records,
-    RunContext, RunStore, Snapshot, SnapshotStager, Supervisor, Transaction,
+    ArtifactStore, Clock, Container, ContainerRuntime, ExecutionBackend, Executor, Ids,
+    LaunchError, Observation, Operator, Records, RunContext, RunStore, Snapshot, SnapshotStager,
+    Supervisor, Transaction,
 };
 use super::receipt::{Outcome, Receipt};
 use super::request::{Input, Request};
 use super::response::{AttemptDecision, Disposition, Response};
-use super::{AttemptState, BudgetReport, Run, approve, budget_report, respond, supervise};
+use super::{
+    Archival, AttemptState, BudgetReport, Run, approve, archive_run, budget_report, respond,
+    show_artifact, supervise,
+};
 use crate::Result;
 use crate::analysis::ports::SnapshotReader;
-use crate::artifacts::{ArchiveRecord, ArtifactRecord, ArtifactReference, CleanupRecord};
+use crate::artifacts::{
+    ArchiveRecord, ArtifactRecord, ArtifactReference, Availability, CleanupDisposition,
+    CleanupRecord, Role,
+};
 use crate::limits::{Budget, Deadline, Governs, Kind, Limit, Unit};
 use crate::repository::{Change, EntryKind, POLICY, RepositoryProvider, RepositoryView, TreeEntry};
 
@@ -1787,4 +1794,224 @@ fn a_task_revision_needs_the_local_operator() {
         revise_task(&world, &run, "same", "export totals first").disposition,
         Disposition::Unchanged(_)
     ));
+}
+
+#[derive(Default)]
+struct Payloads(RefCell<BTreeMap<String, Vec<u8>>>);
+
+impl ArtifactStore for Payloads {
+    fn put(&self, digest: &str, bytes: &[u8]) -> Result<()> {
+        self.0.borrow_mut().insert(digest.into(), bytes.to_vec());
+        Ok(())
+    }
+    fn get(&self, digest: &str, _: usize) -> Result<Option<Vec<u8>>> {
+        Ok(self.0.borrow().get(digest).cloned())
+    }
+}
+
+/// Containers by attempt name; records each removal.
+struct Runtime {
+    identity: &'static str,
+    containers: RefCell<Vec<(String, Container)>>,
+    removed: RefCell<Vec<String>>,
+}
+
+impl Runtime {
+    fn new(identity: &'static str) -> Self {
+        Self {
+            identity,
+            containers: RefCell::default(),
+            removed: RefCell::default(),
+        }
+    }
+
+    fn holds(&self, attempt: &str, id: &str, label: Option<&str>) {
+        self.containers.borrow_mut().push((
+            attempt.into(),
+            Container {
+                id: id.into(),
+                attempt: label.map(Into::into),
+            },
+        ));
+    }
+}
+
+impl ContainerRuntime for Runtime {
+    fn identity(&self) -> String {
+        self.identity.into()
+    }
+    fn named_for(&self, attempt: &str) -> Result<Vec<Container>> {
+        Ok(self
+            .containers
+            .borrow()
+            .iter()
+            .filter(|(name, _)| name == attempt)
+            .map(|(_, container)| container.clone())
+            .collect())
+    }
+    fn remove(&self, id: &str) -> Result<()> {
+        self.removed.borrow_mut().push(id.into());
+        self.containers
+            .borrow_mut()
+            .retain(|(_, container)| container.id != id);
+        Ok(())
+    }
+}
+
+struct Decline;
+
+impl Operator for Decline {
+    fn require_available(&self) -> Result<()> {
+        Ok(())
+    }
+    fn confirm(&self, _: &str, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+}
+
+fn archival<'a>(
+    world: &'a World,
+    payloads: &'a Payloads,
+    runtime: Option<&'a dyn ContainerRuntime>,
+) -> Archival<'a> {
+    Archival {
+        store: &world.store,
+        artifacts: payloads,
+        clock: &world.clock,
+        runtime,
+    }
+}
+
+#[test]
+fn archive_removes_the_owned_container_and_preserves_a_replacement() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    finish(&world, &run, &attempt);
+    let runtime = Runtime::new("memory");
+    runtime.holds(&attempt, "execution-1", Some(&attempt));
+    runtime.holds(&attempt, "replacement", Some(&attempt));
+    let payloads = Payloads::default();
+    world.set_clock(5_000);
+
+    let report = archive_run(archival(&world, &payloads, Some(&runtime)), &Confirm, &run).unwrap();
+
+    assert_eq!(*runtime.removed.borrow(), ["execution-1"]);
+    let [cleanup] = report.cleanups.as_slice() else {
+        panic!("one cleanup per execution");
+    };
+    assert_eq!(cleanup.disposition, CleanupDisposition::Removed);
+    assert_eq!(cleanup.preserved, ["replacement"]);
+    assert_eq!(
+        (cleanup.runtime.as_str(), cleanup.owner.as_str()),
+        ("memory", "memory")
+    );
+    assert_eq!(report.archived_ms, 5_000);
+    let state = world.state(&run);
+    assert_eq!(report.archived_revision, state.revision.to_string());
+    let record = &report.artifacts[0];
+    assert_eq!(record.role, Role::RunRecord);
+    let shown = show_artifact(&world.store, &payloads, &record.digest).unwrap();
+    assert_eq!(shown.availability, Availability::Available);
+    assert_eq!(shown.references.len(), 1);
+    let archived: Run = serde_json::from_str(shown.content.as_deref().unwrap()).unwrap();
+    assert_eq!(archived.revision + 1, state.revision);
+
+    let again = archive_run(archival(&world, &payloads, Some(&runtime)), &Confirm, &run);
+    assert!(again.unwrap_err().to_string().contains("was archived"));
+    let late = serde_json::to_vec(&Request::Submit {
+        schema_version: 1,
+        run_id: Some(run.clone()),
+        request_id: "late".into(),
+        expected_revision: Some(state.revision.to_string()),
+        input: Input::Reserve {
+            verifier: "unit".into(),
+            subject: "main".into(),
+        },
+    })
+    .unwrap();
+    let Err(refused) = respond(world.context(), &late, None) else {
+        panic!("an archived run accepted a change");
+    };
+    assert!(refused.to_string().contains("read-only"));
+    assert_eq!(world.state(&run).revision, state.revision);
+
+    let status = status_of(&world, &run);
+    assert_eq!(status["status"], "archived");
+    assert_eq!(status["next_action"]["action"], "archived");
+    assert_eq!(
+        status["next_action"]["revision"],
+        state.revision.to_string()
+    );
+    let report = continued(&world, &run, 5, None);
+    assert_eq!(report["stop"]["reason"], "archived");
+    assert!(steps(&report).is_empty());
+}
+
+#[test]
+fn a_container_without_the_owned_identity_is_absent_and_kept() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    finish(&world, &run, &attempt);
+    let runtime = Runtime::new("memory");
+    runtime.holds(&attempt, "execution-1", Some("someone-else"));
+    let payloads = Payloads::default();
+
+    let report = archive_run(archival(&world, &payloads, Some(&runtime)), &Confirm, &run).unwrap();
+
+    assert!(runtime.removed.borrow().is_empty());
+    assert_eq!(report.cleanups[0].disposition, CleanupDisposition::Absent);
+    assert_eq!(report.cleanups[0].preserved, ["execution-1"]);
+}
+
+#[test]
+fn archive_refuses_unsettled_foreign_or_unnamed_runtimes_and_declines() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    let payloads = Payloads::default();
+    let memory = Runtime::new("memory");
+    let unsettled = archive_run(archival(&world, &payloads, Some(&memory)), &Confirm, &run);
+    assert!(
+        unsettled
+            .unwrap_err()
+            .to_string()
+            .contains("has not settled")
+    );
+
+    finish(&world, &run, &attempt);
+    let missing = archive_run(archival(&world, &payloads, None), &Confirm, &run);
+    assert!(missing.unwrap_err().to_string().contains("--docker-bin"));
+    let foreign = Runtime::new("elsewhere");
+    let refused = archive_run(archival(&world, &payloads, Some(&foreign)), &Confirm, &run);
+    assert!(refused.unwrap_err().to_string().contains("ran on memory"));
+    let declined = archive_run(archival(&world, &payloads, Some(&memory)), &Decline, &run);
+    assert!(declined.unwrap_err().to_string().contains("declined"));
+
+    assert!(world.store.0.borrow().archives.is_empty());
+    assert!(payloads.0.borrow().is_empty());
+    assert!(memory.removed.borrow().is_empty());
+}
+
+#[test]
+fn a_shown_artifact_reports_missing_and_corrupt_payloads() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    let payloads = Payloads::default();
+    let report = archive_run(archival(&world, &payloads, None), &Confirm, &run).unwrap();
+    assert!(report.cleanups.is_empty());
+    let digest = report.artifacts[0].digest.clone();
+
+    payloads
+        .0
+        .borrow_mut()
+        .insert(digest.clone(), b"tampered".to_vec());
+    let corrupt = show_artifact(&world.store, &payloads, &digest).unwrap();
+    assert_eq!(corrupt.availability, Availability::Corrupt);
+    assert!(corrupt.content.is_none());
+    payloads.0.borrow_mut().clear();
+    let missing = show_artifact(&world.store, &payloads, &digest).unwrap();
+    assert_eq!(missing.availability, Availability::Missing);
+
+    let unknown = format!("sha256:{}", "0".repeat(64));
+    assert!(show_artifact(&world.store, &payloads, &unknown).is_err());
+    assert!(show_artifact(&world.store, &payloads, "sha256:short").is_err());
 }
