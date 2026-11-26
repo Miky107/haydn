@@ -120,29 +120,29 @@ class ArtifactTests(unittest.TestCase):
                          [])
 
     @unittest.skipUnless(os.environ.get("HAYDN_TEST_RUNNER"), "requires a local Docker runner")
-    def test_archive_settles_owned_containers_and_keeps_a_replacement(self):
+    def test_recovery_discharges_the_cleanup_and_archive_keeps_a_replacement(self):
         runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
         docker = docker_argv(runner)
-        runtime = runner[:runner.index("--runner-image")]
         attempt = self.propose()
         self.fixture.approve(self.run, attempt, runner)
         self.fixture.request(request("launch", run_id=self.run, attempt_id=attempt), runner)
         receipt = self.state()["attempts"][-1]["receipt"]
         self.assertEqual(receipt["outcome"], "command_succeeded")
-        with self.assertRaisesRegex(RuntimeError, "--docker-bin"):
-            self.fixture.confirm(self.archive_argv(), "archive")
+        status = self.report("status", "--store", self.fixture.store, "--run", self.run)
+        self.assertNotIn("undischarged_cleanups", status)
 
         replacement = subprocess.check_output([
             *docker, "container", "create", "--name", f"haydn-{attempt}",
             "--label", f"org.haydn.attempt={attempt}", runner[-1], "/bin/true",
         ], text=True, timeout=30).strip()
         try:
-            archived = self.archive(*runtime)
+            archived = self.archive()
             [cleanup] = archived["cleanups"]
             self.assertEqual(cleanup["attempt_id"], attempt)
             self.assertEqual(cleanup["resource"], receipt["provider_execution_id"])
-            self.assertEqual(cleanup["disposition"], "absent")
-            self.assertEqual(cleanup["preserved"], [replacement])
+            self.assertEqual(cleanup["disposition"], "removed")
+            self.assertNotIn("preserved", cleanup)
+            self.assertFalse(Path(cleanup["snapshot"]).exists())
             self.assertEqual(cleanup["policy"], "remove_owned")
             self.assertEqual(subprocess.run([*docker, "container", "inspect", replacement],
                                             capture_output=True, timeout=10).returncode, 0)

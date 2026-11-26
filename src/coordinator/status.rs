@@ -31,6 +31,9 @@ pub struct StatusReport {
     open_findings: Vec<OpenFinding>,
     /// Previewed manifests and patches, oldest first, readable with `artifact show`.
     previews: Vec<PreviewArtifact>,
+    /// Cleanups taken on at launch that neither recovery nor archive has discharged.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    undischarged_cleanups: Vec<crate::artifacts::CleanupObligation>,
     next_action: NextAction,
 }
 
@@ -229,6 +232,7 @@ pub fn status(
             outcome: attempt.receipt.as_ref().map(|receipt| receipt.outcome),
         }),
         lease: LeaseStatus::observe(run.lease, &ownership, context.clock),
+        undischarged_cleanups: obligations::undischarged(records.as_ref(), run_id)?,
         open_findings: findings::open_findings(&run)
             .into_iter()
             .map(|(found, unresolved)| OpenFinding {

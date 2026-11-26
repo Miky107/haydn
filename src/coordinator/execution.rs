@@ -5,7 +5,7 @@ use crate::{Result, checkpoint, output::Output};
 use super::{
     Attempt, AttemptDecision, AttemptState, Disposition, Execution, Response, clear_unused_steps,
     limits::{Assessment, Boundary},
-    load_run,
+    load_run, obligations,
     ports::{Clock, Executor, LaunchError, Observation, RunContext, RunStore},
     receipt::{Coverage, Evidence, Exit, Logs, Outcome, Receipt},
     record_request, record_run, refuse, replay, repository_for_run,
@@ -122,6 +122,13 @@ pub(super) fn launch(
     attempt.disposition = AttemptState::Running;
     run.limits
         .mark_start(context.clock, Start::AttemptLaunched, attempt_id);
+    obligations::record(
+        tx.as_ref(),
+        context.clock,
+        run_id,
+        attempt_id,
+        &executor.identity(),
+    )?;
     record_run(tx.as_ref(), context.clock, &mut run, "launch_claimed")?;
     let result = Response::from(Disposition::LaunchClaimed(AttemptDecision {
         run_id: run_id.to_owned(),
@@ -134,6 +141,9 @@ pub(super) fn launch(
     let handoff = context.ids.new_id();
     let prepare = || -> Result<Execution> {
         let mut snapshot = executor.stager.allocate()?;
+        let tx = store.begin()?;
+        obligations::learn(tx.as_ref(), run_id, attempt_id, None, Some(snapshot.path()))?;
+        tx.commit()?;
         context
             .repositories
             .open(&repository)?
@@ -161,7 +171,15 @@ pub(super) fn launch(
             Some(handoff.clone()),
             "execution_created",
         ) {
-            executor.cleanup(&execution.execution_id, &execution.snapshot);
+            obligations::discharge(
+                store,
+                context.clock,
+                executor,
+                run_id,
+                attempt_id,
+                &execution.execution_id,
+                &execution.snapshot,
+            );
             return Err(error);
         }
         snapshot.retain();
@@ -174,7 +192,15 @@ pub(super) fn launch(
                 .spawn(run_id, attempt_id, &handoff)
                 .err();
             if matches!(&error, Some(LaunchError::Preparation(_))) {
-                executor.cleanup(&execution.execution_id, &execution.snapshot);
+                obligations::discharge(
+                    store,
+                    context.clock,
+                    executor,
+                    run_id,
+                    attempt_id,
+                    &execution.execution_id,
+                    &execution.snapshot,
+                );
             }
             error
         }
@@ -269,7 +295,15 @@ pub fn supervise(
         clear_unused_steps(&mut run.checkpoints, attempt_id);
         record_run(tx.as_ref(), context.clock, &mut run, event)?;
         tx.commit()?;
-        executor.cleanup(&execution.execution_id, &execution.snapshot);
+        obligations::discharge(
+            store,
+            context.clock,
+            executor,
+            run_id,
+            attempt_id,
+            &execution.execution_id,
+            &execution.snapshot,
+        );
         return Ok(());
     }
     let started = executor.backend.start(&execution.execution_id);
@@ -409,6 +443,13 @@ fn record_execution(
     }
     attempt.execution = Some(execution.clone());
     run.supervision_handoff = handoff;
+    obligations::learn(
+        tx.as_ref(),
+        run_id,
+        attempt_id,
+        Some(&execution.execution_id),
+        Some(&execution.snapshot),
+    )?;
     record_run(tx.as_ref(), clock, &mut run, event)?;
     tx.commit()?;
     Ok(())
@@ -563,7 +604,15 @@ pub(super) fn observe_execution(
         executor.backend.stop_after_timeout(&execution_id)?;
     }
     if let (Some(execution), Some(executor)) = (cleanup, executor) {
-        executor.cleanup(&execution.execution_id, &execution.snapshot);
+        obligations::discharge(
+            store,
+            clock,
+            executor,
+            run_id,
+            attempt_id,
+            &execution.execution_id,
+            &execution.snapshot,
+        );
     }
     Ok(result)
 }

@@ -401,6 +401,10 @@ impl Operator for Confirm {
 #[derive(Default)]
 struct Backend {
     exceeds_deadline: bool,
+    /// Creation fails, as when preparing the container breaks.
+    refuses_create: bool,
+    /// Removal fails, so recovery leaves the cleanup to archive.
+    keeps: bool,
     /// Observation reports the execution as still running.
     running: Cell<bool>,
     calls: RefCell<Vec<String>>,
@@ -419,6 +423,9 @@ impl ExecutionBackend for Backend {
         input: Option<&Path>,
         argv: &[String],
     ) -> Result<String> {
+        if self.refuses_create {
+            return Err("create refused".into());
+        }
         let input = input.map(|input| format!(" <{}", input.display()));
         self.calls.borrow_mut().push(format!(
             "create {attempt} {} {}{}",
@@ -466,6 +473,9 @@ impl ExecutionBackend for Backend {
     }
     fn remove(&self, id: &str) -> Result<()> {
         self.calls.borrow_mut().push(format!("remove {id}"));
+        if self.keeps {
+            return Err("remove refused".into());
+        }
         Ok(())
     }
 }
@@ -2002,12 +2012,16 @@ fn archival<'a>(
         artifacts: payloads,
         clock: &world.clock,
         runtime,
+        stager: &world.stager,
     }
 }
 
 #[test]
 fn archive_removes_the_owned_container_and_preserves_a_replacement() {
-    let world = World::new(Backend::default());
+    let world = World::new(Backend {
+        keeps: true,
+        ..Backend::default()
+    });
     let (run, attempt) = world.approved_attempt();
     finish(&world, &run, &attempt);
     let runtime = Runtime::new("memory");
@@ -2073,7 +2087,10 @@ fn archive_removes_the_owned_container_and_preserves_a_replacement() {
 
 #[test]
 fn a_container_without_the_owned_identity_is_absent_and_kept() {
-    let world = World::new(Backend::default());
+    let world = World::new(Backend {
+        keeps: true,
+        ..Backend::default()
+    });
     let (run, attempt) = world.approved_attempt();
     finish(&world, &run, &attempt);
     let runtime = Runtime::new("memory");
@@ -2089,7 +2106,10 @@ fn a_container_without_the_owned_identity_is_absent_and_kept() {
 
 #[test]
 fn archive_refuses_unsettled_foreign_or_unnamed_runtimes_and_declines() {
-    let world = World::new(Backend::default());
+    let world = World::new(Backend {
+        keeps: true,
+        ..Backend::default()
+    });
     let (run, attempt) = world.approved_attempt();
     let payloads = Payloads::default();
     let memory = Runtime::new("memory");
@@ -2113,6 +2133,110 @@ fn archive_refuses_unsettled_foreign_or_unnamed_runtimes_and_declines() {
     assert!(world.store.0.borrow().archives.is_empty());
     assert!(payloads.0.borrow().is_empty());
     assert!(memory.removed.borrow().is_empty());
+}
+
+#[test]
+fn recovery_discharges_the_obligation_launch_recorded() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    world.launch(&run, &attempt, Some(world.executor()));
+    let [obligation] = world
+        .store
+        .0
+        .borrow()
+        .obligations
+        .clone()
+        .try_into()
+        .unwrap();
+    assert_eq!(obligation.attempt_id, attempt);
+    assert_eq!(obligation.resource.as_deref(), Some("execution-1"));
+    assert_eq!(obligation.snapshot.as_deref(), Some("/snapshot"));
+    assert_eq!(obligation.recorded_ms, 1_000);
+    let open = status_of(&world, &run);
+    assert_eq!(open["undischarged_cleanups"][0]["resource"], "execution-1");
+
+    let handoff = world.supervisor.0.borrow()[0].2.clone();
+    supervise(
+        world.context(),
+        &run,
+        &attempt,
+        &handoff,
+        42,
+        world.executor(),
+    )
+    .unwrap();
+    assert!(
+        status_of(&world, &run)
+            .get("undischarged_cleanups")
+            .is_none()
+    );
+    let payloads = Payloads::default();
+    let report = archive_run(archival(&world, &payloads, None), &Confirm, &run).unwrap();
+    let [cleanup] = report.cleanups.as_slice() else {
+        panic!("recovery recorded one cleanup");
+    };
+    assert_eq!(cleanup.disposition, CleanupDisposition::Removed);
+    assert_eq!(cleanup.snapshot.as_deref(), Some("/snapshot"));
+    assert_eq!(world.stager.discarded.borrow().len(), 1);
+}
+
+#[test]
+fn archive_settles_an_open_obligation_and_discards_its_snapshot() {
+    let world = World::new(Backend {
+        keeps: true,
+        ..Backend::default()
+    });
+    let (run, attempt) = world.approved_attempt();
+    finish(&world, &run, &attempt);
+    assert!(world.stager.discarded.borrow().is_empty());
+    let status = status_of(&world, &run);
+    assert_eq!(status["undischarged_cleanups"][0]["attempt_id"], attempt);
+    let runtime = Runtime::new("memory");
+    runtime.holds(&attempt, "execution-1", Some(&attempt));
+    let payloads = Payloads::default();
+
+    let report = archive_run(archival(&world, &payloads, Some(&runtime)), &Confirm, &run).unwrap();
+
+    assert_eq!(*runtime.removed.borrow(), ["execution-1"]);
+    assert_eq!(report.cleanups[0].snapshot.as_deref(), Some("/snapshot"));
+    assert_eq!(
+        *world.stager.discarded.borrow(),
+        [PathBuf::from("/snapshot")]
+    );
+    assert!(
+        status_of(&world, &run)
+            .get("undischarged_cleanups")
+            .is_none()
+    );
+}
+
+#[test]
+fn archive_settles_a_failed_preparation_by_its_label() {
+    let world = World::new(Backend {
+        refuses_create: true,
+        ..Backend::default()
+    });
+    let (run, attempt) = world.approved_attempt();
+    world.launch(&run, &attempt, Some(world.executor()));
+    let status = status_of(&world, &run);
+    let open = &status["undischarged_cleanups"][0];
+    assert!(open.get("resource").is_none());
+    assert_eq!(open["snapshot"], "/snapshot");
+    let payloads = Payloads::default();
+    let missing = archive_run(archival(&world, &payloads, None), &Confirm, &run);
+    assert!(missing.unwrap_err().to_string().contains("--docker-bin"));
+    let runtime = Runtime::new("memory");
+    runtime.holds(&attempt, "partial", Some(&attempt));
+    runtime.holds(&attempt, "foreign", Some("someone-else"));
+
+    let report = archive_run(archival(&world, &payloads, Some(&runtime)), &Confirm, &run).unwrap();
+
+    assert_eq!(*runtime.removed.borrow(), ["partial"]);
+    let [cleanup] = report.cleanups.as_slice() else {
+        panic!("one cleanup for the attempt");
+    };
+    assert_eq!(cleanup.resource, "partial");
+    assert_eq!(cleanup.preserved, ["foreign"]);
 }
 
 #[test]

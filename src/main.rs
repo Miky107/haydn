@@ -1421,6 +1421,7 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let store = run_store(store)?;
             let artifacts = FsArtifactStore::beside(store.path())?;
+            let stager = TempDirStager::beside(store.path())?;
             let runtime = match (docker_bin, docker_socket) {
                 (Some(bin), Some(socket)) => Some(OciRuntime::local(&bin, &socket)?),
                 _ => None,
@@ -1431,6 +1432,7 @@ fn run(cli: Cli) -> Result<()> {
                     artifacts: &artifacts,
                     clock: clock()?,
                     runtime: runtime.as_ref().map(|runtime| runtime as _),
+                    stager: &stager,
                 },
                 &TerminalOperator,
                 &run,

@@ -7,9 +7,10 @@
 //! the commit on, the store refuses every state change for the run.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
-use super::ports::{ArtifactStore, Clock, ContainerRuntime, Operator, RunStore};
-use super::{AttemptState, load_run, record_run};
+use super::ports::{ArtifactStore, Clock, ContainerRuntime, Operator, RunStore, SnapshotStager};
+use super::{AttemptState, load_run, obligations, record_run};
 use crate::Result;
 use crate::artifacts::{
     ArchiveRecord, ArchiveReport, ArtifactRecord, ArtifactReference, ArtifactView, Availability,
@@ -24,8 +25,10 @@ pub struct Archival<'a> {
     pub store: &'a dyn RunStore,
     pub artifacts: &'a dyn ArtifactStore,
     pub clock: &'a dyn Clock,
-    /// Required when the run recorded an execution.
+    /// Required when the run holds an undischarged execution.
     pub runtime: Option<&'a dyn ContainerRuntime>,
+    /// Discards the snapshots settled executions leave behind.
+    pub stager: &'a dyn SnapshotStager,
 }
 
 struct Payload {
@@ -39,7 +42,10 @@ struct Payload {
 
 struct Owned<'a> {
     attempt_id: &'a str,
-    execution_id: &'a str,
+    runner: &'a str,
+    /// The recorded execution; without one, any container labelled for the attempt is owned.
+    execution_id: Option<String>,
+    snapshot: Option<String>,
 }
 
 pub fn archive_run(
@@ -63,36 +69,46 @@ pub fn archive_run(
         )
         .into());
     }
-    let owned: Vec<Owned> = run
-        .attempts
-        .iter()
-        .filter_map(|attempt| {
-            attempt.execution.as_ref().map(|execution| Owned {
-                attempt_id: &attempt.id,
-                execution_id: &execution.execution_id,
-            })
-        })
-        .collect();
+    let open = obligations::undischarged(records.as_ref(), run_id)?;
+    let mut owned = Vec::new();
+    for attempt in &run.attempts {
+        let obligation = open.iter().find(|open| open.attempt_id == attempt.id);
+        if obligation.is_none() && obligations::settled(records.as_ref(), run_id, &attempt.id)? {
+            continue;
+        }
+        let execution = attempt.execution.as_ref();
+        if execution.is_none() && obligation.is_none() {
+            continue;
+        }
+        owned.push(Owned {
+            attempt_id: &attempt.id,
+            runner: attempt.runner.as_deref().unwrap_or_default(),
+            execution_id: execution
+                .map(|execution| execution.execution_id.clone())
+                .or_else(|| obligation.and_then(|open| open.resource.clone())),
+            snapshot: execution
+                .map(|execution| execution.snapshot.to_string_lossy().into_owned())
+                .or_else(|| obligation.and_then(|open| open.snapshot.clone())),
+        });
+    }
     let runtime = match ports.runtime {
         Some(runtime) => Some((runtime, runtime.identity())),
         None if owned.is_empty() => None,
         None => {
-            return Err("the run recorded executions; name their container runtime \
-                        with --docker-bin and --docker-socket"
-                .into());
+            return Err(
+                "the run holds undischarged executions; name their container \
+                        runtime with --docker-bin and --docker-socket"
+                    .into(),
+            );
         }
     };
     if let Some((_, identity)) = &runtime {
-        for attempt in run
-            .attempts
-            .iter()
-            .filter(|attempt| attempt.execution.is_some())
-        {
-            let runner = attempt.runner.as_deref().unwrap_or_default();
+        for item in &owned {
+            let runner = item.runner;
             if runner != identity && !runner.starts_with(&format!("{identity}:")) {
                 return Err(format!(
                     "attempt {} ran on {runner}; archive the run with that runtime",
-                    attempt.id
+                    item.attempt_id
                 )
                 .into());
             }
@@ -111,11 +127,18 @@ pub fn archive_run(
         write!(presentation, "\nContainer runtime: {identity}")?;
     }
     for item in &owned {
-        write!(
-            presentation,
-            "\nRemove if still owned: execution {} of attempt {}",
-            item.execution_id, item.attempt_id
-        )?;
+        match &item.execution_id {
+            Some(execution_id) => write!(
+                presentation,
+                "\nRemove if still owned: execution {execution_id} of attempt {}",
+                item.attempt_id
+            )?,
+            None => write!(
+                presentation,
+                "\nRemove if still owned: containers labelled for attempt {}",
+                item.attempt_id
+            )?,
+        }
     }
     if !operator.confirm(&presentation, "archive")? {
         return Err("archive declined at the terminal; nothing was recorded".into());
@@ -132,17 +155,20 @@ pub fn archive_run(
     let mut cleanups = Vec::new();
     if let Some((runtime, identity)) = &runtime {
         for item in &owned {
-            let (disposition, preserved) = settle(*runtime, item)?;
+            let (resource, disposition, preserved) = settle(*runtime, item)?;
+            if let Some(snapshot) = &item.snapshot {
+                ports.stager.discard(Path::new(snapshot));
+            }
             cleanups.push(CleanupRecord {
                 run_id: run_id.to_owned(),
                 attempt_id: item.attempt_id.to_owned(),
-                resource: item.execution_id.to_owned(),
+                resource,
                 runtime: identity.clone(),
                 owner: owner.clone(),
                 policy: CleanupPolicy::RemoveOwned,
                 disposition,
                 preserved,
-                snapshot: None,
+                snapshot: item.snapshot.clone(),
                 settled_ms: ports.clock.now_ms(),
             });
         }
@@ -181,6 +207,7 @@ pub fn archive_run(
     for cleanup in &cleanups {
         tx.save_cleanup(cleanup)?;
     }
+    let cleanups = tx.cleanups(run_id)?;
     record_run(tx.as_ref(), ports.clock, &mut current, "archived")?;
     let archived_ms = ports.clock.now_ms();
     tx.save_archive(&ArchiveRecord {
@@ -253,24 +280,30 @@ fn payloads(attempts: &[super::Attempt], state: String) -> Result<Vec<Payload>> 
 }
 
 /// Remove the recorded execution only by its exact identity and while its label still names the
-/// attempt. Anything else under the attempt's name is a replacement and stays.
+/// attempt. Anything else under the attempt's name is a replacement and stays. Without a
+/// recorded identity, the first container labelled for the attempt is the one it allocated.
 fn settle(
     runtime: &dyn ContainerRuntime,
     owned: &Owned<'_>,
-) -> Result<(CleanupDisposition, Vec<String>)> {
+) -> Result<(String, CleanupDisposition, Vec<String>)> {
+    let mut resource = owned.execution_id.clone().unwrap_or_default();
     let mut disposition = CleanupDisposition::Absent;
     let mut preserved = Vec::new();
     for container in runtime.named_for(owned.attempt_id)? {
-        if container.id == owned.execution_id
-            && container.attempt.as_deref() == Some(owned.attempt_id)
-        {
+        let labelled = container.attempt.as_deref() == Some(owned.attempt_id);
+        let recorded = owned
+            .execution_id
+            .as_deref()
+            .is_none_or(|id| id == container.id);
+        if labelled && recorded && disposition == CleanupDisposition::Absent {
             runtime.remove(&container.id)?;
+            resource = container.id;
             disposition = CleanupDisposition::Removed;
         } else {
             preserved.push(container.id);
         }
     }
-    Ok((disposition, preserved))
+    Ok((resource, disposition, preserved))
 }
 
 /// Deliver a catalogued payload after checking its bytes against the digest.

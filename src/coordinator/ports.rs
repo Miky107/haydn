@@ -204,13 +204,6 @@ impl Executor<'_> {
     pub fn identity(&self) -> String {
         self.backend.identity()
     }
-
-    /// Remove the execution and, only once it is gone, its snapshot.
-    pub fn cleanup(&self, execution_id: &str, snapshot: &Path) {
-        if self.backend.remove(execution_id).is_ok() {
-            self.stager.discard(snapshot);
-        }
-    }
 }
 
 pub trait Snapshot {
