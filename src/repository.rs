@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -7,9 +7,14 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::ports::SnapshotReader;
 use crate::{Result, cases, commands, dependencies, generated, limits, provider_report};
 
+mod workflow;
+pub use workflow::{BoundWorkflow, Stage, Workflow};
+
 /// The repository policy file, read from the approved policy tree.
 pub const POLICY: &str = ".haydn.toml";
 const POLICY_FILE_LIMIT: usize = 256 * 1024;
+/// Nested policy files read for one scope, after the root file.
+const MAX_NESTED_POLICIES: usize = 16;
 const TEXT_BUDGET: usize = 256 * 1024;
 const TEXT_FILE_LIMIT: usize = 64 * 1024;
 
@@ -134,7 +139,8 @@ pub fn text_sources(
     Ok(files)
 }
 
-/// The repository policy file, `.haydn.toml`.
+/// The repository policy file, `.haydn.toml`. A nested `DIR/.haydn.toml`
+/// declares verifiers and a workflow for paths under `DIR` only.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Bindings {
@@ -150,6 +156,8 @@ struct Bindings {
     /// Generated outputs; each declaration also runs as verifier `generated.ID`.
     #[serde(default)]
     generated: Vec<generated::Declaration>,
+    /// The order in which the agent runs this policy's checks.
+    workflow: Option<Workflow>,
 }
 
 /// What `discover` reports.
@@ -270,8 +278,12 @@ fn discover_tree(
         delivery: None,
         budgets: Vec::new(),
         generated: Vec::new(),
+        policy_scopes: Vec::new(),
+        conflicts: Vec::new(),
+        workflow: None,
         diagnostics: Vec::new(),
     };
+    let files = policy_files(&entries, scope, &mut discovery.diagnostics);
     for entry in &entries {
         if !entry.is_regular() {
             continue;
@@ -286,7 +298,7 @@ fn discover_tree(
                 || scope.iter().any(|item| {
                     Path::new(item).starts_with(path.parent().unwrap_or(Path::new("")))
                 }))
-            || entry.path == POLICY
+            || files.iter().any(|(_, file)| file.path == entry.path)
         {
             discovery.policy_sources.push(entry.path.clone());
         }
@@ -297,26 +309,8 @@ fn discover_tree(
         {
             discovery.command_sources.push(entry.path.clone());
         }
-        if entry.path == POLICY {
-            match read_bindings(repository, entry, scope) {
-                Ok(bindings) => {
-                    discovery.verifications = bindings.verifications;
-                    discovery.dependency_rules = bindings.dependency_rules;
-                    discovery.budgets = bindings.budgets;
-                    discovery.generated = bindings.generated;
-                    if let Some(delivery) = bindings.delivery {
-                        match validate_delivery(repository, &delivery) {
-                            Ok(()) => discovery.delivery = Some(delivery),
-                            Err(error) => discovery
-                                .diagnostics
-                                .push(format!("{POLICY} delivery: {error}")),
-                        }
-                    }
-                }
-                Err(error) => discovery.diagnostics.push(format!("{POLICY}: {error}")),
-            }
-        }
     }
+    let governed = merge_policies(repository, &files, scope, &mut discovery);
     let present = |criterion: &str| {
         let path = criterion.split('#').next().unwrap_or("");
         let found = entries
@@ -346,8 +340,23 @@ fn discover_tree(
             && discovery
                 .verifications
                 .iter()
-                .any(|binding| binding.id == rule.verifier)
+                .any(|binding| binding.id == rule.verifier && binding.dependency_report.is_some())
     });
+    if files.len() > 1 {
+        discovery.policy_scopes = files
+            .iter()
+            .map(|(directory, file)| PolicyScope {
+                source: file.path.clone(),
+                directory: directory.clone(),
+                verifiers: discovery
+                    .verifications
+                    .iter()
+                    .filter(|binding| governed.get(&binding.id) == Some(&file.path))
+                    .map(|binding| binding.id.clone())
+                    .collect(),
+            })
+            .collect();
+    }
     let command_discovery =
         query.map(|query| discover_commands(repository, &entries, scope, &query));
     Ok(Discovery {
@@ -412,15 +421,193 @@ fn discover_commands(
     report.finish()
 }
 
+fn within(path: &str, directory: &str) -> bool {
+    directory.is_empty() || Path::new(path).starts_with(directory)
+}
+
+/// Whether a policy file in `directory` governs every path of the scope.
+fn contains_scope(directory: &str, scope: &[String]) -> bool {
+    directory.is_empty() || !scope.is_empty() && scope.iter().all(|item| within(item, directory))
+}
+
+/// The policy files that apply to the scope, outermost first, each with
+/// the directory it governs.
+fn policy_files<'a>(
+    entries: &'a [TreeEntry],
+    scope: &[String],
+    diagnostics: &mut Vec<String>,
+) -> Vec<(String, &'a TreeEntry)> {
+    let suffix = format!("/{POLICY}");
+    let mut files = entries
+        .iter()
+        .filter(|entry| entry.is_regular())
+        .filter_map(|entry| {
+            let directory = if entry.path == POLICY {
+                ""
+            } else {
+                entry.path.strip_suffix(&suffix)?
+            };
+            let applies = directory.is_empty()
+                || scope.is_empty()
+                || scope
+                    .iter()
+                    .any(|item| within(item, directory) || within(directory, item));
+            applies.then(|| (directory.to_owned(), entry))
+        })
+        .collect::<Vec<_>>();
+    files.sort_by_key(|(directory, entry)| {
+        (
+            usize::from(!directory.is_empty()) + directory.matches('/').count(),
+            entry.path.clone(),
+        )
+    });
+    let root = usize::from(
+        files
+            .first()
+            .is_some_and(|(directory, _)| directory.is_empty()),
+    );
+    if let Some((_, first)) = files.get(root + MAX_NESTED_POLICIES) {
+        diagnostics.push(format!(
+            "nested policy files exceed the limit of {MAX_NESTED_POLICIES}; {} and later files are unread",
+            first.path
+        ));
+        files.truncate(root + MAX_NESTED_POLICIES);
+    }
+    files
+}
+
+/// Read every applicable policy file and merge its verifiers by id. A
+/// deeper file replaces an outer verifier only when it governs the whole
+/// scope; otherwise the id is a conflict and stays pending. Returns the
+/// source that governs each admitted verifier.
+fn merge_policies(
+    repository: &dyn RepositoryView,
+    files: &[(String, &TreeEntry)],
+    scope: &[String],
+    discovery: &mut RepositoryPolicy,
+) -> BTreeMap<String, String> {
+    let mut declared: Vec<(String, Binding)> = Vec::new();
+    let mut merged: Vec<(String, String, Binding)> = Vec::new();
+    for (directory, entry) in files {
+        let source = &entry.path;
+        let inherited = declared
+            .iter()
+            .filter(|(outer, _)| within(directory, outer))
+            .map(|(_, binding)| binding)
+            .collect::<Vec<_>>();
+        let (bindings, own) = match read_bindings(repository, entry, directory, &inherited, scope) {
+            Ok(read) => read,
+            Err(error) => {
+                discovery.diagnostics.push(format!("{source}: {error}"));
+                continue;
+            }
+        };
+        declared.extend(own.into_iter().map(|binding| (directory.clone(), binding)));
+        if directory.is_empty() {
+            discovery.dependency_rules = bindings.dependency_rules;
+            discovery.budgets = bindings.budgets;
+            discovery.generated = bindings.generated;
+            if let Some(delivery) = bindings.delivery {
+                match validate_delivery(repository, &delivery) {
+                    Ok(()) => discovery.delivery = Some(delivery),
+                    Err(error) => discovery
+                        .diagnostics
+                        .push(format!("{source} delivery: {error}")),
+                }
+            }
+        }
+        if let Some(workflow) = bindings.workflow
+            && contains_scope(directory, scope)
+        {
+            discovery.workflow = Some(BoundWorkflow {
+                source: source.clone(),
+                stages: workflow.stages,
+            });
+        }
+        for binding in bindings.verifications {
+            if let Some(conflict) = discovery
+                .conflicts
+                .iter_mut()
+                .find(|conflict| conflict.verifier == binding.id)
+            {
+                conflict.sources.push(source.clone());
+                continue;
+            }
+            match merged
+                .iter()
+                .position(|(_, _, outer)| outer.id == binding.id)
+            {
+                None => merged.push((directory.clone(), source.clone(), binding)),
+                Some(index)
+                    if contains_scope(directory, scope) && within(directory, &merged[index].0) =>
+                {
+                    merged[index] = (directory.clone(), source.clone(), binding);
+                }
+                Some(index) => {
+                    let (_, outer, _) = merged.remove(index);
+                    discovery.diagnostics.push(format!(
+                        "verifier {} is declared by {outer} and {source} for this scope; it stays pending",
+                        binding.id
+                    ));
+                    discovery.conflicts.push(PolicyConflict {
+                        verifier: binding.id,
+                        sources: vec![outer, source.clone()],
+                    });
+                }
+            }
+        }
+    }
+    let mut governed = BTreeMap::new();
+    for (_, source, binding) in merged {
+        governed.insert(binding.id.clone(), source);
+        discovery.verifications.push(binding);
+    }
+    governed
+}
+
+/// Parse one policy file. Returns its bindings that apply to the scope and
+/// every verifier it declares.
 fn read_bindings(
     repository: &dyn RepositoryView,
     entry: &TreeEntry,
+    directory: &str,
+    inherited: &[&Binding],
     scope: &[String],
-) -> Result<Bindings> {
+) -> Result<(Bindings, Vec<Binding>)> {
     let text = String::from_utf8(repository.blob(&entry.object, POLICY_FILE_LIMIT)?)?;
     let mut config: Bindings = toml::from_str(&text)?;
     if config.schema_version != 1 {
         return Err("unsupported binding schema version".into());
+    }
+    if !directory.is_empty() {
+        if config.delivery.is_some()
+            || !config.budgets.is_empty()
+            || !config.generated.is_empty()
+            || !config.dependency_rules.is_empty()
+        {
+            return Err(
+                "a nested policy declares only verifications and a workflow; \
+                 delivery, budgets, generated outputs and dependency rules belong to \
+                 the root policy"
+                    .into(),
+            );
+        }
+        for binding in &mut config.verifications {
+            if binding.path_prefixes.is_empty() {
+                binding.path_prefixes.push(directory.to_owned());
+            }
+            if let Some(prefix) = binding
+                .path_prefixes
+                .iter()
+                .find(|prefix| !within(prefix, directory))
+            {
+                return Err(format!(
+                    "verifier {} path prefix {prefix} lies outside {directory}",
+                    binding.id
+                )
+                .into());
+            }
+        }
     }
     if config
         .verifications
@@ -462,10 +649,20 @@ fn read_bindings(
             .into());
         }
     }
+    if let Some(workflow) = &config.workflow {
+        let declared = inherited
+            .iter()
+            .copied()
+            .filter(|outer| config.verifications.iter().all(|own| own.id != outer.id))
+            .chain(&config.verifications)
+            .collect::<Vec<_>>();
+        workflow.validate(&declared)?;
+    }
+    let declared = config.verifications.clone();
     config
         .verifications
         .retain(|binding| binding.applies_to(scope));
-    Ok(config)
+    Ok((config, declared))
 }
 
 fn validate_delivery(repository: &dyn RepositoryView, delivery: &DeliveryPolicy) -> Result<()> {
@@ -568,7 +765,32 @@ pub struct RepositoryPolicy {
     pub budgets: Vec<limits::Budget>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub generated: Vec<generated::Declaration>,
+    /// Which policy file governs each verifier, when nested files apply.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub policy_scopes: Vec<PolicyScope>,
+    /// Verifier ids that several applicable policy files declare.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<PolicyConflict>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<BoundWorkflow>,
     pub diagnostics: Vec<String>,
+}
+
+/// One applicable policy file, the directory it governs and the verifiers
+/// it supplies to the scope.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+pub struct PolicyScope {
+    pub source: String,
+    pub directory: String,
+    pub verifiers: Vec<String>,
+}
+
+/// A verifier id that no single policy file governs for the whole scope.
+/// It stays pending until the policy or the scope resolves it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+pub struct PolicyConflict {
+    pub verifier: String,
+    pub sources: Vec<String>,
 }
 
 pub use crate::source::Change;
@@ -807,5 +1029,140 @@ independent_review = false
         let texts = text_sources(&tree, "tree", &["Makefile", "docs/missing.md"]).unwrap();
         assert!(texts[0].1.is_some());
         assert!(texts[1].1.is_none());
+    }
+
+    const ROOT_WITH_WORKFLOW: &str = r#"
+schema_version = 1
+
+[[verifications]]
+id = "unit"
+stage = "verify"
+argv = ["make", "test"]
+criterion = "CONTRIBUTING.md"
+
+[workflow]
+stages = [{ stage = "verify", checks = ["unit"] }]
+"#;
+
+    const NESTED_UNIT: &str = r#"
+schema_version = 1
+
+[[verifications]]
+id = "unit"
+stage = "verify"
+argv = ["cargo", "test"]
+criterion = "CONTRIBUTING.md"
+
+[[verifications]]
+id = "repro"
+stage = "reproduce"
+argv = ["cargo", "run", "--example", "repro"]
+criterion = "CONTRIBUTING.md"
+
+[workflow]
+stages = [
+  { stage = "reproduce", checks = ["repro"] },
+  { stage = "verify", checks = ["unit"] },
+]
+"#;
+
+    fn nested(files: &[(&'static str, &'static str)]) -> Tree {
+        let mut tree = Tree(BTreeMap::from([
+            (POLICY, (EntryKind::File, ROOT_WITH_WORKFLOW)),
+            ("CONTRIBUTING.md", (EntryKind::File, "# Tests\n")),
+        ]));
+        for (path, text) in files {
+            tree.0.insert(path, (EntryKind::File, text));
+        }
+        tree
+    }
+
+    fn scope(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_nested_policy_that_contains_the_scope_replaces_outer_verifiers() {
+        let tree = nested(&[("crates/a/.haydn.toml", NESTED_UNIT)]);
+        let policy = policy_on_tree(&tree, "tree", &scope(&["crates/a/src"]), &[]).unwrap();
+        assert!(policy.diagnostics.is_empty(), "{:?}", policy.diagnostics);
+        let unit = &policy.verifications[0];
+        assert_eq!(unit.argv, ["cargo", "test"]);
+        assert_eq!(unit.path_prefixes, ["crates/a"]);
+        assert_eq!(policy.policy_scopes.len(), 2);
+        assert_eq!(policy.policy_scopes[1].verifiers, ["unit", "repro"]);
+        let workflow = policy.workflow.unwrap();
+        assert_eq!(workflow.source, "crates/a/.haydn.toml");
+        let checks = workflow.checks().collect::<Vec<_>>();
+        assert_eq!(checks, [("reproduce", "repro"), ("verify", "unit")]);
+
+        let outside = policy_on_tree(&tree, "tree", &scope(&["src"]), &[]).unwrap();
+        assert!(
+            outside.policy_scopes.is_empty(),
+            "the nested file does not apply"
+        );
+        assert_eq!(outside.verifications[0].argv, ["make", "test"]);
+        assert_eq!(outside.workflow.unwrap().source, POLICY);
+    }
+
+    #[test]
+    fn a_verifier_two_policies_govern_for_one_scope_stays_pending() {
+        let tree = nested(&[("crates/a/.haydn.toml", NESTED_UNIT)]);
+        let policy = policy_on_tree(&tree, "tree", &scope(&["crates/a", "src"]), &[]).unwrap();
+        let ids = policy
+            .verifications
+            .iter()
+            .map(|b| b.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["repro"]);
+        assert_eq!(policy.conflicts.len(), 1);
+        assert_eq!(policy.conflicts[0].verifier, "unit");
+        assert_eq!(
+            policy.conflicts[0].sources,
+            [".haydn.toml", "crates/a/.haydn.toml"]
+        );
+        assert_eq!(policy.workflow.unwrap().source, POLICY);
+        assert!(policy.diagnostics[0].contains("stays pending"));
+    }
+
+    #[test]
+    fn a_nested_policy_declares_only_scoped_verifiers_and_a_workflow() {
+        let delivery = "schema_version = 1\n[delivery]\ntarget_ref = \"refs/heads/main\"\n\
+            required_verifiers = []\nindependent_review = false\n";
+        let outside = "schema_version = 1\n[[verifications]]\nid = \"x\"\n\
+            stage = \"verify\"\npath_prefixes = [\"src\"]\nargv = [\"true\"]\n\
+            criterion = \"CONTRIBUTING.md\"\n";
+        let unknown = "schema_version = 1\n[workflow]\n\
+            stages = [{ stage = \"verify\", checks = [\"missing\"] }]\n";
+        let inherited = "schema_version = 1\n[workflow]\n\
+            stages = [{ stage = \"verify\", checks = [\"unit\"] }]\n";
+        let tree = nested(&[
+            ("a/.haydn.toml", delivery),
+            ("b/.haydn.toml", outside),
+            ("c/.haydn.toml", unknown),
+            ("d/.haydn.toml", inherited),
+        ]);
+        let policy = policy_on_tree(&tree, "tree", &[], &[]).unwrap();
+        assert_eq!(policy.diagnostics.len(), 3, "{:?}", policy.diagnostics);
+        assert!(policy.diagnostics[0].starts_with("a/.haydn.toml: a nested policy"));
+        assert!(policy.diagnostics[1].contains("lies outside b"));
+        assert!(policy.diagnostics[2].contains("missing is not a declared verify"));
+        let within_d = policy_on_tree(&tree, "tree", &scope(&["d/x"]), &[]).unwrap();
+        assert_eq!(within_d.workflow.unwrap().source, "d/.haydn.toml");
+    }
+
+    #[test]
+    fn workflow_stages_follow_the_shared_order() {
+        let text = ROOT_WITH_WORKFLOW.replace(
+            "stages = [{ stage = \"verify\", checks = [\"unit\"] }]",
+            "stages = [{ stage = \"verify\", checks = [\"unit\"] }, \
+             { stage = \"reproduce\", checks = [\"unit\"] }]",
+        );
+        let mut tree = nested(&[]);
+        tree.0
+            .insert(POLICY, (EntryKind::File, Box::leak(text.into_boxed_str())));
+        let policy = policy_on_tree(&tree, "tree", &[], &[]).unwrap();
+        assert!(policy.verifications.is_empty());
+        assert!(policy.diagnostics[0].contains("shared order"));
     }
 }
