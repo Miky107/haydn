@@ -116,4 +116,8 @@ scripts/haydn checkpoint --run RUN_UUID --hold HOLD_UUID --revision REVISION --r
 scripts/haydn checkpoint --run RUN_UUID --hold HOLD_UUID --revision REVISION --request-id REQUEST_UUID withdraw
 ```
 
+Arm a checkpoint on a transition instead with `"transition":"delivery"` or `"transition":"integration"` and no verifier. The first delivery of a subject that reaches a delivery checkpoint returns `transition_held` with the subject and hold IDs, and records nothing until the operator continues the hold. Integration checkpoints are recorded for the integration step and do not hold delivery.
+
+`scripts/haydn pause --run RUN_UUID --request-id REQUEST_UUID --reason REASON` holds the whole run: `inspect` reports `next: "paused"`, reservations and proposals return `transition_held` at `admission`, launches return `checkpoint_held`, and delivery returns `transition_held`. The output lists held reservations and executions that are still active. `scripts/haydn cancel --run RUN_UUID --attempt ATTEMPT_UUID --request-id REQUEST_UUID` retires an unlaunched attempt, or asks the approved runner to stop a launched one; reconcile it as usual and its receipt reports `cancelled`. Only the operator continues a pause, with the `continue` control above on the pause's hold ID.
+
 Inspect the latest revision before proposing a new control. A step preserves the hold and only allows the selected attempt. Other matching holds and the verifier's own approval still apply. Continuing before an allowed step launches retires that attempt and its approval. Reserve and approve a new attempt if the verifier is still needed. Start a new launch request after an operator changes the hold. Use the previous launch request ID to recover its original disposition.

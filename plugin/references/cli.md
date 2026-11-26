@@ -38,6 +38,8 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Keep an inspection-only copy | `store backup [--store PATH] --to NEW_PATH` |
 | Which runs does the store hold, and where does each stand? | `runs list [--store PATH] [--repository PATH] [--status STATUS] [--subject TREE_ID]` |
 | What did a recorded request ask, and what was decided? | `request show [--store PATH] --request-id UUID` |
+| Hold new work in a run for the operator | `pause [--store PATH] --run RUN_UUID --request-id UUID [--reason TEXT]` |
+| Stop one attempt: retire a reservation or stop its execution | `cancel [--store PATH] --run RUN_UUID --attempt ATTEMPT_UUID --request-id UUID [runner options]` |
 | How did a run reach its current state? | `history [--store PATH] --run RUN_UUID` |
 | Where does a run stand, and what runs next? | `status [--store PATH] --run RUN_UUID` |
 | Which identity must a transfer bundle name to enter this store? | `transfer identity [--store PATH]` |
@@ -47,6 +49,8 @@ A refusal naming `store upgrade` means the store predates this build: report it 
 `status` reports a run's holds, current attempt, lease and `next_action`. The next action comes from the stored run alone, so the same records give the same action. It names who runs it (`agent` or `operator`), the exact `argv`, and the request for standard input. Replace `REQUEST_UUID` with a fresh UUID. Run `status` instead of sleeping or polling. The lease is renewed by every recorded change and reads `expired` after 30 minutes without one. It is advisory and never moves ownership.
 
 `runs list` reports the next step for each run, or `transferred` when another store owns it. Use it to find a run the user names, not to choose one for them. `request show` recovers a lost response by its request ID. Every request input must be strict JSON: no duplicate or unknown members, no trailing data, valid UTF-8, and integers only up to 9007199254740991.
+
+You may pause a run or cancel an attempt whenever the user asks or the work must stop. A pause holds new reservations, proposals, launches and deliveries until the operator continues it; executions already running keep running, so cancel them by attempt. Cancelling a launched attempt needs the runner options it was approved with. Only the operator resumes a pause, with `checkpoint ... continue` on the pause's hold ID; never try to resume it yourself.
 
 A run has one owning store. After `transfer export` the source keeps a read-only copy and refuses every change to the run; continue it in the store that imported it.
 
@@ -58,7 +62,7 @@ These ask for confirmation at an interactive terminal. A model must not run them
 | --- | --- |
 | Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID --docker-bin PATH --docker-socket PATH --runner-image sha256:ID` |
 | Change the run's allowed paths | `revise-scope --run RUN_UUID --revision REV --request-id UUID (--scope PATH... \| --all) --reason TEXT` |
-| Control a held checkpoint | `checkpoint --run RUN_UUID --hold HOLD_UUID --revision REV --request-id UUID (continue \| withdraw \| step --attempt ATTEMPT_UUID)` |
+| Continue a pause or control a held checkpoint | `checkpoint --run RUN_UUID --hold HOLD_UUID --revision REV --request-id UUID (continue \| withdraw \| step --attempt ATTEMPT_UUID)` |
 | Release a review packet | `evaluate prepare --run RUN_UUID --subject TREE_ID --request-id UUID` |
 | Attest an independent review | `evaluate record ... --draft FILE --reviewer-session ID --reviewer-evidence LOCATOR` |
 | Record delivery of a candidate | `deliver --run RUN_UUID --subject TREE_ID --request-id UUID` |
