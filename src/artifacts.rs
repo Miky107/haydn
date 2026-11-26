@@ -72,6 +72,8 @@ pub enum Role {
     /// A performance measurement set; the reference's attempt field holds
     /// `<comparison>.<measurement>`.
     Measurement,
+    /// An input kept because the attempt failed a named case with it.
+    FailingInput,
 }
 
 impl Role {
@@ -81,6 +83,7 @@ impl Role {
             Self::Stdout => "stdout",
             Self::Stderr => "stderr",
             Self::Measurement => "measurement",
+            Self::FailingInput => "failing_input",
         }
     }
 
@@ -90,6 +93,7 @@ impl Role {
             "stdout" => Self::Stdout,
             "stderr" => Self::Stderr,
             "measurement" => Self::Measurement,
+            "failing_input" => Self::FailingInput,
             _ => return Err(format!("unknown artifact role {text}").into()),
         })
     }

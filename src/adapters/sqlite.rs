@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 8;
+pub const FORMAT: u32 = 9;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -67,6 +67,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 7,
         to: 8,
         apply: format_8,
+    },
+    Step {
+        from: 8,
+        to: 9,
+        apply: format_9,
     },
 ];
 
@@ -141,6 +146,21 @@ fn format_7(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
 /// when they next record the run.
 fn format_8(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
     Ok(())
+}
+
+/// Kept failing inputs live in the run state, and one attempt may reference several of them.
+/// Older releases would drop the inputs and refuse the new artifact role.
+fn format_9(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE artifact_references_9(run_id TEXT NOT NULL, role TEXT NOT NULL,
+             attempt_id TEXT NOT NULL DEFAULT '', digest TEXT NOT NULL REFERENCES artifacts(digest),
+             PRIMARY KEY(run_id, role, attempt_id, digest));
+         INSERT INTO artifact_references_9 SELECT run_id, role, attempt_id, digest
+             FROM artifact_references;
+         DROP TABLE artifact_references;
+         ALTER TABLE artifact_references_9 RENAME TO artifact_references;
+         CREATE INDEX artifact_references_digest ON artifact_references(digest);",
+    )
 }
 
 mod archive;
@@ -1072,6 +1092,45 @@ mod tests {
         drop(records);
         let refused = store.begin()?.save_run("run", 2, "late", "next");
         assert!(refused.unwrap_err().to_string().contains("read-only"));
+        Ok(())
+    }
+
+    #[test]
+    fn one_attempt_keeps_several_failing_inputs() -> Result<()> {
+        use crate::artifacts::Role;
+        let directory = tempfile::tempdir()?;
+        let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
+        let tx = store.begin()?;
+        tx.save_run("run", 1, "opened", "state")?;
+        for digest in ["a", "b", "a"].map(|hex| format!("sha256:{}", hex.repeat(64))) {
+            let record = ArtifactRecord {
+                digest: digest.clone(),
+                size: 1,
+                media_type: "application/octet-stream".into(),
+                producer: "fuzzer".into(),
+                published_ms: 7,
+            };
+            let reference = ArtifactReference {
+                run_id: "run".into(),
+                role: Role::FailingInput,
+                attempt_id: Some("attempt".into()),
+                digest,
+            };
+            tx.save_artifact(&record, &reference)?;
+        }
+        tx.commit()?;
+        let records = store.read()?;
+        let [reference] = records
+            .artifact_references(&format!("sha256:{}", "b".repeat(64)))?
+            .try_into()
+            .map_err(|_| "expected one reference")?;
+        assert_eq!(reference.role, Role::FailingInput);
+        assert_eq!(
+            records
+                .artifact_references(&format!("sha256:{}", "a".repeat(64)))?
+                .len(),
+            1
+        );
         Ok(())
     }
 

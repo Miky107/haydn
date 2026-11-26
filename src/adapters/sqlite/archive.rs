@@ -141,7 +141,7 @@ pub(super) fn save_artifact(
         ],
     )?;
     connection.execute(
-        "INSERT INTO artifact_references(run_id, role, attempt_id, digest)
+        "INSERT OR IGNORE INTO artifact_references(run_id, role, attempt_id, digest)
          VALUES (?1, ?2, ?3, ?4)",
         params![
             reference.run_id,
