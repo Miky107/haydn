@@ -27,7 +27,7 @@ pub const SCHEMAS: [(&str, &str); 3] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 55] = [
+pub const OUTPUTS: [(&str, &str); 56] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("review-output", "review"),
@@ -83,6 +83,7 @@ pub const OUTPUTS: [(&str, &str); 55] = [
     ("performance-record-output", "performance record"),
     ("performance-report-output", "performance report"),
     ("generated-output", "generated"),
+    ("preview-output", "preview"),
 ];
 
 pub fn schema(name: &str) -> Result<Schema> {
@@ -145,6 +146,7 @@ pub fn schema(name: &str) -> Result<Schema> {
         "performance-protocol-output" => output::<coordinator::ProtocolRecorded>(),
         "performance-record-output" => output::<coordinator::MeasurementRecorded>(),
         "performance-report-output" => output::<coordinator::PerformanceReport>(),
+        "preview-output" => output::<coordinator::PreviewReport>(),
         _ => return Err(format!("unknown schema {name}; see haydn version").into()),
     })
 }

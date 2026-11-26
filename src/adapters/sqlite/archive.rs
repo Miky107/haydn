@@ -140,6 +140,16 @@ pub(super) fn save_artifact(
             i64::try_from(record.published_ms)?
         ],
     )?;
+    if matches!(reference.role, Role::SubjectManifest | Role::Patch) {
+        connection.execute(
+            "DELETE FROM artifact_references WHERE run_id=?1 AND role=?2 AND attempt_id=?3",
+            params![
+                reference.run_id,
+                reference.role.as_str(),
+                reference.attempt_id.as_deref().unwrap_or_default()
+            ],
+        )?;
+    }
     connection.execute(
         "INSERT OR IGNORE INTO artifact_references(run_id, role, attempt_id, digest)
          VALUES (?1, ?2, ?3, ?4)",

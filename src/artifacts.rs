@@ -74,6 +74,10 @@ pub enum Role {
     Measurement,
     /// An input kept because the attempt failed a named case with it.
     FailingInput,
+    /// The manifest of the latest previewed candidate that is not a stored tree.
+    SubjectManifest,
+    /// The bytes of the latest previewed patch.
+    Patch,
 }
 
 impl Role {
@@ -84,6 +88,8 @@ impl Role {
             Self::Stderr => "stderr",
             Self::Measurement => "measurement",
             Self::FailingInput => "failing_input",
+            Self::SubjectManifest => "subject_manifest",
+            Self::Patch => "patch",
         }
     }
 
@@ -94,6 +100,8 @@ impl Role {
             "stderr" => Self::Stderr,
             "measurement" => Self::Measurement,
             "failing_input" => Self::FailingInput,
+            "subject_manifest" => Self::SubjectManifest,
+            "patch" => Self::Patch,
             _ => return Err(format!("unknown artifact role {text}").into()),
         })
     }

@@ -15,6 +15,7 @@ mod limits;
 mod performance;
 mod policy;
 pub mod ports;
+mod preview;
 mod receipt;
 mod reports;
 mod request;
@@ -73,6 +74,7 @@ pub use performance::{
 };
 use policy::{PolicyRevision, apply_policy_change, workflow_step};
 pub use policy::{WorkflowStep, revise_policy};
+pub use preview::{PreviewReport, preview};
 use receipt::{Outcome, Receipt};
 pub use reports::{
     Metrics, compare_references, dependency_evidence, repository_metrics, repository_syntax,
@@ -613,12 +615,11 @@ fn inspect_verification(
                     Some(check) => (check.status.as_str(), Vec::new()),
                     None => verification_disposition(binding, attempt, &changes, &policy_files),
                 };
-            let case_handoff = if attempt.is_none() {
+            let case_handoff = if attempt.is_none() && !binding.fresh_execution {
                 reuse_scoped_cases(
-                    repository.as_ref(),
                     run,
                     binding,
-                    &subject,
+                    &|attempt| repository.changes(&attempt.subject, &subject),
                     &changes,
                     &policy_files,
                 )
@@ -655,10 +656,9 @@ fn inspect_verification(
 }
 
 fn reuse_scoped_cases(
-    repository: &dyn RepositoryView,
     run: &Run,
     binding: &Binding,
-    subject: &str,
+    difference: &dyn Fn(&Attempt) -> Result<Vec<Change>>,
     changes: &[Change],
     policy_files: &[String],
 ) -> Vec<CaseHandoff> {
@@ -683,7 +683,7 @@ fn reuse_scoped_cases(
         if pending.is_empty() {
             break;
         }
-        let Ok(difference) = repository.changes(&attempt.subject, subject) else {
+        let Ok(difference) = difference(attempt) else {
             continue;
         };
         if touches_inputs(&difference, &report.verifier_inputs) {

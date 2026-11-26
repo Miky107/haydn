@@ -20,6 +20,7 @@ use haydn::coordinator::{
 use serde::Serialize;
 
 use haydn::repository::{self, RepositoryView};
+use haydn::subject::Selection;
 use haydn::{Result, checkpoint, commands, contract, coordinator, review};
 
 #[derive(Parser)]
@@ -383,6 +384,29 @@ enum Command {
         max_transitions: u32,
         #[command(flatten)]
         runner: RunnerOptions,
+    },
+    /// Evaluate a commit, the index, the working tree or a patch against a run's
+    /// evidence and policy without running verifiers or touching the checkout.
+    #[command(group(clap::ArgGroup::new("candidate").required(true)))]
+    Preview {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long, group = "candidate")]
+        subject: Option<String>,
+        #[arg(long, group = "candidate")]
+        staged: bool,
+        #[arg(long, group = "candidate")]
+        working_tree: bool,
+        /// An untracked or ignored path to include in the working tree.
+        #[arg(long, requires = "working_tree")]
+        include: Vec<String>,
+        #[arg(long, group = "candidate", requires = "base")]
+        patch: Option<PathBuf>,
+        /// The commit the patch applies to.
+        #[arg(long, requires = "patch")]
+        base: Option<String>,
     },
     /// Close a settled run to change.
     Run {
@@ -1409,6 +1433,35 @@ fn run(cli: Cli) -> Result<()> {
                 &run,
             )?)
         }
+        Command::Preview {
+            store,
+            run,
+            subject,
+            staged,
+            working_tree,
+            include,
+            patch,
+            base,
+        } => {
+            let selection = match (subject, patch, base) {
+                (Some(reference), _, _) => Selection::Commit(reference),
+                (None, Some(path), Some(base)) => Selection::Patch {
+                    base,
+                    bytes: read_patch(std::fs::File::open(path)?)?,
+                },
+                _ if staged => Selection::Staged,
+                _ if working_tree => Selection::WorkingTree(include),
+                _ => return Err("name one candidate".into()),
+            };
+            let store = run_store(store)?;
+            let artifacts = FsArtifactStore::beside(store.path())?;
+            emit(&coordinator::preview(
+                run_context(&store)?,
+                &artifacts,
+                &run,
+                selection,
+            )?)
+        }
         Command::Artifact {
             action: ArtifactAction::Show { store, digest },
         } => {
@@ -1780,6 +1833,16 @@ fn performance(action: PerformanceAction) -> Result<()> {
 
 fn read_input() -> Result<Vec<u8>> {
     read_bounded(io::stdin().lock())
+}
+
+fn read_patch(reader: impl Read) -> Result<Vec<u8>> {
+    let limit = haydn::artifacts::LIMIT;
+    let mut input = Vec::new();
+    reader.take(limit as u64 + 1).read_to_end(&mut input)?;
+    if input.len() > limit {
+        return Err("patch exceeds the artifact limit".into());
+    }
+    Ok(input)
 }
 
 fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {

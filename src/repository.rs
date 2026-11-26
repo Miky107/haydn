@@ -793,6 +793,9 @@ pub struct Binding {
     pub regeneration: Option<Box<generated::Regeneration>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub syntax_report: Option<Box<provider_report::Binding>>,
+    /// Policy requires a new execution even when a receipt's inputs match.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh_execution: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]

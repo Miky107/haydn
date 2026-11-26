@@ -76,6 +76,7 @@ impl Declaration {
             metric_report: None,
             dependency_report: None,
             syntax_report: None,
+            fresh_execution: false,
             regeneration: Some(Box::new(Regeneration {
                 format: ManifestFormat::Sha256sum,
                 outputs: self.outputs.clone(),

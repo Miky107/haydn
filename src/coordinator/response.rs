@@ -358,7 +358,7 @@ pub(super) struct Check {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
-pub(super) struct CaseHandoff {
+pub struct CaseHandoff {
     pub case: String,
     #[serde(flatten)]
     pub disposition: CaseDisposition,
@@ -366,7 +366,7 @@ pub(super) struct CaseHandoff {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "disposition", rename_all = "snake_case")]
-pub(super) enum CaseDisposition {
+pub enum CaseDisposition {
     Reused {
         attempt_id: String,
         source_subject: String,
