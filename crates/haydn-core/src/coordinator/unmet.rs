@@ -113,6 +113,22 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
             push(GateClass::Review, "independent_review", reason, true);
         }
     }
+    if let Some(required) = &policy.external_approvals {
+        let reason = match subject {
+            Some(subject) => approvals::shortfall(required, run, subject),
+            None => Some(approvals::MISSING),
+        };
+        if let Some(reason) = reason {
+            // Only people at the provider approve; the agent can ask, or observe again.
+            let agent = reason != approvals::UNAPPROVED;
+            push(
+                GateClass::ExternalApprovals,
+                "external_approvals",
+                reason,
+                agent,
+            );
+        }
+    }
     unmet
 }
 

@@ -1,0 +1,273 @@
+//! Provider approvals (ADR 0040): the review state of the change request
+//! that carries the candidate, read through a port and recorded against the
+//! tree of the head it was observed on. An approval given on an older head
+//! is kept as history and does not count.
+
+use std::collections::BTreeSet;
+
+use super::ports::ProviderApprovals;
+use super::*;
+use crate::repository::ExternalApprovals;
+
+/// The review state a provider reports for one change request.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderReview {
+    /// The provider's name for the change request, such as `owner/repo#12`.
+    pub change: String,
+    /// The commit the change request's head points at.
+    pub head: String,
+    /// Reviewers assigned to the change request.
+    #[serde(default)]
+    pub reviewers: Vec<String>,
+    #[serde(default)]
+    pub approvals: Vec<ProviderApproval>,
+}
+
+/// One reviewer's approval and the commit it was given on.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderApproval {
+    pub reviewer: String,
+    pub commit: String,
+}
+
+/// A provider review as haydn observed it.
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+pub(super) struct ApprovalRecord {
+    /// The tree of the observed head: the delivery subject it speaks for.
+    pub(super) subject: String,
+    pub(super) review: ProviderReview,
+    pub(super) observed_ms: u64,
+}
+
+pub(super) const MISSING: &str = "provider_approvals_missing";
+pub(super) const HEAD_DIFFERS: &str = "provider_head_differs";
+pub(super) const UNASSIGNED: &str = "reviewers_unassigned";
+pub(super) const UNAPPROVED: &str = "approvals_missing";
+
+const NAMES_LIMIT: usize = 200;
+
+fn name(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.chars().count() <= NAMES_LIMIT
+        && !text.chars().any(char::is_control)
+}
+
+fn object_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn check(review: &ProviderReview) -> std::result::Result<(), &'static str> {
+    if !name(&review.change) {
+        return Err("the change must contain 1 to 200 printable characters");
+    }
+    if !object_id(&review.head)
+        || review
+            .approvals
+            .iter()
+            .any(|approval| !object_id(&approval.commit))
+    {
+        return Err("the head and each approved commit must be full commit ids");
+    }
+    if review.reviewers.len() > NAMES_LIMIT || review.approvals.len() > NAMES_LIMIT {
+        return Err("a review lists at most 200 reviewers and 200 approvals");
+    }
+    let mut names = review
+        .reviewers
+        .iter()
+        .chain(review.approvals.iter().map(|approval| &approval.reviewer));
+    if names.any(|reviewer| !name(reviewer)) {
+        return Err("each reviewer must contain 1 to 200 printable characters");
+    }
+    Ok(())
+}
+
+/// Approvals on commits other than the head, by reviewer.
+fn stale(review: &ProviderReview) -> Vec<String> {
+    let current: BTreeSet<&str> = current_approvers(review);
+    review
+        .approvals
+        .iter()
+        .filter(|approval| approval.commit != review.head)
+        .map(|approval| approval.reviewer.as_str())
+        .filter(|reviewer| !current.contains(reviewer))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn current_approvers(review: &ProviderReview) -> BTreeSet<&str> {
+    review
+        .approvals
+        .iter()
+        .filter(|approval| approval.commit == review.head)
+        .map(|approval| approval.reviewer.as_str())
+        .collect()
+}
+
+/// Why `record` does not meet `required` for `subject`, if it does not.
+fn assess(
+    required: &ExternalApprovals,
+    record: Option<&ApprovalRecord>,
+    subject: &str,
+) -> Option<&'static str> {
+    let Some(record) = record else {
+        return Some(MISSING);
+    };
+    if record.subject != subject {
+        return Some(HEAD_DIFFERS);
+    }
+    let reviewers: BTreeSet<&str> = record.review.reviewers.iter().map(String::as_str).collect();
+    if (reviewers.len() as u64) < u64::from(required.min_reviewers) {
+        return Some(UNASSIGNED);
+    }
+    if (current_approvers(&record.review).len() as u64) < u64::from(required.min_approvals) {
+        return Some(UNAPPROVED);
+    }
+    None
+}
+
+/// Why the run's latest provider review does not meet `required` for
+/// `subject`, if it does not.
+pub(super) fn shortfall(
+    required: &ExternalApprovals,
+    run: &Run,
+    subject: &str,
+) -> Option<&'static str> {
+    assess(required, run.provider_approvals.last(), subject)
+}
+
+pub(super) fn record(
+    context: RunContext<'_>,
+    tx: &dyn Transaction,
+    run: &mut Run,
+    review: ProviderReview,
+) -> Result<Response> {
+    if let Err(reason) = check(&review) {
+        return Ok(reject(reason));
+    }
+    let repository = repository_for_run(context.repositories, run)?;
+    let Ok(subject) = repository.tree(&review.head) else {
+        return Ok(reject(
+            "the provider's head is not a commit in the local repository",
+        ));
+    };
+    let stale_approvals = stale(&review);
+    let record = ApprovalRecord {
+        subject,
+        review,
+        observed_ms: context.clock.now_ms(),
+    };
+    run.provider_approvals.push(record.clone());
+    record_run(tx, context.clock, run, "provider_approvals_observed")?;
+    Ok(Disposition::ApprovalsObserved {
+        run_id: run.id.clone(),
+        decided_revision: run.revision.to_string(),
+        record: Box::new(record),
+        stale_approvals,
+    }
+    .into())
+}
+
+/// Record the provider's current review state for the run's change
+/// request; `external approvals`.
+pub fn observe_approvals(
+    context: RunContext<'_>,
+    provider: &dyn ProviderApprovals,
+    run_id: String,
+    request_id: String,
+) -> Result<Response> {
+    validate_id(&request_id)?;
+    let conn = context.store.read()?;
+    let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
+    drop(conn);
+    let Some(review) = provider.review(&run.repository)? else {
+        return Ok(reject("no provider is configured to report approvals"));
+    };
+    let request = Request::Submit {
+        schema_version: 1,
+        run_id: Some(run_id),
+        request_id,
+        expected_revision: None,
+        input: Input::ObserveApprovals { review },
+    };
+    // The provider, not the agent, is the source of the review.
+    dispatch(context, request, None, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEAD: &str = "1111111111111111111111111111111111111111";
+    const OLD: &str = "2222222222222222222222222222222222222222";
+
+    fn record(reviewers: &[&str], approvals: &[(&str, &str)]) -> ApprovalRecord {
+        ApprovalRecord {
+            subject: "tree".into(),
+            review: ProviderReview {
+                change: "owner/repo#12".into(),
+                head: HEAD.into(),
+                reviewers: reviewers.iter().map(|&reviewer| reviewer.into()).collect(),
+                approvals: approvals
+                    .iter()
+                    .map(|&(reviewer, commit)| ProviderApproval {
+                        reviewer: reviewer.into(),
+                        commit: commit.into(),
+                    })
+                    .collect(),
+            },
+            observed_ms: 0,
+        }
+    }
+
+    const ONE_EACH: ExternalApprovals = ExternalApprovals {
+        min_reviewers: 1,
+        min_approvals: 1,
+    };
+
+    #[test]
+    fn only_approvals_on_the_observed_head_count() {
+        assert_eq!(assess(&ONE_EACH, None, "tree"), Some(MISSING));
+        let stale_only = record(&["ana"], &[("ana", OLD)]);
+        assert_eq!(
+            assess(&ONE_EACH, Some(&stale_only), "tree"),
+            Some(UNAPPROVED)
+        );
+        assert_eq!(stale(&stale_only.review), ["ana"]);
+        let current = record(&["ana"], &[("ana", OLD), ("ana", HEAD)]);
+        assert_eq!(assess(&ONE_EACH, Some(&current), "tree"), None);
+        assert!(stale(&current.review).is_empty());
+        assert_eq!(
+            assess(&ONE_EACH, Some(&current), "other"),
+            Some(HEAD_DIFFERS)
+        );
+    }
+
+    #[test]
+    fn reviewers_and_approvers_are_counted_once() {
+        let required = ExternalApprovals {
+            min_reviewers: 2,
+            min_approvals: 2,
+        };
+        let one = record(&["ana", "ana"], &[]);
+        assert_eq!(assess(&required, Some(&one), "tree"), Some(UNASSIGNED));
+        let twice = record(&["ana", "bo"], &[("ana", HEAD), ("ana", HEAD)]);
+        assert_eq!(assess(&required, Some(&twice), "tree"), Some(UNAPPROVED));
+        let both = record(&["ana", "bo"], &[("ana", HEAD), ("bo", HEAD)]);
+        assert_eq!(assess(&required, Some(&both), "tree"), None);
+    }
+
+    #[test]
+    fn a_review_names_full_commits_and_printable_reviewers() {
+        let mut review = record(&["ana"], &[]).review;
+        assert!(check(&review).is_ok());
+        review.head = "HEAD".into();
+        assert!(check(&review).is_err());
+        review.head = HEAD.into();
+        review.reviewers.push("bad\nname".into());
+        assert!(check(&review).is_err());
+    }
+}

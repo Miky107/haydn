@@ -1,3 +1,4 @@
+mod approvals;
 mod archive;
 mod assignments;
 mod attribution;
@@ -57,6 +58,7 @@ use ports::{
     TrialRunner,
 };
 
+pub use approvals::{ProviderApproval, ProviderReview, observe_approvals};
 pub use archive::{Archival, archive_run, show_artifact};
 pub use assignments::integrate;
 pub use attribution::{Attribution, CaseHistory, attribute, case_history};
@@ -199,6 +201,9 @@ struct Run {
     /// Outward writes the agent drafted, in draft order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     external_drafts: Vec<external::ExternalDraft>,
+    /// Provider review states, oldest first; the latest one counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    provider_approvals: Vec<approvals::ApprovalRecord>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -933,6 +938,11 @@ fn submit(
             "approving an outward write requires local operator confirmation",
         ));
     }
+    if matches!(input, Input::ObserveApprovals { .. }) && !operator_confirmed {
+        return Ok(reject(
+            "provider approvals come only from the provider, through `haydn external approvals`",
+        ));
+    }
     if let Input::DisposeFinding { disposition, .. } = &input
         && disposition.needs_operator()
         && !operator_confirmed
@@ -1021,6 +1031,7 @@ fn submit(
                 gates: discovery.gates,
                 hooks: discovery.hooks,
                 external_drafts: Vec::new(),
+                provider_approvals: Vec::new(),
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {
@@ -1096,6 +1107,9 @@ fn submit(
                     &body_digest,
                     url,
                 )?
+            } else if let Input::ObserveApprovals { review } = input {
+                // The provider's head, not the run revision, binds the review.
+                approvals::record(context, tx.as_ref(), &mut run, review)?
             } else if expected_revision != Some(run.revision.to_string().as_str()) {
                 refuse(
                     Disposition::Stale,
@@ -1204,7 +1218,8 @@ fn submit(
                     | Input::Decide { .. }
                     | Input::ReportUsage { .. }
                     | Input::ApproveExternal { .. }
-                    | Input::RecordPublished { .. } => {
+                    | Input::RecordPublished { .. }
+                    | Input::ObserveApprovals { .. } => {
                         unreachable!()
                     }
                     Input::ReconcileScope { subject } => {

@@ -137,6 +137,7 @@ pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
     match requirement {
         "scope" => Some(GateClass::Scope),
         "independent_review" => Some(GateClass::Review),
+        "external_approvals" => Some(GateClass::ExternalApprovals),
         "delivery_policy" | "target" | "policy" | "task_revision" => None,
         _ if requirement.starts_with("finding:") => Some(GateClass::Findings),
         _ if run
@@ -293,6 +294,7 @@ pub(super) fn unmet_criteria(
         policy_ref: None,
         required_verifiers: Vec::new(),
         independent_review: false,
+        external_approvals: None,
     });
     acceptance(repository, run, &policy, &mut evidence)?;
     evidence.apply_gates(run);
@@ -350,6 +352,11 @@ fn acceptance(
             Ok(id) => evidence.independent_evaluation_id = Some(id.to_owned()),
             Err(reason) => evidence.block("independent_review", reason),
         }
+    }
+    if let Some(required) = &policy.external_approvals
+        && let Some(reason) = approvals::shortfall(required, run, &evidence.subject)
+    {
+        evidence.block("external_approvals", reason);
     }
     Ok(())
 }

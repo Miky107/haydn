@@ -846,6 +846,12 @@ fn validate_delivery(repository: &dyn RepositoryView, delivery: &DeliveryPolicy)
         }
         repository.check_ref_name(reference)?;
     }
+    if let Some(approvals) = delivery.external_approvals
+        && approvals.min_reviewers == 0
+        && approvals.min_approvals == 0
+    {
+        return Err("external_approvals requires min_reviewers or min_approvals".into());
+    }
     Ok(())
 }
 
@@ -917,6 +923,21 @@ pub struct DeliveryPolicy {
     pub policy_ref: Option<String>,
     pub required_verifiers: Vec<String>,
     pub independent_review: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_approvals: Option<ExternalApprovals>,
+}
+
+/// `[delivery.external_approvals]`: what the provider must record for the
+/// change request's current head before delivery (ADR 0040).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalApprovals {
+    /// Reviewers assigned to the change request.
+    #[serde(default)]
+    pub min_reviewers: u32,
+    /// Distinct reviewers who approved the current head.
+    #[serde(default)]
+    pub min_approvals: u32,
 }
 
 #[derive(Serialize, JsonSchema)]

@@ -3,6 +3,10 @@ and the agent publishes it with its own tools and records where.
 
 Haydn never publishes. A publication must carry the approved body and is
 recorded once; `status` names the next command for each pending draft.
+
+Provider approvals come the other way: `external approvals` reads the change
+request's reviewers and approvals through a port, and only approvals on the
+current head count toward `[delivery.external_approvals]`.
 """
 
 import json
@@ -116,6 +120,96 @@ class ExternalWriteTests(unittest.TestCase):
         ))
         self.assertEqual(response["disposition"], "rejected", response)
         self.assertEqual(self.pending()[0]["state"], "drafted")
+
+
+TARGET = "refs/haydn-test/target"
+
+
+def approvals_policy(extra=""):
+    return (
+        "schema_version = 1\n"
+        f'[delivery]\ntarget_ref = "{TARGET}"\nrequired_verifiers = []\n'
+        "independent_review = false\n"
+        "[delivery.external_approvals]\nmin_reviewers = 1\nmin_approvals = 1\n" + extra
+    )
+
+
+class ProviderApprovalTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="haydn-approvals-")
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.fixture = Fixture(self.folder)
+
+    def open(self, extra=""):
+        baseline = self.fixture.tree({
+            ".haydn.toml": approvals_policy(extra), "src/export.csv": "id,total\n",
+        })
+        self.fixture.git("update-ref", TARGET, baseline)
+        self.run = self.fixture.request(opening(baseline))["run_id"]
+        self.old = self.fixture.git("commit-tree", baseline, "-m", "baseline")
+        self.candidate = self.fixture.tree({"src/export.csv": "id,total\n1,3\n"})
+        self.head = self.fixture.git("commit-tree", self.candidate, "-m", "candidate")
+
+    def preview(self):
+        evidence = self.fixture.request(request(
+            "inspect", run_id=self.run, delivery_subject=self.candidate))["evidence"]
+        return ({item["requirement"]: item["reason"] for item in evidence["blockers"]},
+                {item["requirement"]: item["reason"] for item in evidence.get("warnings", [])})
+
+    def observe(self, head, approvals, env=True):
+        path = self.folder / f"{uuid.uuid4()}.json"
+        path.write_text(json.dumps({
+            "change": "owner/repo#12", "head": head, "reviewers": ["ana"],
+            "approvals": [{"reviewer": "ana", "commit": commit} for commit in approvals],
+        }), encoding="utf-8")
+        result = self.fixture.cli(
+            "external", "approvals", "--store", str(self.fixture.store), "--run", self.run,
+            "--request-id", str(uuid.uuid4()),
+            env={"HAYDN_TEST_PROVIDER_REVIEW": str(path)} if env else None,
+        )
+        output = json.loads(result.stdout)
+        schema = json.loads(self.fixture.cli("schema", "external-approvals-output").stdout)
+        self.assertEqual(schema_errors(output, schema), [], output)
+        return output
+
+    def test_only_approvals_on_the_current_head_count(self):
+        self.open()
+        self.assertEqual(self.preview()[0]["external_approvals"], "provider_approvals_missing")
+        unconfigured = self.observe(self.head, [self.head], env=False)
+        self.assertEqual(unconfigured["disposition"], "rejected", unconfigured)
+
+        stale = self.observe(self.head, [self.old])
+        self.assertEqual(stale["disposition"], "approvals_observed", stale)
+        self.assertEqual(stale["stale_approvals"], ["ana"])
+        self.assertEqual(stale["record"]["subject"], self.candidate)
+        self.assertEqual(self.preview()[0]["external_approvals"], "approvals_missing")
+
+        current = self.observe(self.head, [self.old, self.head])
+        self.assertEqual(current["stale_approvals"], [])
+        self.assertNotIn("external_approvals", self.preview()[0])
+
+        moved = self.observe(self.old, [self.old])
+        self.assertEqual(moved["disposition"], "approvals_observed", moved)
+        self.assertEqual(self.preview()[0]["external_approvals"], "provider_head_differs")
+
+    def test_a_warning_gate_reports_without_blocking(self):
+        self.open('[gates]\nexternal_approvals = "warning"\n')
+        blockers, warnings = self.preview()
+        self.assertNotIn("external_approvals", blockers)
+        self.assertEqual(warnings["external_approvals"], "provider_approvals_missing")
+
+    def test_an_agent_request_cannot_report_approvals(self):
+        self.open()
+        response = self.fixture.request(request(
+            "submit", run_id=self.run, expected_revision=None,
+            input={"kind": "observe_approvals", "review": {
+                "change": "owner/repo#12", "head": self.head, "reviewers": ["ana"],
+                "approvals": [{"reviewer": "ana", "commit": self.head}],
+            }},
+        ))
+        self.assertEqual(response["disposition"], "rejected", response)
+        self.assertEqual(self.preview()[0]["external_approvals"], "provider_approvals_missing")
 
 
 if __name__ == "__main__":

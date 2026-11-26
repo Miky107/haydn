@@ -7,6 +7,7 @@ use crate::checkpoint::{Control, Transition};
 use crate::limits::{Budget, Deadline, Unit};
 use crate::repository::Binding;
 
+use super::approvals::ProviderReview;
 use super::evaluation::ReviewerAttestation;
 use super::experiments::{
     EffectOutcome, ExperimentConclusion, ExperimentObservation, ExperimentProtocol,
@@ -252,6 +253,11 @@ pub(super) enum Input {
         draft_id: String,
         body_digest: String,
         url: String,
+    },
+    /// The review state the provider reported for the run's change
+    /// request. Only `haydn external approvals` submits it.
+    ObserveApprovals {
+        review: ProviderReview,
     },
     /// Metered usage the agent or host observed, charged once per request id.
     /// It needs no run revision: a report can arrive while the run moves on.

@@ -8,6 +8,7 @@ use haydn_adapters_git as git;
 use haydn_adapters_oci::{OciBackend, OciCli, OciRunnerOptions, OciRuntime, PathProbe};
 use haydn_adapters_sqlite::{self as sqlite, SqliteRunStore, default_path};
 use haydn_adapters_system::{
+    approvals,
     artifacts::FsArtifactStore,
     catalogs, grouping,
     host::{ProcessBackend, ProcessRunnerOptions},
@@ -23,7 +24,8 @@ use haydn_core::analysis::units;
 use haydn_core::catalog::{self, report};
 use haydn_core::coordinator::{
     ports::{
-        Clock, ExecutionBackend, Executor, Operator, RunContext, RunnerOptions as _, TrialRunner,
+        Clock, ExecutionBackend, Executor, Operator, ProviderApprovals, RunContext,
+        RunnerOptions as _, TrialRunner,
     },
     respond,
 };
@@ -932,6 +934,16 @@ enum ExternalAction {
         #[arg(long)]
         url: String,
     },
+    /// Record the provider's reviewers and approvals for the run's change
+    /// request, read through the configured provider.
+    Approvals {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        request_id: String,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -1256,6 +1268,15 @@ fn clock() -> Result<&'static dyn Clock> {
 }
 
 const TEST_TRIALS: &str = "HAYDN_TEST_TRIALS";
+const TEST_PROVIDER_REVIEW: &str = "HAYDN_TEST_PROVIDER_REVIEW";
+
+/// No provider adapter ships with this release; tests name a review file.
+fn provider_approvals() -> Box<dyn ProviderApprovals> {
+    match std::env::var_os(TEST_PROVIDER_REVIEW) {
+        Some(path) => Box::new(approvals::ReviewFile(path.into())),
+        None => Box::new(approvals::Unconfigured),
+    }
+}
 
 /// No trial runner ships with this release; tests script the grades.
 fn trials() -> Result<Box<dyn TrialRunner>> {
@@ -2220,6 +2241,19 @@ fn external(action: ExternalAction) -> Result<()> {
                 draft,
                 &body,
                 url,
+            )?)
+        }
+        ExternalAction::Approvals {
+            store,
+            run,
+            request_id,
+        } => {
+            let store = run_store(store)?;
+            emit(&coordinator::observe_approvals(
+                run_context(&store)?,
+                provider_approvals().as_ref(),
+                run,
+                request_id,
             )?)
         }
     }

@@ -35,16 +35,19 @@ pub enum GateClass {
     Review,
     /// Metered budget ceilings that hold new work.
     Budgets,
+    /// The reviewers and approvals the provider records for the head.
+    ExternalApprovals,
 }
 
 impl GateClass {
-    pub const ALL: [GateClass; 6] = [
+    pub const ALL: [GateClass; 7] = [
         GateClass::Verification,
         GateClass::Generated,
         GateClass::Findings,
         GateClass::Scope,
         GateClass::Review,
         GateClass::Budgets,
+        GateClass::ExternalApprovals,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -55,6 +58,7 @@ impl GateClass {
             GateClass::Scope => "scope",
             GateClass::Review => "review",
             GateClass::Budgets => "budgets",
+            GateClass::ExternalApprovals => "external_approvals",
         }
     }
 
@@ -82,6 +86,8 @@ pub struct GateModes {
     pub review: Option<GateMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budgets: Option<GateMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_approvals: Option<GateMode>,
     /// Modes for single verifiers, overriding their class's mode.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verifiers: Vec<Gate>,
@@ -118,6 +124,7 @@ impl GateModes {
             GateClass::Scope => &self.scope,
             GateClass::Review => &self.review,
             GateClass::Budgets => &self.budgets,
+            GateClass::ExternalApprovals => &self.external_approvals,
         }
     }
 
@@ -129,6 +136,7 @@ impl GateModes {
             GateClass::Scope => &mut self.scope,
             GateClass::Review => &mut self.review,
             GateClass::Budgets => &mut self.budgets,
+            GateClass::ExternalApprovals => &mut self.external_approvals,
         }
     }
 

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
+use super::approvals::ApprovalRecord;
 use super::assignments::{AssignmentDecision, AssignmentRefusal, Integration, IntegrationRefusal};
 use super::continuation::{ContinueReport, Transition};
 use super::control::Stop;
@@ -129,6 +130,14 @@ pub(super) enum Disposition {
         run_id: String,
         decided_revision: String,
         draft: Box<ExternalDraft>,
+    },
+    /// The provider's review state, recorded against the tree of its head.
+    ApprovalsObserved {
+        run_id: String,
+        decided_revision: String,
+        record: Box<ApprovalRecord>,
+        /// Reviewers whose only approvals are on older commits; they do not count.
+        stale_approvals: Vec<String>,
     },
     /// Advisory: adopting it is an operator policy revision.
     RestrictionProposed {
@@ -473,6 +482,7 @@ impl Response {
             | ExternalDrafted { run_id, .. }
             | ExternalApproved { run_id, .. }
             | ExternalPublished { run_id, .. }
+            | ApprovalsObserved { run_id, .. }
             | RestrictionProposed { run_id, .. }
             | CheckpointHeld { run_id, .. }
             | TransitionHeld { run_id, .. }

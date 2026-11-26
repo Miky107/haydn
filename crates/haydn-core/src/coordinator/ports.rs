@@ -53,6 +53,13 @@ pub trait Refs {
     ) -> Result<bool>;
 }
 
+/// Reads the review state of the change request that carries a
+/// repository's candidate from its provider (ADR 0040).
+pub trait ProviderApprovals {
+    /// `None` when no provider is configured.
+    fn review(&self, repository: &Path) -> Result<Option<super::ProviderReview>>;
+}
+
 /// Evaluates whether a model gets a computable fact wrong (ADR 0053 rule 5).
 /// The adapter owns the model, the trial budget accounting and the grader
 /// that compares each answer with the command's result.

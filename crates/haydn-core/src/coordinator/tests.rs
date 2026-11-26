@@ -2469,3 +2469,62 @@ fn only_the_operator_approves_the_drafted_body() {
     let twice = approve_draft(&world, &run, &draft, &digest, "twice");
     assert!(matches!(twice.disposition, Disposition::Conflict(_)));
 }
+
+struct Reports(Option<super::ProviderReview>);
+
+impl super::ports::ProviderApprovals for Reports {
+    fn review(&self, _: &Path) -> Result<Option<super::ProviderReview>> {
+        Ok(self.0.clone())
+    }
+}
+
+fn review_of(head: &str) -> super::ProviderReview {
+    super::ProviderReview {
+        change: "owner/repo#12".into(),
+        head: head.into(),
+        reviewers: vec!["ana".into()],
+        approvals: vec![super::ProviderApproval {
+            reviewer: "ana".into(),
+            commit: head.into(),
+        }],
+    }
+}
+
+#[test]
+fn only_the_provider_reports_approvals() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    let head = "1111111111111111111111111111111111111111";
+    let submitted = world.send(
+        Request::Submit {
+            schema_version: 1,
+            run_id: Some(run.clone()),
+            request_id: "self-approve".into(),
+            expected_revision: None,
+            input: Input::ObserveApprovals {
+                review: review_of(head),
+            },
+        },
+        None,
+    );
+    assert!(matches!(submitted.disposition, Disposition::Rejected(_)));
+    assert!(world.state(&run).provider_approvals.is_empty());
+
+    let none =
+        super::observe_approvals(world.context(), &Reports(None), run.clone(), "none".into())
+            .unwrap();
+    assert!(matches!(none.disposition, Disposition::Rejected(_)));
+    let observed = super::observe_approvals(
+        world.context(),
+        &Reports(Some(review_of(head))),
+        run.clone(),
+        "observe".into(),
+    )
+    .unwrap();
+    assert!(
+        matches!(observed.disposition, Disposition::ApprovalsObserved { .. }),
+        "{}",
+        shown(&observed)
+    );
+    assert_eq!(world.state(&run).provider_approvals[0].subject, "tree");
+}
