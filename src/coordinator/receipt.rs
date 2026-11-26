@@ -96,45 +96,44 @@ impl Receipt {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
-
     use super::*;
 
-    fn round_trip(value: Value) -> Receipt {
-        let receipt: Receipt = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&receipt).unwrap(), value);
+    /// Wire-format goldens: each published shape reads and writes back byte for byte.
+    fn round_trip(text: &str) -> Receipt {
+        let receipt: Receipt = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_string(&receipt).unwrap(), text);
         receipt
     }
 
     #[test]
     fn every_published_shape_round_trips_unchanged() {
-        let exit = round_trip(json!({
-            "attempt_id": "a", "subject": "s", "argv": ["make", "test"], "runner": null,
-            "provider_execution_id": "e", "outcome": "command_failed", "exit_code": 9,
-            "source": "docker_inspect", "stdout": {"text": "x", "truncated": false},
-            "stderr": null, "logs": "bounded_retained_output", "coverage": "command_execution"
-        }));
+        let exit = round_trip(concat!(
+            r#"{"attempt_id":"a","subject":"s","outcome":"command_failed","argv":["make","test"],"#,
+            r#""runner":null,"provider_execution_id":"e","exit_code":9,"source":"docker_inspect","#,
+            r#""stdout":{"text":"x","truncated":false},"stderr":null,"#,
+            r#""logs":"bounded_retained_output","coverage":"command_execution"}"#
+        ));
         assert_eq!(exit.exit().unwrap().exit_code, 9);
-        let launch = round_trip(json!({
-            "attempt_id": "a", "subject": "s", "argv": ["make"],
-            "outcome": "launch_unavailable", "detail": "no runtime"
-        }));
+        let launch = round_trip(concat!(
+            r#"{"attempt_id":"a","subject":"s","outcome":"launch_unavailable","#,
+            r#""argv":["make"],"detail":"no runtime"}"#
+        ));
         assert!(matches!(launch.evidence, Evidence::Launch { .. }));
-        let suite = round_trip(json!({
-            "attempt_id": "a", "subject": "s", "argv": ["make"], "runner": "docker",
-            "provider_execution_id": "e", "outcome": "command_succeeded", "exit_code": 0,
-            "source": "docker_inspect", "stdout": {"text": "TAP version 13\n", "truncated": false},
-            "stderr": {"text": "", "truncated": false}, "logs": "bounded_retained_output",
-            "coverage": "command_execution",
-            "case_report": {"format": "tap13", "disposition": "required_cases_reported_pass",
-                "cases": [{"name": "parses", "disposition": "passed"}], "failed_points": 0}
-        }));
+        let suite = round_trip(concat!(
+            r#"{"attempt_id":"a","subject":"s","outcome":"command_succeeded","argv":["make"],"#,
+            r#""runner":"docker","provider_execution_id":"e","exit_code":0,"#,
+            r#""source":"docker_inspect","stdout":{"text":"TAP version 13\n","truncated":false},"#,
+            r#""stderr":{"text":"","truncated":false},"logs":"bounded_retained_output","#,
+            r#""coverage":"command_execution","case_report":{"format":"tap13","#,
+            r#""disposition":"required_cases_reported_pass","#,
+            r#""cases":[{"name":"parses","disposition":"passed"}],"failed_points":0}}"#
+        ));
         assert!(suite.case_passed("parses"));
         assert!(!suite.case_passed("absent"));
-        let withdrawn = round_trip(json!({
-            "attempt_id": "a", "subject": "s",
-            "outcome": "scope_changed_before_start", "provider_execution_id": "e"
-        }));
+        let withdrawn = round_trip(concat!(
+            r#"{"attempt_id":"a","subject":"s","outcome":"scope_changed_before_start","#,
+            r#""provider_execution_id":"e"}"#
+        ));
         assert!(matches!(withdrawn.evidence, Evidence::Withdrawn { .. }));
     }
 }
