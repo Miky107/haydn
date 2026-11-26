@@ -9,6 +9,7 @@
 pub mod analysis;
 pub mod artifacts;
 pub mod cases;
+pub mod catalog;
 pub mod checkpoint;
 pub mod commands;
 pub mod contract;

@@ -1,0 +1,32 @@
+schema_version = 1
+name = "go-module"
+version = "1.0.0"
+description = "A Go module built and tested with the go tool."
+
+[[verifications]]
+id = "vet"
+stage = "verify"
+argv = ["go", "vet", "./..."]
+criterion = "go.mod"
+
+[[verifications]]
+id = "test"
+stage = "verify"
+argv = ["go", "test", "./..."]
+criterion = "go.mod"
+
+[[workflow.stages]]
+stage = "verify"
+checks = ["vet", "test"]
+
+[[runners]]
+image = "docker.io/library/golang:1"
+purpose = "The go toolchain"
+
+[[gates]]
+verifier = "vet"
+mode = "error"
+
+[[gates]]
+verifier = "test"
+mode = "error"

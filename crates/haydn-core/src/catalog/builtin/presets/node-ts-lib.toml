@@ -1,0 +1,32 @@
+schema_version = 1
+name = "node-ts-lib"
+version = "1.0.0"
+description = "A TypeScript library built and tested with npm."
+
+[[verifications]]
+id = "typecheck"
+stage = "verify"
+argv = ["npx", "--no-install", "tsc", "--noEmit"]
+criterion = "package.json"
+
+[[verifications]]
+id = "test"
+stage = "verify"
+argv = ["npm", "test"]
+criterion = "package.json"
+
+[[workflow.stages]]
+stage = "verify"
+checks = ["typecheck", "test"]
+
+[[runners]]
+image = "docker.io/library/node:lts"
+purpose = "Node.js with npm"
+
+[[gates]]
+verifier = "typecheck"
+mode = "error"
+
+[[gates]]
+verifier = "test"
+mode = "error"

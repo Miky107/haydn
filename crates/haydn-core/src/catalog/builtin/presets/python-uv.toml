@@ -1,0 +1,32 @@
+schema_version = 1
+name = "python-uv"
+version = "1.0.0"
+description = "A Python project managed with uv."
+
+[[verifications]]
+id = "lint"
+stage = "verify"
+argv = ["uv", "run", "--frozen", "ruff", "check"]
+criterion = "pyproject.toml"
+
+[[verifications]]
+id = "test"
+stage = "verify"
+argv = ["uv", "run", "--frozen", "pytest"]
+criterion = "pyproject.toml"
+
+[[workflow.stages]]
+stage = "verify"
+checks = ["lint", "test"]
+
+[[runners]]
+image = "ghcr.io/astral-sh/uv:python3.12-bookworm"
+purpose = "uv with a Python interpreter"
+
+[[gates]]
+verifier = "lint"
+mode = "warning"
+
+[[gates]]
+verifier = "test"
+mode = "error"
