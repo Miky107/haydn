@@ -10,17 +10,16 @@ use std::path::{Path, PathBuf};
 use crate::analysis::{
     definitions::{
         DefinitionIdentity, DefinitionInput, DefinitionLocation, DefinitionObservation, Encoding,
-        Occurrence, Range, position_at,
+        Occurrence, Position, Range, position_at,
     },
     ports::DefinitionProvider,
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Result,
-    adapters::oci::OciCli,
+    adapters::oci::{OciBinding, OciCli},
     repository::{RepositoryView, validate_path},
 };
 
@@ -101,8 +100,12 @@ impl Clangd {
         })
     }
 
-    pub fn binding(&self) -> Value {
-        json!({"runtime": self.runtime.binding(), "executable": self.executable, "scratch_dir": self.scratch})
+    pub fn binding(&self) -> ServerBinding<'_> {
+        ServerBinding {
+            runtime: self.runtime.binding(),
+            executable: &self.executable,
+            scratch_dir: &self.scratch,
+        }
     }
 
     pub fn configure(
@@ -132,28 +135,79 @@ pub struct ConfiguredClangd<'a> {
     configuration: std::result::Result<Profile, String>,
 }
 
+/// The language server the operator approves for a definition comparison.
+#[derive(Serialize)]
+pub struct ServerBinding<'a> {
+    runtime: OciBinding<'a>,
+    executable: &'a str,
+    scratch_dir: &'a Path,
+}
+
+/// The compile configuration one side of a comparison resolved to.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum ConfigurationBinding<'a> {
+    Configured {
+        configuration_source: Option<&'a str>,
+        configuration: Configuration<'a>,
+    },
+    Unavailable {
+        unavailable: &'a str,
+    },
+}
+
+#[derive(Serialize)]
+pub struct Configuration<'a> {
+    profile: ProfileMethod,
+    executable: &'a str,
+    language: &'static str,
+    compiler_driver: &'static str,
+    compile_directory: String,
+    compile_flags: &'a [String],
+    server_args: [&'static str; 6],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ProfileMethod {
+    CompilationDatabaseV1,
+    IsolatedTranslationUnitV1,
+}
+
 impl ConfiguredClangd<'_> {
-    pub fn binding(&self) -> Value {
+    pub fn binding(&self) -> ConfigurationBinding<'_> {
         match &self.configuration {
-            Ok(profile) => {
-                json!({"configuration_source": profile.database, "configuration": self.configuration(profile)})
-            }
-            Err(error) => json!({"unavailable": error}),
+            Ok(profile) => ConfigurationBinding::Configured {
+                configuration_source: profile.database.as_deref(),
+                configuration: self.configuration(profile),
+            },
+            Err(error) => ConfigurationBinding::Unavailable { unavailable: error },
         }
     }
 
-    fn configuration(&self, profile: &Profile) -> Value {
-        let method = if profile.database.is_some() {
-            "compilation_database_v1"
-        } else {
-            "isolated_translation_unit_v1"
-        };
-        json!({
-            "profile": method, "executable": self.server.executable, "language": self.server.language.id(),
-            "compiler_driver": profile.driver, "compile_directory": projected(&profile.directory),
-            "compile_flags": profile.flags, "server_args": SERVER_ARGS,
-        })
+    fn configuration<'a>(&'a self, profile: &'a Profile) -> Configuration<'a> {
+        Configuration {
+            profile: if profile.database.is_some() {
+                ProfileMethod::CompilationDatabaseV1
+            } else {
+                ProfileMethod::IsolatedTranslationUnitV1
+            },
+            executable: &self.server.executable,
+            language: self.server.language.id(),
+            compiler_driver: profile.driver,
+            compile_directory: projected(&profile.directory),
+            compile_flags: &profile.flags,
+            server_args: SERVER_ARGS,
+        }
     }
+}
+
+/// One entry of the `compile_commands.json` written for clangd.
+#[derive(Serialize)]
+struct CompileCommand<'a> {
+    directory: String,
+    file: &'a str,
+    arguments: Vec<&'a str>,
 }
 
 impl DefinitionProvider for ConfiguredClangd<'_> {
@@ -178,8 +232,12 @@ impl DefinitionProvider for ConfiguredClangd<'_> {
             .chain(profile.flags.iter().map(String::as_str))
             .chain([source_path.as_str()])
             .collect::<Vec<_>>();
-        let database = json!([{"directory": projected(&profile.directory), "file": source_path, "arguments": command}]);
-        write_source(&workspace, "compile_commands.json", &database.to_string())?;
+        let database = serde_json::to_string(&[CompileCommand {
+            directory: projected(&profile.directory),
+            file: &source_path,
+            arguments: command,
+        }])?;
+        write_source(&workspace, "compile_commands.json", &database)?;
 
         let mut argv = vec![
             "/usr/bin/timeout".to_string(),
@@ -191,7 +249,8 @@ impl DefinitionProvider for ConfiguredClangd<'_> {
         argv.extend(SERVER_ARGS.map(str::to_owned));
         let text = input.sources[input.occurrence.path].clone();
         let byte = input.occurrence.byte;
-        let configuration = self.configuration(profile);
+        // `DefinitionIdentity` in analysis stores the configuration as JSON.
+        let configuration = serde_json::to_value(self.configuration(profile))?;
         let identity = self.server.runtime.image().to_owned();
         let mut observation = self
             .server
@@ -249,8 +308,93 @@ struct Handshake {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Capabilities {
-    definition_provider: Value,
+    #[serde(default)]
+    definition_provider: Option<DefinitionCapability>,
     position_encoding: Option<Encoding>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DefinitionCapability {
+    Enabled(bool),
+    // Any options object enables the capability; its fields are unused.
+    Options(#[allow(dead_code)] std::collections::BTreeMap<String, serde::de::IgnoredAny>),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InitializeParams {
+    process_id: Option<u32>,
+    root_uri: String,
+    capabilities: ClientCapabilities,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientCapabilities {
+    general: GeneralCapabilities,
+    text_document: TextDocumentCapabilities,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GeneralCapabilities {
+    position_encodings: [Encoding; 3],
+}
+
+#[derive(Serialize)]
+struct TextDocumentCapabilities {
+    definition: DefinitionClientCapabilities,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DefinitionClientCapabilities {
+    link_support: bool,
+}
+
+#[derive(Serialize)]
+struct InitializedParams {}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DidOpenTextDocumentParams<'a> {
+    text_document: TextDocumentItem<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TextDocumentItem<'a> {
+    uri: &'a str,
+    language_id: &'a str,
+    version: i32,
+    text: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TextDocumentPositionParams<'a> {
+    text_document: TextDocumentIdentifier<'a>,
+    position: Position,
+}
+
+#[derive(Serialize)]
+struct TextDocumentIdentifier<'a> {
+    uri: &'a str,
+}
+
+#[derive(Deserialize)]
+struct PublishDiagnosticsParams {
+    uri: String,
+    #[serde(default)]
+    version: Option<i64>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Deserialize)]
+struct Diagnostic {
+    #[serde(default)]
+    severity: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -279,21 +423,31 @@ fn run_definition(
     text: String,
     byte: usize,
     artifact: String,
-    configuration: Value,
+    configuration: serde_json::Value,
 ) -> Result<DefinitionObservation> {
     wire.send(
         "initialize",
-        json!({
-            "processId": null, "rootUri": file_uri(ROOT), "capabilities": {
-                "general": {"positionEncodings": ["utf-8", "utf-16", "utf-32"]},
-                "textDocument": {"definition": {"linkSupport": false}},
+        InitializeParams {
+            process_id: None,
+            root_uri: file_uri(ROOT),
+            capabilities: ClientCapabilities {
+                general: GeneralCapabilities {
+                    position_encodings: [Encoding::Utf8, Encoding::Utf16, Encoding::Utf32],
+                },
+                text_document: TextDocumentCapabilities {
+                    definition: DefinitionClientCapabilities {
+                        link_support: false,
+                    },
+                },
             },
-        }),
+        },
         Some(1),
     )?;
-    let handshake: Handshake = serde_json::from_value(wire.response(1)?)?;
-    let capability = &handshake.capabilities.definition_provider;
-    if capability != &Value::Bool(true) && !capability.is_object() {
+    let handshake: Handshake = wire.response(1)?;
+    if !matches!(
+        handshake.capabilities.definition_provider,
+        Some(DefinitionCapability::Enabled(true) | DefinitionCapability::Options(_))
+    ) {
         return Err("language server did not advertise definition lookup".into());
     }
     let ServerInfo { name, version } = handshake.server_info;
@@ -308,10 +462,17 @@ fn run_definition(
         .unwrap_or(Encoding::Utf16);
     let position = position_at(&text, byte, encoding)
         .ok_or("query byte cannot be encoded for the language server")?;
-    wire.send("initialized", json!({}), None)?;
+    wire.send("initialized", InitializedParams {}, None)?;
     wire.send(
         "textDocument/didOpen",
-        json!({"textDocument": {"uri": uri, "languageId": language, "version": 1, "text": text}}),
+        DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri,
+                language_id: language,
+                version: 1,
+                text: &text,
+            },
+        },
         None,
     )?;
     let mut coverage_gaps = BTreeSet::new();
@@ -320,10 +481,13 @@ fn run_definition(
     }
     wire.send(
         "textDocument/definition",
-        json!({"textDocument": {"uri": uri}, "position": position}),
+        TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri },
+            position,
+        },
         Some(2),
     )?;
-    let response: Option<Locations> = serde_json::from_value(wire.response(2)?)?;
+    let response: Option<Locations> = wire.response(2)?;
     let locations = match response {
         None => Vec::new(),
         Some(Locations::Single(location)) => vec![location],
@@ -343,11 +507,10 @@ fn run_definition(
             }
         }
     }
-    wire.send("shutdown", Value::Null, Some(3))?;
-    if wire.response(3)? != Value::Null {
-        return Err("the language server returned an invalid shutdown response".into());
-    }
-    wire.send("exit", Value::Null, None)?;
+    wire.send("shutdown", (), Some(3))?;
+    wire.response::<()>(3)
+        .map_err(|_| "the language server returned an invalid shutdown response")?;
+    wire.send("exit", (), None)?;
     wire.finish()?;
     Ok(DefinitionObservation {
         provider: DefinitionIdentity {
@@ -374,22 +537,19 @@ fn has_errors(wire: &mut Wire, uri: &str) -> Result<bool> {
         let params = incoming
             .params
             .ok_or("missing language server diagnostics")?;
-        let reported = params["uri"].as_str().and_then(local_path);
-        if reported != expected {
+        let params: PublishDiagnosticsParams = serde_json::from_str(params.get())
+            .map_err(|_| "invalid language server diagnostics")?;
+        if local_path(&params.uri) != expected {
             continue;
         }
-        if !params["version"].is_null() && params["version"] != 1 {
+        if params.version.is_some_and(|version| version != 1) {
             return Err(
                 "language server reported diagnostics for a different document version".into(),
             );
         }
-        let diagnostics = params["diagnostics"]
-            .as_array()
-            .ok_or("invalid language server diagnostics")?;
-        return Ok(diagnostics.iter().any(|entry| {
-            entry["severity"]
-                .as_u64()
-                .is_none_or(|severity| severity == 1)
-        }));
+        return Ok(params
+            .diagnostics
+            .iter()
+            .any(|entry| entry.severity.is_none_or(|severity| severity == 1)));
     }
 }

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 
 use crate::Result;
 use crate::adapters::process::{Capture, capture};
@@ -22,6 +22,14 @@ pub struct OciCli {
     docker: PathBuf,
     socket: PathBuf,
     image: String,
+}
+
+/// The runtime the operator approves for an analysis session.
+#[derive(Serialize)]
+pub struct OciBinding<'a> {
+    executable: &'a Path,
+    socket: &'a Path,
+    image: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -94,8 +102,12 @@ impl OciCli {
         &self.image
     }
 
-    pub fn binding(&self) -> serde_json::Value {
-        serde_json::json!({"executable": self.docker, "socket": self.socket, "image": self.image})
+    pub fn binding(&self) -> OciBinding<'_> {
+        OciBinding {
+            executable: &self.docker,
+            socket: &self.socket,
+            image: &self.image,
+        }
     }
 
     pub fn run_session<T>(
@@ -170,7 +182,8 @@ impl OciCli {
             &self.image,
         ])?;
         check(&metadata, "image inspect")?;
-        let volumes: Option<HashMap<String, serde_json::Value>> =
+        // Docker writes each declared volume as an empty object; only the keys matter.
+        let volumes: Option<HashMap<String, IgnoredAny>> =
             serde_json::from_slice(&metadata.stdout.bytes)?;
         if volumes.is_some_and(|volumes| !volumes.is_empty()) {
             return Err("runner images with declared writable volumes are unavailable".into());

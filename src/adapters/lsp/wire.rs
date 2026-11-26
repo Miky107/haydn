@@ -5,8 +5,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Deserializer};
-use serde_json::{Value, json};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned, de::IgnoredAny};
+use serde_json::value::RawValue;
 
 use crate::Result;
 use crate::adapters::process;
@@ -22,21 +22,44 @@ pub(super) struct Wire {
     remaining: usize,
 }
 
+/// A JSON-RPC request or notification haydn sends.
+#[derive(Serialize)]
+struct Outgoing<'a, P> {
+    jsonrpc: &'static str,
+    method: &'a str,
+    params: P,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<u32>,
+}
+
+/// A JSON-RPC message from the server. `params` and `result` stay raw
+/// until the method or request id says which type to read them as.
 #[derive(Deserialize)]
 pub(super) struct Message {
     jsonrpc: String,
     pub id: Option<u32>,
     pub method: Option<String>,
-    pub params: Option<Value>,
-    error: Option<Value>,
+    pub params: Option<Box<RawValue>>,
+    error: Option<ResponseError>,
     #[serde(default, deserialize_with = "present")]
-    result: Option<Value>,
+    result: Option<Box<RawValue>>,
 }
 
+#[derive(Deserialize)]
+struct ResponseError {
+    #[serde(rename = "code")]
+    _code: i64,
+    #[serde(rename = "message")]
+    _message: String,
+    #[serde(default, rename = "data")]
+    _data: Option<IgnoredAny>,
+}
+
+/// Keep an explicit `"result": null` distinct from an omitted result.
 fn present<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<Value>, D::Error> {
-    Value::deserialize(deserializer).map(Some)
+) -> std::result::Result<Option<Box<RawValue>>, D::Error> {
+    Box::<RawValue>::deserialize(deserializer).map(Some)
 }
 
 pub(super) fn exchange<T: Send + 'static>(
@@ -115,12 +138,13 @@ impl Wire {
         Ok(())
     }
 
-    pub fn send(&mut self, method: &str, params: Value, id: Option<u32>) -> Result<()> {
-        let mut message = json!({"jsonrpc": "2.0", "method": method, "params": params});
-        if let Some(id) = id {
-            message["id"] = json!(id);
-        }
-        let bytes = serde_json::to_vec(&message)?;
+    pub fn send(&mut self, method: &str, params: impl Serialize, id: Option<u32>) -> Result<()> {
+        let bytes = serde_json::to_vec(&Outgoing {
+            jsonrpc: "2.0",
+            method,
+            params,
+            id,
+        })?;
         write!(self.stdin, "Content-Length: {}\r\n\r\n", bytes.len())?;
         self.stdin.write_all(&bytes)?;
         self.stdin.flush()?;
@@ -171,7 +195,7 @@ impl Wire {
         Ok(message)
     }
 
-    pub fn response(&mut self, id: u32) -> Result<Value> {
+    pub fn response<T: DeserializeOwned>(&mut self, id: u32) -> Result<T> {
         loop {
             let message = self.recv()?;
             if let Some(received) = message.id {
@@ -180,9 +204,8 @@ impl Wire {
                         "language server returned a conflicting or unsuccessful response".into(),
                     );
                 }
-                return message
-                    .result
-                    .ok_or_else(|| "language server omitted the result".into());
+                let result = message.result.ok_or("language server omitted the result")?;
+                return Ok(serde_json::from_str(result.get())?);
             }
         }
     }
