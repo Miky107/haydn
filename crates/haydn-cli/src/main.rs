@@ -24,7 +24,7 @@ use haydn_core::subject::Selection;
 use haydn_core::{Result, checkpoint, commands, contract, coordinator, review};
 
 #[derive(Parser)]
-#[command(version, about = "Repository engineering workflows")]
+#[command(name = "haydn", version, about = "Repository engineering workflows")]
 struct Cli {
     #[command(subcommand)]
     command: Command,

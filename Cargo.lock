@@ -351,29 +351,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "haydn"
-version = "0.1.0"
-dependencies = [
- "clap",
- "haydn-adapters-analysis",
- "haydn-adapters-git",
- "haydn-adapters-oci",
- "haydn-adapters-sqlite",
- "haydn-adapters-system",
- "haydn-analysis",
- "haydn-core",
- "serde",
- "serde_json",
- "tree-sitter",
- "tree-sitter-go",
- "tree-sitter-java",
- "tree-sitter-javascript",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
-]
-
-[[package]]
 name = "haydn-adapters-analysis"
 version = "0.1.0"
 dependencies = [
@@ -438,6 +415,29 @@ version = "0.1.0"
 dependencies = [
  "schemars",
  "serde",
+]
+
+[[package]]
+name = "haydn-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "haydn-adapters-analysis",
+ "haydn-adapters-git",
+ "haydn-adapters-oci",
+ "haydn-adapters-sqlite",
+ "haydn-adapters-system",
+ "haydn-analysis",
+ "haydn-core",
+ "serde",
+ "serde_json",
+ "tree-sitter",
+ "tree-sitter-go",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
 ]
 
 [[package]]

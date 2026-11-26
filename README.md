@@ -181,7 +181,7 @@ Verification needs a local Docker daemon and an approved runner image that alrea
 
 | Component | Purpose |
 | :--- | :--- |
-| **Core** (`src/`) | Hexagonal Rust library: discovery, pinning, review facts, run state, and verification behind ports, with no knowledge of models or hosts. Adapters (Git, SQLite, OCI runtimes, terminal, providers) live in `src/adapters/`; `main.rs` wires them. |
+| **Core** (`crates/`) | Hexagonal Rust workspace. `haydn-core` and `haydn-analysis` hold discovery, pinning, review facts, run state, and verification behind ports, with no knowledge of models or hosts. Adapters (system, SQLite, Git, OCI runtimes, providers) live in the `haydn-adapters-*` crates; `haydn-cli` wires them into the binaries. |
 | **Providers** (`providers/`) | Structural facts (tree-sitter), complexity for Rust, C-family, and Go, and C/C++ definitions through an approved clangd image. |
 | **Plugin** (`plugin/`) | The single source for skills, shared references, the reviewer role, the `scripts/haydn` wrapper, and the host manifests. |
 | **Packaging** (`scripts/package.py`) | One host table that turns the plugin source into each host's layout. |
@@ -202,7 +202,7 @@ done
 
 The suites use the packaged binary because the complexity tests need the providers installed next to it. Tests that launch verifiers need Docker and a runner (`HAYDN_TEST_RUNNER`) and are skipped without one; `tests/host_handoff.py` drives installed hosts. See [validation](docs/validation.md).
 
-`validate-packages.py` fails if the core names a coding agent or model vendor, if code outside `src/adapters/` touches the filesystem, processes, or an adapter, if a skill calls a command the CLI does not have, or if two host packages differ in anything but their layout. With Claude Code installed, also run `claude plugin validate dist/claude/haydn`.
+`validate-packages.py` fails if the core names a coding agent or model vendor, if `haydn-core` or `haydn-analysis` touches the filesystem, processes, or an adapter, or depends on an adapter crate, the CLI, SQLite, or temporary files, if a skill calls a command the CLI does not have, or if two host packages differ in anything but their layout. With Claude Code installed, also run `claude plugin validate dist/claude/haydn`.
 
 Start with the [design overview](docs/README.md), [ADR 0051 · Harness-neutral host contract](docs/adr/0051-harness-neutral-host-contract.md), and [ADR 0052 · Hexagonal core](docs/adr/0052-hexagonal-core-and-composition-root.md).
 

@@ -49,6 +49,12 @@ CORE_CRATES = ("haydn-core", "haydn-analysis")
 INFRASTRUCTURE = re.compile(
     r"\badapters::|\bstd::(process|fs|env|net)\b|\bCommand::new\b|\brusqlite\b|"
     r"\btempfile\b|\bSystemTime\b|\bInstant::now\b|\bthread::sleep\b")
+# The same rule at crate level: the core crates may depend only inward, never
+# on an adapter, the CLI, or a crate that reaches the database, temporary
+# files, or randomness. Adapters may not depend on the CLI.
+CORE_ALLOWED_HAYDN = {"haydn-analysis": set(), "haydn-core": {"haydn-analysis"}}
+CORE_DENIED_CRATES = {"rusqlite", "tempfile", "sha1", "clap"}
+CORE_DENIED_FEATURES = {"uuid": {"v4", "fast-rng"}}
 SKILL_FIELDS = {"name", "description"}
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 COMMAND = re.compile(r"scripts/haydn ([a-z][a-z-]*)(?: ([a-z]+))?")
@@ -91,7 +97,7 @@ def cli_commands(binary):
 
 def check_core():
     hits = []
-    sources = sorted((ROOT / "src").rglob("*.rs")) + sorted(ROOT.glob("crates/*/src/**/*.rs"))
+    sources = sorted(ROOT.glob("crates/*/src/**/*.rs"))
     for path in sources:
         for number, line in enumerate(path.read_text().splitlines(), 1):
             if CORE_DENY.search(line):
@@ -107,6 +113,28 @@ def check_core():
     require(not crossings,
             "Core reaches past its ports (ADR 0052); move this into an adapter:\n  "
             + "\n  ".join(crossings))
+
+    edges = []
+    for manifest in sorted(ROOT.glob("crates/*/Cargo.toml")):
+        crate = manifest.parent.name
+        data = tomllib.loads(manifest.read_text())
+        require(data["package"]["name"] == crate,
+                f"{manifest.relative_to(ROOT)}: package name differs from its directory")
+        for table in ("dependencies", "dev-dependencies", "build-dependencies"):
+            for name, spec in data.get(table, {}).items():
+                features = set(spec.get("features", [])) if isinstance(spec, dict) else set()
+                if crate in CORE_ALLOWED_HAYDN:
+                    if name.startswith("haydn-") and name not in CORE_ALLOWED_HAYDN[crate]:
+                        edges.append(f"{crate} -> {name}")
+                    if name in CORE_DENIED_CRATES:
+                        edges.append(f"{crate} -> {name}")
+                    if features & CORE_DENIED_FEATURES.get(name, set()):
+                        edges.append(f"{crate} -> {name} {sorted(features)}")
+                elif name == "haydn-cli":
+                    edges.append(f"{crate} -> {name}")
+    require(not edges,
+            "Crate dependency points outward (ADR 0052); move this into an adapter:\n  "
+            + "\n  ".join(edges))
 
 
 def check_source(binary):
