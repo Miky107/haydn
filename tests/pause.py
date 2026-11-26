@@ -106,6 +106,12 @@ class PauseTests(unittest.TestCase):
         self.assertEqual(state["checkpoints"][0]["state"], "held")
         listed = json.loads(self.fixture.cli("runs", "list", "--store", self.fixture.store).stdout)
         self.assertEqual({run["run_id"]: run["status"] for run in listed["runs"]}[self.run], "paused")
+        status = json.loads(self.fixture.cli("status", "--store", self.fixture.store, "--run", self.run).stdout)
+        self.assertEqual(status["next_action"]["action"], "paused")
+        self.assertEqual(status["next_action"]["hold_ids"], [hold])
+        self.assertEqual([command["actor"] for command in status["next_action"]["commands"]], ["operator"])
+        self.assertEqual(status["next_action"]["commands"][0]["argv"][-1], "continue")
+        self.assertEqual(status["holds"][0]["transition"], "pause")
 
         admission = self.submit("reserve", verifier="check", subject=self.candidate)
         self.assertEqual(admission["disposition"], "transition_held")
