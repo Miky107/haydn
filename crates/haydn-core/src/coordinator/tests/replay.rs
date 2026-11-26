@@ -48,6 +48,7 @@ fn run_once(world: &World, run: &str, step: &str, input: Option<&str>, stdout: &
         run,
         &attempt_id,
         &world.backend,
+        None,
     )
     .unwrap();
     let exit_code = i32::from(stdout.contains("not ok"));
@@ -181,4 +182,38 @@ fn a_replay_refuses_an_input_the_store_does_not_hold_intact() {
     let receipt = state.attempts[1].receipt.as_ref().unwrap();
     assert_eq!(receipt.outcome, Outcome::LaunchUnavailable);
     assert_eq!(kept_view(&world, &run)["reproduction"], "unverified");
+}
+
+#[test]
+fn a_policy_requiring_containers_leaves_a_passing_process_receipt_unmet() {
+    let gated = |required: &str| {
+        let policy = format!(
+            "{}verifier_inputs = [\"Makefile\"]\n\
+             [delivery]\ntarget_ref = \"refs/heads/main\"\n\
+             required_verifiers = [\"unit\"]\nindependent_review = false\n\
+             [verification]\nisolation = \"{required}\"\n",
+            CASES
+        );
+        let backend = Backend {
+            process: true,
+            ..Backend::default()
+        };
+        let world = World::with_policy(backend, &policy);
+        let run = world.opened(Vec::new(), Vec::new());
+        run_once(&world, &run, "first", None, PASSING);
+        let state = world.state(&run);
+        let receipt = state.attempts[0].receipt.as_ref().unwrap();
+        assert_eq!(
+            receipt.isolation,
+            Some(crate::isolation::Isolation::Process)
+        );
+        let view = world.repositories.open(Path::new(ROOT)).unwrap();
+        let blockers = super::super::delivery::unmet_criteria(view.as_ref(), &state, "tree");
+        serde_json::to_string(&blockers.unwrap()).unwrap()
+    };
+    assert_eq!(gated("process"), "[]");
+    assert_eq!(
+        gated("container"),
+        r#"[{"requirement":"unit","reason":"isolation_below_required","isolation":{"required":"container","observed":"process"}}]"#
+    );
 }

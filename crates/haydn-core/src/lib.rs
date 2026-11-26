@@ -16,6 +16,7 @@ pub mod contract;
 pub mod coordinator;
 pub mod dependencies;
 pub mod generated;
+pub mod isolation;
 pub mod limits;
 pub mod output;
 pub mod packages;

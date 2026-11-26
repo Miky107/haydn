@@ -34,6 +34,9 @@ pub(super) struct Receipt {
     pub attempt_id: String,
     pub subject: String,
     pub outcome: Outcome,
+    /// How strongly the approved runner isolated the command. Older receipts omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<crate::isolation::Isolation>,
     #[serde(flatten)]
     pub evidence: Evidence,
 }

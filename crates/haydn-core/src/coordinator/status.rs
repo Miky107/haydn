@@ -79,6 +79,8 @@ struct CurrentAttempt {
     subject: String,
     disposition: AttemptState,
     runner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    isolation: Option<crate::isolation::Isolation>,
     outcome: Option<Outcome>,
 }
 
@@ -250,6 +252,7 @@ pub fn status(
             subject: attempt.subject.clone(),
             disposition: attempt.disposition,
             runner: attempt.runner.clone(),
+            isolation: attempt.isolation(),
             outcome: attempt.receipt.as_ref().map(|receipt| receipt.outcome),
         }),
         lease: LeaseStatus::observe(run.lease, &ownership, context.clock),

@@ -1701,6 +1701,7 @@ fn run(cli: Cli) -> Result<()> {
                 &run,
                 &attempt,
                 &backend,
+                None,
             )?)
         }
         Command::Pause {

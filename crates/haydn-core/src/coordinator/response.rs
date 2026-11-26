@@ -118,7 +118,7 @@ pub(super) enum Disposition {
         proposal: Box<RestrictionProposal>,
     },
     Reserved(AttemptDecision),
-    Approved(AttemptDecision),
+    Approved(Approval),
     LaunchClaimed(AttemptDecision),
     AttemptAlreadyDisposed {
         attempt_id: String,
@@ -295,6 +295,17 @@ pub(super) struct AttemptDecision {
     pub decided_revision: String,
 }
 
+/// An approval names the runner it bound and how strongly that runner isolates the command.
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct Approval {
+    #[serde(flatten)]
+    pub decision: AttemptDecision,
+    pub runner: String,
+    pub isolation: crate::isolation::Isolation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<crate::isolation::IsolationWarning>,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub(super) struct Assignment {
     pub schema_version: u32,
@@ -460,9 +471,8 @@ impl Response {
             | StepExists(decision)
             | Continued(decision)
             | StepAllowed(decision) => Some(&decision.run_id),
-            Reserved(decision) | Approved(decision) | LaunchClaimed(decision) => {
-                Some(&decision.run_id)
-            }
+            Reserved(decision) | LaunchClaimed(decision) => Some(&decision.run_id),
+            Approved(approval) => Some(&approval.decision.run_id),
             DeliveryReady(preview) | DeliveryPending(preview) => Some(&preview.run_id),
             Inspected(inspection) => Some(&inspection.run_id),
             VerificationInspected(verification) => Some(&verification.run_id),

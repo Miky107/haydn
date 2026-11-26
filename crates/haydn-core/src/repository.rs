@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::ownership;
 use crate::artifacts::RetentionPolicy;
+use crate::isolation::VerificationPolicy;
 use crate::{Result, cases, catalog, commands, dependencies, generated, limits, provider_report};
 use haydn_analysis::ports::SnapshotReader;
 
@@ -228,6 +229,8 @@ struct Bindings {
     extensions: Vec<catalog::ExtensionPin>,
     #[serde(skip)]
     applied: Option<(catalog::Applied, Vec<PolicyConflict>)>,
+    /// The weakest verification isolation a delivery gate accepts.
+    verification: Option<VerificationPolicy>,
 }
 
 /// What `discover` reports.
@@ -379,6 +382,7 @@ fn discover_tree(
         workflow: None,
         retention: None,
         catalog: None,
+        verification: None,
         diagnostics: Vec::new(),
     };
     let files = policy_files(&entries, scope, &mut discovery.diagnostics);
@@ -625,6 +629,7 @@ fn merge_policies(
                 discovery.catalog = Some(applied);
                 discovery.conflicts = conflicts;
             }
+            discovery.verification = bindings.verification;
             if let Some(delivery) = bindings.delivery {
                 match validate_delivery(repository, &delivery) {
                     Ok(()) => discovery.delivery = Some(delivery),
@@ -701,6 +706,7 @@ fn read_bindings(
     if !directory.is_empty() {
         if config.delivery.is_some()
             || config.retention.is_some()
+            || config.verification.is_some()
             || !config.budgets.is_empty()
             || !config.generated.is_empty()
             || !config.dependency_rules.is_empty()
@@ -710,8 +716,8 @@ fn read_bindings(
         {
             return Err(
                 "a nested policy declares only verifications and a workflow; \
-                 delivery, retention, budgets, generated outputs, owners, \
-                 dependency rules, presets and extensions \
+                 delivery, retention, verification, budgets, generated outputs, \
+                 owners, dependency rules, presets and extensions \
                  belong to the root policy"
                     .into(),
             );
@@ -917,6 +923,8 @@ pub struct RepositoryPolicy {
     /// The preset and extensions the root policy applied beneath itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub catalog: Option<catalog::Applied>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification: Option<VerificationPolicy>,
     pub diagnostics: Vec<String>,
 }
 
@@ -1187,6 +1195,26 @@ independent_review = false
         let policy = policy_on_tree(&nested, "tree", &[], &[]).unwrap();
         assert!(policy.retention.is_none());
         assert!(policy.diagnostics[0].contains("retention"));
+    }
+
+    #[test]
+    fn verification_isolation_belongs_to_the_root_policy() {
+        let mut tree = tree();
+        let text = format!("{POLICY_TEXT}\n[verification]\nisolation = \"container\"\n");
+        tree.0
+            .insert(POLICY, (EntryKind::File, Box::leak(text.into_boxed_str())));
+        let policy = policy_on_tree(&tree, "tree", &[], &[]).unwrap();
+        assert_eq!(
+            policy.verification.unwrap().isolation,
+            crate::isolation::Isolation::Container
+        );
+        let nested = nested(&[(
+            "a/.haydn.toml",
+            "schema_version = 1\n[verification]\nisolation = \"process\"\n",
+        )]);
+        let policy = policy_on_tree(&nested, "tree", &[], &[]).unwrap();
+        assert!(policy.verification.is_none());
+        assert!(policy.diagnostics[0].contains("verification"));
     }
 
     #[test]

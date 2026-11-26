@@ -230,6 +230,8 @@ struct AttemptStep {
     verifier: String,
     subject: String,
     disposition: AttemptState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    isolation: Option<crate::isolation::Isolation>,
 }
 
 impl RunHistory {
@@ -268,6 +270,7 @@ pub fn history(store: &dyn RunStore, run_id: &str) -> Result<RunHistory> {
                 .attempts
                 .into_iter()
                 .map(|attempt| AttemptStep {
+                    isolation: attempt.isolation(),
                     attempt_id: attempt.id,
                     verifier: attempt.binding.id,
                     subject: attempt.subject,

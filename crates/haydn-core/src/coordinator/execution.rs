@@ -309,6 +309,7 @@ pub fn supervise(
             attempt_id: attempt_id.to_owned(),
             subject: attempt.subject.clone(),
             outcome,
+            isolation: attempt.isolation(),
             evidence: Evidence::Withdrawn {
                 provider_execution_id: execution.execution_id.clone(),
             },
@@ -592,6 +593,7 @@ pub(super) fn observe_execution(
                 attempt_id: attempt_id.to_owned(),
                 subject: attempt.subject.clone(),
                 outcome,
+                isolation: attempt.isolation(),
                 evidence: Evidence::Launch {
                     argv: attempt.binding.argv.clone(),
                     detail: error.to_string(),
@@ -709,6 +711,7 @@ fn exit_receipt(
         attempt_id: attempt.id.clone(),
         subject: attempt.subject.clone(),
         outcome,
+        isolation: attempt.isolation(),
         evidence: Evidence::Exit(Box::new(Exit {
             argv: attempt.binding.argv.clone(),
             runner: attempt.runner.clone(),

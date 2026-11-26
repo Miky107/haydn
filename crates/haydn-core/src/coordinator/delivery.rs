@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::generated;
+use crate::isolation::{IsolationShortfall, shortfall};
 use response::DeliveryPreview;
 use scope::{AttributedChange, ChangeOwner};
 
@@ -38,13 +39,28 @@ pub(super) struct DeliveryEvidence {
 pub(super) struct DeliveryBlocker {
     requirement: String,
     reason: String,
+    /// Set when a passing receipt ran with weaker isolation than the root policy requires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    isolation: Option<IsolationShortfall>,
 }
+
+/// The reason a passing receipt below the required isolation level leaves its requirement unmet.
+pub(super) const ISOLATION_BELOW_REQUIRED: &str = "isolation_below_required";
 
 impl DeliveryEvidence {
     pub(super) fn block(&mut self, requirement: impl Into<String>, reason: impl Into<String>) {
         self.blockers.push(DeliveryBlocker {
             requirement: requirement.into(),
             reason: reason.into(),
+            isolation: None,
+        });
+    }
+
+    fn block_isolation(&mut self, requirement: &str, shortfall: IsolationShortfall) {
+        self.blockers.push(DeliveryBlocker {
+            requirement: requirement.to_owned(),
+            reason: ISOLATION_BELOW_REQUIRED.to_owned(),
+            isolation: Some(shortfall),
         });
     }
 
@@ -243,6 +259,7 @@ fn acceptance(
     if !policy.required_verifiers.is_empty() {
         let policy_files = repository.tracked_files(&run.policy_tree)?;
         let changes = repository.changes(&run.policy_tree, &evidence.subject)?;
+        let minimum = run.verification.unwrap_or_default().isolation;
         for required in &policy.required_verifiers {
             let Some(binding) = run
                 .bindings
@@ -262,9 +279,12 @@ fn acceptance(
                 status == CASES_PASSED
                     || status == generated::Status::RegeneratedOutputsMatch.as_str()
             }) {
-                evidence
-                    .verifier_attempts
-                    .push((required.clone(), attempt.id.clone()));
+                match shortfall(minimum, attempt.isolation()) {
+                    Some(shortfall) => evidence.block_isolation(required, shortfall),
+                    None => evidence
+                        .verifier_attempts
+                        .push((required.clone(), attempt.id.clone())),
+                }
             } else {
                 evidence.block(required, status);
             }

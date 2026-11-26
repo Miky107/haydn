@@ -41,6 +41,7 @@ use crate::Result;
 use crate::cases::ReportState;
 use crate::checkpoint::{self, Checkpoint, Control, State, Step, Transition};
 use crate::dependencies;
+use crate::isolation::IsolationWarning;
 use crate::repository::{
     Binding, BoundWorkflow, Change, DeliveryPolicy, PolicyConflict, RepositoryProvider,
     RepositoryView, policy_on_tree, validate_proposal, verifiers_outside_scope,
@@ -87,8 +88,9 @@ pub use request::schema as request_schema;
 use request::{Input, Request};
 pub use response::Response;
 use response::{
-    AttemptDecision, CaseDisposition, CaseHandoff, Check, CheckpointDecision, Disposition, Handoff,
-    Inspection, Next, PendingAttempt, Rejection, Verification, refuse, reject,
+    Approval, AttemptDecision, CaseDisposition, CaseHandoff, Check, CheckpointDecision,
+    Disposition, Handoff, Inspection, Next, PendingAttempt, Rejection, Verification, refuse,
+    reject,
 };
 pub use restrictions::{
     FactCase, ProposalInput, RestrictionReport, TrialGrade, propose_restriction,
@@ -175,6 +177,9 @@ struct Run {
     /// The root policy's retention when the run opened; absent means the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retention: Option<crate::artifacts::RetentionPolicy>,
+    /// The root policy's verification isolation when the run opened; absent means the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verification: Option<crate::isolation::VerificationPolicy>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -201,6 +206,18 @@ struct Attempt {
     /// that input only, never about the subject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     input: Option<String>,
+    /// Recorded with the approved runner. Older approvals only had containers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    isolation: Option<crate::isolation::Isolation>,
+}
+
+impl Attempt {
+    fn isolation(&self) -> Option<crate::isolation::Isolation> {
+        self.isolation.or(self
+            .runner
+            .is_some()
+            .then_some(crate::isolation::Isolation::Container))
+    }
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -400,6 +417,7 @@ pub fn approve(
     run_id: &str,
     attempt_id: &str,
     backend: &dyn ExecutionBackend,
+    warning: Option<IsolationWarning>,
 ) -> Result<Response> {
     operator.require_available()?;
     let conn = store.read()?;
@@ -418,8 +436,9 @@ pub fn approve(
         );
     }
     let approved_runner = backend.identity();
+    let isolation = backend.isolation();
     let mut presentation = format!(
-        "Approve one isolated execution?\nRepository: {:?}\nPolicy tree: {}\nRun paths: {:?}\nSubject: {}\nVerifier: {}\nSource: {:?}\nCriterion: {:?}\nCommand: {:?}\nRunner: {}",
+        "Approve one isolated execution?\nRepository: {:?}\nPolicy tree: {}\nRun paths: {:?}\nSubject: {}\nVerifier: {}\nSource: {:?}\nCriterion: {:?}\nCommand: {:?}\nRunner: {}\nIsolation: {}",
         run.repository,
         run.policy_tree,
         run.scope,
@@ -428,8 +447,23 @@ pub fn approve(
         attempt.source,
         attempt.binding.criterion,
         attempt.binding.argv,
-        approved_runner
+        approved_runner,
+        isolation.as_str()
     );
+    if isolation < crate::isolation::Isolation::Container {
+        write!(
+            presentation,
+            "\nWarning: the command runs as a host process; container isolation is recommended"
+        )?;
+    }
+    let required = run.verification.unwrap_or_default().isolation;
+    if let Some(shortfall) = crate::isolation::shortfall(required, Some(isolation)) {
+        write!(
+            presentation,
+            "\nThe root policy requires {} isolation; this receipt will not satisfy delivery",
+            shortfall.required.as_str()
+        )?;
+    }
     if let Some(input) = &attempt.input {
         write!(presentation, "\nInput: {input} at $HAYDN_INPUT")?;
     }
@@ -461,14 +495,20 @@ pub fn approve(
         .iter_mut()
         .find(|attempt| attempt.id == attempt_id)
         .ok_or("unknown attempt")?;
-    attempt.runner = Some(approved_runner);
+    attempt.runner = Some(approved_runner.clone());
+    attempt.isolation = Some(isolation);
     attempt.disposition = AttemptState::Approved;
     record_run(tx.as_ref(), clock, &mut current, "approved")?;
     tx.commit()?;
-    Ok(Response::from(Disposition::Approved(AttemptDecision {
-        run_id: run_id.to_owned(),
-        attempt_id: attempt_id.to_owned(),
-        decided_revision: current.revision.to_string(),
+    Ok(Response::from(Disposition::Approved(Approval {
+        decision: AttemptDecision {
+            run_id: run_id.to_owned(),
+            attempt_id: attempt_id.to_owned(),
+            decided_revision: current.revision.to_string(),
+        },
+        runner: approved_runner,
+        isolation,
+        warning,
     })))
 }
 
@@ -953,6 +993,7 @@ fn submit(
                 restriction_proposals: Vec::new(),
                 kept_inputs: Vec::new(),
                 retention: discovery.retention,
+                verification: discovery.verification,
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {
@@ -1449,6 +1490,7 @@ fn reserve(
         cancellation: None,
         task_revision: task::current(run),
         input: replay,
+        isolation: None,
     });
     record_run(tx, context.clock, run, "reserved")?;
     Ok(Disposition::Reserved(AttemptDecision {

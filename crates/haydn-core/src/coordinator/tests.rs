@@ -412,11 +412,20 @@ struct Backend {
     calls: RefCell<Vec<String>>,
     /// The exit code and stdout an exited execution reports.
     exit: RefCell<Option<(i32, String)>>,
+    /// Runs the command as a host process instead of a container.
+    process: bool,
 }
 
 impl ExecutionBackend for Backend {
     fn identity(&self) -> String {
         "memory".into()
+    }
+    fn isolation(&self) -> crate::isolation::Isolation {
+        if self.process {
+            crate::isolation::Isolation::Process
+        } else {
+            crate::isolation::Isolation::Container
+        }
     }
     fn create(
         &self,
@@ -668,6 +677,7 @@ impl World {
             &run,
             &attempt_id,
             &self.backend,
+            None,
         )
         .unwrap();
         assert!(
@@ -867,6 +877,9 @@ fn a_launch_without_the_approved_backend_stays_pending() {
     impl ExecutionBackend for Renamed<'_> {
         fn identity(&self) -> String {
             "another".into()
+        }
+        fn isolation(&self) -> crate::isolation::Isolation {
+            self.0.isolation()
         }
         fn create(&self, a: &str, s: &Path, i: Option<&Path>, v: &[String]) -> Result<String> {
             self.0.create(a, s, i, v)
@@ -1344,6 +1357,7 @@ fn status_names_the_next_action_from_the_records_alone() {
         &run,
         &attempt_id,
         &world.backend,
+        None,
     )
     .unwrap();
     world.set_clock(9_999_999);

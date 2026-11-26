@@ -18,6 +18,7 @@ use haydn_core::Result;
 use haydn_core::coordinator::ports::{
     Container as Named, ContainerRuntime, ExecutionBackend, Observation, RunnerOptions,
 };
+use haydn_core::isolation::Isolation;
 
 #[derive(Debug)]
 pub struct OciCli {
@@ -278,6 +279,10 @@ impl ExecutionBackend for OciBackend {
             self.cli.socket.display(),
             self.cli.image
         )
+    }
+
+    fn isolation(&self) -> Isolation {
+        Isolation::Container
     }
 
     fn create(

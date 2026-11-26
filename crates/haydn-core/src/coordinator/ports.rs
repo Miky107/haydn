@@ -162,6 +162,8 @@ pub struct Container {
 pub trait ExecutionBackend {
     /// Stable identity recorded at approval. A different identity cannot launch the attempt.
     fn identity(&self) -> String;
+    /// How strongly the command is isolated from the host, recorded with the approval.
+    fn isolation(&self) -> crate::isolation::Isolation;
     /// `input`, when given, is a kept failing input the command reads at `$HAYDN_INPUT`.
     fn create(
         &self,
