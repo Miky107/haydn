@@ -32,10 +32,12 @@ inferring the answer. `haydn` must be on `PATH`; see the Haydn README.
 Every command prints one JSON document. A refusal is evidence: report it
 with its message, and do not retry with different inputs to get past it.
 
+Every command that asks for confirmation at an interactive terminal is
+an operator command, and so is `artifact prune`, which is irreversible:
 `approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`,
 `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested
-`evaluate record`, `deliver`, and `run archive` are operator commands.
-They ask for
-confirmation at an interactive terminal. Do not run them, answer their
-prompts, or pipe input into them; show the exact command and wait for the
-operator.
+`evaluate record`, `deliver`, `transfer export`, `transfer import`,
+`run archive`, and `artifact prune`. Do not run them, answer their
+prompts, or pipe input into them; show the exact command and wait for
+the operator. You may `pause` a run, `cancel` an attempt, and report
+usage yourself.

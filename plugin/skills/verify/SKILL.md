@@ -27,7 +27,9 @@ Use the run the user named. Otherwise open one with an `open` request to `script
 
 1. Reserve the declared verifier by ID, or submit a `propose` request with the exact argument vector and criterion.
 2. Inspect the run and show the operator the subject tree, verifier, policy source, and command.
-3. The operator approves the attempt and runner in a terminal with `approve` (operator-only). Pause until they report it. If no runner image is available, stop and say so; keep the run ID for later.
+3. The operator approves the attempt and runner in a terminal with `approve` ([operator-only](references/cli.md#operator-only-commands)). Wait for the operator to report it. If no runner image is available, stop and say so; keep the run ID for later.
+
+Each reservation charges the run's `attempts` budgets. Report the tokens or cost you observed with a `report_usage` request, and read the state with `scripts/haydn budget --run RUN_UUID`. On `budget_exhausted`, `deadline_expired` or `budget_held`, stop and report it; raising a limit is the operator's decision ([budgets and deadlines](references/coordinator.md#budgets-and-deadlines)).
 
 ## 5. Launch and read the receipt
 

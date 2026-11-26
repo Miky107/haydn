@@ -1,0 +1,35 @@
+# Run playbook
+
+One run, from a request to a delivered tree. Every step is a Haydn command; its JSON answer decides the next step. Never sleep or poll.
+
+## Start or resume
+
+1. A run already exists: run `scripts/haydn status --run RUN_UUID` and go to the loop. If the run ID is ambiguous, ask; `scripts/haydn runs list` shows what the store holds.
+2. A new task: run `scripts/haydn version`, then `scripts/haydn discover --repo . --policy-ref REF` for the rules and verifiers that apply.
+3. Pin the content: `scripts/haydn review --repo . --base REF --candidate REF` resolves both refs to tree IDs. Use tree IDs from here on.
+4. Open the run with an `open` request to `scripts/haydn coordinator` ([coordinator requests](coordinator.md)) and keep its run ID.
+
+## Loop
+
+Run `scripts/haydn continue --run RUN_UUID --request-id NEW_UUID --max-transitions N`. It launches and reconciles on its own and stops at the first `next_action` that needs someone. Then:
+
+- `actor: agent`: run its `argv` with its `stdin`, exactly as written, replacing only an upper-case placeholder.
+- A verifier to select or a check still missing: follow the `verify` skill.
+- A review missing, unverified or with findings: follow the `review` skill. Settle each `finding:` hold with `scripts/haydn findings --run RUN_UUID` and a `dispose_finding` request.
+- A `scope` hold: record `reconcile_scope` for the candidate, read `scripts/haydn scope-review --run RUN_UUID --subject TREE_ID`, and revert the run's own out-of-scope changes ([settle scope and review findings](coordinator.md#settle-scope-and-review-findings)).
+- `assignment_held`: retire the assignment with its reason and replan ([parallel assignments](coordinator.md#parallel-assignments)).
+- No hold left for the candidate: follow the `deliver` skill.
+
+After each step, run `continue` again with a fresh request ID, or `status`.
+
+## Stop and report
+
+Stop, report the run ID, the candidate tree and the reason, and do nothing further when:
+
+- the next action is the operator's (`actor: operator`), including approve, resuming a pause, lifting a checkpoint, revising scope, task or policy, refuting or deferring a finding, and delivery. Show the exact command and wait for the operator to report the result ([operator-only commands](cli.md#operator-only-commands));
+- a budget or deadline is exhausted: `budget_held`, `budget_exhausted` or `deadline_expired`. Raising it is the operator's decision;
+- a gate blocks and you cannot act on it: `integration_held`, a refusal, or a missing runner image;
+- `continue` stops with `repeated`: an outcome is still pending. Run it again later, never in a loop;
+- the run is `transferred` (continue in the store that owns it) or `archived` (read-only).
+
+You may pause a run, cancel an attempt and report usage at any time; see [the command reference](cli.md).

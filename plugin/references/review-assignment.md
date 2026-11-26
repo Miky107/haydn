@@ -16,7 +16,7 @@ The output contains an `assignment` object with an `assignment_id`, the pinned b
 
 Start a reviewer that has none of the current conversation:
 
-- Use the host's subagent feature with the packaged `haydn-reviewer` role when the host loads it. Otherwise start a general-purpose subagent and give it the role text from `agents/reviewer.md`.
+- Use the host's subagent feature with the packaged `haydn-reviewer` role when the host loads it. Otherwise start a general-purpose subagent and give it the role text from [reviewer.md](reviewer.md).
 - Give it the `assignment` object and nothing else. Do not include the implementer's report, plan, diff summary, or opinions.
 - Limit it to reading. It must not edit files or run commands that change the repository.
 

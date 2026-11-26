@@ -7,11 +7,17 @@ description: Check that an exact candidate tree meets its run's delivery require
 
 Delivery is a recorded decision about one exact tree. Haydn checks that the required verifications and reviews exist for that tree; the operator confirms. Use the same store as verification and review.
 
-## 1. Inspect readiness
+## 1. Check readiness
 
-Send an `inspect` request with `delivery_subject` set to the candidate tree to `scripts/haydn coordinator` ([coordinator requests](references/coordinator.md)).
+Run `scripts/haydn status --run RUN_UUID` and follow its `next_action` ([the run playbook](references/playbook.md)). Settle what it names before delivery:
 
-- **Pending:** report each outstanding requirement exactly as Haydn names it, for example a missing verifier or `review_independence_unverified`. Route to the `verify` or `review` skill. Settle `finding:` and `scope` holds as `status` directs ([settle scope and review findings](references/coordinator.md#settle-scope-and-review-findings)). Do not argue that a requirement is satisfied by other evidence.
+- **Scope:** record `reconcile_scope` for the candidate, then read `scripts/haydn scope-review --run RUN_UUID --subject TREE_ID`. Revert the run's own out-of-scope changes, or show the operator the `revise-scope` command it names. Never revert the user's existing work.
+- **Findings:** list them with `scripts/haydn findings --run RUN_UUID`, and record each as corrected or unresolved with `dispose_finding` ([settle scope and review findings](references/coordinator.md#settle-scope-and-review-findings)). Only the operator refutes or defers one.
+- **Missing evidence:** route to the `verify` or `review` skill.
+
+Then run `scripts/haydn handoff --repo . --run RUN_UUID --subject TREE_ID` for the exact candidate. Its `delivery` is `delivery_ready` or `delivery_pending`.
+
+- **Pending:** report each outstanding requirement exactly as Haydn names it, for example a missing verifier or `review_independence_unverified`. Do not argue that a requirement is satisfied by other evidence.
 - **Ready:** continue.
 
 ## 2. Compare the evidence
@@ -26,8 +32,8 @@ Show the operator the exact command and wait:
 scripts/haydn deliver --run RUN_UUID --subject TREE_ID --request-id REQUEST_UUID
 ```
 
-This is operator-only. Haydn rechecks the target and policy refs after confirmation and may refuse if they moved.
+This is [operator-only](references/cli.md#operator-only-commands). Haydn rechecks the target and policy refs after confirmation and may refuse if they moved.
 
 ## 4. Report
 
-Report the delivered tree, the verifier attempts, and the review assignment from the receipt. Recover a lost delivery response by inspecting the run with the same request ID. A claim about current readiness needs a fresh inspection.
+Report the delivered tree, the verifier attempts, and the review assignment from the receipt. Recover a lost delivery response with `scripts/haydn request show --request-id REQUEST_UUID`. A claim about current readiness needs a fresh `status` and `handoff`.

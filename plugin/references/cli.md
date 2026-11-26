@@ -45,6 +45,7 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Where does a run stand, and what runs next? | `status [--store PATH] --run RUN_UUID` |
 | Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] --run RUN_UUID --request-id ID --max-transitions N` |
 | Which review findings does a run hold, and how was each settled? | `findings [--store PATH] --run RUN_UUID` |
+| Which changes fall outside the run's scope, and how can each be resolved? | `scope-review [--store PATH] --run RUN_UUID [--subject TREE_ID]` |
 | Propose a restriction that would prevent a recurring error | `propose-restriction [--store PATH] --run RUN_UUID --revision REV --request-id UUID < proposal.json` |
 | Which restrictions were proposed, here and in other runs of the repository, and was each adopted? | `restrictions [--store PATH] --run RUN_UUID` |
 | Which identity must a transfer bundle name to enter this store? | `transfer identity [--store PATH]` |
@@ -60,17 +61,19 @@ A refusal naming `store upgrade` means the store predates this build: report it 
 
 `continue` takes the steps the coordinator owns, launch and reconcile, with the request each `next_action` offers, and stops at the first action for the agent or the operator, at a transferred or archived run, or after `--max-transitions` steps. It reports each transition with its request and response, the `stop` reason, and the final `next_action`. It stops with `repeated` when a step leaves the run and its next action as they were, such as a reconcile still pending, rather than retrying. It never waits, approves, resumes, or lifts a checkpoint. Approved runner options come from the run unless you pass them. Each continuation records its steps and stop under `--request-id`: running it again with the same inputs returns the recorded report, finishes an interrupted one within its original bound, and different inputs under the same ID are an error. `history` lists every recorded continuation and `status` shows the last as `last_continuation`.
 
+A candidate that changes a path outside the run's scope, or a review finding not yet settled, keeps delivery pending; `status` names the hold and its commands. Record the scope check with a `reconcile_scope` request, then read `scope-review`: it groups the out-of-scope changes and gives the resolutions for each group, including the operator's `revise-scope` command. Revert only the run's own changes, never the user's existing work. `findings` lists each finding with its criterion; record it as corrected or unresolved with a `dispose_finding` request. Refuting or deferring one is the operator's `dispose-finding`. See [settle scope and review findings](coordinator.md#settle-scope-and-review-findings).
+
 `propose-restriction` records an advisory proposal; see [coordinator requests](coordinator.md#propose-a-restriction). It never changes the run's policy.
 
 `runs list` reports the next step for each run, or `transferred` when another store owns it. Use it to find a run the user names, not to choose one for them. `request show` recovers a lost response by its request ID. Every request input must be strict JSON: no duplicate or unknown members, no trailing data, valid UTF-8, and integers only up to 9007199254740991.
 
-You may pause a run or cancel an attempt whenever the user asks or the work must stop. A pause holds new reservations, proposals, launches and deliveries until the operator continues it; executions already running keep running, so cancel them by attempt. Cancelling a launched attempt needs the runner options it was approved with. Only the operator resumes a pause, with `checkpoint ... continue` on the pause's hold ID; never try to resume it yourself.
+You may pause a run or cancel an attempt whenever the user asks or the work must stop, and report metered usage with `report_usage` ([budgets and deadlines](coordinator.md#budgets-and-deadlines)); these are not operator commands. A pause holds new reservations, proposals, launches and deliveries until the operator continues it; executions already running keep running, so cancel them by attempt. Cancelling a launched attempt needs the runner options it was approved with. Only the operator resumes a pause, with `checkpoint ... continue` on the pause's hold ID; never try to resume it yourself.
 
 A run has one owning store. After `transfer export` the source keeps a read-only copy and refuses every change to the run; continue it in the store that imported it.
 
 `run archive` makes a settled run read-only: `runs list` then reports it as `archived`. The archive catalogues the run record and each attempt's output as artifacts and removes only the containers that carry the attempt's ownership label. `artifact show` reports a payload as `available`, `missing`, `corrupt`, or `expired`; never repair a missing or corrupt payload yourself. `status` lists `undischarged_cleanups` while an execution's resources are neither removed by recovery nor settled by archive.
 
-`artifact prune` reclaims a payload once every run referencing it has been archived for the retention the root policy declares under `[retention] artifact_days` (30 days by default), and retires those runs' request records; a retired request ID is refused rather than run again. A payload referenced by an unarchived or transferred run stays. Run it only when the operator asks.
+`artifact prune` reclaims a payload once every run referencing it has been archived for the retention the root policy declares under `[retention] artifact_days` (30 days by default), and retires those runs' request records; a retired request ID is refused rather than run again. A payload referenced by an unarchived or transferred run stays. It is [operator-only](#operator-only-commands).
 
 `attribute` compares a case's baseline and candidate observations under the same binding, runner and declared inputs. One divergent pair is not a regression: follow `needed`, which asks for repeats of both, a missing observation, or a control. `keep-input` keeps only an input from an attempt that reported the case failed. A seed or replay token stays `replay_qualified` only while the verifier runs under the conditions it failed under. A kept input's `reproduction` stays `unverified` until a replay of it (see [coordinator requests](coordinator.md)) finishes under the subject, runner and binding it was kept from; then it is `reproduced` if the case still fails, else `not_reproduced`.
 
@@ -98,7 +101,7 @@ Each measurement set records every submission, success, failure and timeout, one
 
 ## Operator-only commands
 
-These ask for confirmation at an interactive terminal. A model must not run them on the operator's behalf, answer their prompts, or pipe input into them. Present the exact command and wait.
+This is the full list. Every command here but `artifact prune` asks for confirmation at an interactive terminal; `artifact prune` does not ask, but it is irreversible, so it is the operator's too. A model must not run them on the operator's behalf, answer their prompts, or pipe input into them. Present the exact command and wait. Any other command, including `pause`, `cancel` and usage reports, is yours to run.
 
 | Decision | Command |
 | --- | --- |

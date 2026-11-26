@@ -40,11 +40,15 @@ Then read the changed contracts, nearby implementations, and affected callers.
 When the run's policy requires an independent review, follow [the packet contract](references/review-assignment.md):
 
 1. The operator releases the packet with `evaluate prepare`.
-2. Start a fresh, read-only `haydn-reviewer` subagent with only the `assignment`. Do not share your own findings or the implementer's report.
+2. Start a fresh, read-only `haydn-reviewer` subagent with only the `assignment`. Do not share your own findings or the implementer's report. A host without subagents gives it the role in [reviewer.md](references/reviewer.md).
 3. Record the return with `evaluate record`. Only the operator can attest independence.
 
 Do this before you share your own review, so the reviewer stays unanchored.
 
-## 6. Report
+## 6. Settle the findings
+
+Each finding of an observed review holds delivery as `finding:FINDING_ID`. When `status` names them, or after you fix the code, run `scripts/haydn findings --run RUN_UUID` for each finding's criterion and state. Record a fix as `corrected` on the later candidate, checked by a successful attempt or a clean review of it; record a finding you cannot settle as `unresolved` with the reason. Both are `dispose_finding` requests ([settle scope and review findings](references/coordinator.md#settle-scope-and-review-findings)). Refuting or deferring a finding is the operator's `dispose-finding` command: show it and wait. A later candidate that changes the finding's path again makes its disposition stale.
+
+## 7. Report
 
 List findings by severity with the affected contract or consumer, then coverage gaps. Haydn checked the shape and the locations; your report must still support each interpretation with the code and the applicable rule.

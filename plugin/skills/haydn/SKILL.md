@@ -27,14 +27,12 @@ The full catalog, identities, and error handling are in [the command reference](
 
 ## Resume a run
 
-1. Get the run ID and the exact candidate tree from the user or from the latest output. If either is ambiguous, ask. Do not pick the most recent run on your own. `scripts/haydn runs list` shows the runs a store holds so the user can choose; `scripts/haydn request show --request-id UUID` recovers a lost response; `scripts/haydn artifact show --digest sha256:HEX` reads an archived artifact. `scripts/haydn preview --run RUN_UUID --request-id UUID --working-tree` (or `--staged`, `--subject TREE_ID`, `--patch FILE --base TREE_ID`) shows which checks an uncommitted candidate would still need, without running them.
-2. Run `scripts/haydn handoff --repo . --run RUN_UUID --subject TREE_ID`. Use `--store PATH` if the run used a non-default store.
-3. Read the result: recorded verifications, evaluations, delivery status, scope revision, and outstanding attempts. Each receipt names the tree it applies to. A receipt for another tree is not evidence for this one.
-4. Decide the next step from the result:
-   - an attempt with an unknown outcome: reconcile it with its original attempt ID ([coordinator requests](references/coordinator.md)),
-   - a missing verification: follow the `verify` skill,
-   - a missing or unverified review: follow the `review` skill,
-   - everything recorded: follow the `deliver` skill.
+Follow [the run playbook](references/playbook.md) from start to delivery.
+
+1. Get the run ID from the user or from the latest output. If it is ambiguous, ask. Do not pick the most recent run on your own; `scripts/haydn runs list` shows the runs a store holds so the user can choose. Use `--store PATH` if the run used a non-default store.
+2. Run `scripts/haydn status --run RUN_UUID`, or `scripts/haydn continue --run RUN_UUID --request-id NEW_UUID --max-transitions N` to take the run's own launch and reconcile steps first. Follow its `next_action` as described below.
+3. For one exact candidate tree, `scripts/haydn handoff --repo . --run RUN_UUID --subject TREE_ID` adds context: recorded verifications, evaluations, delivery status, scope revision, and outstanding attempts. Each receipt names the tree it applies to. A receipt for another tree is not evidence for this one. `scripts/haydn preview --run RUN_UUID --request-id UUID --working-tree` (or `--staged`, `--subject TREE_ID`, `--patch FILE --base TREE_ID`) shows which checks an uncommitted candidate would still need, without running them.
+4. `scripts/haydn request show --request-id UUID` recovers a lost response; `scripts/haydn artifact show --digest sha256:HEX` reads an archived artifact.
 5. Report the run ID, candidate tree, the evidence IDs you relied on, and what is still pending.
 
 ## Never wait by sleeping
@@ -52,7 +50,9 @@ When you would wait for a run to move on, never sleep, sleep in a loop, or poll 
 
 ## Operator decisions stay with the operator
 
-`approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`, `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, `transfer export` or `transfer import`, and `run archive` ask for confirmation at an interactive terminal. Do not run them yourself, answer their prompts, or pipe input into them. Show the exact command and wait for the operator to report the result.
+Commands that ask for confirmation at an interactive terminal, and `artifact prune`, are the operator's; [the command reference](references/cli.md#operator-only-commands) lists them. Do not run them yourself, answer their prompts, or pipe input into them. Show the exact command and wait for the operator to report the result.
+
+You may still `pause` a run, `cancel` an attempt, read `history`, and report usage with `report_usage` yourself. Assign parallel work with `assign`, `integrate` its commit, and `retire_assignment` when `status` reports `assignment_held` ([parallel assignments](references/coordinator.md#parallel-assignments)).
 
 ## Propose a restriction for a recurring error
 
