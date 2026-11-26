@@ -4,9 +4,8 @@
 //! commands this build supports, and `haydn schema NAME` for the JSON Schema
 //! of each structured input and of each typed command output.
 
-use schemars::{JsonSchema, generate::SchemaSettings};
+use schemars::{JsonSchema, Schema, generate::SchemaSettings};
 use serde::Serialize;
-use serde_json::Value;
 
 use crate::{Result, coordinator, repository, review};
 
@@ -50,8 +49,8 @@ pub const OUTPUTS: [(&str, &str); 19] = [
     ("definitions-output", "definitions"),
 ];
 
-pub fn schema(name: &str) -> Result<Value> {
-    match name {
+pub fn schema(name: &str) -> Result<Schema> {
+    Ok(match name {
         "review" => review::schema(),
         "coordinator-request" => coordinator::request_schema(),
         "policy" => repository::policy_schema(),
@@ -74,18 +73,17 @@ pub fn schema(name: &str) -> Result<Value> {
         "structural-output" => output::<crate::analysis::StructuralReport>(),
         "complexity-output" => output::<crate::analysis::ComplexityReport>(),
         "definitions-output" => output::<crate::analysis::definitions::DefinitionReport<'static>>(),
-        _ => Err(format!("unknown schema {name}; see haydn version").into()),
-    }
+        _ => return Err(format!("unknown schema {name}; see haydn version").into()),
+    })
 }
 
 /// An output schema describes what serialization writes, so a field that
 /// may be skipped is optional.
-fn output<T: JsonSchema>() -> Result<Value> {
-    let schema = SchemaSettings::default()
+fn output<T: JsonSchema>() -> Schema {
+    SchemaSettings::default()
         .for_serialize()
         .into_generator()
-        .into_root_schema_for::<T>();
-    Ok(serde_json::to_value(schema)?)
+        .into_root_schema_for::<T>()
 }
 
 /// What `haydn version` reports.
@@ -116,8 +114,8 @@ struct OutputSchema {
 }
 
 /// Describe this build. `commands` lists the command paths the caller may run.
-pub fn version(commands: &[String]) -> Result<Value> {
-    Ok(serde_json::to_value(Version {
+pub fn version(commands: &[String]) -> Version {
+    Version {
         schema_version: 1,
         name: "haydn",
         version: env!("CARGO_PKG_VERSION"),
@@ -131,7 +129,7 @@ pub fn version(commands: &[String]) -> Result<Value> {
             .iter()
             .map(|&(name, command)| OutputSchema { name, command })
             .collect(),
-    })?)
+    }
 }
 
 #[cfg(test)]

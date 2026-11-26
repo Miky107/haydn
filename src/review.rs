@@ -1,8 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
-use schemars::{JsonSchema, generate::SchemaSettings, schema_for};
+use schemars::{JsonSchema, Schema, generate::SchemaSettings, schema_for};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::{Result, repository::RepositoryView};
 
@@ -189,15 +188,14 @@ pub struct SourceEntry {
     pub available: bool,
 }
 
-pub fn schema() -> Result<Value> {
-    Ok(serde_json::to_value(schema_for!(ReviewDraft))?)
+pub fn schema() -> Schema {
+    schema_for!(ReviewDraft)
 }
 
-pub fn draft07_schema() -> Result<Value> {
-    let schema = SchemaSettings::draft07()
+pub fn draft07_schema() -> Schema {
+    SchemaSettings::draft07()
         .into_generator()
-        .into_root_schema_for::<ReviewDraft>();
-    Ok(serde_json::to_value(schema)?)
+        .into_root_schema_for::<ReviewDraft>()
 }
 
 pub fn validate(
@@ -205,7 +203,7 @@ pub fn validate(
     base: &str,
     candidate: &str,
     input: &[u8],
-) -> Result<Value> {
+) -> Result<ValidatedReview> {
     let draft = parse_draft(input)?;
     let base = repo.tree(base)?;
     let candidate = repo.tree(candidate)?;
@@ -223,13 +221,13 @@ pub fn validate(
             }
         }
     })?;
-    Ok(serde_json::to_value(ValidatedReview {
+    Ok(ValidatedReview {
         schema_version: 1,
         baseline: base,
         candidate,
         validation: vec!["schema", "source_locations"],
         review: draft,
-    })?)
+    })
 }
 
 /// What `validate-review` reports: the draft, accepted against two trees.

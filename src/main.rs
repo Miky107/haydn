@@ -14,7 +14,7 @@ use haydn::coordinator::{
     ports::{Executor, Operator, RunContext},
     respond,
 };
-use serde_json::Value;
+use serde::Serialize;
 
 use haydn::repository::{self, RepositoryView};
 use haydn::{Result, checkpoint, commands, contract, coordinator, review};
@@ -369,7 +369,7 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let result: Value = match cli.command {
+    match cli.command {
         Command::Discover {
             repo,
             policy_ref,
@@ -377,32 +377,32 @@ fn run(cli: Cli) -> Result<()> {
             intent,
             instruction_source,
             instruction_file,
-        } => serde_json::to_value(repository::discover(
+        } => emit(&repository::discover(
             &git::Repository::open(&repo)?,
             &policy_ref,
             &scope,
             commands::Query::new(intent, instruction_source, instruction_file)?,
-        )?)?,
+        )?),
         Command::Review {
             repo,
             base,
             candidate,
-        } => serde_json::to_value(repository::TreeDiff::compute(
+        } => emit(&repository::TreeDiff::compute(
             &git::Repository::open(&repo)?,
             &base,
             &candidate,
-        )?)?,
+        )?),
         Command::Structural {
             repo,
             base,
             candidate,
-        } => serde_json::to_value(coordinator::compare_references(
+        } => emit(&coordinator::compare_references(
             analysis::providers(),
             &git::Repository::open(&repo)?,
             &base,
             &candidate,
             coordinator::Metrics::None,
-        )?)?,
+        )?),
         Command::Definitions {
             repo,
             base,
@@ -454,7 +454,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             let before_provider = provider.configure(&repository, before, database);
             let after_provider = provider.configure(&repository, after, database);
-            let binding = serde_json::to_value(definitions::Approval {
+            let binding = serde_json::to_string_pretty(&definitions::Approval {
                 repository: repository.root(),
                 baseline: before,
                 candidate: after,
@@ -464,8 +464,8 @@ fn run(cli: Cli) -> Result<()> {
                 baseline_configuration: before_provider.binding(),
                 candidate_configuration: after_provider.binding(),
             })?;
-            let presentation = format!("Approve one local definition comparison?\n{binding:#}");
-            serde_json::to_value(if TerminalOperator.confirm(&presentation, "analyze")? {
+            let presentation = format!("Approve one local definition comparison?\n{binding}");
+            emit(&if TerminalOperator.confirm(&presentation, "analyze")? {
                 definitions::compare(
                     &repository,
                     repository.root(),
@@ -481,7 +481,7 @@ fn run(cli: Cli) -> Result<()> {
                 )?
             } else {
                 definitions::DefinitionReport::cancelled()
-            })?
+            })
         }
         Command::Complexity {
             repo,
@@ -496,13 +496,13 @@ fn run(cli: Cli) -> Result<()> {
                 (Some(store), Some(run)) => coordinator::Metrics::Run { store, run },
                 _ => coordinator::Metrics::Bundled,
             };
-            serde_json::to_value(coordinator::compare_references(
+            emit(&coordinator::compare_references(
                 analysis::providers(),
                 &repository,
                 &base,
                 &candidate,
                 metrics,
-            )?)?
+            )?)
         }
         Command::Dependencies {
             repo,
@@ -511,43 +511,45 @@ fn run(cli: Cli) -> Result<()> {
             run,
             store,
             full,
-        } => serde_json::to_value(coordinator::dependency_evidence(
+        } => emit(&coordinator::dependency_evidence(
             run_context(&run_store(store)?),
             &run,
             &repo,
             &base,
             &candidate,
             full,
-        )?)?,
-        Command::ReadSource { repo, tree, path } => serde_json::to_value(
-            repository::SourceText::read(&git::Repository::open(&repo)?, &tree, &path)?,
-        )?,
-        Command::Version { json: _ } => contract::version(&command_paths())?,
-        Command::Schema { name } => contract::schema(&name)?,
-        Command::ReviewSchema => review::schema()?,
+        )?),
+        Command::ReadSource { repo, tree, path } => emit(&repository::SourceText::read(
+            &git::Repository::open(&repo)?,
+            &tree,
+            &path,
+        )?),
+        Command::Version { json: _ } => emit(&contract::version(&command_paths())),
+        Command::Schema { name } => emit(&contract::schema(&name)?),
+        Command::ReviewSchema => emit(&review::schema()),
         Command::ValidateReview {
             repo,
             base,
             candidate,
-        } => review::validate(
+        } => emit(&review::validate(
             &git::Repository::open(&repo)?,
             &base,
             &candidate,
             &read_input()?,
-        )?,
+        )?),
         Command::Evaluate { action } => match action {
             EvaluationAction::Prepare {
                 store,
                 run,
                 subject,
                 request_id,
-            } => coordinator::prepare_review(
+            } => emit(&coordinator::prepare_review(
                 run_context(&run_store(store)?),
                 &TerminalOperator,
                 &run,
                 &subject,
                 &request_id,
-            )?,
+            )?),
             EvaluationAction::Record {
                 store,
                 run,
@@ -570,14 +572,14 @@ fn run(cli: Cli) -> Result<()> {
                             evidence,
                             reference: reviewer_ref,
                         });
-                coordinator::record_review(
+                emit(&coordinator::record_review(
                     run_context(&run_store(store)?),
                     &TerminalOperator,
                     &run,
                     &request_id,
                     submission,
                     evidence,
-                )?
+                )?)
             }
         },
         Command::Deliver {
@@ -587,13 +589,13 @@ fn run(cli: Cli) -> Result<()> {
             request_id,
         } => {
             let store = run_store(store)?;
-            coordinator::deliver(
+            emit(&coordinator::deliver(
                 run_context(&store),
                 &TerminalOperator,
                 &run,
                 &subject,
                 &request_id,
-            )?
+            )?)
         }
         Command::Handoff {
             store,
@@ -602,16 +604,21 @@ fn run(cli: Cli) -> Result<()> {
             subject,
         } => {
             let store = run_store(store)?;
-            coordinator::handoff(run_context(&store), &repo, &run, &subject)?
+            emit(&coordinator::handoff(
+                run_context(&store),
+                &repo,
+                &run,
+                &subject,
+            )?)
         }
         Command::Coordinator { store, runner } => {
             let store = run_store(store)?;
             let execution = runner.resolve(&store)?;
-            respond(
+            emit(&respond(
                 run_context(&store),
                 &read_input()?,
                 execution.as_ref().map(LocalExecution::executor),
-            )?
+            )?)
         }
         Command::Supervise {
             store,
@@ -624,14 +631,14 @@ fn run(cli: Cli) -> Result<()> {
                 .resolve(&store)?
                 .ok_or("supervision requires the approved runner")?;
             let token = read_input()?;
-            return coordinator::supervise(
+            coordinator::supervise(
                 run_context(&store),
                 &run,
                 &attempt,
                 std::str::from_utf8(&token)?,
                 std::process::id(),
                 execution.executor(),
-            );
+            )
         }
         Command::Approve {
             store,
@@ -645,7 +652,13 @@ fn run(cli: Cli) -> Result<()> {
                     .runtime()?
                     .ok_or("approval requires a local runner")?,
             );
-            coordinator::approve(&store, &TerminalOperator, &run, &attempt, &backend)?
+            emit(&coordinator::approve(
+                &store,
+                &TerminalOperator,
+                &run,
+                &attempt,
+                &backend,
+            )?)
         }
         Command::Checkpoint {
             store,
@@ -663,7 +676,7 @@ fn run(cli: Cli) -> Result<()> {
                 CheckpointAction::Continue => checkpoint::Control::Continue,
                 CheckpointAction::Withdraw => checkpoint::Control::Withdraw,
             };
-            coordinator::control_checkpoint(
+            emit(&coordinator::control_checkpoint(
                 run_context(&store),
                 &TerminalOperator,
                 run,
@@ -671,7 +684,7 @@ fn run(cli: Cli) -> Result<()> {
                 revision,
                 request_id,
                 action,
-            )?
+            )?)
         }
         Command::ReviseScope {
             store,
@@ -683,7 +696,7 @@ fn run(cli: Cli) -> Result<()> {
             reason,
         } => {
             let store = run_store(store)?;
-            coordinator::revise_scope(
+            emit(&coordinator::revise_scope(
                 run_context(&store),
                 &TerminalOperator,
                 run,
@@ -691,11 +704,15 @@ fn run(cli: Cli) -> Result<()> {
                 request_id,
                 scope,
                 reason,
-            )?
+            )?)
         }
-    };
+    }
+}
+
+/// Print one command output as a line of JSON.
+fn emit(output: &impl Serialize) -> Result<()> {
     let mut stdout = io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &result)?;
+    serde_json::to_writer(&mut stdout, output)?;
     writeln!(stdout)?;
     Ok(())
 }

@@ -105,6 +105,6 @@ pub(super) enum Input {
 }
 
 /// The JSON Schema of one `haydn coordinator` request.
-pub fn schema() -> crate::Result<serde_json::Value> {
-    Ok(serde_json::to_value(schemars::schema_for!(Request))?)
+pub fn schema() -> schemars::Schema {
+    schemars::schema_for!(Request)
 }

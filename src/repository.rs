@@ -156,8 +156,8 @@ pub struct Discovery {
 }
 
 /// The JSON Schema of the repository policy file, `.haydn.toml`.
-pub fn policy_schema() -> Result<serde_json::Value> {
-    Ok(serde_json::to_value(schemars::schema_for!(Bindings))?)
+pub fn policy_schema() -> schemars::Schema {
+    schemars::schema_for!(Bindings)
 }
 
 /// What `read-source` reports: one file's text on one tree.

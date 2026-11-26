@@ -113,7 +113,7 @@ pub fn prepare_review(
     let subject = repo.tree(subject)?;
     let packet = prepare_packet(context, &run, &subject)?;
     let manifest = packet.manifest();
-    let schema = review::draft07_schema()?;
+    let schema = review::draft07_schema();
     let presentation = format!(
         "Release this packet for independent review?\nRepository: {:?}\nPacket: {}",
         run.repository,

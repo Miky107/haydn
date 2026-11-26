@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -146,8 +146,8 @@ pub(super) struct Assignment {
     pub schema_version: u32,
     pub assignment_id: String,
     pub packet: Packet,
-    /// A draft-07 JSON Schema document for the review, kept opaque.
-    pub review_schema: Value,
+    /// The draft-07 JSON Schema of the review draft.
+    pub review_schema: Schema,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
