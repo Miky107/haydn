@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub struct Checkpoint {
     pub id: String,
     pub verifier: Option<String>,
@@ -11,7 +11,7 @@ pub struct Checkpoint {
     pub step: Option<Step>,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Armed,
@@ -20,7 +20,7 @@ pub enum State {
     Withdrawn,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub struct Step {
     pub attempt_id: String,
     pub consumed: bool,

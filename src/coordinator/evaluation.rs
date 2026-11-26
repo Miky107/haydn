@@ -15,7 +15,7 @@ use super::{
     Run, disposition, load_run, record_request, record_run, replay, repository_for_run, validate_id,
 };
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 pub(super) struct Evaluation {
     id: String,
     pub(super) subject: String,
@@ -28,7 +28,7 @@ pub(super) struct Evaluation {
     observation: Option<Observation>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 enum Observation {
     Reviewed {
@@ -48,7 +48,7 @@ pub(super) enum Independence {
     Unverified,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum EvaluationState {
     Claimed,

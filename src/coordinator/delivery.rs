@@ -3,13 +3,13 @@
 
 use super::*;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct Delivery {
     id: String,
     evidence: DeliveryEvidence,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 pub(super) struct DeliveryEvidence {
     subject: String,
     baseline: String,
@@ -25,7 +25,7 @@ pub(super) struct DeliveryEvidence {
     blockers: Vec<DeliveryBlocker>,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 pub(super) struct DeliveryBlocker {
     requirement: String,
     reason: String,

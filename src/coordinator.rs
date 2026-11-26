@@ -12,6 +12,7 @@ mod tests;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -74,7 +75,7 @@ struct Run {
     deliveries: Vec<Delivery>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 struct Attempt {
     id: String,
     subject: String,
@@ -91,7 +92,7 @@ struct Attempt {
     execution: Option<Execution>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 struct Execution {
     /// Backend-assigned execution identifier. Older stores recorded it as `container_id`.
     #[serde(alias = "container_id")]
@@ -102,7 +103,7 @@ struct Execution {
     supervisor_pid: Option<u32>,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum AttemptState {
     Reserved,

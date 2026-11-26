@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::{Result, repository::RepositoryView};
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewDraft {
     /// Actionable findings supported by a source location.
@@ -17,7 +17,7 @@ pub struct ReviewDraft {
     pub coverage_gaps: Vec<String>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
     #[schemars(length(min = 1, max = 160))]
@@ -35,7 +35,7 @@ pub enum Side {
     Candidate,
 }
 
-#[derive(Eq, PartialEq, Hash, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Eq, PartialEq, Hash, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Location {
     side: Side,
@@ -166,7 +166,7 @@ impl Packet {
 }
 
 /// A packet without its texts: what a recorded evaluation keeps.
-#[derive(PartialEq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct Manifest {
     pub baseline: String,
     pub candidate: String,
@@ -176,13 +176,13 @@ pub struct Manifest {
     pub sources: Vec<SourceEntry>,
 }
 
-#[derive(PartialEq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct Criterion {
     pub path: String,
     pub available: bool,
 }
 
-#[derive(PartialEq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct SourceEntry {
     pub path: String,
     pub side: Side,

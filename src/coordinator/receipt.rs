@@ -1,12 +1,13 @@
 //! The receipt an attempt settles with. Its JSON fields are the published wire shape, so every
 //! field name and value below stays stable; readers use the typed accessors instead of indexing.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::cases::{self, CaseState};
 use crate::output::ReceiptOutput;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Outcome {
     CommandSucceeded,
@@ -18,7 +19,7 @@ pub(super) enum Outcome {
     ScopeChangedBeforeStart,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub(super) struct Receipt {
     pub attempt_id: String,
     pub subject: String,
@@ -28,7 +29,7 @@ pub(super) struct Receipt {
 }
 
 /// What the attempt produced. Variants are told apart by their fields, most specific first.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub(super) enum Evidence {
     Exit(Box<Exit>),
@@ -36,7 +37,7 @@ pub(super) enum Evidence {
     Withdrawn { provider_execution_id: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub(super) struct Exit {
     pub argv: Vec<String>,
     pub runner: Option<String>,
@@ -51,14 +52,14 @@ pub(super) struct Exit {
     pub case_report: Option<cases::Report>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Logs {
     BoundedRetainedOutput,
     Unavailable,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Coverage {
     CommandExecution,
