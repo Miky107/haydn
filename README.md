@@ -103,9 +103,9 @@ omp plugin marketplace add miguelcsx/haydn
 omp plugin install haydn@haydn
 ```
 
-Oh My Pi installs the same package as Claude Code. Its extension adds typed
-displays for handoffs and structural, complexity, discovery, and dependency
-facts.
+Oh My Pi installs the same package as Claude Code. Its extension adds a
+`/haydn` command that runs any Haydn command with its arguments unchanged,
+for example `/haydn status --run RUN_UUID`.
 
 ### Cursor
 
