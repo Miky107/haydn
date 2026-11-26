@@ -175,7 +175,7 @@ workflow publishes on the `marketplace` branch.
 
 ### Requirements at run time
 
-Verification needs a local Docker daemon and an approved runner image that already contains the repository's toolchain. Run state lives in `~/.local/state/haydn` unless you pass `--store`. The core calls no network service and needs no API key; only the plugin wrapper downloads the release, once per version.
+Verification needs a local Docker daemon and an approved runner image that already contains the repository's toolchain. Run state lives in `~/.local/state/haydn` unless you pass `--store`. After installing a release that changes the store format, run `haydn store upgrade`; `haydn store backup --to PATH` writes an inspection-only copy. The core calls no network service and needs no API key; only the plugin wrapper downloads the release, once per version.
 
 ## What's inside
 

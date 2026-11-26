@@ -9,6 +9,7 @@ import pty
 import select
 import signal
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -970,6 +971,12 @@ exit "$failed"
             outputs["handoff"] = report(
                 "handoff", "--store", fixture.store, "--run", run, "--subject", candidate,
             )
+            outputs["store status"] = report("store", "status", "--store", fixture.store)
+            outputs["store upgrade"] = report("store", "upgrade", "--store", fixture.store)
+            outputs["store backup"] = report(
+                "store", "backup", "--store", fixture.store,
+                "--to", fixture.store.parent / "backup.sqlite3",
+            )
             published = json.loads(fixture.cli("version", "--json").stdout)["outputs"]
             # definitions needs a language server; tests/definitions.py checks it.
             self.assertLessEqual(set(outputs), {entry["command"] for entry in published})
@@ -978,6 +985,71 @@ exit "$failed"
                 output = outputs[entry["command"]]
                 self.assertEqual(schema_errors(output, schema), [], entry["name"])
                 self.assertNotEqual(schema_errors({}, schema), [], entry["name"])
+
+    def test_a_format_1_store_is_upgraded_and_backed_up_for_inspection(self):
+        run = "9746617b-e80f-4c14-9cc5-5f646985707e"
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory)
+            fixture.store.parent.mkdir(mode=0o700)
+            fixture.store.touch(mode=0o600)
+            dump = (Path(__file__).parent / "fixtures" / "store-format-1.sql").read_text()
+            with sqlite3.connect(fixture.store) as connection:
+                connection.executescript(dump)
+            connection.close()
+
+            def store(action, *argv, check=True):
+                return fixture.cli("store", action, "--store", fixture.store, *argv, check=check)
+
+            def inspect(path):
+                result = fixture.cli("coordinator", "--store", path,
+                                     payload=json.dumps(request("inspect", run_id=run)))
+                return json.loads(result.stdout)
+
+            tree = fixture.tree({"src/export": "id,total\n"})
+
+            def submit(path):
+                return fixture.cli("coordinator", "--store", path, check=False,
+                                   payload=json.dumps(opening(tree)))
+
+            status = json.loads(store("status").stdout)
+            self.assertEqual((status["compatibility"], status["format"]), ("upgrade_available", 1))
+            before = inspect(fixture.store)
+            self.assertEqual(before["revision"], "5")
+            refused = submit(fixture.store)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("store upgrade", refused.stderr)
+
+            upgraded = json.loads(store("upgrade").stdout)
+            self.assertEqual((upgraded["from_format"], upgraded["to_format"]), (1, 2))
+            self.assertEqual(upgraded["records"], {"runs": 2, "requests": 6, "events": 6})
+            self.assertEqual(inspect(fixture.store), before)
+            status = json.loads(store("status").stdout)
+            self.assertEqual(status["compatibility"], "current")
+            self.assertEqual(status["journal_mode"], "wal")
+            self.assertEqual(status["store_id"], upgraded["store_id"])
+
+            copy = Path(directory) / "backups" / "runs.sqlite3"
+            backup = json.loads(store("backup", "--to", copy).stdout)
+            self.assertEqual(backup["snapshot"]["source_store"], upgraded["store_id"])
+            self.assertEqual(backup["snapshot"]["position"], upgraded["records"])
+            self.assertNotEqual(store("backup", "--to", copy, check=False).returncode, 0)
+            self.assertEqual(inspect(copy), before)
+            refused = submit(copy)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("inspection-only", refused.stderr)
+            restored = json.loads(fixture.cli("store", "status", "--store", copy).stdout)
+            self.assertEqual(restored["compatibility"], "snapshot")
+            self.assertEqual(restored["snapshot"], backup["snapshot"])
+            self.assertNotEqual(fixture.cli("store", "upgrade", "--store", copy, check=False).returncode, 0)
+
+            with sqlite3.connect(fixture.store) as connection:
+                connection.execute("PRAGMA user_version=3")
+            connection.close()
+            newer = fixture.store.read_bytes()
+            self.assertEqual(json.loads(store("status").stdout)["compatibility"], "newer")
+            self.assertIn("newer", store("upgrade", check=False).stderr)
+            self.assertIn("newer", submit(fixture.store).stderr)
+            self.assertEqual(fixture.store.read_bytes(), newer)
 
     def test_policy_proposal_scope_and_request_replay(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -5,7 +5,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use haydn::adapters::{analysis, git, lsp, system, terminal::TerminalOperator};
 use haydn::adapters::{
     oci::{OciBackend, OciCli},
-    sqlite::{SqliteRunStore, default_path},
+    sqlite::{self, SqliteRunStore, default_path},
     staging::TempDirStager,
     supervisor::ProcessSupervisor,
 };
@@ -193,6 +193,11 @@ enum Command {
         #[command(flatten)]
         runner: RunnerOptions,
     },
+    /// Report, upgrade, or back up the local run store.
+    Store {
+        #[command(subcommand)]
+        action: StoreAction,
+    },
     #[command(hide = true)]
     Supervise {
         #[arg(long)]
@@ -256,6 +261,28 @@ enum CheckpointAction {
     Step {
         #[arg(long)]
         attempt: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum StoreAction {
+    /// Report the store's format, identity, and maintenance state without changing it.
+    Status {
+        #[arg(long)]
+        store: Option<PathBuf>,
+    },
+    /// Migrate the store to this release's format in one transaction.
+    Upgrade {
+        #[arg(long)]
+        store: Option<PathBuf>,
+    },
+    /// Copy the store into a new inspection-only snapshot.
+    Backup {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// New file for the snapshot; read it later with `--store`.
+        #[arg(long)]
+        to: PathBuf,
     },
 }
 
@@ -620,6 +647,13 @@ fn run(cli: Cli) -> Result<()> {
                 execution.as_ref().map(LocalExecution::executor),
             )?)
         }
+        Command::Store { action } => match action {
+            StoreAction::Status { store } => emit(&sqlite::status(run_store(store)?.path())?),
+            StoreAction::Upgrade { store } => emit(&sqlite::upgrade(run_store(store)?.path())?),
+            StoreAction::Backup { store, to } => {
+                emit(&sqlite::backup(run_store(store)?.path(), &to)?)
+            }
+        },
         Command::Supervise {
             store,
             run,

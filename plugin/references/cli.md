@@ -25,6 +25,14 @@ Every command prints one JSON document on standard output and exits non-zero wit
 
 `coordinator [--store PATH]` reads one versioned JSON request on standard input. It opens runs, reserves and proposes verifiers, launches and reconciles attempts, arms checkpoints, and inspects state. See [coordinator requests](coordinator.md).
 
+| Question | Command |
+| --- | --- |
+| Can this build use the store, and is maintenance running? | `store status [--store PATH]` |
+| Move the store to this build's format | `store upgrade [--store PATH]` |
+| Keep an inspection-only copy | `store backup [--store PATH] --to NEW_PATH` |
+
+A refusal naming `store upgrade` means the store predates this build: report it and upgrade only when the operator asks. A store under maintenance keeps state changes pending; retry after it ends. A backup passed as `--store` answers reads but never admits or launches work.
+
 ## Operator-only commands
 
 These ask for confirmation at an interactive terminal. A model must not run them on the operator's behalf, answer their prompts, or pipe input into them. Present the exact command and wait.
