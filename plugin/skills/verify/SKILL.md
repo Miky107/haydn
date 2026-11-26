@@ -11,7 +11,7 @@ Keep the same store for the whole run. Exact request shapes are in [coordinator 
 
 ## 1. Pin the inputs
 
-Establish the baseline, the policy ref that holds the approved rules, the candidate tree, and the authorized paths. Resolve refs to tree IDs with `scripts/haydn review --repo . --base BASE --candidate CANDIDATE`.
+Establish the baseline, the policy ref that holds the approved rules, the candidate tree, and the authorized paths. Resolve refs to tree IDs with `scripts/haydn review --repo . --base BASE --candidate CANDIDATE`. Commit the candidate on its own branch, never on the delivery target or policy ref: moving those refs holds delivery with `target_changed` or `policy_changed`.
 
 ## 2. Find the repository's verifier
 
