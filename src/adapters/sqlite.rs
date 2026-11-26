@@ -9,7 +9,10 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 
 use crate::{
     Result,
-    artifacts::{ArchiveRecord, ArtifactRecord, ArtifactReference, CleanupRecord},
+    artifacts::{
+        ArchiveRecord, ArtifactRecord, ArtifactReference, CleanupObligation, CleanupRecord,
+        Expiration, RetiredRequest,
+    },
     coordinator::ports::{Records, RunStore, Transaction},
     store::{
         Compatibility, Maintenance, Migration, Position, Snapshot, StoreBackup, StoreStatus,
@@ -19,7 +22,7 @@ use crate::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 10;
+pub const FORMAT: u32 = 11;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -77,6 +80,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 9,
         to: 10,
         apply: format_10,
+    },
+    Step {
+        from: 10,
+        to: 11,
+        apply: format_11,
     },
 ];
 
@@ -183,6 +191,24 @@ fn format_10(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
     )
 }
 
+/// Cleanup obligations recorded at allocation, reclaimed payloads and retired requests.
+/// An older release would run a retired request again and deliver nothing for an expired
+/// payload without saying why.
+fn format_11(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE cleanup_obligations(run_id TEXT NOT NULL, attempt_id TEXT NOT NULL,
+             runtime TEXT NOT NULL, owner TEXT NOT NULL,
+             policy TEXT NOT NULL CHECK(policy IN ('remove_owned')),
+             resource TEXT NOT NULL DEFAULT '', snapshot TEXT NOT NULL DEFAULT '',
+             recorded_ms INTEGER NOT NULL, PRIMARY KEY(run_id, attempt_id));
+         ALTER TABLE cleanups ADD COLUMN snapshot TEXT NOT NULL DEFAULT '';
+         CREATE TABLE expirations(digest TEXT PRIMARY KEY REFERENCES artifacts(digest),
+             expired_ms INTEGER NOT NULL, retention_ms INTEGER NOT NULL);
+         CREATE TABLE retired_requests(id TEXT PRIMARY KEY, run_id TEXT NOT NULL,
+             retired_ms INTEGER NOT NULL);",
+    )
+}
+
 mod archive;
 mod transfer;
 pub use transfer::{export, identity, import};
@@ -286,6 +312,31 @@ impl Records for Session {
     fn cleanups(&self, run: &str) -> Result<Vec<CleanupRecord>> {
         archive::cleanups(&self.0, run)
     }
+
+    fn obligations(&self, run: &str) -> Result<Vec<CleanupObligation>> {
+        archive::obligations(&self.0, run)
+    }
+
+    fn artifacts(&self) -> Result<Vec<ArtifactRecord>> {
+        archive::artifacts(&self.0)
+    }
+
+    fn expiration(&self, digest: &str) -> Result<Option<Expiration>> {
+        archive::expiration(&self.0, digest)
+    }
+
+    fn requests(&self) -> Result<Vec<(String, String, String)>> {
+        let mut statement = self
+            .0
+            .prepare("SELECT id, payload, result FROM requests ORDER BY id")?;
+        Ok(statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn retired(&self, id: &str) -> Result<Option<RetiredRequest>> {
+        archive::retired(&self.0, id)
+    }
 }
 
 fn transfers(connection: &Connection, run: &str) -> Result<Vec<TransferRecord>> {
@@ -381,6 +432,19 @@ impl Transaction for Session {
 
     fn save_cleanup(&self, record: &CleanupRecord) -> Result<()> {
         archive::save_cleanup(&self.0, record)
+    }
+
+    fn save_obligation(&self, obligation: &CleanupObligation) -> Result<()> {
+        require_owned(&self.0, &obligation.run_id)?;
+        archive::save_obligation(&self.0, obligation)
+    }
+
+    fn save_expiration(&self, expiration: &Expiration) -> Result<()> {
+        archive::save_expiration(&self.0, expiration)
+    }
+
+    fn retire_request(&self, retired: &RetiredRequest) -> Result<()> {
+        archive::retire_request(&self.0, retired)
     }
 
     fn save_archive(&self, record: &ArchiveRecord) -> Result<()> {
@@ -1080,6 +1144,7 @@ mod tests {
             policy: CleanupPolicy::RemoveOwned,
             disposition: CleanupDisposition::Removed,
             preserved: vec!["replacement".into()],
+            snapshot: Some("/tmp/snapshot".into()),
             settled_ms: 8,
         };
         let tx = store.begin()?;
@@ -1176,7 +1241,7 @@ mod tests {
         let earlier = store.read()?.artifact_references(&digest("a"))?;
         assert_eq!(earlier[0].preview_id, None);
 
-        assert_eq!(upgrade(&path)?.to_format, 10);
+        assert_eq!(upgrade(&path)?.to_format, FORMAT);
         assert_eq!(store.read()?.artifact_references(&digest("a"))?, earlier);
         let tx = store.begin()?;
         for (byte, preview) in [("c", "second"), ("b", "first"), ("c", "second")] {
@@ -1211,6 +1276,89 @@ mod tests {
                 (Some("first".into()), digest("b")),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn format_11_records_obligations_expirations_and_retired_requests() -> Result<()> {
+        use crate::artifacts::{CleanupObligation, CleanupPolicy, Role};
+        let directory = tempfile::tempdir()?;
+        let path = format_1(directory.path())?;
+        upgrade_with(&path, &MIGRATIONS[..9])?;
+        let digest = format!("sha256:{}", "a".repeat(64));
+        open(&path, Mode::Write)?.execute_batch(&format!(
+            "INSERT INTO cleanups VALUES ('{RUN}', 'attempt', 'execution', 'docker', 'owner',
+                 'remove_owned', 'absent', '[]', 1);"
+        ))?;
+        let store = SqliteRunStore::new(path.clone());
+        let records = store.read()?;
+        assert_eq!(records.cleanups(RUN)?[0].snapshot, None);
+        assert!(records.obligations(RUN)?.is_empty());
+        assert_eq!(records.expiration(&digest)?, None);
+        assert_eq!(records.retired("request")?, None);
+        drop(records);
+
+        assert_eq!(upgrade(&path)?.to_format, 11);
+        let mut obligation = CleanupObligation {
+            run_id: RUN.into(),
+            attempt_id: "next".into(),
+            runtime: "docker".into(),
+            owner: "owner".into(),
+            policy: CleanupPolicy::RemoveOwned,
+            resource: None,
+            snapshot: None,
+            recorded_ms: 2,
+        };
+        let record = ArtifactRecord {
+            digest: digest.clone(),
+            size: 1,
+            media_type: "text/plain".into(),
+            producer: "haydn".into(),
+            published_ms: 2,
+        };
+        let reference = ArtifactReference {
+            run_id: RUN.into(),
+            role: Role::Stdout,
+            attempt_id: Some("next".into()),
+            preview_id: None,
+            digest: digest.clone(),
+        };
+        let expiration = Expiration {
+            digest: digest.clone(),
+            expired_ms: 5,
+            retention_ms: 3,
+        };
+        let tx = store.begin()?;
+        tx.save_obligation(&obligation)?;
+        obligation.resource = Some("execution".into());
+        obligation.snapshot = Some("/tmp/snapshot".into());
+        tx.save_obligation(&obligation)?;
+        tx.save_artifact(&record, &reference)?;
+        tx.save_expiration(&expiration)?;
+        tx.save_request("request", "{}", "{}")?;
+        tx.retire_request(&RetiredRequest {
+            request_id: "request".into(),
+            run_id: RUN.into(),
+            retired_ms: 5,
+        })?;
+        tx.commit()?;
+        let records = store.read()?;
+        assert_eq!(records.obligations(RUN)?, [obligation]);
+        assert_eq!(records.artifacts()?, std::slice::from_ref(&record));
+        assert_eq!(records.expiration(&digest)?, Some(expiration));
+        assert_eq!(records.request("request")?, None);
+        assert!(records.requests()?.iter().all(|(id, _, _)| id != "request"));
+        assert_eq!(
+            records
+                .retired("request")?
+                .map(|retired| retired.retired_ms),
+            Some(5)
+        );
+        drop(records);
+        let tx = store.begin()?;
+        tx.save_artifact(&record, &reference)?;
+        tx.commit()?;
+        assert_eq!(store.read()?.expiration(&digest)?, None);
         Ok(())
     }
 

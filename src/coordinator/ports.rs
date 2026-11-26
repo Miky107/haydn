@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use super::{FactCase, TrialGrade};
-use crate::artifacts::{ArchiveRecord, ArtifactRecord, ArtifactReference, CleanupRecord};
+use crate::artifacts::{
+    ArchiveRecord, ArtifactRecord, ArtifactReference, CleanupObligation, CleanupRecord, Expiration,
+    RetiredRequest,
+};
 use crate::{Result, output::Output, repository::RepositoryProvider, transfer::TransferRecord};
 
 #[derive(Clone, Copy)]
@@ -89,6 +92,14 @@ pub trait Records {
     /// Present once the run is read-only.
     fn archive(&self, run: &str) -> Result<Option<ArchiveRecord>>;
     fn cleanups(&self, run: &str) -> Result<Vec<CleanupRecord>>;
+    /// A run's cleanup obligations, ordered by attempt.
+    fn obligations(&self, run: &str) -> Result<Vec<CleanupObligation>>;
+    /// Every catalogued payload, ordered by digest.
+    fn artifacts(&self) -> Result<Vec<ArtifactRecord>>;
+    fn expiration(&self, digest: &str) -> Result<Option<Expiration>>;
+    /// Every request record as (id, payload, result), ordered by identifier.
+    fn requests(&self) -> Result<Vec<(String, String, String)>>;
+    fn retired(&self, id: &str) -> Result<Option<RetiredRequest>>;
 }
 
 pub trait Transaction: Records {
@@ -97,6 +108,12 @@ pub trait Transaction: Records {
     /// Catalogue a published payload, once per digest, and the run's reference to it.
     fn save_artifact(&self, record: &ArtifactRecord, reference: &ArtifactReference) -> Result<()>;
     fn save_cleanup(&self, record: &CleanupRecord) -> Result<()>;
+    /// Record an obligation, or the resources it has learned since.
+    fn save_obligation(&self, obligation: &CleanupObligation) -> Result<()>;
+    /// Mark a payload reclaimed. Publishing it again clears the mark.
+    fn save_expiration(&self, expiration: &Expiration) -> Result<()>;
+    /// Replace a request record with its retirement.
+    fn retire_request(&self, retired: &RetiredRequest) -> Result<()>;
     /// From the commit on, the store refuses every state change for the run.
     fn save_archive(&self, record: &ArchiveRecord) -> Result<()>;
     fn commit(self: Box<Self>) -> Result<()>;
@@ -109,6 +126,8 @@ pub trait ArtifactStore {
     fn put(&self, digest: &str, bytes: &[u8]) -> Result<()>;
     /// The stored bytes, read up to `limit` plus one byte, or `None` when absent.
     fn get(&self, digest: &str, limit: usize) -> Result<Option<Vec<u8>>>;
+    /// Reclaim the bytes; removing absent bytes succeeds.
+    fn remove(&self, digest: &str) -> Result<()>;
 }
 
 /// The container runtime that holds attempt executions, for cleanup after an attempt settled.

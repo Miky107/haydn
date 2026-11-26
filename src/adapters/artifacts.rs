@@ -70,6 +70,14 @@ impl ArtifactStore for FsArtifactStore {
             .read_to_end(&mut bytes)?;
         Ok(Some(bytes))
     }
+
+    fn remove(&self, digest: &str) -> Result<()> {
+        let (_, path) = self.path(digest)?;
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            outcome => Ok(outcome?),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -93,6 +101,9 @@ mod tests {
         assert!(file.starts_with(directory.path().join("runs.sqlite3.artifacts/sha256")));
         assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o077, 0);
         assert!(store.get("sha256:../../escape", 64).is_err());
+        store.remove(&digest)?;
+        store.remove(&digest)?;
+        assert_eq!(store.get(&digest, 64)?, None);
         Ok(())
     }
 }

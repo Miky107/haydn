@@ -81,6 +81,8 @@ pub enum Role {
     SubjectManifest,
     /// The bytes of a previewed patch.
     Patch,
+    /// The kept input an attempt was launched against.
+    LaunchInput,
 }
 
 impl Role {
@@ -93,6 +95,7 @@ impl Role {
             Self::FailingInput => "failing_input",
             Self::SubjectManifest => "subject_manifest",
             Self::Patch => "patch",
+            Self::LaunchInput => "launch_input",
         }
     }
 
@@ -105,6 +108,7 @@ impl Role {
             "failing_input" => Self::FailingInput,
             "subject_manifest" => Self::SubjectManifest,
             "patch" => Self::Patch,
+            "launch_input" => Self::LaunchInput,
             _ => return Err(format!("unknown artifact role {text}").into()),
         })
     }
@@ -126,7 +130,50 @@ pub struct CleanupRecord {
     /// Resources found under the same name that are not the recorded one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preserved: Vec<String>,
+    /// The staged snapshot directory discarded once the resource settled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
     pub settled_ms: u64,
+}
+
+/// A cleanup the run took on before allocating an execution. It names the
+/// attempt's containment scope at once and each resource as it becomes
+/// known; a cleanup record for the attempt discharges it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CleanupObligation {
+    pub run_id: String,
+    pub attempt_id: String,
+    /// The approved runner that allocates the resources.
+    pub runtime: String,
+    /// The store that owns the run and settles the obligation.
+    pub owner: String,
+    pub policy: CleanupPolicy,
+    /// The execution identifier, once the runtime created it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
+    /// The staged snapshot directory, once allocated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
+    pub recorded_ms: u64,
+}
+
+/// A payload reclaimed under its retention; its catalogue entry and
+/// references stay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Expiration {
+    pub digest: String,
+    pub expired_ms: u64,
+    /// The retention that had elapsed.
+    pub retention_ms: u64,
+}
+
+/// What stays of a request record retired with its archived run, so a late
+/// copy of the request is refused rather than run again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RetiredRequest {
+    pub request_id: String,
+    pub run_id: String,
+    pub retired_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -203,6 +250,9 @@ pub struct ArtifactView {
     #[serde(flatten)]
     pub record: ArtifactRecord,
     pub availability: Availability,
+    /// When retention reclaimed the payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expired_ms: Option<u64>,
     pub references: Vec<ArtifactReference>,
     /// The payload as text, when it is available and valid UTF-8.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,6 +268,8 @@ pub enum Availability {
     Missing,
     /// The stored bytes no longer match the digest; they are not delivered.
     Corrupt,
+    /// Retention reclaimed the payload; its record and references remain.
+    Expired,
 }
 
 #[cfg(test)]

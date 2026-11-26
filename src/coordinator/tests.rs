@@ -53,6 +53,9 @@ struct Tables {
     references: Vec<ArtifactReference>,
     cleanups: Vec<CleanupRecord>,
     archives: BTreeMap<String, ArchiveRecord>,
+    obligations: Vec<crate::artifacts::CleanupObligation>,
+    expirations: BTreeMap<String, crate::artifacts::Expiration>,
+    retired: BTreeMap<String, crate::artifacts::RetiredRequest>,
 }
 
 #[derive(Clone, Default)]
@@ -155,6 +158,39 @@ impl Records for Session {
             .cloned()
             .collect())
     }
+
+    fn obligations(&self, run: &str) -> Result<Vec<crate::artifacts::CleanupObligation>> {
+        Ok(self
+            .tables
+            .borrow()
+            .obligations
+            .iter()
+            .filter(|obligation| obligation.run_id == run)
+            .cloned()
+            .collect())
+    }
+
+    fn artifacts(&self) -> Result<Vec<ArtifactRecord>> {
+        Ok(self.tables.borrow().artifacts.values().cloned().collect())
+    }
+
+    fn expiration(&self, digest: &str) -> Result<Option<crate::artifacts::Expiration>> {
+        Ok(self.tables.borrow().expirations.get(digest).cloned())
+    }
+
+    fn requests(&self) -> Result<Vec<(String, String, String)>> {
+        Ok(self
+            .tables
+            .borrow()
+            .requests
+            .iter()
+            .map(|(id, (payload, result))| (id.clone(), payload.clone(), result.clone()))
+            .collect())
+    }
+
+    fn retired(&self, id: &str) -> Result<Option<crate::artifacts::RetiredRequest>> {
+        Ok(self.tables.borrow().retired.get(id).cloned())
+    }
 }
 
 impl Transaction for Session {
@@ -187,7 +223,44 @@ impl Transaction for Session {
             .artifacts
             .entry(record.digest.clone())
             .or_insert_with(|| record.clone());
+        tables.expirations.remove(&record.digest);
         tables.references.push(reference.clone());
+        Ok(())
+    }
+
+    fn save_obligation(&self, obligation: &crate::artifacts::CleanupObligation) -> Result<()> {
+        let mut tables = self.tables.borrow_mut();
+        if tables.archives.contains_key(&obligation.run_id) {
+            return Err(format!("run {} was archived; it is read-only", obligation.run_id).into());
+        }
+        match tables.obligations.iter_mut().find(|held| {
+            held.run_id == obligation.run_id && held.attempt_id == obligation.attempt_id
+        }) {
+            Some(held) => {
+                held.resource = obligation.resource.clone();
+                held.snapshot = obligation.snapshot.clone();
+            }
+            None => tables.obligations.push(obligation.clone()),
+        }
+        Ok(())
+    }
+
+    fn save_expiration(&self, expiration: &crate::artifacts::Expiration) -> Result<()> {
+        self.tables
+            .borrow_mut()
+            .expirations
+            .entry(expiration.digest.clone())
+            .or_insert_with(|| expiration.clone());
+        Ok(())
+    }
+
+    fn retire_request(&self, retired: &crate::artifacts::RetiredRequest) -> Result<()> {
+        let mut tables = self.tables.borrow_mut();
+        tables.requests.remove(&retired.request_id);
+        tables
+            .retired
+            .entry(retired.request_id.clone())
+            .or_insert_with(|| retired.clone());
         Ok(())
     }
 
@@ -1852,6 +1925,10 @@ impl ArtifactStore for Payloads {
     }
     fn get(&self, digest: &str, _: usize) -> Result<Option<Vec<u8>>> {
         Ok(self.0.borrow().get(digest).cloned())
+    }
+    fn remove(&self, digest: &str) -> Result<()> {
+        self.0.borrow_mut().remove(digest);
+        Ok(())
     }
 }
 

@@ -142,6 +142,7 @@ pub fn archive_run(
                 policy: CleanupPolicy::RemoveOwned,
                 disposition,
                 preserved,
+                snapshot: None,
                 settled_ms: ports.clock.now_ms(),
             });
         }
@@ -286,8 +287,11 @@ pub fn show_artifact(
     let records = store.read()?;
     let record = records.artifact(wanted)?.ok_or_else(unknown)?;
     let references = records.artifact_references(wanted)?;
+    let expiration = records.expiration(wanted)?;
     drop(records);
+    let expired_ms = expiration.as_ref().map(|expired| expired.expired_ms);
     let (availability, content) = match artifacts.get(wanted, LIMIT)? {
+        None if expiration.is_some() => (Availability::Expired, None),
         None => (Availability::Missing, None),
         Some(bytes) if bytes.len() <= LIMIT && digest(&bytes) == wanted => {
             (Availability::Available, String::from_utf8(bytes).ok())
@@ -298,6 +302,7 @@ pub fn show_artifact(
         schema_version: VERSION,
         record,
         availability,
+        expired_ms,
         references,
         content,
     })
