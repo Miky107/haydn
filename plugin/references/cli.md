@@ -23,6 +23,7 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Are a review's cited locations real? | `validate-review --repo . --base TREE_ID --candidate TREE_ID < review.json` |
 | What is the state of a run for a candidate? | `handoff --repo . --run RUN_UUID --subject TREE_ID [--store PATH]` |
 | What has a run spent, and which deadlines hold? | `budget --run RUN_UUID [--store PATH]` |
+| How do a run's design experiments compare? | `experiments --run RUN_UUID [--store PATH]` |
 
 `discover` through the wrapper also reads `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, and `GEMINI.md` at any depth. The core alone reads only tool-neutral sources.
 

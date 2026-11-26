@@ -21,7 +21,7 @@ A design is only as good as the facts it rests on. Establish the facts with Hayd
 
 ## 3. Settle open questions with evidence
 
-For each factual question that could change the choice, check in this order: existing code and tests, project documentation, upstream primary sources. Record what you checked and what follows. When only an experiment can settle a question, say what the experiment needs instead of guessing the result.
+For each factual question that could change the choice, check in this order: existing code and tests, project documentation, upstream primary sources. Record what you checked and what follows. When only an experiment can settle a question and the task allows it, record a bounded experiment in a run (see [design experiments](../../references/coordinator.md#design-experiments)) and run its attempts yourself. Otherwise say what the experiment needs instead of guessing the result.
 
 ## 4. Compare options
 

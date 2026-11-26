@@ -46,6 +46,20 @@ Add `budgets` and `deadlines` to the open input only when the user or task state
 
 Each reservation charges every applicable `attempts` budget. A retired attempt releases its charge. `budget_exhausted` and `deadline_expired` are final for that request: report the named budget or deadline and do not retry with a fresh request ID. A `pending` reservation or launch after a clock discontinuity stays pending until the clock passes its last recorded reading. An expiry before the backend start retires the attempt with `outcome: deadline_expired_before_start`. A `running_work` deadline stops the attempt at the next reconcile with the approved runner. `tokens` and `cost_micros` budgets are reported with `enforcement: pending`; nothing meters them yet. Read the state with `scripts/haydn budget --run RUN_UUID`.
 
+## Design experiments
+
+Open an experiment only when an unresolved observation can change a design choice. You run each attempt yourself; Haydn records the protocol, admits attempts within its limits and compares what you report. The protocol needs an `attempts` ceiling or a `new_launches` deadline. Declare `scratch` paths for temporary writes or `read_only`. A `shared` effect is answered `experiment_not_admitted`: keep the question open. A control arm may declare its own `conditions`; alternatives use the protocol's. Use `schema coordinator-request` for every field.
+
+```json
+{"kind":"open_experiment","protocol":{"decision":"DECISION","question":"QUESTION","distinguishing_observation":"OBSERVATION","conditions":["CONDITION"],"arms":[{"id":"ARM_ID","role":"alternative","description":"ARM"},{"id":"CONTROL_ID","role":"control","description":"CONTROL","conditions":["CONTROL_CONDITION"]}],"effects":{"kind":"scratch","paths":["SCRATCH_PATH"]},"budgets":[{"id":"BUDGET_ID","unit":"attempts","limit":LIMIT}],"stop_condition":"STOP","cleanup":"CLEANUP"}}
+{"kind":"admit_experiment_attempt","experiment_id":"EXPERIMENT_UUID","arm":"ARM_ID"}
+{"kind":"record_experiment_attempt","experiment_id":"EXPERIMENT_UUID","attempt_id":"ATTEMPT_UUID","observation":{"outcome":"satisfied","observed":"WHAT_HAPPENED","conditions":["CONDITION"],"writes":["SCRATCH_PATH/FILE"],"effects":[{"id":"EFFECT_ID","description":"LIVE_EFFECT"}]}}
+{"kind":"reconcile_experiment_effect","experiment_id":"EXPERIMENT_UUID","effect_id":"EFFECT_ID","outcome":{"outcome":"removed"}}
+{"kind":"conclude_experiment","experiment_id":"EXPERIMENT_UUID","conclusion":{"finding":"FINDING","preferred_arm":"ARM_ID","basis":[{"source":"attempt","attempt_id":"ATTEMPT_UUID"}],"pending_criteria":["CRITERION"]}}
+```
+
+Send each input in a `submit` request. Run an attempt only after `experiment_attempt_admitted`. Outcomes are `satisfied`, `violated`, `setup_failure`, `stopped` or `inconclusive`; report a missing dependency as `setup_failure`, not as a violation. Record every observation, including those after `experiment_stopped`. A write outside the grant or a met stop condition stops further admissions. Reconcile every live effect before concluding. A `preferred_arm` needs a qualifying satisfied attempt or a finished attempt of a `reused_checks` verifier in the basis. Read the comparison with `scripts/haydn experiments --run RUN_UUID`. Integration stays `pending_approval`: apply a prototype only through the normal approval, review and verification.
+
 ## Revise the selected run's paths
 
 Use the same run when the operator changes the allowed repository paths. Inspect the current revision and present the complete requested scope and reason. The operator confirms the change at a local interactive terminal.
