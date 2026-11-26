@@ -22,7 +22,7 @@ pub enum View {
     Commit { reference: String, tree: String },
     /// The index as staged.
     Staged,
-    /// The live files at tracked paths, plus untracked or ignored paths named explicitly.
+    /// The live files at tracked paths, plus untracked files or directories named explicitly.
     WorkingTree { included: Vec<String> },
     /// A patch applied to the tree of `base`, without touching the checkout.
     Patch {

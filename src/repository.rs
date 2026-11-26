@@ -94,8 +94,8 @@ pub trait RepositoryView: SnapshotReader {
         Err("this repository offers no staged view".into())
     }
 
-    /// The live files at the tracked paths and at `included` untracked or ignored paths,
-    /// identified by their bytes as stored, without filters, writes or link traversal.
+    /// The live files at the tracked paths and under `included` untracked or ignored
+    /// paths, identified as Git would stage them, without writes or link traversal.
     fn working(&self, _included: &[String]) -> Result<Listing> {
         Err("this repository offers no working-tree view".into())
     }

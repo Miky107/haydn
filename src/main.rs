@@ -399,7 +399,7 @@ enum Command {
         staged: bool,
         #[arg(long, group = "candidate")]
         working_tree: bool,
-        /// An untracked or ignored path to include in the working tree.
+        /// An untracked or ignored file or directory to include in the working tree.
         #[arg(long, requires = "working_tree")]
         include: Vec<String>,
         #[arg(long, group = "candidate", requires = "base")]

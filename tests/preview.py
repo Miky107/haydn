@@ -119,6 +119,45 @@ class PreviewTests(unittest.TestCase):
         missing = self.preview("--working-tree", "--include", "src/absent.csv")
         self.assertEqual(missing["subject"]["unresolved"], [{"path": "src/absent.csv", "reason": "missing"}])
 
+    def entries(self, report):
+        [manifest] = [item for item in report["subject"]["artifacts"] if item["role"] == "subject_manifest"]
+        content = json.loads(self.show(manifest["digest"])["content"])
+        return {entry["path"]: entry for entry in content["entries"]}
+
+    def test_included_directories_expand_in_order_and_honour_ignores(self):
+        repo = Path(self.fixture.repo)
+        (repo / ".git/info/exclude").write_text("*.log\ncache/\n")
+        for name in ("extra/two.csv", "extra/one.csv", "extra/skip.log", "extra/deep/three.csv", "cache/data.bin"):
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(name + "\n")
+        report = self.preview("--working-tree", "--include", "extra", "--include", "cache")
+        self.assertEqual(report["subject"]["included"], ["cache", "extra"])
+        untracked = sorted(path for path in self.entries(report) if path.startswith(("extra/", "cache/")))
+        self.assertEqual(untracked, ["cache/data.bin", "extra/deep/three.csv", "extra/one.csv", "extra/two.csv"])
+        named = self.preview("--working-tree", "--include", "extra", "--include", "extra/skip.log")
+        self.assertIn("extra/skip.log", self.entries(named))
+        self.assertNotEqual(named["subject"]["identity"], report["subject"]["identity"])
+
+    def test_working_tree_identities_follow_git_settings(self):
+        repo = Path(self.fixture.repo)
+        self.fixture.git("config", "core.fileMode", "false")
+        (repo / "verify.sh").chmod(0o755)
+        report = self.preview("--working-tree")
+        self.assertEqual(self.entries(report)["verify.sh"]["kind"], "file")
+        self.assertEqual(report["checks"][0]["verifier_inputs"], [])
+
+        self.fixture.git("config", "filter.upper.clean", "tr a-z A-Z")
+        (repo / ".git/info/attributes").write_text("src/*.csv filter=upper\n")
+        self.fixture.git("config", "core.autocrlf", "true")
+        (repo / "notes.txt").write_bytes(b"one\r\ntwo\r\n")
+        report = self.preview("--working-tree", "--include", "notes.txt")
+        entries = self.entries(report)
+        self.assertEqual(entries["src/empty.csv"]["object"], blob("ID,TOTAL\n"))
+        self.assertEqual(entries["src/empty.csv"]["object"], self.fixture.git("hash-object", "src/empty.csv"))
+        self.assertEqual(entries["notes.txt"]["object"], blob("one\ntwo\n"))
+        deltas = {item["path"]: item["subject_object"] for item in report["checks"][0]["verifier_inputs"]}
+        self.assertEqual(deltas, {"src/empty.csv": blob("ID,TOTAL\n"), "src/populated.csv": blob("ID,TOTAL\n1,7\n")})
+
     def test_staged_view_reports_unmerged_paths(self):
         before = self.fixture.git("ls-files", "--stage", "src/empty.csv").split()[1]
         self.fixture.git("update-index", "--force-remove", "src/empty.csv")

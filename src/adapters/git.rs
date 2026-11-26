@@ -1,11 +1,9 @@
 //! Git adapter: tree primitives for the repository port, read through the `git` executable.
 
-use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -25,7 +23,10 @@ use crate::{
     },
 };
 
+mod working;
+
 const TREE_LIMIT: usize = 100_000;
+const DEADLINE: Duration = Duration::from_secs(8);
 const FILE_LIMIT: usize = 16 * 1024 * 1024;
 const SNAPSHOT_LIMIT: usize = 128 * 1024 * 1024;
 
@@ -187,58 +188,7 @@ impl RepositoryView for Repository {
     }
 
     fn working(&self, included: &[String]) -> Result<Listing> {
-        let format = git(&self.root, &["rev-parse", "--show-object-format"], 64)?;
-        let sha256 = match format.trim_ascii() {
-            b"sha1" => false,
-            b"sha256" => true,
-            _ => return Err("unsupported Git object format".into()),
-        };
-        let output = git(&self.root, &INDEX_LISTING, 16 * 1024 * 1024)?;
-        let mut listing = Listing::default();
-        let mut tracked = BTreeSet::new();
-        for record in index_records(&output)? {
-            let path = match String::from_utf8(record.name) {
-                Ok(path) => path,
-                Err(error) => {
-                    unresolved(&mut listing, hex_name(error.as_bytes()), NameNotUtf8);
-                    continue;
-                }
-            };
-            validate_path(&path)?;
-            tracked.insert(path.clone());
-            let reason = match (record.stage, record.tag, record.mode.as_str()) {
-                (stage, _, _) if stage != b'0' => Unmerged,
-                (_, b'S' | b's', _) => SkipWorktree,
-                (_, _, "160000") => NestedCheckout,
-                _ => match inspect(&self.root, &path, sha256) {
-                    Inspection::Absent => continue,
-                    Inspection::Found(kind, object) => {
-                        listing.entries.push(TreeEntry { path, kind, object });
-                        continue;
-                    }
-                    Inspection::Unresolved(reason) => reason,
-                },
-            };
-            unresolved(&mut listing, path, reason);
-        }
-        for path in included.iter().collect::<BTreeSet<_>>() {
-            validate_path(path)?;
-            if tracked.contains(path) {
-                continue;
-            }
-            match inspect(&self.root, path, sha256) {
-                Inspection::Absent => unresolved(&mut listing, path.clone(), Missing),
-                Inspection::Found(kind, object) => listing.entries.push(TreeEntry {
-                    path: path.clone(),
-                    kind,
-                    object,
-                }),
-                Inspection::Unresolved(reason) => unresolved(&mut listing, path.clone(), reason),
-            }
-        }
-        listing.entries.sort_by(|a, b| a.path.cmp(&b.path));
-        listing.unresolved.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(listing)
+        working::working(&self.root, included)
     }
 
     fn patched(&self, base: &str, patch: &[u8]) -> Result<Listing> {
@@ -340,19 +290,22 @@ fn index_listing(records: &[IndexRecord]) -> Result<Listing> {
             unresolved(&mut listing, path.to_owned(), Unmerged);
             continue;
         }
-        let kind = match record.mode.as_str() {
-            "100644" => EntryKind::File,
-            "100755" => EntryKind::Executable,
-            "120000" => EntryKind::Symlink,
-            _ => EntryKind::Other,
-        };
         listing.entries.push(TreeEntry {
             path: path.to_owned(),
-            kind,
+            kind: entry_kind(&record.mode),
             object: record.object.clone(),
         });
     }
     Ok(listing)
+}
+
+fn entry_kind(mode: &str) -> EntryKind {
+    match mode {
+        "100644" => EntryKind::File,
+        "100755" => EntryKind::Executable,
+        "120000" => EntryKind::Symlink,
+        _ => EntryKind::Other,
+    }
 }
 
 fn unresolved(listing: &mut Listing, path: String, reason: UnresolvedReason) {
@@ -370,81 +323,6 @@ fn unresolved(listing: &mut Listing, path: String, reason: UnresolvedReason) {
 fn hex_name(name: &[u8]) -> String {
     let hex: String = name.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("hex:{hex}")
-}
-
-enum Inspection {
-    Absent,
-    Found(EntryKind, String),
-    Unresolved(UnresolvedReason),
-}
-
-/// Identify the live file at `path` as Git would store it, without following links or
-/// running filters.
-fn inspect(root: &Path, path: &str, sha256: bool) -> Inspection {
-    let mut current = root.to_path_buf();
-    let mut parts = path.split('/').peekable();
-    while let Some(part) = parts.next() {
-        current.push(part);
-        let metadata = match fs::symlink_metadata(&current) {
-            Ok(metadata) => metadata,
-            Err(error)
-                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
-            {
-                return Inspection::Absent;
-            }
-            Err(_) => return Inspection::Unresolved(Unreadable),
-        };
-        if parts.peek().is_none() {
-            return identify(&current, &metadata, sha256);
-        }
-        if metadata.file_type().is_symlink() {
-            return Inspection::Unresolved(TraversesLink);
-        }
-        if !metadata.is_dir() {
-            return Inspection::Absent;
-        }
-    }
-    Inspection::Absent
-}
-
-fn identify(path: &Path, before: &fs::Metadata, sha256: bool) -> Inspection {
-    let identified = if before.file_type().is_symlink() {
-        fs::read_link(path).and_then(|target| {
-            let target = target.into_os_string().into_vec();
-            let length = target.len() as u64;
-            blob_identity(&mut target.as_slice(), length, sha256)
-                .map(|object| (EntryKind::Symlink, object))
-        })
-    } else if before.is_file() {
-        let kind = if before.mode() & 0o100 != 0 {
-            EntryKind::Executable
-        } else {
-            EntryKind::File
-        };
-        OpenOptions::new()
-            .read(true)
-            .open(path)
-            .and_then(|mut file| blob_identity(&mut file, before.len(), sha256))
-            .map(|object| (kind, object))
-    } else {
-        return Inspection::Unresolved(NotAFile);
-    };
-    let Ok((kind, object)) = identified else {
-        return Inspection::Unresolved(Unreadable);
-    };
-    match fs::symlink_metadata(path) {
-        Ok(after)
-            if after.ino() == before.ino()
-                && after.len() == before.len()
-                && after.mtime() == before.mtime()
-                && after.mtime_nsec() == before.mtime_nsec()
-                && after.ctime() == before.ctime()
-                && after.ctime_nsec() == before.ctime_nsec() =>
-        {
-            Inspection::Found(kind, object)
-        }
-        _ => Inspection::Unresolved(ChangedDuringInspection),
-    }
 }
 
 /// Hash `length` bytes as a Git blob; any other length read means the file changed.
@@ -597,7 +475,7 @@ fn git_unless(
     limit: usize,
     negative: Option<i32>,
 ) -> Result<Option<Vec<u8>>> {
-    run(root, args, &[], None, limit, negative)
+    run(root, args, &[], None, limit, negative, DEADLINE)
 }
 
 fn git_with(
@@ -607,7 +485,7 @@ fn git_with(
     input: Option<Vec<u8>>,
     limit: usize,
 ) -> Result<Vec<u8>> {
-    Ok(run(root, args, environment, input, limit, None)?.unwrap_or_default())
+    Ok(run(root, args, environment, input, limit, None, DEADLINE)?.unwrap_or_default())
 }
 
 fn run(
@@ -617,6 +495,7 @@ fn run(
     input: Option<Vec<u8>>,
     limit: usize,
     negative: Option<i32>,
+    deadline: Duration,
 ) -> Result<Option<Vec<u8>>> {
     let mut command = Command::new(git_executable());
     command
@@ -629,7 +508,6 @@ fn run(
         .env("GIT_OPTIONAL_LOCKS", "0")
         .envs(environment.iter().copied())
         .args(args);
-    let deadline = Duration::from_secs(8);
     let result = match input {
         Some(bytes) => process::capture_with_bytes(command, bytes, deadline, limit, 64 * 1024)?,
         None => process::capture(command, deadline, limit, 64 * 1024)?,
