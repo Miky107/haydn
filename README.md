@@ -170,12 +170,24 @@ python3 scripts/package.py claude      # claude, codex, cursor, opencode, omp, a
 claude --plugin-dir dist/claude/haydn
 ```
 
+Without Go, build the executables yourself and pass the directory that holds
+`haydn`, `haydn-structural`, `haydn-complexity` and `haydn-go-complexity`
+with `--binaries DIR`.
+
 `python3 scripts/package.py marketplace` writes the tree that the release
 workflow publishes on the `marketplace` branch.
 
+### Operator commands
+
+Approvals, resumes and checkpoints run in your terminal, and the agent shows
+them as `haydn ...`. A plugin install does not put `haydn` on your `PATH`.
+Either run `install.sh --link DIR` as above, or call the plugin's wrapper,
+`skills/haydn/scripts/haydn`, by its absolute path, with `--store` if the run
+uses one.
+
 ### Requirements at run time
 
-Verification runs best in a local Docker or Podman container with an approved runner image that already contains the repository's toolchain. Docker is recommended, not required: `approve --runtime process` (or `auto` when no container client responds) runs the verifier as a host process in a scratch checkout, with a warning, and the receipt records that weaker isolation. A root policy can demand containers with `[verification] isolation = "container"`. Run state lives in `~/.local/state/haydn` unless you pass `--store`. After installing a release that changes the store format, run `haydn store upgrade`; `haydn store backup --to PATH` writes an inspection-only copy. The core calls no network service and needs no API key; only the plugin wrapper downloads the release, once per version.
+Verification runs best in a local Docker or Podman container with an approved runner image that already contains the repository's toolchain. Docker is recommended, not required: `approve --runtime process` (or `auto` when no container client responds) runs the verifier as a host process in a scratch checkout, with a warning, and the receipt records that weaker isolation. A host process sees only `PATH=/usr/local/bin:/usr/bin:/bin`, so a verifier whose program is installed elsewhere, such as under Homebrew on Apple silicon or nvm, exits 127; the approval prompt shows that `PATH`. A root policy can demand containers with `[verification] isolation = "container"`. Run state lives in `~/.local/state/haydn` unless you pass `--store`. After installing a release that changes the store format, run `haydn store upgrade`; `haydn store backup --to PATH` writes an inspection-only copy. The core calls no network service and needs no API key; only the plugin wrapper downloads the release, once per version.
 
 ## What's inside
 
