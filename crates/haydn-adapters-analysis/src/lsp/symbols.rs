@@ -255,7 +255,7 @@ mod tests {
     }
 
     fn server(mode: &str) -> StdioSymbols {
-        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_lsp.py");
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fake_lsp.py");
         StdioSymbols::new("python3".into(), vec![script.into(), mode.into()])
     }
 

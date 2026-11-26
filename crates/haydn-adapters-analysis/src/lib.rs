@@ -1,3 +1,8 @@
+//! The analysis adapters: the bundled syntax and metric providers and
+//! the language-server symbol provider.
+
+pub mod lsp;
+
 use std::{fs, process::Command, time::Duration};
 
 use haydn_analysis::{
