@@ -120,6 +120,8 @@ pub use task::{decide, revise_task};
 use crate::gates::{GateClass, GateModes, HookPolicy};
 
 const CASES_PASSED: &str = "configured_cases_reported_pass";
+/// A verifier without a case report whose command exited cleanly.
+const EXIT_SUCCEEDED: &str = "command_succeeded_without_case_detail";
 
 #[derive(Deserialize, Serialize)]
 struct Run {

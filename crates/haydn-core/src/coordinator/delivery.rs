@@ -5,8 +5,10 @@ use super::*;
 use crate::gates::{GateClass, GateMode, GateWarning};
 use crate::generated;
 use crate::isolation::{IsolationShortfall, shortfall};
+use crate::receipts::CaseDetail;
 use response::DeliveryPreview;
 use scope::{AttributedChange, ChangeOwner};
+use std::collections::BTreeMap;
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct Delivery {
@@ -49,6 +51,9 @@ pub(super) struct DeliveryEvidence {
     /// delivery keeps them as its waivers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     warnings: Vec<GateWarning>,
+    /// What each accepted verifier reported beyond its exit status.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) case_detail: BTreeMap<String, CaseDetail>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -117,6 +122,7 @@ impl DeliveryEvidence {
             out_of_scope: Vec::new(),
             blockers: Vec::new(),
             warnings: Vec::new(),
+            case_detail: BTreeMap::new(),
         }
     }
 
@@ -208,7 +214,7 @@ pub(super) fn verification_disposition<'a>(
         return ("command_unsuccessful", Vec::new());
     }
     let Some(report) = &binding.case_report else {
-        return ("case_report_unconfigured", Vec::new());
+        return (EXIT_SUCCEEDED, Vec::new());
     };
     let Some(cases) = receipt.exit().and_then(|exit| exit.case_report.as_ref()) else {
         return ("case_evidence_pending", Vec::new());
@@ -369,18 +375,26 @@ fn acceptance(
                 Some(check) => check.status.as_str(),
                 None => verification_disposition(binding, attempt, &changes, &policy_files).0,
             };
-            if let Some(attempt) = attempt.filter(|_| {
-                status == CASES_PASSED
-                    || status == generated::Status::RegeneratedOutputsMatch.as_str()
-            }) {
+            let detail = match status {
+                CASES_PASSED => Some(CaseDetail::Cases),
+                EXIT_SUCCEEDED => Some(CaseDetail::None),
+                _ if status == generated::Status::RegeneratedOutputsMatch.as_str() => {
+                    Some(CaseDetail::Outputs)
+                }
+                _ => None,
+            };
+            if let Some((attempt, detail)) = attempt.zip(detail) {
                 match shortfall(minimum, attempt.isolation()) {
                     Some(shortfall) => {
                         evidence.block_isolation(required, shortfall);
                         evidence.cite_waived(run, required, attempt);
                     }
-                    None => evidence
-                        .verifier_attempts
-                        .push((required.clone(), attempt.id.clone())),
+                    None => {
+                        evidence
+                            .verifier_attempts
+                            .push((required.clone(), attempt.id.clone()));
+                        evidence.case_detail.insert(required.clone(), detail);
+                    }
                 }
             } else {
                 evidence.block(required, status);

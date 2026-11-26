@@ -25,6 +25,13 @@ POLICY = (
     'required_cases = ["exported"]\nverifier_inputs = ["verify.sh"]\n'
 )
 REPORT = "TAP version 13\n1..1\nok 1 - exported\n"
+EXIT_ONLY = (
+    "schema_version = 1\n"
+    f'[delivery]\ntarget_ref = "{TARGET}"\nrequired_verifiers = ["check"]\nindependent_review = false\n'
+    '[[verifications]]\nid = "check"\nstage = "verify"\n'
+    'argv = ["/bin/sh", "verify.sh"]\ncriterion = "CONTRIBUTING.md"\n'
+    '[verifications.resources]\nmemory_mib = 512\nprocesses = 128\nwork_mib = 64\n'
+)
 PERSON = "Fixture <fixture@example.invalid> 0 +0000"
 
 
@@ -171,7 +178,7 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(delivery["body"]["kind"], "delivery")
         self.assertEqual(delivery["body"]["delivery"]["request_id"], "deliver-request")
         self.assertEqual(delivery["body"]["delivery"]["verifier_attempts"],
-                         [{"verifier": "check", "attempt_id": attempt}])
+                         [{"verifier": "check", "attempt_id": attempt, "case_detail": "cases"}])
         self.assertEqual([item["attempt_id"] for item in delivery["body"]["attempts"]], [attempt])
         self.assertTrue(delivery["signature"]["signer"].startswith("fake:"))
 
@@ -191,6 +198,45 @@ class ReceiptTests(unittest.TestCase):
         subprocess.check_call(["/usr/bin/git", "-C", clone, "update-ref", "HEAD", commit(clone, tree, head)])
         stale = self.verify(signed, clone, *key)
         self.assertEqual(stale["verdict"], "stale_subject", stale)
+
+
+    @unittest.skipUnless(os.environ.get("HAYDN_TEST_RUNNER"), "requires a local Docker runner")
+    def test_an_exit_only_verifier_delivers_and_records_its_limits(self):
+        runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
+        baseline = self.fixture.tree({
+            ".haydn.toml": EXIT_ONLY,
+            "CONTRIBUTING.md": "Run /bin/sh verify.sh before delivery.\n",
+            "verify.sh": "touch /work/probe && rm /work/probe\n",
+        })
+        self.fixture.git("update-ref", TARGET, baseline)
+        candidate = self.fixture.tree({"src/notes.txt": "exit only\n"})
+        base = commit(self.fixture.repo, baseline)
+        self.fixture.git("update-ref", "refs/heads/main", commit(self.fixture.repo, candidate, base))
+        self.run = self.fixture.request(opening(baseline))["run_id"]
+        reserved = self.fixture.request(request(
+            "submit", run_id=self.run, expected_revision=self.inspect()["revision"],
+            input={"kind": "reserve", "verifier": "check", "subject": candidate},
+        ))
+        attempt = reserved["attempt_id"]
+        self.fixture.approve(self.run, attempt, runner)
+        self.fixture.request(request("launch", run_id=self.run, attempt_id=attempt), runner)
+        self.assertEqual(self.inspect()["attempts"][-1]["receipt"]["outcome"], "command_succeeded")
+        delivered = self.fixture.confirm(
+            ("deliver", "--store", self.fixture.store, "--run", self.run, "--subject", candidate,
+             "--request-id", "deliver-request"), "deliver")
+        self.assertEqual(delivered["disposition"], "local_delivery_recorded", delivered)
+
+        text = self.export("--delivery")
+        body = json.loads(text)["body"]
+        self.assertEqual(body["delivery"]["verifier_attempts"],
+                         [{"verifier": "check", "attempt_id": attempt, "case_detail": "none"}])
+        self.assertEqual(body["attempts"][0]["limits"],
+                         {"memory_mib": 512, "processes": 128, "tmp_mib": 64, "work_mib": 64})
+        clone = self.clone("clone")
+        self.assertEqual(self.verify(text, clone)["verdict"], "valid")
+        edited = json.loads(text)
+        edited["body"]["attempts"][0]["limits"]["memory_mib"] = 1 << 20
+        self.assertEqual(self.verify(json.dumps(edited), clone)["verdict"], "tampered")
 
 
 if __name__ == "__main__":

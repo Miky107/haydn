@@ -1008,7 +1008,7 @@ pub struct RepositoryPolicy {
     #[serde(skip_serializing_if = "crate::relay::HandoffPolicy::is_default")]
     pub handoff: crate::relay::HandoffPolicy,
     pub diagnostics: Vec<String>,
-    /// Policy gaps that will hold delivery whatever the verifiers report.
+    /// Policy gaps; a `blocking` one holds delivery whatever the verifiers report.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<PolicyWarning>,
 }
@@ -1016,11 +1016,22 @@ pub struct RepositoryPolicy {
 /// A policy gap discover can name before any run reaches delivery.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq, JsonSchema)]
 pub struct PolicyWarning {
-    /// The reason delivery will report, such as `case_report_unconfigured`.
+    /// The gap, such as `verifier_inputs_unavailable`.
     pub code: String,
     pub verifier: String,
+    pub severity: WarningSeverity,
     /// The policy change that clears it.
     pub fix: String,
+}
+
+/// Whether a policy warning holds delivery.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WarningSeverity {
+    /// Delivery reports the code as unmet whatever the verifier reports.
+    Blocking,
+    /// Delivery proceeds; the policy records less than it could.
+    Info,
 }
 
 fn delivery_warnings(policy: &RepositoryPolicy) -> Vec<PolicyWarning> {
@@ -1028,9 +1039,10 @@ fn delivery_warnings(policy: &RepositoryPolicy) -> Vec<PolicyWarning> {
     let Some(delivery) = &policy.delivery else {
         return Vec::new();
     };
-    let warning = |code: &str, verifier: &str, fix: String| PolicyWarning {
+    let warning = |code: &str, verifier: &str, severity, fix: String| PolicyWarning {
         code: code.into(),
         verifier: verifier.into(),
+        severity,
         fix,
     };
     policy
@@ -1047,15 +1059,17 @@ fn delivery_warnings(policy: &RepositoryPolicy) -> Vec<PolicyWarning> {
             None => Some(warning(
                 "case_report_unconfigured",
                 &binding.id,
+                WarningSeverity::Info,
                 format!(
-                    "declare [verifications.case_report] with verifier_inputs for {}, \
-                     or set its verification gate to warning",
+                    "a clean exit satisfies delivery; declare [verifications.case_report] \
+                     with verifier_inputs for {} to require named cases",
                     binding.id
                 ),
             )),
             Some(report) if report.verifier_inputs.is_empty() => Some(warning(
                 "verifier_inputs_unavailable",
                 &binding.id,
+                WarningSeverity::Blocking,
                 format!(
                     "list verifier_inputs in [verifications.case_report] for {}",
                     binding.id
@@ -1304,10 +1318,11 @@ independent_review = false
     }
 
     #[test]
-    fn a_required_verifier_without_a_case_report_is_warned_early() {
+    fn a_required_verifier_without_a_case_report_is_noted_as_information() {
         let policy = policy_on_tree(&tree(), "tree", &[], &[]).unwrap();
         assert_eq!(policy.warnings.len(), 1);
         assert_eq!(policy.warnings[0].code, "case_report_unconfigured");
+        assert_eq!(policy.warnings[0].severity, WarningSeverity::Info);
         assert_eq!(policy.warnings[0].verifier, "unit");
         assert!(
             policy.warnings[0]

@@ -1608,53 +1608,7 @@ fn status_names_the_next_action_from_the_records_alone() {
 }
 
 #[test]
-fn a_warning_gate_cites_the_passing_attempt_delivery_relies_on() {
-    let policy = format!(
-        "{POLICY_TEXT}\n[delivery]\ntarget_ref = \"refs/heads/main\"\n\
-         required_verifiers = [\"unit\"]\nindependent_review = false\n[gates]\nverification = \"warning\"\n"
-    );
-    let world = World::with_policy(Backend::default(), &policy);
-    let run = world.opened(Vec::new(), Vec::new());
-    let reserved = world.reserve(&run, "reserve", "unit");
-    let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
-        panic!("{}", shown(&reserved));
-    };
-    approve(
-        &world.store,
-        &world.clock,
-        &Confirm,
-        &run,
-        &attempt_id,
-        &world.backend,
-        None,
-    )
-    .unwrap();
-    continued(&world, &run, 8, Some(world.executor()));
-    let preview = world.send(
-        Request::Inspect {
-            schema_version: 1,
-            run_id: run.clone(),
-            request_id: None,
-            verification_subject: None,
-            delivery_subject: Some("main".into()),
-        },
-        None,
-    );
-    let preview = serde_json::to_value(preview).unwrap();
-    let evidence = &preview["evidence"];
-    assert_eq!(
-        evidence["warnings"][0]["reason"], "case_report_unconfigured",
-        "{preview}"
-    );
-    assert_eq!(
-        evidence["verifier_attempts"],
-        serde_json::json!([["unit", attempt_id]]),
-        "the waived check still cites the attempt that passed"
-    );
-}
-
-#[test]
-fn discover_warns_of_the_case_report_a_passing_check_will_still_need() {
+fn a_clean_exit_satisfies_a_verifier_without_a_case_report() {
     let policy = format!(
         "{POLICY_TEXT}\n[delivery]\ntarget_ref = \"refs/heads/main\"\n\
          required_verifiers = [\"unit\"]\nindependent_review = false\n"
@@ -1663,7 +1617,78 @@ fn discover_warns_of_the_case_report_a_passing_check_will_still_need() {
     let discovered =
         crate::repository::policy_on_tree(&*world.repositories.0, "tree", &[], &[]).unwrap();
     assert_eq!(discovered.warnings.len(), 1);
-    assert_eq!(discovered.warnings[0].verifier, "unit");
+    assert_eq!(
+        discovered.warnings[0].severity,
+        crate::repository::WarningSeverity::Info
+    );
+    let run = world.opened(Vec::new(), Vec::new());
+    let reserved = world.reserve(&run, "reserve", "unit");
+    let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
+        panic!("{}", shown(&reserved));
+    };
+    approve(
+        &world.store,
+        &world.clock,
+        &Confirm,
+        &run,
+        &attempt_id,
+        &world.backend,
+        None,
+    )
+    .unwrap();
+    continued(&world, &run, 8, Some(world.executor()));
+    let preview = world.send(
+        Request::Inspect {
+            schema_version: 1,
+            run_id: run.clone(),
+            request_id: None,
+            verification_subject: None,
+            delivery_subject: Some("main".into()),
+        },
+        None,
+    );
+    assert!(
+        matches!(preview.disposition, Disposition::DeliveryReady(_)),
+        "{}",
+        shown(&preview)
+    );
+    let preview = serde_json::to_value(preview).unwrap();
+    let evidence = &preview["evidence"];
+    assert_eq!(evidence["blockers"], serde_json::json!([]), "{preview}");
+    assert!(evidence.get("warnings").is_none(), "{preview}");
+    assert_eq!(
+        evidence["verifier_attempts"],
+        serde_json::json!([["unit", attempt_id]])
+    );
+    assert_eq!(evidence["case_detail"], serde_json::json!({"unit": "none"}));
+    let handoff = world.send(
+        Request::Inspect {
+            schema_version: 1,
+            run_id: run.clone(),
+            request_id: None,
+            verification_subject: Some("main".into()),
+            delivery_subject: None,
+        },
+        None,
+    );
+    let handoff = serde_json::to_value(handoff).unwrap();
+    assert_eq!(
+        handoff["checks"][0]["disposition"], "command_succeeded_without_case_detail",
+        "{handoff}"
+    );
+}
+
+#[test]
+fn a_failed_exit_without_a_case_report_still_holds_delivery() {
+    let policy = format!(
+        "{POLICY_TEXT}\n[delivery]\ntarget_ref = \"refs/heads/main\"\n\
+         required_verifiers = [\"unit\"]\nindependent_review = false\n"
+    );
+    let backend = Backend {
+        exit: RefCell::new(Some((1, String::new()))),
+        ..Backend::default()
+    };
+    let world = World::with_policy(backend, &policy);
     let run = world.opened(Vec::new(), Vec::new());
     let reserved = world.reserve(&run, "reserve", "unit");
     let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
@@ -1692,12 +1717,11 @@ fn discover_warns_of_the_case_report_a_passing_check_will_still_need() {
     );
     let preview = serde_json::to_value(preview).unwrap();
     assert_eq!(
-        preview["evidence"]["blockers"][0]["reason"], discovered.warnings[0].code,
-        "the passing check is held for the reason discover named: {preview}"
+        preview["evidence"]["blockers"][0]["reason"], "command_unsuccessful",
+        "{preview}"
     );
-    assert_eq!(
-        preview["evidence"]["blockers"][0]["hint"],
-        crate::gates::hint("case_report_unconfigured"),
+    assert!(
+        preview["evidence"].get("case_detail").is_none(),
         "{preview}"
     );
 }

@@ -54,7 +54,7 @@ class DiscoveryTests(unittest.TestCase):
             self.assertNotEqual(invalid.returncode, 0)
             self.assertIn("invalid repository-relative path", invalid.stderr)
 
-    def test_a_required_verifier_without_a_case_report_is_warned(self):
+    def test_a_required_verifier_without_a_case_report_is_noted(self):
         with tempfile.TemporaryDirectory() as folder:
             fixture = Fixture(folder)
             policy = (
@@ -72,8 +72,8 @@ class DiscoveryTests(unittest.TestCase):
             schema = json.loads(fixture.cli("schema", "discover-output").stdout)
             self.assertEqual(schema_errors(result, schema), [])
             warning, = result["warnings"]
-            self.assertEqual((warning["code"], warning["verifier"]),
-                             ("case_report_unconfigured", "unit"))
+            self.assertEqual((warning["code"], warning["verifier"], warning["severity"]),
+                             ("case_report_unconfigured", "unit", "info"))
             self.assertIn("[verifications.case_report]", warning["fix"])
 
     def test_pinned_sources_and_scope(self):

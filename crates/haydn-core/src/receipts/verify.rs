@@ -689,6 +689,7 @@ mod tests {
                         verifier_attempts: vec![CitedAttempt {
                             verifier: "check".into(),
                             attempt_id: "a1".into(),
+                            case_detail: None,
                         }],
                         independent_evaluation_id: None,
                         recorded_ms: Some(5),

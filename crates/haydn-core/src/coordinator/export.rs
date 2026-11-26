@@ -223,6 +223,7 @@ fn delivery_body(run: &Run, history: &History, section: RunSection) -> Result<Bo
                 .map(|(verifier, attempt_id)| CitedAttempt {
                     verifier: verifier.clone(),
                     attempt_id: attempt_id.clone(),
+                    case_detail: evidence.case_detail.get(verifier).copied(),
                 })
                 .collect(),
             independent_evaluation_id: evidence.independent_evaluation_id.clone(),

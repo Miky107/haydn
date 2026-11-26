@@ -189,6 +189,21 @@ pub struct DeliverySection {
 pub struct CitedAttempt {
     pub verifier: String,
     pub attempt_id: String,
+    /// What beyond its exit the cited attempt reported; absent on older receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_detail: Option<CaseDetail>,
+}
+
+/// The evidence delivery accepted from a verifier beyond its exit status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CaseDetail {
+    /// A declared case report named every required case passing.
+    Cases,
+    /// Regenerating the outputs reproduced the committed files.
+    Outputs,
+    /// The verifier declares no case report; its exit status alone counted.
+    None,
 }
 
 impl Document {

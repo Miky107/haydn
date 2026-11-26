@@ -269,9 +269,6 @@ pub fn hint(reason: &str) -> &'static str {
         "command_unsuccessful" => {
             "The latest attempt did not pass; read its receipt, fix the candidate and run it again."
         }
-        "case_report_unconfigured" => {
-            "The verifier declares no `[verifications.case_report]`; only a policy change by the operator meets it."
-        }
         "case_evidence_pending" => {
             "The receipt does not report every required case passing; check the suite's report output."
         }
@@ -406,7 +403,6 @@ mod tests {
             "finding_unresolved",
             "finding_undisposed",
             "finding_disposition_stale",
-            "case_report_unconfigured",
             "case_evidence_pending",
             "suite_report_conflicts_with_exit",
             "verifier_inputs_unavailable",
