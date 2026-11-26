@@ -1,0 +1,116 @@
+//! The delivery gates a run's records leave unmet for its latest
+//! candidate, read without the repository: what `status` warns about.
+
+use super::*;
+use crate::gates::{Gate, GateWarning, Mode};
+
+pub(super) struct Unmet {
+    pub gate: Gate,
+    pub requirement: String,
+    pub reason: String,
+}
+
+/// The candidate tree the run worked on last.
+pub(super) fn latest_subject(run: &Run) -> Option<&str> {
+    run.attempts
+        .last()
+        .map(|attempt| attempt.subject.as_str())
+        .or_else(|| {
+            run.scope_reconciliations
+                .last()
+                .map(|latest| latest.subject.as_str())
+        })
+}
+
+/// A local delivery is recorded for the latest candidate.
+pub(super) fn delivered(run: &Run) -> bool {
+    latest_subject(run).is_some_and(|subject| {
+        run.deliveries
+            .iter()
+            .any(|delivery| delivery.subject() == subject)
+    })
+}
+
+pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
+    let mut unmet = Vec::new();
+    let mut push = |gate, requirement: &str, reason: &str, _agent: bool| {
+        unmet.push(Unmet {
+            gate,
+            requirement: requirement.to_owned(),
+            reason: reason.to_owned(),
+        })
+    };
+    for held in run.limits.metered_held(None) {
+        let requirement = format!("budget:{}", held.budget_id);
+        push(
+            Gate::Budgets,
+            &requirement,
+            "metered_ceiling_reached",
+            false,
+        );
+    }
+    if delivered(run) {
+        return unmet;
+    }
+    if let Some(latest) = run.scope_reconciliations.last() {
+        let blocking = latest.blocking(&run.scope);
+        for (owner, reason) in [
+            (scope::ChangeOwner::Run, "candidate_outside_run_scope"),
+            (scope::ChangeOwner::Ambiguous, "ownership_unresolved"),
+        ] {
+            if blocking.iter().any(|change| change.owner == owner) {
+                push(Gate::Scope, "scope", reason, true);
+            }
+        }
+    }
+    for (found, unresolved) in findings::open_findings(run) {
+        let requirement = format!("finding:{}", found.id);
+        if unresolved {
+            push(Gate::Findings, &requirement, "finding_unresolved", false);
+        } else {
+            push(Gate::Findings, &requirement, "finding_undisposed", true);
+        }
+    }
+    let Some(policy) = &run.delivery_policy else {
+        return unmet;
+    };
+    let subject = latest_subject(run);
+    for required in &policy.required_verifiers {
+        let passed = run.attempts.iter().any(|attempt| {
+            attempt.binding.id == *required
+                && Some(attempt.subject.as_str()) == subject
+                && attempt.disposition == AttemptState::Finished
+                && attempt
+                    .receipt
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.outcome == Outcome::CommandSucceeded)
+        });
+        if !passed {
+            let gate = delivery::gate_of(run, required).unwrap_or(Gate::Verification);
+            push(gate, required, "receipt_missing", true);
+        }
+    }
+    if policy.independent_review {
+        let reason = match subject {
+            Some(subject) => review_for_delivery(run, subject).err(),
+            None => Some("review_missing"),
+        };
+        if let Some(reason) = reason {
+            push(Gate::Review, "independent_review", reason, true);
+        }
+    }
+    unmet
+}
+
+/// Unmet requirements whose gate runs in `warning` mode.
+pub(super) fn warnings(run: &Run) -> Vec<GateWarning> {
+    unmet(run)
+        .into_iter()
+        .filter(|unmet| run.gates.mode(unmet.gate) == Mode::Warning)
+        .map(|unmet| GateWarning {
+            gate: unmet.gate,
+            requirement: unmet.requirement,
+            reason: unmet.reason,
+        })
+        .collect()
+}

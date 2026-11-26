@@ -34,6 +34,12 @@ pub struct StatusReport {
     /// Cleanups taken on at launch that neither recovery nor archive has discharged.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     undischarged_cleanups: Vec<crate::artifacts::CleanupObligation>,
+    /// Unmet requirements whose gate runs in `warning` mode; none holds.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    gate_warnings: Vec<crate::gates::GateWarning>,
+    /// The `warning` requirements the latest delivery was recorded without.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    delivery_waivers: Vec<crate::gates::GateWarning>,
     /// The latest recorded `continue` and why it stopped.
     last_continuation: Option<super::continuation::ContinuationSummary>,
     next_action: NextAction,
@@ -276,6 +282,12 @@ pub fn status(
                 digest: reference.digest,
             })
             .collect(),
+        gate_warnings: unmet::warnings(&run),
+        delivery_waivers: run
+            .deliveries
+            .last()
+            .map(|delivery| delivery.waivers().to_vec())
+            .unwrap_or_default(),
         last_continuation: super::continuation::continuations(records.as_ref(), run_id)?.pop(),
         next_action: next_action(records.as_ref(), &run, &ownership, runner, store)?,
         ownership,
@@ -309,10 +321,14 @@ pub(super) fn next_action(
     }
     let step = next_step(run);
     if matches!(step, Next::SelectVerifier | Next::InterpretReceipt) {
-        if let Some(action) = line.resolve_scope(records)? {
+        if run.gates.enforced(Gate::Scope)
+            && let Some(action) = line.resolve_scope(records)?
+        {
             return Ok(action);
         }
-        if let Some(action) = line.dispose_findings(records)? {
+        if run.gates.enforced(Gate::Findings)
+            && let Some(action) = line.dispose_findings(records)?
+        {
             return Ok(action);
         }
         if let Some(action) = line.assignments(records)? {
@@ -323,7 +339,7 @@ pub(super) fn next_action(
     if launching.is_some() || matches!(step, Next::SelectVerifier) || run.attempts.is_empty() {
         let verifier = launching.map(|attempt| attempt.binding.id.as_str());
         let held = run.limits.metered_held(verifier);
-        if !held.is_empty() {
+        if !held.is_empty() && run.gates.enforced(Gate::Budgets) {
             return Ok(NextAction::BudgetHeld {
                 attempt_id: launching.map(|attempt| attempt.id.clone()),
                 budget_ids: held.into_iter().map(|held| held.budget_id).collect(),

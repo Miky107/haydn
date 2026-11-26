@@ -184,14 +184,18 @@ impl RunLimits {
             .any(|deadline| deadline.governs == governs)
     }
 
-    /// Reserve one charge per applicable budget, or name the ceiling it would exceed.
+    /// Reserve one charge per applicable budget, or name the ceiling it
+    /// would exceed. A waived budget gate still records the charges.
     pub fn admit(
         &mut self,
         attempts: &[Attempt],
         verifier: &str,
         attempt_id: &str,
+        enforce: bool,
     ) -> std::result::Result<(), Exhausted> {
-        self.exhausted(attempts, verifier, 1).map_or(Ok(()), Err)?;
+        if enforce {
+            self.exhausted(attempts, verifier, 1).map_or(Ok(()), Err)?;
+        }
         let charges: Vec<Charge> = self
             .applicable(verifier)
             .map(|declared| Charge {

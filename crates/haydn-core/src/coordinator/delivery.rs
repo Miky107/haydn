@@ -2,6 +2,7 @@
 //! subject tree has, and the confirmed local delivery record.
 
 use super::*;
+use crate::gates::{Gate, GateWarning, Mode};
 use crate::generated;
 use crate::isolation::{IsolationShortfall, shortfall};
 use response::DeliveryPreview;
@@ -11,6 +12,17 @@ use scope::{AttributedChange, ChangeOwner};
 pub(super) struct Delivery {
     id: String,
     evidence: DeliveryEvidence,
+}
+
+impl Delivery {
+    pub(super) fn subject(&self) -> &str {
+        &self.evidence.subject
+    }
+
+    /// The `warning` requirements the delivery was recorded without.
+    pub(super) fn waivers(&self) -> &[GateWarning] {
+        &self.evidence.warnings
+    }
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -33,6 +45,10 @@ pub(super) struct DeliveryEvidence {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     out_of_scope: Vec<AttributedChange>,
     blockers: Vec<DeliveryBlocker>,
+    /// Unmet requirements whose gate runs in `warning` mode; a recorded
+    /// delivery keeps them as its waivers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<GateWarning>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -79,6 +95,23 @@ impl DeliveryEvidence {
             independent_evaluation_id: None,
             out_of_scope: Vec::new(),
             blockers: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    /// Apply the run's gate modes: an `error` gate keeps its blocker, a
+    /// `warning` gate reports it, and an `off` gate drops it.
+    fn apply_gates(&mut self, run: &Run) {
+        for blocker in std::mem::take(&mut self.blockers) {
+            match gate_of(run, &blocker.requirement).map(|gate| (gate, run.gates.mode(gate))) {
+                None | Some((_, Mode::Error)) => self.blockers.push(blocker),
+                Some((gate, Mode::Warning)) => self.warnings.push(GateWarning {
+                    gate,
+                    requirement: blocker.requirement,
+                    reason: blocker.reason,
+                }),
+                Some((_, Mode::Off)) => {}
+            }
         }
     }
 
@@ -94,6 +127,25 @@ impl DeliveryEvidence {
             evidence: self,
         })
         .into()
+    }
+}
+
+/// The gate a delivery requirement belongs to; integrity requirements
+/// (delivery policy, target, policy tree and task revision) have none.
+pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<Gate> {
+    match requirement {
+        "scope" => Some(Gate::Scope),
+        "independent_review" => Some(Gate::Review),
+        "delivery_policy" | "target" | "policy" | "task_revision" => None,
+        _ if requirement.starts_with("finding:") => Some(Gate::Findings),
+        _ if run
+            .bindings
+            .iter()
+            .any(|binding| binding.id == requirement && binding.regeneration.is_some()) =>
+        {
+            Some(Gate::Generated)
+        }
+        _ => Some(Gate::Verification),
     }
 }
 
@@ -222,6 +274,7 @@ pub(super) fn delivery_evidence(
         }
     }
     acceptance(repository.as_ref(), run, policy, &mut evidence)?;
+    evidence.apply_gates(run);
     Ok(evidence)
 }
 
@@ -241,6 +294,7 @@ pub(super) fn unmet_criteria(
         independent_review: false,
     });
     acceptance(repository, run, &policy, &mut evidence)?;
+    evidence.apply_gates(run);
     Ok(evidence.blockers)
 }
 

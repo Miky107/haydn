@@ -233,6 +233,8 @@ pub(super) fn apply_policy_change(
     run.delivery_policy = discovery.delivery;
     run.workflow = discovery.workflow;
     run.policy_conflicts = discovery.conflicts;
+    run.gates = discovery.gates;
+    run.hooks = discovery.hooks;
     let policy_revision = PolicyRevision {
         request_id: request_id.to_owned(),
         predecessor: run.revision.to_string(),

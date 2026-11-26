@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::ownership;
 use crate::artifacts::RetentionPolicy;
+use crate::gates::{GateModes, HookPolicy};
 use crate::isolation::{RuntimeReadiness, VerificationPolicy};
 use crate::{Result, cases, catalog, commands, dependencies, generated, limits, provider_report};
 use haydn_analysis::ports::SnapshotReader;
@@ -231,6 +232,10 @@ struct Bindings {
     applied: Option<(catalog::Applied, Vec<PolicyConflict>)>,
     /// The weakest verification isolation a delivery gate accepts.
     verification: Option<VerificationPolicy>,
+    /// How each delivery gate is enforced; a nested file only tightens.
+    gates: Option<GateModes>,
+    /// What `haydn hook` enforces in a host session.
+    hooks: Option<HookPolicy>,
 }
 
 /// What `discover` reports.
@@ -386,6 +391,8 @@ fn discover_tree(
         retention: None,
         catalog: None,
         verification: None,
+        gates: GateModes::default(),
+        hooks: HookPolicy::default(),
         diagnostics: Vec::new(),
     };
     let files = policy_files(&entries, scope, &mut discovery.diagnostics);
@@ -634,6 +641,7 @@ fn merge_policies(
                 discovery.conflicts = conflicts;
             }
             discovery.verification = bindings.verification;
+            discovery.hooks = bindings.hooks.unwrap_or_default();
             if let Some(delivery) = bindings.delivery {
                 match validate_delivery(repository, &delivery) {
                     Ok(()) => discovery.delivery = Some(delivery),
@@ -641,6 +649,18 @@ fn merge_policies(
                         .diagnostics
                         .push(format!("{source} delivery: {error}")),
                 }
+            }
+        }
+        if let Some(gates) = &bindings.gates
+            && directory.is_empty()
+        {
+            discovery.gates = gates.clone();
+        } else if let Some(gates) = &bindings.gates {
+            for gate in discovery.gates.tighten(gates) {
+                discovery.diagnostics.push(format!(
+                    "{source}: gate {} can only be tightened by a nested policy; the outer mode stays",
+                    gate.as_str()
+                ));
             }
         }
         if let Some(workflow) = bindings.workflow
@@ -711,6 +731,7 @@ fn read_bindings(
         if config.delivery.is_some()
             || config.retention.is_some()
             || config.verification.is_some()
+            || config.hooks.is_some()
             || !config.budgets.is_empty()
             || !config.generated.is_empty()
             || !config.dependency_rules.is_empty()
@@ -719,9 +740,9 @@ fn read_bindings(
             || !config.extensions.is_empty()
         {
             return Err(
-                "a nested policy declares only verifications and a workflow; \
-                 delivery, retention, verification, budgets, generated outputs, \
-                 owners, dependency rules, presets and extensions \
+                "a nested policy declares only verifications, a workflow and \
+                 tighter gates; delivery, retention, verification, hooks, budgets, \
+                 generated outputs, owners, dependency rules, presets and extensions \
                  belong to the root policy"
                     .into(),
             );
@@ -929,6 +950,11 @@ pub struct RepositoryPolicy {
     pub catalog: Option<catalog::Applied>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verification: Option<VerificationPolicy>,
+    /// Gate modes after nested files tightened the root's.
+    #[serde(skip_serializing_if = "GateModes::is_default")]
+    pub gates: GateModes,
+    #[serde(skip_serializing_if = "HookPolicy::is_default")]
+    pub hooks: HookPolicy,
     pub diagnostics: Vec<String>,
 }
 
@@ -1219,6 +1245,38 @@ independent_review = false
         let policy = policy_on_tree(&nested, "tree", &[], &[]).unwrap();
         assert!(policy.verification.is_none());
         assert!(policy.diagnostics[0].contains("verification"));
+    }
+
+    #[test]
+    fn the_root_sets_gate_modes_and_nested_files_only_tighten_them() {
+        use crate::gates::Mode;
+        let root = format!(
+            "{ROOT_WITH_WORKFLOW}\n[gates]\nscope = \"off\"\nfindings = \"warning\"\n\
+             [hooks]\nscope_edits = true\n"
+        );
+        let mut tree = nested(&[
+            (
+                "a/.haydn.toml",
+                "schema_version = 1\n[gates]\nscope = \"warning\"\nreview = \"off\"\n",
+            ),
+            (
+                "b/.haydn.toml",
+                "schema_version = 1\n[hooks]\nstop = false\n",
+            ),
+        ]);
+        tree.0
+            .insert(POLICY, (EntryKind::File, Box::leak(root.into_boxed_str())));
+        let outside = policy_on_tree(&tree, "tree", &scope(&["c"]), &[]).unwrap();
+        assert_eq!(outside.gates.scope, Mode::Off);
+        assert_eq!(outside.gates.findings, Mode::Warning);
+        assert!(outside.hooks.scope_edits && outside.hooks.stop);
+        let inside = policy_on_tree(&tree, "tree", &scope(&["a/src"]), &[]).unwrap();
+        assert_eq!(inside.gates.scope, Mode::Warning);
+        assert_eq!(inside.gates.review, Mode::Error);
+        assert!(inside.diagnostics[0].contains("gate review can only be tightened"));
+        let hooks = policy_on_tree(&tree, "tree", &scope(&["b"]), &[]).unwrap();
+        assert!(hooks.hooks.stop);
+        assert!(hooks.diagnostics[0].contains("hooks"));
     }
 
     #[test]

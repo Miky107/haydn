@@ -30,6 +30,7 @@ mod status;
 mod task;
 #[cfg(test)]
 mod tests;
+mod unmet;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -107,6 +108,8 @@ pub use status::{NextAction, StatusReport, status};
 use task::{Decision, TaskRevision};
 pub use task::{decide, revise_task};
 
+use crate::gates::{Gate, GateModes, HookPolicy};
+
 const CASES_PASSED: &str = "configured_cases_reported_pass";
 
 #[derive(Deserialize, Serialize)]
@@ -180,6 +183,12 @@ struct Run {
     /// The root policy's verification isolation when the run opened; absent means the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     verification: Option<crate::isolation::VerificationPolicy>,
+    /// The enforcement mode of each delivery gate.
+    #[serde(default, skip_serializing_if = "GateModes::is_default")]
+    gates: GateModes,
+    /// What `haydn hook` enforces in a host session.
+    #[serde(default, skip_serializing_if = "HookPolicy::is_default")]
+    hooks: HookPolicy,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -994,6 +1003,8 @@ fn submit(
                 kept_inputs: Vec::new(),
                 retention: discovery.retention,
                 verification: discovery.verification,
+                gates: discovery.gates,
+                hooks: discovery.hooks,
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {
@@ -1465,7 +1476,12 @@ fn reserve(
         }
     }
     let attempt_id = context.ids.new_id();
-    if let Err(exhausted) = run.limits.admit(&run.attempts, &binding.id, &attempt_id) {
+    if let Err(exhausted) = run.limits.admit(
+        &run.attempts,
+        &binding.id,
+        &attempt_id,
+        run.gates.enforced(Gate::Budgets),
+    ) {
         return Ok(Disposition::BudgetExhausted {
             run_id: run.id.clone(),
             attempt_id: None,
