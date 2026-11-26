@@ -1,0 +1,325 @@
+//! What the coordinator and the run-lifecycle commands report. Every
+//! response names its shape in `disposition`; recorded responses are
+//! replayed from the run store, so they read back.
+
+use std::path::PathBuf;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::delivery::{Delivery, DeliveryEvidence};
+use super::evaluation::{Evaluation, Independence};
+use super::receipt::Receipt;
+use super::scope::ScopeRevision;
+use super::{Attempt, AttemptState};
+use crate::Result;
+use crate::checkpoint::Checkpoint;
+use crate::repository::{Binding, DeliveryPolicy};
+use crate::review::Packet;
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct Response {
+    schema_version: u32,
+    #[serde(flatten)]
+    disposition: Disposition,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "disposition", rename_all = "snake_case")]
+pub(super) enum Disposition {
+    Unsupported(Reason),
+    Rejected(Rejection),
+    Cancelled(Reason),
+    Stale(Reason),
+    Conflict(Reason),
+    Pending(Reason),
+    Unchanged(Reason),
+    Accepted {
+        run_id: String,
+        decided_revision: String,
+    },
+    Armed {
+        run_id: String,
+        checkpoint_id: String,
+        decided_revision: String,
+        claimed_attempt_ids: Vec<String>,
+    },
+    Withdrawn(CheckpointDecision),
+    StepExists(CheckpointDecision),
+    Continued(CheckpointDecision),
+    StepAllowed(CheckpointDecision),
+    ScopeRevised {
+        run_id: String,
+        decided_revision: String,
+        scope_revision: Option<ScopeRevision>,
+    },
+    Reserved(AttemptDecision),
+    Approved(AttemptDecision),
+    LaunchClaimed(AttemptDecision),
+    AttemptAlreadyDisposed {
+        attempt_id: String,
+        state: AttemptState,
+    },
+    CheckpointHeld {
+        run_id: String,
+        attempt_id: String,
+        checkpoint_ids: Vec<String>,
+        decided_revision: String,
+    },
+    Observed {
+        run_id: String,
+        attempt_id: String,
+        observed_revision: String,
+        receipt: Option<Receipt>,
+    },
+    EvaluationClaimed {
+        run_id: String,
+        evaluation_id: String,
+        decided_revision: String,
+        /// Released with the claim; the recorded claim and its replays omit it.
+        #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+        assignment: Option<Assignment>,
+    },
+    EvaluationRecorded {
+        run_id: String,
+        evaluation_id: String,
+        decided_revision: String,
+        independence: Independence,
+    },
+    DeliveryReady(DeliveryPreview),
+    DeliveryPending(DeliveryPreview),
+    LocalDeliveryRecorded {
+        run_id: String,
+        delivery_id: String,
+        decided_revision: String,
+        evidence: DeliveryEvidence,
+    },
+    Recorded {
+        run_id: String,
+        request_id: String,
+        /// The response first recorded for the request.
+        decision: Box<Response>,
+    },
+    Inspected(Box<Inspection>),
+    VerificationOutsideScope {
+        subject: String,
+        run_id: String,
+        revision: String,
+        paths: Vec<String>,
+        /// Always empty: no check applies to a subject outside the scope.
+        checks: Vec<Check>,
+    },
+    VerificationInspected(Box<Verification>),
+    HandoffInspected(Box<Handoff>),
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct Reason {
+    reason: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct Rejection {
+    pub reason: String,
+    /// Changed paths outside the run scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct CheckpointDecision {
+    pub run_id: String,
+    pub checkpoint_id: String,
+    pub decided_revision: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct AttemptDecision {
+    pub run_id: String,
+    pub attempt_id: String,
+    pub decided_revision: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(super) struct Assignment {
+    pub schema_version: u32,
+    pub assignment_id: String,
+    pub packet: Packet,
+    /// A draft-07 JSON Schema document for the review, kept opaque.
+    pub review_schema: Value,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct DeliveryPreview {
+    pub run_id: String,
+    pub revision: String,
+    pub evidence: DeliveryEvidence,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Next {
+    SelectVerifier,
+    AwaitApproval,
+    CheckpointHeld,
+    Launch,
+    ReconcileAttempt,
+    InterpretReceipt,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct Inspection {
+    pub run_id: String,
+    pub revision: String,
+    pub next: Next,
+    pub repository: PathBuf,
+    pub baseline: String,
+    pub policy_tree: String,
+    pub scope: Vec<String>,
+    pub verifications: Vec<Binding>,
+    pub diagnostics: Vec<String>,
+    pub scope_revisions: Vec<ScopeRevision>,
+    pub policy_sources: Vec<String>,
+    pub command_sources: Vec<String>,
+    pub attempts: Vec<Attempt>,
+    pub checkpoints: Vec<Checkpoint>,
+    pub evaluations: Vec<Evaluation>,
+    pub delivery_policy: Option<DeliveryPolicy>,
+    pub deliveries: Vec<Delivery>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct Verification {
+    pub run_id: String,
+    pub revision: String,
+    pub policy_tree: String,
+    pub subject: String,
+    pub checks: Vec<Check>,
+    pub diagnostics: Vec<String>,
+    /// The latest evaluation of the subject.
+    pub evaluation: Option<Evaluation>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct Check {
+    pub verifier: String,
+    pub criterion: String,
+    pub disposition: String,
+    pub attempt_id: Option<String>,
+    pub receipt: Option<Receipt>,
+    pub affected_verifier_inputs: Vec<String>,
+    pub case_handoff: Vec<CaseHandoff>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct CaseHandoff {
+    pub case: String,
+    #[serde(flatten)]
+    pub disposition: CaseDisposition,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "disposition", rename_all = "snake_case")]
+pub(super) enum CaseDisposition {
+    Reused {
+        attempt_id: String,
+        source_subject: String,
+        runner: Option<String>,
+        inputs: Vec<String>,
+    },
+    CurrentReceiptRequired,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct Handoff {
+    pub run_id: String,
+    pub revision: String,
+    pub repository: PathBuf,
+    pub subject: String,
+    pub baseline: String,
+    pub policy_tree: String,
+    pub scope: Vec<String>,
+    /// The latest scope revision.
+    pub scope_revision: Option<ScopeRevision>,
+    /// A `verification_inspected` or `verification_outside_scope` response.
+    pub verification: Response,
+    /// A `delivery_ready` or `delivery_pending` response.
+    pub delivery: Response,
+    pub pending_attempts: Vec<PendingAttempt>,
+    pub checkpoints: Vec<Checkpoint>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct PendingAttempt {
+    pub attempt_id: String,
+    pub subject: String,
+    pub disposition: AttemptState,
+}
+
+impl Response {
+    pub(super) fn value(self) -> Result<Value> {
+        Ok(serde_json::to_value(self)?)
+    }
+
+    /// The run a recorded response decided on, if it names one.
+    pub(super) fn run_id(&self) -> Option<&str> {
+        use Disposition::*;
+        match &self.disposition {
+            Accepted { run_id, .. }
+            | Armed { run_id, .. }
+            | ScopeRevised { run_id, .. }
+            | CheckpointHeld { run_id, .. }
+            | Observed { run_id, .. }
+            | EvaluationClaimed { run_id, .. }
+            | EvaluationRecorded { run_id, .. }
+            | LocalDeliveryRecorded { run_id, .. }
+            | Recorded { run_id, .. }
+            | VerificationOutsideScope { run_id, .. } => Some(run_id),
+            Withdrawn(decision)
+            | StepExists(decision)
+            | Continued(decision)
+            | StepAllowed(decision) => Some(&decision.run_id),
+            Reserved(decision) | Approved(decision) | LaunchClaimed(decision) => {
+                Some(&decision.run_id)
+            }
+            DeliveryReady(preview) | DeliveryPending(preview) => Some(&preview.run_id),
+            Inspected(inspection) => Some(&inspection.run_id),
+            VerificationInspected(verification) => Some(&verification.run_id),
+            HandoffInspected(handoff) => Some(&handoff.run_id),
+            Unsupported(_)
+            | Rejected(_)
+            | Cancelled(_)
+            | Stale(_)
+            | Conflict(_)
+            | Pending(_)
+            | Unchanged(_)
+            | AttemptAlreadyDisposed { .. } => None,
+        }
+    }
+}
+
+impl From<Disposition> for Response {
+    fn from(disposition: Disposition) -> Self {
+        Self {
+            schema_version: 1,
+            disposition,
+        }
+    }
+}
+
+/// A response that only says why nothing was decided.
+pub(super) fn refuse(kind: fn(Reason) -> Disposition, reason: impl Into<String>) -> Response {
+    kind(Reason {
+        reason: reason.into(),
+    })
+    .into()
+}
+
+pub(super) fn reject(reason: impl Into<String>) -> Response {
+    Disposition::Rejected(Rejection {
+        reason: reason.into(),
+        paths: None,
+    })
+    .into()
+}

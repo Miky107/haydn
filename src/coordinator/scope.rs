@@ -2,11 +2,11 @@ use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{
-    Attempt, AttemptState, Input, Request, Run, clear_unused_steps, dispatch, disposition,
-    load_run, record_run, replay, repository_for_run, validate_id,
+    Attempt, AttemptState, Disposition, Input, Request, Response, Run, clear_unused_steps,
+    dispatch, load_run, record_run, refuse, replay, repository_for_run, validate_id,
 };
 use crate::{
     Result,
@@ -68,20 +68,22 @@ pub fn revise_scope(
         &request_id,
         &serde_json::to_string(&request)?,
     )? {
-        return Ok(result);
+        return result.value();
     }
     let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
     if revision != run.revision.to_string() {
-        return Ok(disposition(
-            "stale",
+        return refuse(
+            Disposition::Stale,
             "scope revision requires the current run revision",
-        ));
+        )
+        .value();
     }
     if scope == normalized_scope(run.scope.clone())? {
-        return Ok(disposition(
-            "unchanged",
+        return refuse(
+            Disposition::Unchanged,
             "the requested paths match the current scope",
-        ));
+        )
+        .value();
     }
     operator.require_available()?;
     let change = plan_scope_change(context.repositories, &run, &scope)?;
@@ -105,10 +107,10 @@ pub fn revise_scope(
         change.reconciling_attempts,
     );
     if !operator.confirm(&presentation, "revise")? {
-        return Ok(disposition("cancelled", "scope revision declined"));
+        return refuse(Disposition::Cancelled, "scope revision declined").value();
     }
     drop(conn);
-    dispatch(context, request, None, true)
+    dispatch(context, request, None, true)?.value()
 }
 
 fn normalized_scope(mut paths: Vec<String>) -> Result<Vec<String>> {
@@ -218,7 +220,7 @@ pub(super) fn apply_scope_change(
     request_id: &str,
     scope: Vec<String>,
     reason: String,
-) -> Result<Value> {
+) -> Result<Response> {
     let change = plan_scope_change(repositories, run, &scope)?;
     for evaluation in &mut run.evaluations {
         evaluation.retire_pending();
@@ -249,8 +251,10 @@ pub(super) fn apply_scope_change(
         reconciling_attempts: change.reconciling_attempts,
     });
     record_run(tx, run, "scope_revised")?;
-    Ok(
-        json!({"schema_version": 1, "disposition": "scope_revised", "run_id": run.id,
-        "decided_revision": run.revision.to_string(), "scope_revision": run.scope_revisions.last()}),
-    )
+    Ok(Disposition::ScopeRevised {
+        run_id: run.id.clone(),
+        decided_revision: run.revision.to_string(),
+        scope_revision: run.scope_revisions.last().cloned(),
+    }
+    .into())
 }

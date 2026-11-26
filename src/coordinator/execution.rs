@@ -1,12 +1,11 @@
-use serde_json::{Value, json};
-
 use crate::{Result, checkpoint, output::Output};
 
 use super::{
-    Attempt, AttemptState, Execution, clear_unused_steps, disposition, load_run,
+    Attempt, AttemptDecision, AttemptState, Disposition, Execution, Response, clear_unused_steps,
+    load_run,
     ports::{Executor, LaunchError, Observation, RunContext, RunStore},
     receipt::{Coverage, Evidence, Exit, Logs, Outcome, Receipt},
-    record_request, record_run, replay, repository_for_run,
+    record_request, record_run, refuse, replay, repository_for_run,
     scope::attempt_eligible,
     validate_id,
 };
@@ -18,7 +17,7 @@ pub(super) fn launch(
     run_id: &str,
     attempt_id: &str,
     executor: Option<Executor<'_>>,
-) -> Result<Value> {
+) -> Result<Response> {
     validate_id(request_id)?;
     let store = context.store;
     let tx = store.begin()?;
@@ -26,25 +25,31 @@ pub(super) fn launch(
         return Ok(result);
     }
     let Some(mut run) = load_run(tx.as_ref(), run_id)? else {
-        return Ok(disposition("pending", "run does not exist"));
+        return Ok(refuse(Disposition::Pending, "run does not exist"));
     };
     let Some(attempt) = run
         .attempts
         .iter_mut()
         .find(|attempt| attempt.id == attempt_id)
     else {
-        return Ok(disposition("pending", "attempt does not exist"));
+        return Ok(refuse(Disposition::Pending, "attempt does not exist"));
     };
     let Some(executor) =
         executor.filter(|executor| attempt.runner.as_deref() == Some(&executor.identity()))
     else {
-        let result = disposition("pending", "the approved local runner is unavailable");
+        let result = refuse(
+            Disposition::Pending,
+            "the approved local runner is unavailable",
+        );
         record_request(tx.as_ref(), request_id, payload, &result)?;
         tx.commit()?;
         return Ok(result);
     };
     if attempt.disposition != AttemptState::Approved {
-        let result = json!({"schema_version": 1, "disposition": "attempt_already_disposed", "attempt_id": attempt_id, "state": attempt.disposition});
+        let result = Response::from(Disposition::AttemptAlreadyDisposed {
+            attempt_id: attempt_id.to_owned(),
+            state: attempt.disposition,
+        });
         record_request(tx.as_ref(), request_id, payload, &result)?;
         tx.commit()?;
         return Ok(result);
@@ -54,10 +59,11 @@ pub(super) fn launch(
         if boundary.newly_held {
             record_run(tx.as_ref(), &mut run, "checkpoint_reached")?;
         }
-        let result = json!({
-            "schema_version": 1, "disposition": "checkpoint_held", "run_id": run_id,
-            "attempt_id": attempt_id, "checkpoint_ids": boundary.blocking_ids,
-            "decided_revision": run.revision.to_string(),
+        let result = Response::from(Disposition::CheckpointHeld {
+            run_id: run_id.to_owned(),
+            attempt_id: attempt_id.to_owned(),
+            checkpoint_ids: boundary.blocking_ids,
+            decided_revision: run.revision.to_string(),
         });
         record_request(tx.as_ref(), request_id, payload, &result)?;
         tx.commit()?;
@@ -68,7 +74,11 @@ pub(super) fn launch(
     let argv = attempt.binding.argv.clone();
     attempt.disposition = AttemptState::Running;
     record_run(tx.as_ref(), &mut run, "launch_claimed")?;
-    let result = json!({"schema_version": 1, "disposition": "launch_claimed", "run_id": run_id, "attempt_id": attempt_id, "decided_revision": run.revision.to_string()});
+    let result = Response::from(Disposition::LaunchClaimed(AttemptDecision {
+        run_id: run_id.to_owned(),
+        attempt_id: attempt_id.to_owned(),
+        decided_revision: run.revision.to_string(),
+    }));
     record_request(tx.as_ref(), request_id, payload, &result)?;
     tx.commit()?;
 
@@ -253,7 +263,7 @@ pub(super) fn observe_execution(
     executor: Option<Executor<'_>>,
     request: Option<(&str, &str)>,
     launch_error: Option<LaunchError>,
-) -> Result<Value> {
+) -> Result<Response> {
     let before = if store.exists() {
         let records = store.read()?;
         if let Some((id, payload)) = request
@@ -349,17 +359,22 @@ pub(super) fn observe_execution(
             record_run(tx.as_ref(), &mut run, "observation_recorded")?;
         }
         if finished {
-            json!({"schema_version": 1, "disposition": "observed", "run_id": run_id,
-                "attempt_id": attempt_id, "observed_revision": run.revision.to_string(), "receipt": receipt})
+            Disposition::Observed {
+                run_id: run_id.to_owned(),
+                attempt_id: attempt_id.to_owned(),
+                observed_revision: run.revision.to_string(),
+                receipt,
+            }
+            .into()
         } else {
             let reason = match observation {
                 Observation::Pending(reason) => reason,
                 Observation::Exited { .. } => "attempt changed during observation".to_owned(),
             };
-            disposition("pending", &reason)
+            refuse(Disposition::Pending, &reason)
         }
     } else {
-        disposition("pending", "attempt does not exist")
+        refuse(Disposition::Pending, "attempt does not exist")
     };
     if let Some((id, payload)) = request {
         record_request(tx.as_ref(), id, payload, &result)?;

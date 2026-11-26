@@ -2,6 +2,7 @@
 //! subject tree has, and the confirmed local delivery record.
 
 use super::*;
+use response::DeliveryPreview;
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct Delivery {
@@ -39,9 +40,18 @@ impl DeliveryEvidence {
         });
     }
 
-    pub(super) fn preview(&self, run: &Run) -> Value {
-        json!({"schema_version": 1, "disposition": if self.blockers.is_empty() { "delivery_ready" } else { "delivery_pending" },
-            "run_id": run.id, "revision": run.revision.to_string(), "evidence": self})
+    pub(super) fn preview(self, run: &Run) -> Response {
+        let kind = if self.blockers.is_empty() {
+            Disposition::DeliveryReady
+        } else {
+            Disposition::DeliveryPending
+        };
+        kind(DeliveryPreview {
+            run_id: run.id.clone(),
+            revision: run.revision.to_string(),
+            evidence: self,
+        })
+        .into()
     }
 }
 
@@ -223,12 +233,12 @@ pub fn deliver(
     })?;
     let conn = store.read()?;
     if let Some(result) = replay(conn.as_ref(), request_id, &payload)? {
-        return Ok(result);
+        return result.value();
     }
     let run = load_run(conn.as_ref(), run_id)?.ok_or("unknown run")?;
     let preview = delivery_evidence(context.repositories, &run, subject)?;
     if !preview.blockers.is_empty() {
-        return Ok(preview.preview(&run));
+        return preview.preview(&run).value();
     }
     operator.require_available()?;
     let presentation = format!(
@@ -237,25 +247,29 @@ pub fn deliver(
         serde_json::to_string(&preview)?
     );
     if !operator.confirm(&presentation, "deliver")? {
-        return Ok(disposition("cancelled", "local delivery declined"));
+        return refuse(Disposition::Cancelled, "local delivery declined").value();
     }
     drop(conn);
     let tx = store.begin()?;
     if let Some(result) = replay(tx.as_ref(), request_id, &payload)? {
-        return Ok(result);
+        return result.value();
     }
     let mut current = load_run(tx.as_ref(), run_id)?.ok_or("run disappeared before delivery")?;
     if current.revision != run.revision {
-        return Ok(disposition(
-            "stale",
+        return refuse(
+            Disposition::Stale,
             "run changed before delivery confirmation",
-        ));
+        )
+        .value();
     }
     let evidence = delivery_evidence(context.repositories, &current, &preview.subject)?;
     let result = if !evidence.blockers.is_empty() {
         evidence.preview(&current)
     } else if evidence != preview {
-        disposition("stale", "delivery evidence changed before confirmation")
+        refuse(
+            Disposition::Stale,
+            "delivery evidence changed before confirmation",
+        )
     } else {
         let id = if let Some(existing) = current
             .deliveries
@@ -272,10 +286,15 @@ pub fn deliver(
             record_run(tx.as_ref(), &mut current, "local_delivery_recorded")?;
             id
         };
-        json!({"schema_version": 1, "disposition": "local_delivery_recorded", "run_id": run_id, "delivery_id": id,
-            "decided_revision": current.revision.to_string(), "evidence": preview})
+        Disposition::LocalDeliveryRecorded {
+            run_id: run_id.to_owned(),
+            delivery_id: id,
+            decided_revision: current.revision.to_string(),
+            evidence: preview,
+        }
+        .into()
     };
     record_request(tx.as_ref(), request_id, &payload, &result)?;
     tx.commit()?;
-    Ok(result)
+    result.value()
 }

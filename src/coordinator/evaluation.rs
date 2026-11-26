@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{Value, value::RawValue};
 
 use crate::{
     Result,
@@ -12,7 +12,8 @@ use crate::{
 use super::ports::{Operator, RunContext};
 use super::request::Request;
 use super::{
-    Run, disposition, load_run, record_request, record_run, replay, repository_for_run, validate_id,
+    Disposition, Response, Run, load_run, record_request, record_run, refuse, replay,
+    repository_for_run, response::Assignment, validate_id,
 };
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -104,7 +105,7 @@ pub fn prepare_review(
     })?;
     let conn = context.store.read()?;
     if let Some(result) = replay(conn.as_ref(), request_id, &payload)? {
-        return Ok(result);
+        return result.value();
     }
     operator.require_available()?;
     let run = load_run(conn.as_ref(), run_id)?.ok_or("unknown run")?;
@@ -119,16 +120,16 @@ pub fn prepare_review(
         serde_json::to_value(&manifest)?
     );
     if !operator.confirm(&presentation, "review")? {
-        return Ok(disposition("cancelled", "review packet release declined"));
+        return refuse(Disposition::Cancelled, "review packet release declined").value();
     }
     drop(conn);
     let tx = context.store.begin()?;
     if let Some(result) = replay(tx.as_ref(), request_id, &payload)? {
-        return Ok(result);
+        return result.value();
     }
     let mut current = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
     if current.revision != run.revision {
-        return Ok(disposition("stale", "run changed before packet release"));
+        return refuse(Disposition::Stale, "run changed before packet release").value();
     }
     let id = context.ids.new_id();
     current.evaluations.push(Evaluation {
@@ -140,12 +141,21 @@ pub fn prepare_review(
         observation: None,
     });
     record_run(tx.as_ref(), &mut current, "evaluation_claimed")?;
-    let mut result = json!({"schema_version": 1, "disposition": "evaluation_claimed", "run_id": run_id,
-        "evaluation_id": id, "decided_revision": current.revision.to_string()});
-    record_request(tx.as_ref(), request_id, &payload, &result)?;
+    let claim = |assignment| Disposition::EvaluationClaimed {
+        run_id: run_id.to_owned(),
+        evaluation_id: id.clone(),
+        decided_revision: current.revision.to_string(),
+        assignment,
+    };
+    record_request(tx.as_ref(), request_id, &payload, &claim(None).into())?;
     tx.commit()?;
-    result["assignment"] = json!({"schema_version": 1, "assignment_id": id, "packet": packet, "review_schema": schema});
-    Ok(result)
+    Response::from(claim(Some(Assignment {
+        schema_version: 1,
+        assignment_id: id.clone(),
+        packet,
+        review_schema: schema,
+    })))
+    .value()
 }
 
 pub fn record_review(
@@ -159,10 +169,11 @@ pub fn record_review(
     validate_id(request_id)?;
     validate_id(&submission.assignment_id)?;
     if submission.schema_version != 1 {
-        return Ok(disposition(
-            "unsupported",
+        return refuse(
+            Disposition::Unsupported,
             "unsupported review return version",
-        ));
+        )
+        .value();
     }
     let payload = serde_json::to_string(&Request::RecordReview {
         schema_version: 1,
@@ -174,7 +185,7 @@ pub fn record_review(
     })?;
     let conn = context.store.read()?;
     if let Some(result) = replay(conn.as_ref(), request_id, &payload)? {
-        return Ok(result);
+        return result.value();
     }
     let run = load_run(conn.as_ref(), run_id)?.ok_or("unknown run")?;
     let index = run
@@ -184,14 +195,15 @@ pub fn record_review(
         .ok_or("unknown review assignment")?;
     let assigned = &run.evaluations[index];
     if assigned.state != EvaluationState::Claimed {
-        return Ok(disposition("stale", "review assignment is closed"));
+        return refuse(Disposition::Stale, "review assignment is closed").value();
     }
     let packet = prepare_packet(context, &run, &assigned.subject)?;
     if packet.manifest() != assigned.packet {
-        return Ok(disposition(
-            "stale",
+        return refuse(
+            Disposition::Stale,
             "review assignment no longer matches the run",
-        ));
+        )
+        .value();
     }
     let review = packet.validate(submission.review.get().as_bytes())?;
     let independence = if let Some(attestation) = attestation {
@@ -214,10 +226,7 @@ pub fn record_review(
             serde_json::to_value(&review)?
         );
         if !operator.confirm(&presentation, "attest")? {
-            return Ok(disposition(
-                "cancelled",
-                "independence attestation declined",
-            ));
+            return refuse(Disposition::Cancelled, "independence attestation declined").value();
         }
         Independence::OperatorAttested { attestation }
     } else {
@@ -226,11 +235,11 @@ pub fn record_review(
     drop(conn);
     let tx = context.store.begin()?;
     if let Some(result) = replay(tx.as_ref(), request_id, &payload)? {
-        return Ok(result);
+        return result.value();
     }
     let mut current = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
     if current.revision != run.revision {
-        return Ok(disposition("stale", "run changed before review admission"));
+        return refuse(Disposition::Stale, "run changed before review admission").value();
     }
     let assigned = &mut current.evaluations[index];
     assigned.state = EvaluationState::Observed;
@@ -239,11 +248,15 @@ pub fn record_review(
         independence: independence.clone(),
     });
     record_run(tx.as_ref(), &mut current, "evaluation_observation_recorded")?;
-    let result = json!({"schema_version": 1, "disposition": "evaluation_recorded", "run_id": run_id,
-        "evaluation_id": submission.assignment_id, "decided_revision": current.revision.to_string(), "independence": independence});
+    let result = Response::from(Disposition::EvaluationRecorded {
+        run_id: run_id.to_owned(),
+        evaluation_id: submission.assignment_id,
+        decided_revision: current.revision.to_string(),
+        independence,
+    });
     record_request(tx.as_ref(), request_id, &payload, &result)?;
     tx.commit()?;
-    Ok(result)
+    result.value()
 }
 
 fn prepare_packet(context: RunContext<'_>, run: &Run, subject: &str) -> Result<Packet> {

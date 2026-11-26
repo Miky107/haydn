@@ -5,6 +5,7 @@ pub mod ports;
 mod receipt;
 mod reports;
 mod request;
+mod response;
 mod scope;
 #[cfg(test)]
 mod tests;
@@ -14,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::Result;
 use crate::cases::ReportState;
@@ -38,6 +39,11 @@ use receipt::{Outcome, Receipt};
 pub use reports::{Metrics, compare_references, dependency_evidence, repository_metrics};
 pub use request::schema as request_schema;
 use request::{Input, Request};
+pub use response::Response;
+use response::{
+    AttemptDecision, CaseDisposition, CaseHandoff, Check, CheckpointDecision, Disposition, Handoff,
+    Inspection, Next, PendingAttempt, Rejection, Verification, refuse, reject,
+};
 pub use scope::revise_scope;
 use scope::{ScopeRevision, apply_scope_change, in_scope, scope_exclusions};
 
@@ -125,7 +131,7 @@ pub fn respond(
     bytes: &[u8],
     executor: Option<Executor<'_>>,
 ) -> Result<Value> {
-    dispatch(context, serde_json::from_slice(bytes)?, executor, false)
+    dispatch(context, serde_json::from_slice(bytes)?, executor, false)?.value()
 }
 
 fn dispatch(
@@ -133,7 +139,7 @@ fn dispatch(
     request: Request,
     executor: Option<Executor<'_>>,
     operator_confirmed: bool,
-) -> Result<Value> {
+) -> Result<Response> {
     let store = context.store;
     let version = match &request {
         Request::Inspect { schema_version, .. }
@@ -146,8 +152,8 @@ fn dispatch(
         | Request::Deliver { schema_version, .. } => *schema_version,
     };
     if version != 1 {
-        return Ok(disposition(
-            "unsupported",
+        return Ok(refuse(
+            Disposition::Unsupported,
             "unsupported coordinator schema version",
         ));
     }
@@ -212,15 +218,9 @@ fn dispatch(
             )
         }
         Request::Evaluate { .. } | Request::PrepareReview { .. } | Request::RecordReview { .. } => {
-            Ok(disposition(
-                "rejected",
-                "evaluation requires local operator confirmation",
-            ))
+            Ok(reject("evaluation requires local operator confirmation"))
         }
-        Request::Deliver { .. } => Ok(disposition(
-            "rejected",
-            "delivery requires local operator confirmation",
-        )),
+        Request::Deliver { .. } => Ok(reject("delivery requires local operator confirmation")),
     }
 }
 
@@ -263,13 +263,13 @@ pub fn approve(
         )?;
     }
     if !operator.confirm(&presentation, "approve")? {
-        return Ok(disposition("cancelled", "approval declined"));
+        return refuse(Disposition::Cancelled, "approval declined").value();
     }
     drop(conn);
     let tx = store.begin()?;
     let mut current = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
     if current.revision != run.revision {
-        return Ok(disposition("stale", "run changed before approval"));
+        return refuse(Disposition::Stale, "run changed before approval").value();
     }
     let attempt = current
         .attempts
@@ -280,9 +280,12 @@ pub fn approve(
     attempt.disposition = AttemptState::Approved;
     record_run(tx.as_ref(), &mut current, "approved")?;
     tx.commit()?;
-    Ok(
-        json!({"schema_version": 1, "disposition": "approved", "run_id": run_id, "attempt_id": attempt_id, "decided_revision": current.revision.to_string()}),
-    )
+    Response::from(Disposition::Approved(AttemptDecision {
+        run_id: run_id.to_owned(),
+        attempt_id: attempt_id.to_owned(),
+        decided_revision: current.revision.to_string(),
+    }))
+    .value()
 }
 
 pub fn control_checkpoint(
@@ -312,7 +315,7 @@ pub fn control_checkpoint(
         serde_json::to_string(&control)?
     );
     if !operator.confirm(&presentation, "confirm")? {
-        return Ok(disposition("cancelled", "checkpoint control declined"));
+        return refuse(Disposition::Cancelled, "checkpoint control declined").value();
     }
     let request = Request::Submit {
         schema_version: 1,
@@ -321,7 +324,7 @@ pub fn control_checkpoint(
         expected_revision: Some(revision),
         input: Input::ControlCheckpoint { hold_id, control },
     };
-    dispatch(context, request, None, true)
+    dispatch(context, request, None, true)?.value()
 }
 
 fn inspect(
@@ -330,7 +333,7 @@ fn inspect(
     request_id: Option<&str>,
     verification_subject: Option<&str>,
     delivery_subject: Option<&str>,
-) -> Result<Value> {
+) -> Result<Response> {
     let store = context.store;
     if [request_id, verification_subject, delivery_subject]
         .into_iter()
@@ -338,14 +341,17 @@ fn inspect(
         .count()
         > 1
     {
-        return Ok(disposition("conflict", "choose one inspection target"));
+        return Ok(refuse(
+            Disposition::Conflict,
+            "choose one inspection target",
+        ));
     }
     if !store.exists() {
-        return Ok(disposition("pending", "run store does not exist"));
+        return Ok(refuse(Disposition::Pending, "run store does not exist"));
     }
     let conn = store.read()?;
     let Some(run) = load_run(conn.as_ref(), run_id)? else {
-        return Ok(disposition("pending", "run does not exist"));
+        return Ok(refuse(Disposition::Pending, "run does not exist"));
     };
     if let Some(subject) = verification_subject {
         return inspect_verification(context.repositories, &run, subject);
@@ -356,10 +362,10 @@ fn inspect(
     if let Some(request_id) = request_id {
         validate_id(request_id)?;
         if let Some((payload, result)) = conn.request(request_id)? {
-            let decision: Value = serde_json::from_str(&result)?;
+            let decision: Response = serde_json::from_str(&result)?;
             let request = serde_json::from_str::<Request>(&payload)?;
             let recorded_run = match &request {
-                Request::Submit { run_id, .. } => run_id.as_deref().or(decision["run_id"].as_str()),
+                Request::Submit { run_id, .. } => run_id.as_deref().or(decision.run_id()),
                 Request::Launch { run_id, .. }
                 | Request::Reconcile { run_id, .. }
                 | Request::Evaluate { run_id, .. }
@@ -369,61 +375,76 @@ fn inspect(
                 Request::Inspect { .. } => None,
             };
             if recorded_run == Some(run_id) {
-                return Ok(
-                    json!({"schema_version": 1, "disposition": "recorded", "run_id": run_id,
-                    "request_id": request_id, "decision": decision}),
-                );
+                return Ok(Disposition::Recorded {
+                    run_id: run_id.to_owned(),
+                    request_id: request_id.to_owned(),
+                    decision: Box::new(decision),
+                }
+                .into());
             }
         }
-        return Ok(disposition(
-            "pending",
+        return Ok(refuse(
+            Disposition::Pending,
             "request is not recorded for this run",
         ));
     }
-    let next = run
-        .attempts
-        .last()
-        .map_or("select_verifier", |attempt| match attempt.disposition {
-            AttemptState::Reserved => "await_approval",
-            AttemptState::Approved
-                if run
-                    .checkpoints
-                    .iter()
-                    .any(|hold| hold.blocks(&attempt.binding.id, &attempt.id)) =>
-            {
-                "checkpoint_held"
-            }
-            AttemptState::Approved => "launch",
-            AttemptState::Running | AttemptState::OutcomeUnknown => "reconcile_attempt",
-            AttemptState::Finished => "interpret_receipt",
-            AttemptState::Retired => "select_verifier",
-        });
-    Ok(json!({
-        "schema_version": 1, "disposition": "inspected", "run_id": run.id,
-        "revision": run.revision.to_string(), "next": next,
-        "repository": run.repository, "baseline": run.baseline, "policy_tree": run.policy_tree,
-        "scope": run.scope, "verifications": run.bindings, "diagnostics": run.diagnostics,
-        "scope_revisions": run.scope_revisions,
-        "policy_sources": run.policy_sources, "command_sources": run.command_sources,
-        "attempts": run.attempts, "checkpoints": run.checkpoints, "evaluations": run.evaluations,
-        "delivery_policy": run.delivery_policy, "deliveries": run.deliveries,
+    let next =
+        run.attempts
+            .last()
+            .map_or(Next::SelectVerifier, |attempt| match attempt.disposition {
+                AttemptState::Reserved => Next::AwaitApproval,
+                AttemptState::Approved
+                    if run
+                        .checkpoints
+                        .iter()
+                        .any(|hold| hold.blocks(&attempt.binding.id, &attempt.id)) =>
+                {
+                    Next::CheckpointHeld
+                }
+                AttemptState::Approved => Next::Launch,
+                AttemptState::Running | AttemptState::OutcomeUnknown => Next::ReconcileAttempt,
+                AttemptState::Finished => Next::InterpretReceipt,
+                AttemptState::Retired => Next::SelectVerifier,
+            });
+    Ok(Disposition::Inspected(Box::new(Inspection {
+        run_id: run.id,
+        revision: run.revision.to_string(),
+        next,
+        repository: run.repository,
+        baseline: run.baseline,
+        policy_tree: run.policy_tree,
+        scope: run.scope,
+        verifications: run.bindings,
+        diagnostics: run.diagnostics,
+        scope_revisions: run.scope_revisions,
+        policy_sources: run.policy_sources,
+        command_sources: run.command_sources,
+        attempts: run.attempts,
+        checkpoints: run.checkpoints,
+        evaluations: run.evaluations,
+        delivery_policy: run.delivery_policy,
+        deliveries: run.deliveries,
     }))
+    .into())
 }
 
 fn inspect_verification(
     repositories: &dyn RepositoryProvider,
     run: &Run,
     subject: &str,
-) -> Result<Value> {
+) -> Result<Response> {
     let repository = repository_for_run(repositories, run)?;
     let subject = repository.tree(subject)?;
     let outside = scope_exclusions(repository.as_ref(), &run.baseline, &subject, &run.scope)?;
     if !outside.is_empty() {
-        return Ok(
-            json!({"schema_version": 1, "disposition": "verification_outside_scope",
-            "subject": subject, "run_id": run.id, "revision": run.revision.to_string(),
-            "paths": outside, "checks": []}),
-        );
+        return Ok(Disposition::VerificationOutsideScope {
+            subject,
+            run_id: run.id.clone(),
+            revision: run.revision.to_string(),
+            paths: outside,
+            checks: Vec::new(),
+        }
+        .into());
     }
     let policy_files = repository.tracked_files(&run.policy_tree)?;
     let changes = repository.changes(&run.policy_tree, &subject)?;
@@ -447,20 +468,33 @@ fn inspect_verification(
             } else {
                 Vec::new()
             };
-            json!({
-                "verifier": binding.id, "criterion": binding.criterion, "disposition": result,
-                "attempt_id": attempt.map(|attempt| &attempt.id),
-                "receipt": attempt.and_then(|attempt| attempt.receipt.as_ref()),
-                "affected_verifier_inputs": inputs, "case_handoff": case_handoff,
-            })
+            Check {
+                verifier: binding.id.clone(),
+                criterion: binding.criterion.clone(),
+                disposition: result.to_owned(),
+                attempt_id: attempt.map(|attempt| attempt.id.clone()),
+                receipt: attempt.and_then(|attempt| attempt.receipt.clone()),
+                affected_verifier_inputs: inputs.into_iter().map(str::to_owned).collect(),
+                case_handoff,
+            }
         })
         .collect();
-    Ok(
-        json!({"schema_version": 1, "disposition": "verification_inspected", "run_id": run.id,
-        "revision": run.revision.to_string(), "policy_tree": run.policy_tree, "subject": subject,
-        "checks": checks, "diagnostics": run.diagnostics,
-        "evaluation": run.evaluations.iter().rev().find(|evaluation| evaluation.subject == subject)}),
-    )
+    let evaluation = run
+        .evaluations
+        .iter()
+        .rev()
+        .find(|evaluation| evaluation.subject == subject)
+        .cloned();
+    Ok(Disposition::VerificationInspected(Box::new(Verification {
+        run_id: run.id.clone(),
+        revision: run.revision.to_string(),
+        policy_tree: run.policy_tree.clone(),
+        subject,
+        checks,
+        diagnostics: run.diagnostics.clone(),
+        evaluation,
+    }))
+    .into())
 }
 
 fn reuse_scoped_cases(
@@ -470,7 +504,7 @@ fn reuse_scoped_cases(
     subject: &str,
     changes: &[Change],
     policy_files: &[String],
-) -> Vec<Value> {
+) -> Vec<CaseHandoff> {
     let Some(report) = binding
         .case_report
         .as_ref()
@@ -505,20 +539,26 @@ fn reuse_scoped_cases(
                 .receipt
                 .as_ref()
                 .is_some_and(|receipt| receipt.case_passed(name));
-            results.push(if passed {
-                json!({"case": name, "disposition": "reused", "attempt_id": attempt.id,
-                    "source_subject": attempt.subject, "runner": attempt.runner, "inputs": paths})
-            } else {
-                json!({"case": name, "disposition": "current_receipt_required"})
+            results.push(CaseHandoff {
+                case: name.clone(),
+                disposition: if passed {
+                    CaseDisposition::Reused {
+                        attempt_id: attempt.id.clone(),
+                        source_subject: attempt.subject.clone(),
+                        runner: attempt.runner.clone(),
+                        inputs: paths.clone(),
+                    }
+                } else {
+                    CaseDisposition::CurrentReceiptRequired
+                },
             });
             false
         });
     }
-    results.extend(
-        pending
-            .keys()
-            .map(|name| json!({"case": name, "disposition": "current_receipt_required"})),
-    );
+    results.extend(pending.into_keys().map(|case| CaseHandoff {
+        case,
+        disposition: CaseDisposition::CurrentReceiptRequired,
+    }));
     results
 }
 
@@ -538,39 +578,48 @@ pub fn handoff(
 ) -> Result<Value> {
     let store = context.store;
     if !store.exists() {
-        return Ok(disposition("pending", "run store does not exist"));
+        return refuse(Disposition::Pending, "run store does not exist").value();
     }
     let conn = store.read()?;
     let Some(run) = load_run(conn.as_ref(), run_id)? else {
-        return Ok(disposition("pending", "run does not exist"));
+        return refuse(Disposition::Pending, "run does not exist").value();
     };
     let repository = context.repositories.open(repository)?;
     if repository.root() != run.repository {
-        return Ok(disposition(
-            "conflict",
+        return refuse(
+            Disposition::Conflict,
             "selected run belongs to a different repository",
-        ));
+        )
+        .value();
     }
     let subject = repository.tree(subject)?;
     let verification = inspect_verification(context.repositories, &run, &subject)?;
     let delivery = delivery_evidence(context.repositories, &run, &subject)?.preview(&run);
-    let effects: Vec<_> = run
+    let pending_attempts = run
         .attempts
         .iter()
         .filter(|attempt| !attempt.disposition.settled())
-        .map(|attempt| {
-            json!({"attempt_id": attempt.id, "subject": attempt.subject,
-                              "disposition": attempt.disposition})
+        .map(|attempt| PendingAttempt {
+            attempt_id: attempt.id.clone(),
+            subject: attempt.subject.clone(),
+            disposition: attempt.disposition,
         })
         .collect();
-    Ok(json!({
-        "schema_version": 1, "disposition": "handoff_inspected", "run_id": run.id,
-        "revision": run.revision.to_string(), "repository": run.repository, "subject": subject,
-        "baseline": run.baseline, "policy_tree": run.policy_tree, "scope": run.scope,
-        "scope_revision": run.scope_revisions.last(),
-        "verification": verification, "delivery": delivery, "pending_attempts": effects,
-        "checkpoints": run.checkpoints
-    }))
+    Response::from(Disposition::HandoffInspected(Box::new(Handoff {
+        revision: run.revision.to_string(),
+        scope_revision: run.scope_revisions.last().cloned(),
+        run_id: run.id,
+        repository: run.repository,
+        subject,
+        baseline: run.baseline,
+        policy_tree: run.policy_tree,
+        scope: run.scope,
+        verification,
+        delivery,
+        pending_attempts,
+        checkpoints: run.checkpoints,
+    })))
+    .value()
 }
 
 fn submit(
@@ -581,18 +630,16 @@ fn submit(
     expected_revision: Option<&str>,
     input: Input,
     operator_confirmed: bool,
-) -> Result<Value> {
+) -> Result<Response> {
     let store = context.store;
     validate_id(request_id)?;
     if matches!(input, Input::ReviseScope { .. }) && !operator_confirmed {
-        return Ok(disposition(
-            "rejected",
+        return Ok(reject(
             "scope revision requires local operator confirmation",
         ));
     }
     if matches!(input, Input::ControlCheckpoint { .. }) && !operator_confirmed {
-        return Ok(disposition(
-            "rejected",
+        return Ok(reject(
             "checkpoint control requires local operator confirmation",
         ));
     }
@@ -609,8 +656,8 @@ fn submit(
             instruction_files,
         } => {
             if run_id.is_some() || expected_revision.is_some() {
-                return Ok(disposition(
-                    "conflict",
+                return Ok(refuse(
+                    Disposition::Conflict,
                     "opening a run takes no existing run or revision",
                 ));
             }
@@ -641,17 +688,24 @@ fn submit(
                 deliveries: Vec::new(),
             };
             record_run(tx.as_ref(), &mut run, "opened")?;
-            json!({"schema_version": 1, "disposition": "accepted", "run_id": run.id, "decided_revision": run.revision.to_string()})
+            Disposition::Accepted {
+                run_id: run.id,
+                decided_revision: run.revision.to_string(),
+            }
+            .into()
         }
         input => {
             let Some(run_id) = run_id else {
-                return Ok(disposition("conflict", "transition requires a run"));
+                return Ok(refuse(Disposition::Conflict, "transition requires a run"));
             };
             let Some(mut run) = load_run(tx.as_ref(), run_id)? else {
-                return Ok(disposition("pending", "run does not exist"));
+                return Ok(refuse(Disposition::Pending, "run does not exist"));
             };
             if expected_revision != Some(run.revision.to_string().as_str()) {
-                disposition("stale", "transition requires the current run revision")
+                refuse(
+                    Disposition::Stale,
+                    "transition requires the current run revision",
+                )
             } else {
                 match input {
                     Input::ArmCheckpoint { verifier, reason } => {
@@ -679,9 +733,13 @@ fn submit(
                         let id = checkpoint.id.clone();
                         run.checkpoints.push(checkpoint);
                         record_run(tx.as_ref(), &mut run, "checkpoint_armed")?;
-                        json!({"schema_version": 1, "disposition": "armed", "run_id": run.id,
-                            "checkpoint_id": id, "decided_revision": run.revision.to_string(),
-                            "claimed_attempt_ids": claimed})
+                        Disposition::Armed {
+                            run_id: run.id,
+                            checkpoint_id: id,
+                            decided_revision: run.revision.to_string(),
+                            claimed_attempt_ids: claimed,
+                        }
+                        .into()
                     }
                     Input::ControlCheckpoint { hold_id, control } => {
                         change_checkpoint(tx.as_ref(), &mut run, &hold_id, control)?
@@ -712,27 +770,27 @@ fn change_checkpoint(
     run: &mut Run,
     hold_id: &str,
     control: Control,
-) -> Result<Value> {
+) -> Result<Response> {
     let Some(hold) = run.checkpoints.iter_mut().find(|hold| hold.id == hold_id) else {
-        return Ok(disposition("pending", "checkpoint does not exist"));
+        return Ok(refuse(Disposition::Pending, "checkpoint does not exist"));
     };
     if matches!(control, Control::Withdraw) {
         if hold.state != State::Armed {
-            return Ok(disposition(
-                "conflict",
+            return Ok(refuse(
+                Disposition::Conflict,
                 "only an armed checkpoint can be withdrawn",
             ));
         }
         hold.state = State::Withdrawn;
         record_run(tx, run, "checkpoint_withdrawn")?;
-        return Ok(checkpoint_result(run, "withdrawn", hold_id));
+        return Ok(checkpoint_result(run, Disposition::Withdrawn, hold_id));
     }
     if hold.state != State::Held {
-        return Ok(disposition("conflict", "checkpoint is not held"));
+        return Ok(refuse(Disposition::Conflict, "checkpoint is not held"));
     }
     if let Some(step) = &hold.step {
         if matches!(&control, Control::Step { attempt_id } if attempt_id == &step.attempt_id) {
-            return Ok(checkpoint_result(run, "step_exists", hold_id));
+            return Ok(checkpoint_result(run, Disposition::StepExists, hold_id));
         }
         if step.consumed
             && run
@@ -740,13 +798,13 @@ fn change_checkpoint(
                 .iter()
                 .any(|attempt| attempt.id == step.attempt_id && !attempt.disposition.settled())
         {
-            return Ok(disposition(
-                "pending",
+            return Ok(refuse(
+                Disposition::Pending,
                 "settle the consumed step before changing this hold",
             ));
         }
     }
-    let (kind, event) = match control {
+    let (kind, event): (fn(CheckpointDecision) -> Disposition, _) = match control {
         Control::Withdraw => unreachable!(),
         Control::Continue => {
             hold.state = State::Released;
@@ -754,12 +812,12 @@ fn change_checkpoint(
                 let attempt_id = step.attempt_id.clone();
                 retire_unused_step(run, &attempt_id)?;
             }
-            ("continued", "checkpoint_released")
+            (Disposition::Continued, "checkpoint_released")
         }
         Control::Step { attempt_id } => {
             if hold.step.as_ref().is_some_and(|step| !step.consumed) {
-                return Ok(disposition(
-                    "conflict",
+                return Ok(refuse(
+                    Disposition::Conflict,
                     "hold already has an unused step allowance",
                 ));
             }
@@ -769,8 +827,8 @@ fn change_checkpoint(
                     && hold.matches(&attempt.binding.id)
             });
             if !eligible {
-                return Ok(disposition(
-                    "pending",
+                return Ok(refuse(
+                    Disposition::Pending,
                     "step requires an approved attempt matching this hold",
                 ));
             }
@@ -778,7 +836,7 @@ fn change_checkpoint(
                 attempt_id,
                 consumed: false,
             });
-            ("step_allowed", "checkpoint_step_allowed")
+            (Disposition::StepAllowed, "checkpoint_step_allowed")
         }
     };
     record_run(tx, run, event)?;
@@ -811,8 +869,13 @@ fn clear_unused_steps(checkpoints: &mut [Checkpoint], attempt_id: &str) {
     }
 }
 
-fn checkpoint_result(run: &Run, kind: &str, id: &str) -> Value {
-    json!({"schema_version": 1, "disposition": kind, "run_id": run.id, "checkpoint_id": id, "decided_revision": run.revision.to_string()})
+fn checkpoint_result(run: &Run, kind: fn(CheckpointDecision) -> Disposition, id: &str) -> Response {
+    kind(CheckpointDecision {
+        run_id: run.id.clone(),
+        checkpoint_id: id.to_owned(),
+        decided_revision: run.revision.to_string(),
+    })
+    .into()
 }
 
 fn reserve(
@@ -820,14 +883,14 @@ fn reserve(
     tx: &dyn Transaction,
     run: &mut Run,
     selection: Input,
-) -> Result<Value> {
+) -> Result<Response> {
     if run
         .attempts
         .iter()
         .any(|attempt| !attempt.disposition.settled())
     {
-        return Ok(disposition(
-            "pending",
+        return Ok(refuse(
+            Disposition::Pending,
             "settle the existing attempt before reserving another",
         ));
     }
@@ -839,13 +902,13 @@ fn reserve(
                     .iter()
                     .any(|binding| binding.id == verifier)
                 {
-                    return Ok(disposition(
-                        "pending",
+                    return Ok(refuse(
+                        Disposition::Pending,
                         "requested verifier is outside the selected run scope",
                     ));
                 }
-                return Ok(disposition(
-                    "pending",
+                return Ok(refuse(
+                    Disposition::Pending,
                     "requested verifier is unavailable in the selected policy",
                 ));
             };
@@ -864,8 +927,8 @@ fn reserve(
                     .iter()
                     .any(|declared| declared.id == binding.id)
             {
-                return Ok(disposition(
-                    "conflict",
+                return Ok(refuse(
+                    Disposition::Conflict,
                     "a proposal cannot reuse a declared verifier ID",
                 ));
             }
@@ -876,7 +939,7 @@ fn reserve(
                 &source,
                 &binding,
             ) {
-                return Ok(disposition("rejected", &error.to_string()));
+                return Ok(reject(error.to_string()));
             }
             (binding, subject, source)
         }
@@ -885,10 +948,11 @@ fn reserve(
     let subject = repo.tree(&subject)?;
     let outside = scope_exclusions(repo.as_ref(), &run.baseline, &subject, &run.scope)?;
     if !outside.is_empty() {
-        return Ok(json!({
-            "schema_version": 1, "disposition": "rejected",
-            "reason": "subject changes paths outside the selected scope", "paths": outside,
-        }));
+        return Ok(Disposition::Rejected(Rejection {
+            reason: "subject changes paths outside the selected scope".to_owned(),
+            paths: Some(outside),
+        })
+        .into());
     }
     let attempt_id = context.ids.new_id();
     run.attempts.push(Attempt {
@@ -904,9 +968,12 @@ fn reserve(
         execution: None,
     });
     record_run(tx, run, "reserved")?;
-    Ok(
-        json!({"schema_version": 1, "disposition": "reserved", "run_id": run.id, "attempt_id": attempt_id, "decided_revision": run.revision.to_string()}),
-    )
+    Ok(Disposition::Reserved(AttemptDecision {
+        run_id: run.id.clone(),
+        attempt_id,
+        decided_revision: run.revision.to_string(),
+    })
+    .into())
 }
 
 fn repository_for_run(
@@ -933,11 +1000,11 @@ fn record_run(tx: &dyn Transaction, run: &mut Run, event: &str) -> Result<()> {
     tx.save_run(&run.id, run.revision, event, &serde_json::to_string(run)?)
 }
 
-fn replay(records: &dyn Records, request_id: &str, payload: &str) -> Result<Option<Value>> {
+fn replay(records: &dyn Records, request_id: &str, payload: &str) -> Result<Option<Response>> {
     match records.request(request_id)? {
         Some((previous, result)) if previous == payload => Ok(Some(serde_json::from_str(&result)?)),
-        Some(_) => Ok(Some(disposition(
-            "conflict",
+        Some(_) => Ok(Some(refuse(
+            Disposition::Conflict,
             "request identity has different material inputs",
         ))),
         None => Ok(None),
@@ -948,13 +1015,9 @@ fn record_request(
     tx: &dyn Transaction,
     request_id: &str,
     payload: &str,
-    result: &Value,
+    result: &Response,
 ) -> Result<()> {
     tx.save_request(request_id, payload, &serde_json::to_string(result)?)
-}
-
-fn disposition(kind: &str, reason: &str) -> Value {
-    json!({"schema_version": 1, "disposition": kind, "reason": reason})
 }
 
 fn validate_id(id: &str) -> Result<()> {
