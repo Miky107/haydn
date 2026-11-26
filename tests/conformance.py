@@ -1032,6 +1032,9 @@ exit "$failed"
             )
             outputs["history"] = report("history", "--store", fixture.store, "--run", run)
             outputs["status"] = report("status", "--store", fixture.store, "--run", run)
+            outputs["preview"] = report(
+                "preview", "--store", fixture.store, "--run", run, "--subject", candidate,
+            )
             outputs["continue"] = report(
                 "continue", "--store", fixture.store, "--run", run, "--max-transitions", "1",
             )

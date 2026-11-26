@@ -52,6 +52,7 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Which result did each attempt give each required case, and which failing inputs are kept? | `cases [--store PATH] --run RUN_UUID [--case NAME]` |
 | Did the candidate break a case under matched conditions? | `attribute [--store PATH] --run RUN_UUID --case NAME [--verifier ID] [--candidate TREE_ID]` |
 | Keep the input that made a case fail | `keep-input [--store PATH] --run RUN_UUID --revision REV --attempt ATTEMPT_UUID --case NAME --input FILE --kind concrete\|seed\|replay_token\|reference --generator NAME [--minimized-from sha256:HEX]` |
+| What would a commit, the index, the working tree or a patch need before delivery? | `preview [--store PATH] --run RUN_UUID (--subject TREE_ID \| --staged \| --working-tree [--include PATH]... \| --patch FILE --base TREE_ID)` |
 
 A refusal naming `store upgrade` means the store predates this build: report it and upgrade only when the operator asks. A store under maintenance keeps state changes pending; retry after it ends. A backup passed as `--store` answers reads but never admits or launches work.
 
@@ -70,6 +71,8 @@ A run has one owning store. After `transfer export` the source keeps a read-only
 `run archive` makes a settled run read-only: `runs list` then reports it as `archived`. The archive catalogues the run record and each attempt's output as artifacts and removes only the containers that carry the attempt's ownership label. `artifact show` reports a payload as `available`, `missing`, or `corrupt`; never repair a missing or corrupt payload yourself.
 
 `attribute` compares a case's baseline and candidate observations under the same binding, runner and declared inputs. One divergent pair is not a regression: follow `needed`, which asks for repeats of both, a missing observation, or a control. `keep-input` keeps only an input from an attempt that reported the case failed. A seed or replay token stays `replay_qualified` only while the verifier runs under the conditions it failed under. A kept input's `reproduction` stays `unverified` until a replay of it (see [coordinator requests](coordinator.md)) finishes under the subject, runner and binding it was kept from; then it is `reproduced` if the case still fails, else `not_reproduced`.
+
+`preview` evaluates a candidate against the run's receipts and policy without running a verifier or writing the checkout, the index or the object store. Each verify check reports `receipt_applicable`, `run_required`, `fresh_execution_required` (policy wants a new execution; the historical attempt is named), or `indeterminate` (an attempt is pending, or the candidate differs from a receipt only at unresolved paths). `verifier_inputs` lists declared inputs that differ from the policy tree, by role and case. The working tree reads tracked paths as they are on disk, without filters; untracked or ignored paths count only when named with `--include`. Unmerged, missing or unreadable paths appear under `unresolved`. The subject manifest and patch are catalogued for `artifact show`; preview records nothing else and is not evidence for delivery.
 
 ## Performance comparisons
 
