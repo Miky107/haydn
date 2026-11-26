@@ -24,6 +24,8 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | What is the state of a run for a candidate? | `handoff --repo . --run RUN_UUID --subject TREE_ID [--store PATH]` |
 | What has a run spent, and which deadlines hold? | `budget --run RUN_UUID [--store PATH]` |
 | How do a run's design experiments compare? | `experiments --run RUN_UUID [--store PATH]` |
+| Which presets and extensions does a catalog offer? | `catalog list [--dir PATH \| --git URL --ref REF]`, then `catalog show NAME [--extension] [--version V] [--digest D]`; see [catalogs](catalogs.md) |
+| Which extensions does the root policy pin, and do they resolve? | `extension list\|check --repo . --policy-ref REF`; `extension show ID --repo . --policy-ref REF` prints its skills |
 
 `discover` through the wrapper also reads `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, and `GEMINI.md` at any depth. The core alone reads only tool-neutral sources.
 

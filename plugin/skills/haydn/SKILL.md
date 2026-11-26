@@ -17,6 +17,7 @@ When a question has a Haydn command, run the command and use its answer. Do not 
 | What to run next for a run | `status --run RUN_UUID` |
 | Take a run's own launch and reconcile steps | `continue --run RUN_UUID --request-id NEW_UUID --max-transitions N` |
 | Which rules and verifiers apply | `discover --repo . --policy-ref REF` |
+| What the playbooks of a pinned extension say | `extension list --repo . --policy-ref REF`, then `extension show ID --repo . --policy-ref REF` ([catalogs](references/catalogs.md)) |
 | What changed, pinned to tree IDs | `review --repo . --base REF --candidate REF` |
 | Which functions and calls changed | `structural --repo . --base TREE_ID --candidate TREE_ID` |
 | Which locked packages changed | `packages --repo . --base TREE_ID --candidate TREE_ID` |
