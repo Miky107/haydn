@@ -4,6 +4,7 @@
 mod assignments;
 mod integration;
 mod replay;
+mod retention;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

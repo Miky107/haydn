@@ -686,6 +686,11 @@ enum ArtifactAction {
         #[arg(long)]
         digest: String,
     },
+    /// Reclaim payloads and request records whose runs' retention has elapsed since archive.
+    Prune {
+        #[arg(long)]
+        store: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1475,6 +1480,17 @@ fn run(cli: Cli) -> Result<()> {
             let store = run_store(store)?;
             let artifacts = FsArtifactStore::beside(store.path())?;
             emit(&coordinator::show_artifact(&store, &artifacts, &digest)?)
+        }
+        Command::Artifact {
+            action: ArtifactAction::Prune { store },
+        } => {
+            let store = run_store(store)?;
+            let artifacts = FsArtifactStore::beside(store.path())?;
+            emit(&coordinator::prune_artifacts(coordinator::Pruning {
+                store: &store,
+                artifacts: &artifacts,
+                clock: clock()?,
+            })?)
         }
         Command::Performance { action } => performance(action),
         Command::Transfer { action } => transfer(action),

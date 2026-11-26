@@ -23,7 +23,8 @@ class ArtifactTests(unittest.TestCase):
         self.folder = Path(folder.name)
         self.fixture = Fixture(self.folder)
         self.baseline = self.fixture.tree(FILES)
-        self.run = self.fixture.request(opening(self.baseline))["run_id"]
+        self.opened = opening(self.baseline)
+        self.run = self.fixture.request(self.opened)["run_id"]
 
     def report(self, *argv):
         return json.loads(self.fixture.cli(*argv).stdout)
@@ -118,6 +119,35 @@ class ArtifactTests(unittest.TestCase):
                 self.fixture.confirm(self.archive_argv(*runtime), "archive")
         self.assertEqual(self.report("runs", "list", "--store", self.fixture.store, "--status", "archived")["runs"],
                          [])
+
+    def prune(self, at):
+        return self.checked("artifact-prune-output", json.loads(self.fixture.cli(
+            "artifact", "prune", "--store", self.fixture.store, env={"HAYDN_TEST_CLOCK": str(at)},
+        ).stdout))
+
+    def test_retention_reclaims_the_archived_record_and_retires_its_requests(self):
+        archived_ms, day = 1_000, 24 * 60 * 60 * 1000
+        archived = self.checked("run-archive-output", self.fixture.confirm(
+            self.archive_argv(), "archive", env={**os.environ, "HAYDN_TEST_CLOCK": str(archived_ms)}))
+        [record] = archived["artifacts"]
+        self.assertEqual(self.prune(archived_ms + 30 * day - 1),
+                         {"schema_version": 1, "pruned_ms": archived_ms + 30 * day - 1,
+                          "expired": [], "retired_requests": []})
+
+        pruned = self.prune(archived_ms + 30 * day)
+        self.assertEqual(pruned["expired"], [{"digest": record["digest"],
+                                              "expired_ms": archived_ms + 30 * day,
+                                              "retention_ms": 30 * day}])
+        self.assertIn({"request_id": self.opened["request_id"], "run_id": self.run,
+                       "retired_ms": archived_ms + 30 * day}, pruned["retired_requests"])
+        self.assertFalse(self.payload(record["digest"]).exists())
+        shown = self.show(record["digest"])
+        self.assertEqual((shown["availability"], shown["expired_ms"]), ("expired", archived_ms + 30 * day))
+        self.refused(("request", "show", "--store", self.fixture.store,
+                      "--request-id", self.opened["request_id"]), "retired with archived run")
+        replayed = self.fixture.request(self.opened)
+        self.assertIn("retired with archived run", json.dumps(replayed))
+        self.assertEqual(self.prune(archived_ms + 60 * day)["expired"], [])
 
     @unittest.skipUnless(os.environ.get("HAYDN_TEST_RUNNER"), "requires a local Docker runner")
     def test_recovery_discharges_the_cleanup_and_archive_keeps_a_replacement(self):

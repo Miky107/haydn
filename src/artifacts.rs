@@ -256,6 +256,15 @@ pub struct ArchiveRecord {
     pub archived_ms: u64,
 }
 
+/// What `artifact prune` reports: the payloads and request records it reclaimed.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct PruneReport {
+    pub schema_version: u32,
+    pub pruned_ms: u64,
+    pub expired: Vec<Expiration>,
+    pub retired_requests: Vec<RetiredRequest>,
+}
+
 /// What `run archive` reports.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ArchiveReport {

@@ -424,7 +424,7 @@ fn request_id(records: &dyn Records, run: &Run, step: &str) -> Result<String> {
         let id = uuid::Builder::from_custom_bytes(bytes)
             .into_uuid()
             .to_string();
-        if records.request(&id)?.is_none() {
+        if records.request(&id)?.is_none() && records.retired(&id)?.is_none() {
             return Ok(id);
         }
         ordinal += 1;

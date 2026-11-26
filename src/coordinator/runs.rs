@@ -166,7 +166,17 @@ pub fn show_request(store: &dyn RunStore, request_id: &str) -> Result<RequestRec
     if !store.exists() {
         return Err(missing().into());
     }
-    let (payload, result) = store.read()?.request(request_id)?.ok_or_else(missing)?;
+    let records = store.read()?;
+    let Some((payload, result)) = records.request(request_id)? else {
+        return Err(match records.retired(request_id)? {
+            Some(retired) => format!(
+                "request {request_id} was retired with archived run {} at {}",
+                retired.run_id, retired.retired_ms
+            ),
+            None => missing(),
+        }
+        .into());
+    };
     let request: Request = serde_json::from_str(&payload)?;
     let decision: Response = serde_json::from_str(&result)?;
     Ok(RequestRecord {

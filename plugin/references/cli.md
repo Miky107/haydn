@@ -68,7 +68,9 @@ You may pause a run or cancel an attempt whenever the user asks or the work must
 
 A run has one owning store. After `transfer export` the source keeps a read-only copy and refuses every change to the run; continue it in the store that imported it.
 
-`run archive` makes a settled run read-only: `runs list` then reports it as `archived`. The archive catalogues the run record and each attempt's output as artifacts and removes only the containers that carry the attempt's ownership label. `artifact show` reports a payload as `available`, `missing`, or `corrupt`; never repair a missing or corrupt payload yourself.
+`run archive` makes a settled run read-only: `runs list` then reports it as `archived`. The archive catalogues the run record and each attempt's output as artifacts and removes only the containers that carry the attempt's ownership label. `artifact show` reports a payload as `available`, `missing`, `corrupt`, or `expired`; never repair a missing or corrupt payload yourself. `status` lists `undischarged_cleanups` while an execution's resources are neither removed by recovery nor settled by archive.
+
+`artifact prune` reclaims a payload once every run referencing it has been archived for the retention the root policy declares under `[retention] artifact_days` (30 days by default), and retires those runs' request records; a retired request ID is refused rather than run again. A payload referenced by an unarchived or transferred run stays. Run it only when the operator asks.
 
 `attribute` compares a case's baseline and candidate observations under the same binding, runner and declared inputs. One divergent pair is not a regression: follow `needed`, which asks for repeats of both, a missing observation, or a control. `keep-input` keeps only an input from an attempt that reported the case failed. A seed or replay token stays `replay_qualified` only while the verifier runs under the conditions it failed under. A kept input's `reproduction` stays `unverified` until a replay of it (see [coordinator requests](coordinator.md)) finishes under the subject, runner and binding it was kept from; then it is `reproduced` if the case still fails, else `not_reproduced`.
 
@@ -113,6 +115,7 @@ These ask for confirmation at an interactive terminal. A model must not run them
 | Hand a run to another store | `transfer export --run RUN_UUID --to-store STORE_ID --to NEW_PATH` |
 | Take a run handed to this store | `transfer import --from BUNDLE_PATH` |
 | Close a settled run and clean up its containers | `run archive --run RUN_UUID [--docker-bin PATH --docker-socket PATH]` |
+| Reclaim payloads and request records past their retention | `artifact prune [--store PATH]` |
 
 ## Identities
 

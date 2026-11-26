@@ -22,6 +22,7 @@ mod reports;
 mod request;
 mod response;
 mod restrictions;
+mod retention;
 mod runs;
 mod scope;
 mod status;
@@ -91,6 +92,7 @@ use response::{
 pub use restrictions::{
     FactCase, ProposalInput, RestrictionReport, TrialGrade, propose_restriction,
 };
+pub use retention::{Pruning, prune_artifacts};
 pub use runs::{
     RequestRecord, RunFilter, RunHistory, RunList, RunStatus, history, list_runs, request_run_id,
     show_request, transferable,
@@ -1521,7 +1523,12 @@ fn replay(records: &dyn Records, request_id: &str, payload: &str) -> Result<Opti
             Disposition::Conflict,
             "request identity has different material inputs",
         ))),
-        None => Ok(None),
+        None => Ok(records.retired(request_id)?.map(|retired| {
+            refuse(
+                Disposition::Conflict,
+                format!("request was retired with archived run {}", retired.run_id),
+            )
+        })),
     }
 }
 
