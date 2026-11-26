@@ -19,9 +19,10 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Where does a C or C++ symbol resolve on each side? | `definitions --help`; needs an approved local clangd image |
 | What does a valid review look like? | `schema review` (also `review-schema`) |
 | Which contract, commands, and input schemas does this build support? | `version --json`, then `schema NAME` for `review`, `coordinator-request`, or `policy` |
-| What will a read command print? | `schema NAME` for `discover-output`, `review-output`, `generated-output`, `read-source-output`, or `validate-review-output` |
+| What will a read command print? | `schema NAME` for `discover-output`, `receipt-verify-output`, `review-output`, `generated-output`, `read-source-output`, or `validate-review-output` |
 | Are a review's cited locations real? | `validate-review --repo . --base TREE_ID --candidate TREE_ID < review.json` |
 | What is the state of a run for a candidate? | `handoff --repo . --run RUN_UUID --subject TREE_ID [--store PATH]` |
+| Is a portable receipt intact, and is its candidate still current? | `receipt verify FILE [--repo PATH]`, needs no store; see [receipts](receipts.md) |
 | What has a run spent, and which deadlines hold? | `budget --run RUN_UUID [--store PATH]` |
 | How do a run's design experiments compare? | `experiments --run RUN_UUID [--store PATH]` |
 | Which presets and extensions does a catalog offer? | `catalog list [--dir PATH \| --git URL --ref REF]`, then `catalog show NAME [--extension] [--version V] [--digest D]`; see [catalogs](catalogs.md) |
@@ -40,6 +41,7 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Keep an inspection-only copy | `store backup [--store PATH] --to NEW_PATH` |
 | Which runs does the store hold, and where does each stand? | `runs list [--store PATH] [--repository PATH] [--status STATUS] [--subject TREE_ID]` |
 | What did a recorded request ask, and what was decided? | `request show [--store PATH] --request-id UUID` |
+| Write a portable receipt for an attempt or a delivery | `receipt export --run RUN_UUID [--attempt ATTEMPT \| --delivery] [--store PATH]` |
 | Hold new work in a run for the operator | `pause [--store PATH] --run RUN_UUID --request-id UUID [--reason TEXT]` |
 | Move an assignment's target ref to its commit | `integrate [--store PATH] --run RUN_UUID --assignment ASSIGNMENT_UUID --commit COMMIT --request-id UUID` |
 | Stop one attempt: retire a reservation or stop its execution | `cancel [--store PATH] --run RUN_UUID --attempt ATTEMPT_UUID --request-id UUID [runner options]` |
