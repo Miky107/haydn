@@ -21,6 +21,7 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | What will a read command print? | `schema NAME` for `discover-output`, `review-output`, `read-source-output`, or `validate-review-output` |
 | Are a review's cited locations real? | `validate-review --repo . --base TREE_ID --candidate TREE_ID < review.json` |
 | What is the state of a run for a candidate? | `handoff --repo . --run RUN_UUID --subject TREE_ID [--store PATH]` |
+| What has a run spent, and which deadlines hold? | `budget --run RUN_UUID [--store PATH]` |
 
 `discover` through the wrapper also reads `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, and `GEMINI.md` at any depth. The core alone reads only tool-neutral sources.
 

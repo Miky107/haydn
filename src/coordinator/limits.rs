@@ -370,3 +370,212 @@ fn charge_state(attempts: &[Attempt], attempt_id: &str) -> ChargeState {
         None => ChargeState::Launched,
     }
 }
+
+/// What `haydn budget` reports for one run.
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct BudgetReport {
+    pub schema_version: u32,
+    pub run_id: String,
+    pub revision: String,
+    /// The reading the deadline states were computed from. It is not recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_at_ms: Option<u64>,
+    pub budgets: Vec<BudgetStatus>,
+    pub deadlines: Vec<DeadlineStatus>,
+    /// Recorded clock readings and the decisions they supported, oldest first.
+    pub observations: Vec<Observation>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct BudgetStatus {
+    #[serde(flatten)]
+    pub declared: Declared,
+    pub enforcement: Enforcement,
+    pub usage: Usage,
+    pub charges: Vec<ChargeStatus>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Enforcement {
+    /// Admission refuses work that would exceed the limit.
+    Enforced,
+    /// A target: usage is reported without refusing work.
+    Advisory,
+    /// The unit has no qualified per-admission bound; nothing is charged or refused.
+    Pending,
+    /// Readings are recorded at the boundary, but haydn cannot act on expiry there.
+    Observed,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Usage {
+    Counted {
+        settled: u64,
+        outstanding: u64,
+        released: u64,
+        available: u64,
+        breached: bool,
+    },
+    /// Usage in a metered unit the host does not observe.
+    Unknown,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct ChargeStatus {
+    pub attempt_id: String,
+    pub amount: u64,
+    pub state: ChargeState,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct DeadlineStatus {
+    #[serde(flatten)]
+    pub deadline: Deadline,
+    pub measured_from: Start,
+    pub enforcement: Enforcement,
+    pub subjects: Vec<SubjectStatus>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct SubjectStatus {
+    /// The attempt or checkpoint; absent for the run itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
+    pub state: DeadlineState,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeadlineState {
+    Open,
+    /// An expiry is recorded, or the reading is at or past the expiry.
+    Expired,
+    /// The elapsed limit's starting event has not been recorded.
+    NotStarted,
+    /// The reading is behind a recorded reading.
+    Unresolved,
+}
+
+impl RunLimits {
+    pub(super) fn report(
+        &self,
+        run_id: &str,
+        revision: i64,
+        attempts: &[Attempt],
+        clock: &dyn Clock,
+    ) -> BudgetReport {
+        let budgets = self
+            .budgets
+            .iter()
+            .map(|declared| {
+                let budget = &declared.budget;
+                if !budget.unit.managed() {
+                    return BudgetStatus {
+                        declared: declared.clone(),
+                        enforcement: Enforcement::Pending,
+                        usage: Usage::Unknown,
+                        charges: Vec::new(),
+                    };
+                }
+                let counted = self.counted(&budget.id, attempts);
+                let used = counted.settled.saturating_add(counted.outstanding);
+                BudgetStatus {
+                    declared: declared.clone(),
+                    enforcement: match budget.kind {
+                        Kind::Ceiling => Enforcement::Enforced,
+                        Kind::Target => Enforcement::Advisory,
+                    },
+                    usage: Usage::Counted {
+                        settled: counted.settled,
+                        outstanding: counted.outstanding,
+                        released: counted.released,
+                        available: budget.limit.saturating_sub(used),
+                        breached: used > budget.limit,
+                    },
+                    charges: self
+                        .charges
+                        .iter()
+                        .filter(|charge| charge.budget_id == budget.id)
+                        .map(|charge| ChargeStatus {
+                            attempt_id: charge.attempt_id.clone(),
+                            amount: charge.amount,
+                            state: charge_state(attempts, &charge.attempt_id),
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        let observed_at_ms = (!self.deadlines.is_empty()).then(|| clock.now_ms());
+        let deadlines = self
+            .deadlines
+            .iter()
+            .map(|deadline| self.deadline_status(deadline, attempts, observed_at_ms))
+            .collect();
+        BudgetReport {
+            schema_version: 1,
+            run_id: run_id.to_owned(),
+            revision: revision.to_string(),
+            observed_at_ms,
+            budgets,
+            deadlines,
+            observations: self.observations.clone(),
+        }
+    }
+
+    fn deadline_status(
+        &self,
+        deadline: &Deadline,
+        attempts: &[Attempt],
+        now: Option<u64>,
+    ) -> DeadlineStatus {
+        let measured_from = deadline.governs.starts_at();
+        let subjects: Vec<Option<String>> = match measured_from {
+            Start::RunOpened => vec![None],
+            Start::AttemptLaunched => attempts
+                .iter()
+                .filter(|attempt| self.started(measured_from, &attempt.id))
+                .map(|attempt| Some(attempt.id.clone()))
+                .collect(),
+            Start::CheckpointHeld => self
+                .starts
+                .iter()
+                .filter(|start| start.event == measured_from)
+                .map(|start| Some(start.subject.clone()))
+                .collect(),
+        };
+        let subjects = subjects
+            .into_iter()
+            .map(|subject| {
+                let expires_at_ms = self.expires_at(deadline, subject.as_deref());
+                let recorded = self
+                    .recorded_expiries(deadline.governs, subject.as_deref())
+                    .contains(&deadline.id);
+                let state = match (expires_at_ms, now, self.latest_reading_ms) {
+                    _ if recorded => DeadlineState::Expired,
+                    (None, ..) => DeadlineState::NotStarted,
+                    (_, Some(now), Some(latest)) if now < latest => DeadlineState::Unresolved,
+                    (Some(expiry), Some(now), _) if now >= expiry => DeadlineState::Expired,
+                    _ => DeadlineState::Open,
+                };
+                SubjectStatus {
+                    subject,
+                    expires_at_ms,
+                    state,
+                }
+            })
+            .collect();
+        DeadlineStatus {
+            deadline: deadline.clone(),
+            measured_from,
+            enforcement: match deadline.governs {
+                Governs::CheckpointHolds => Enforcement::Observed,
+                Governs::NewLaunches | Governs::RunningWork => Enforcement::Enforced,
+            },
+            subjects,
+        }
+    }
+}

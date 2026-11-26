@@ -974,6 +974,7 @@ exit "$failed"
             outputs["handoff"] = report(
                 "handoff", "--store", fixture.store, "--run", run, "--subject", candidate,
             )
+            outputs["budget"] = report("budget", "--store", fixture.store, "--run", run)
             outputs["store status"] = report("store", "status", "--store", fixture.store)
             outputs["store upgrade"] = report("store", "upgrade", "--store", fixture.store)
             outputs["store backup"] = report(

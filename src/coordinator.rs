@@ -35,6 +35,7 @@ use evaluation::{Evaluation, review_for_delivery};
 pub use evaluation::{ReviewerAttestation, prepare_review, record_review};
 pub use execution::supervise;
 use execution::{launch, observe_execution};
+pub use limits::BudgetReport;
 use limits::{Assessment, Boundary, RunLimits};
 use receipt::{Outcome, Receipt};
 pub use reports::{Metrics, compare_references, dependency_evidence, repository_metrics};
@@ -574,6 +575,19 @@ fn touches_inputs(changes: &[Change], inputs: &[String]) -> bool {
             .iter()
             .any(|input| Path::new(&change.path).starts_with(input))
     })
+}
+
+/// Report the budgets, charges and deadlines of one run.
+pub fn budget_report(context: RunContext<'_>, run_id: &str) -> Result<BudgetReport> {
+    let store = context.store;
+    if !store.exists() {
+        return Err("run store does not exist".into());
+    }
+    let records = store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("run does not exist")?;
+    Ok(run
+        .limits
+        .report(&run.id, run.revision, &run.attempts, context.clock))
 }
 
 pub fn handoff(

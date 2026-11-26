@@ -36,6 +36,16 @@ If the observation remains pending, keep the original attempt. Use a fresh reque
 
 Supply `request_id` on `inspect` to recover the recorded decision for a request in the identified run, including a confirmed terminal control. This read provides no launch authority.
 
+## Budgets and deadlines
+
+Add `budgets` and `deadlines` to the open input only when the user or task states the limits. Policy `[[budgets]]` apply to every run and cannot be redeclared. Use `schema coordinator-request` for the field shapes.
+
+```json
+"budgets":[{"id":"BUDGET_ID","unit":"attempts","limit":LIMIT}],"deadlines":[{"id":"DEADLINE_ID","governs":"new_launches","limit":{"measure":"elapsed","duration_ms":DURATION_MS}}]
+```
+
+Each reservation charges every applicable `attempts` budget. A retired attempt releases its charge. `budget_exhausted` and `deadline_expired` are final for that request: report the named budget or deadline and do not retry with a fresh request ID. A `pending` reservation or launch after a clock discontinuity stays pending until the clock passes its last recorded reading. An expiry before the backend start retires the attempt with `outcome: deadline_expired_before_start`. A `running_work` deadline stops the attempt at the next reconcile with the approved runner. `tokens` and `cost_micros` budgets are reported with `enforcement: pending`; nothing meters them yet. Read the state with `scripts/haydn budget --run RUN_UUID`.
+
 ## Revise the selected run's paths
 
 Use the same run when the operator changes the allowed repository paths. Inspect the current revision and present the complete requested scope and reason. The operator confirms the change at a local interactive terminal.
