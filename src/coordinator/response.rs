@@ -65,6 +65,25 @@ pub(super) enum Disposition {
         checkpoint_ids: Vec<String>,
         decided_revision: String,
     },
+    /// A run budget ceiling refuses the admission (ADR 0030).
+    BudgetExhausted {
+        run_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attempt_id: Option<String>,
+        budget_id: String,
+        limit: u64,
+        settled: u64,
+        outstanding: u64,
+    },
+    /// A recorded deadline has expired for this boundary (ADR 0045).
+    DeadlineExpired {
+        run_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attempt_id: Option<String>,
+        deadline_ids: Vec<String>,
+        observed_at_ms: u64,
+        decided_revision: String,
+    },
     Observed {
         run_id: String,
         attempt_id: String,
@@ -264,6 +283,8 @@ impl Response {
             | Armed { run_id, .. }
             | ScopeRevised { run_id, .. }
             | CheckpointHeld { run_id, .. }
+            | BudgetExhausted { run_id, .. }
+            | DeadlineExpired { run_id, .. }
             | Observed { run_id, .. }
             | EvaluationClaimed { run_id, .. }
             | EvaluationRecorded { run_id, .. }

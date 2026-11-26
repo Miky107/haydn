@@ -13,14 +13,21 @@ use crate::coordinator::ports::{LaunchError, Supervisor};
 pub struct ProcessSupervisor {
     store: PathBuf,
     backend_args: Vec<OsString>,
+    env: Option<(OsString, OsString)>,
 }
 
 impl ProcessSupervisor {
     /// `backend_args` must select the same execution backend in the child process.
-    pub fn new(store: &Path, backend_args: Vec<OsString>) -> Self {
+    /// `env` is the one variable the cleared child environment keeps.
+    pub fn new(
+        store: &Path,
+        backend_args: Vec<OsString>,
+        env: Option<(OsString, OsString)>,
+    ) -> Self {
         Self {
             store: store.to_owned(),
             backend_args,
+            env,
         }
     }
 }
@@ -37,6 +44,7 @@ impl Supervisor for ProcessSupervisor {
             .args(["--run", run_id, "--attempt", attempt_id])
             .args(&self.backend_args)
             .env_clear()
+            .envs(self.env.clone())
             .current_dir("/")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())

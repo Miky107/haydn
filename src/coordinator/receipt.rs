@@ -17,6 +17,10 @@ pub(super) enum Outcome {
     #[serde(rename = "outcome_unknown")]
     Unknown,
     ScopeChangedBeforeStart,
+    /// A new-launch or running-work deadline expired before the backend start.
+    DeadlineExpiredBeforeStart,
+    /// The clock could not establish deadline eligibility before the backend start.
+    ClockUnresolvedBeforeStart,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]

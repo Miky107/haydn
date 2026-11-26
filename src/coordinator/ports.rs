@@ -7,12 +7,20 @@ pub struct RunContext<'a> {
     pub store: &'a dyn RunStore,
     pub repositories: &'a dyn RepositoryProvider,
     pub ids: &'a dyn Ids,
+    pub clock: &'a dyn Clock,
 }
 
 /// Source of fresh identifiers for runs, attempts, checkpoints, evaluations and deliveries.
-/// The core reads no clock and no randomness of its own; deadlines belong to the execution backend.
+/// The core reads no randomness of its own.
 pub trait Ids {
     fn new_id(&self) -> String;
+}
+
+/// The only time source of the core. A reading that affects a decision is recorded with it,
+/// so a replay reads the recorded value instead of the clock.
+pub trait Clock {
+    /// Milliseconds since the Unix epoch.
+    fn now_ms(&self) -> u64;
 }
 
 pub trait Operator {

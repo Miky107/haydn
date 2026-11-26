@@ -1,0 +1,372 @@
+//! Run budgets (ADR 0030) and deadlines (ADR 0045). Charges and clock readings
+//! live in the run record, so admission and its charge commit together and a
+//! replayed request reads the recorded decision instead of charging again.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::ports::Clock;
+use super::{Attempt, AttemptState};
+use crate::Result;
+use crate::limits::{Budget, Deadline, Governs, Kind, Start, validate_budgets, validate_deadlines};
+
+#[derive(Default, Deserialize, Serialize)]
+pub(super) struct RunLimits {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    budgets: Vec<Declared>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    charges: Vec<Charge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deadlines: Vec<Deadline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opened_at_ms: Option<u64>,
+    /// The highest clock reading recorded. A lower reading leaves eligibility unresolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    latest_reading_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    starts: Vec<Started>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    observations: Vec<Observation>,
+}
+
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+pub struct Declared {
+    pub source: Source,
+    pub budget: Budget,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// Declared by the request that opened the run.
+    Request,
+    /// Declared by the repository policy the run was opened on.
+    Policy,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Charge {
+    budget_id: String,
+    attempt_id: String,
+    amount: u64,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Started {
+    event: Start,
+    subject: String,
+    at_ms: u64,
+}
+
+/// One clock reading and the decision it supported.
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+pub struct Observation {
+    pub at_ms: u64,
+    pub boundary: Boundary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(flatten)]
+    pub decision: Decision,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Boundary {
+    Reserve,
+    Launch,
+    Start,
+    Reconcile,
+    CheckpointHeld,
+}
+
+#[derive(Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum Decision {
+    Eligible,
+    Expired {
+        deadline_ids: Vec<String>,
+    },
+    /// The reading was behind `latest_reading_ms`.
+    ClockDiscontinuity {
+        latest_reading_ms: u64,
+    },
+}
+
+/// What a deadline check decided at one boundary.
+pub(super) enum Assessment {
+    /// No deadline governs the boundary, or none has expired.
+    Open,
+    Expired {
+        deadline_ids: Vec<String>,
+        at_ms: u64,
+    },
+    /// The clock cannot establish eligibility; the action stays pending.
+    Unresolved,
+}
+
+/// A ceiling that refuses one more admission.
+pub(super) struct Exhausted {
+    pub budget_id: String,
+    pub limit: u64,
+    pub settled: u64,
+    pub outstanding: u64,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChargeState {
+    /// Admitted and not launched; released if the attempt can no longer start.
+    Reserved,
+    /// Launched and not settled; it counts until the attempt settles.
+    Launched,
+    Settled,
+    Released,
+}
+
+impl RunLimits {
+    pub fn open(
+        clock: &dyn Clock,
+        policy: Vec<Budget>,
+        request: Vec<Budget>,
+        deadlines: Vec<Deadline>,
+    ) -> Result<Self> {
+        let budgets: Vec<Declared> = policy
+            .into_iter()
+            .map(|budget| Declared {
+                source: Source::Policy,
+                budget,
+            })
+            .chain(request.into_iter().map(|budget| Declared {
+                source: Source::Request,
+                budget,
+            }))
+            .collect();
+        validate_budgets(&budgets.iter().map(|d| d.budget.clone()).collect::<Vec<_>>())?;
+        validate_deadlines(&deadlines)?;
+        let opened_at_ms = (!deadlines.is_empty()).then(|| clock.now_ms());
+        Ok(Self {
+            budgets,
+            deadlines,
+            opened_at_ms,
+            latest_reading_ms: opened_at_ms,
+            ..Self::default()
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.budgets.is_empty() && self.deadlines.is_empty()
+    }
+
+    pub fn governs(&self, governs: Governs) -> bool {
+        self.deadlines
+            .iter()
+            .any(|deadline| deadline.governs == governs)
+    }
+
+    /// Reserve one charge per applicable budget, or name the ceiling it would exceed.
+    pub fn admit(
+        &mut self,
+        attempts: &[Attempt],
+        verifier: &str,
+        attempt_id: &str,
+    ) -> std::result::Result<(), Exhausted> {
+        self.exhausted(attempts, verifier, 1).map_or(Ok(()), Err)?;
+        let charges: Vec<Charge> = self
+            .applicable(verifier)
+            .map(|declared| Charge {
+                budget_id: declared.budget.id.clone(),
+                attempt_id: attempt_id.to_owned(),
+                amount: 1,
+            })
+            .collect();
+        self.charges.extend(charges);
+        Ok(())
+    }
+
+    /// The first enforced ceiling the counted usage plus `adding` exceeds.
+    pub fn exhausted(
+        &self,
+        attempts: &[Attempt],
+        verifier: &str,
+        adding: u64,
+    ) -> Option<Exhausted> {
+        self.applicable(verifier)
+            .filter(|declared| declared.budget.kind == Kind::Ceiling)
+            .find_map(|declared| {
+                let counted = self.counted(&declared.budget.id, attempts);
+                let used = counted.settled + counted.outstanding;
+                (used.saturating_add(adding) > declared.budget.limit).then(|| Exhausted {
+                    budget_id: declared.budget.id.clone(),
+                    limit: declared.budget.limit,
+                    settled: counted.settled,
+                    outstanding: counted.outstanding,
+                })
+            })
+    }
+
+    fn applicable(&self, verifier: &str) -> impl Iterator<Item = &Declared> {
+        self.budgets.iter().filter(move |declared| {
+            declared.budget.unit.managed()
+                && declared
+                    .budget
+                    .verifier
+                    .as_deref()
+                    .is_none_or(|id| id == verifier)
+        })
+    }
+
+    fn counted(&self, budget_id: &str, attempts: &[Attempt]) -> Counted {
+        let mut counted = Counted::default();
+        for charge in self.charges.iter().filter(|c| c.budget_id == budget_id) {
+            let slot = match charge_state(attempts, &charge.attempt_id) {
+                ChargeState::Settled => &mut counted.settled,
+                ChargeState::Reserved | ChargeState::Launched => &mut counted.outstanding,
+                ChargeState::Released => &mut counted.released,
+            };
+            *slot = slot.saturating_add(charge.amount);
+        }
+        counted
+    }
+
+    /// Record when an event an elapsed deadline measures from happened.
+    pub fn mark_start(&mut self, clock: &dyn Clock, event: Start, subject: &str) {
+        if !self
+            .deadlines
+            .iter()
+            .any(|deadline| deadline.governs.starts_at() == event)
+            || self.started(event, subject)
+        {
+            return;
+        }
+        let at_ms = clock.now_ms();
+        self.latest_reading_ms = self.latest_reading_ms.max(Some(at_ms));
+        self.starts.push(Started {
+            event,
+            subject: subject.to_owned(),
+            at_ms,
+        });
+    }
+
+    /// Check the deadlines that govern `governs` for `subject`, recording the reading and decision.
+    pub fn assess(
+        &mut self,
+        clock: &dyn Clock,
+        boundary: Boundary,
+        governs: Governs,
+        subject: Option<&str>,
+    ) -> Assessment {
+        if !self.governs(governs) {
+            return Assessment::Open;
+        }
+        let at_ms = clock.now_ms();
+        let recorded = self.recorded_expiries(governs, subject);
+        let decision = match self.latest_reading_ms {
+            Some(latest) if at_ms < latest => Decision::ClockDiscontinuity {
+                latest_reading_ms: latest,
+            },
+            _ => {
+                self.latest_reading_ms = Some(at_ms);
+                let mut expired = recorded.clone();
+                for deadline in self.deadlines.iter().filter(|d| d.governs == governs) {
+                    if !expired.contains(&deadline.id)
+                        && self
+                            .expires_at(deadline, subject)
+                            .is_some_and(|expiry| at_ms >= expiry)
+                    {
+                        expired.push(deadline.id.clone());
+                    }
+                }
+                if expired.is_empty() {
+                    Decision::Eligible
+                } else {
+                    Decision::Expired {
+                        deadline_ids: expired,
+                    }
+                }
+            }
+        };
+        self.observations.push(Observation {
+            at_ms,
+            boundary,
+            subject: subject.map(str::to_owned),
+            decision: decision.clone(),
+        });
+        match decision {
+            Decision::Eligible => Assessment::Open,
+            Decision::Expired { deadline_ids } => Assessment::Expired {
+                deadline_ids,
+                at_ms,
+            },
+            // A recorded expiry stands: a reversed clock cannot restore the grant.
+            Decision::ClockDiscontinuity { .. } if !recorded.is_empty() => Assessment::Expired {
+                deadline_ids: recorded,
+                at_ms,
+            },
+            Decision::ClockDiscontinuity { .. } => Assessment::Unresolved,
+        }
+    }
+
+    fn recorded_expiries(&self, governs: Governs, subject: Option<&str>) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        for observation in &self.observations {
+            if let Decision::Expired { deadline_ids } = &observation.decision
+                && observation.subject.as_deref() == subject
+            {
+                for id in deadline_ids {
+                    if !ids.contains(id)
+                        && self
+                            .deadlines
+                            .iter()
+                            .any(|deadline| &deadline.id == id && deadline.governs == governs)
+                    {
+                        ids.push(id.clone());
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    fn expires_at(&self, deadline: &Deadline, subject: Option<&str>) -> Option<u64> {
+        let started = match deadline.governs.starts_at() {
+            Start::RunOpened => self.opened_at_ms,
+            event => self
+                .starts
+                .iter()
+                .find(|start| start.event == event && Some(start.subject.as_str()) == subject)
+                .map(|start| start.at_ms),
+        };
+        match deadline.limit {
+            crate::limits::Limit::Calendar { expires_at_ms } => Some(expires_at_ms),
+            limit => started.map(|started| limit.expires_at(started)),
+        }
+    }
+
+    fn started(&self, event: Start, subject: &str) -> bool {
+        self.starts
+            .iter()
+            .any(|start| start.event == event && start.subject == subject)
+    }
+}
+
+#[derive(Default)]
+struct Counted {
+    settled: u64,
+    outstanding: u64,
+    released: u64,
+}
+
+fn charge_state(attempts: &[Attempt], attempt_id: &str) -> ChargeState {
+    match attempts
+        .iter()
+        .find(|attempt| attempt.id == attempt_id)
+        .map(|attempt| attempt.disposition)
+    {
+        Some(AttemptState::Reserved | AttemptState::Approved) => ChargeState::Reserved,
+        Some(AttemptState::Running | AttemptState::OutcomeUnknown) => ChargeState::Launched,
+        Some(AttemptState::Finished) => ChargeState::Settled,
+        // An unknown attempt keeps its charge until its outcome is established.
+        Some(AttemptState::Retired) => ChargeState::Released,
+        None => ChargeState::Launched,
+    }
+}

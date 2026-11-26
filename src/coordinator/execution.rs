@@ -1,9 +1,11 @@
+use crate::limits::{Governs, Start};
 use crate::{Result, checkpoint, output::Output};
 
 use super::{
     Attempt, AttemptDecision, AttemptState, Disposition, Execution, Response, clear_unused_steps,
+    limits::{Assessment, Boundary},
     load_run,
-    ports::{Executor, LaunchError, Observation, RunContext, RunStore},
+    ports::{Clock, Executor, LaunchError, Observation, RunContext, RunStore},
     receipt::{Coverage, Evidence, Exit, Logs, Outcome, Receipt},
     record_request, record_run, refuse, replay, repository_for_run,
     scope::attempt_eligible,
@@ -54,9 +56,36 @@ pub(super) fn launch(
         tx.commit()?;
         return Ok(result);
     }
+    let assessment = run
+        .limits
+        .assess(context.clock, Boundary::Launch, Governs::NewLaunches, None);
+    if let Some(result) = deadline_refusal(tx.as_ref(), &mut run, attempt_id, assessment)? {
+        record_request(tx.as_ref(), request_id, payload, &result)?;
+        tx.commit()?;
+        return Ok(result);
+    }
+    let attempt = run
+        .attempts
+        .iter_mut()
+        .find(|attempt| attempt.id == attempt_id)
+        .ok_or("attempt disappeared during launch")?;
     let boundary = checkpoint::before_launch(&mut run.checkpoints, &attempt.binding.id, attempt_id);
     if !boundary.blocking_ids.is_empty() {
-        if boundary.newly_held {
+        let observed = run.limits.governs(Governs::CheckpointHolds);
+        for hold in &boundary.blocking_ids {
+            if boundary.newly_held {
+                run.limits
+                    .mark_start(context.clock, Start::CheckpointHeld, hold);
+            }
+            // Haydn cannot lift a hold itself, so an overdue hold is only observed.
+            run.limits.assess(
+                context.clock,
+                Boundary::CheckpointHeld,
+                Governs::CheckpointHolds,
+                Some(hold),
+            );
+        }
+        if boundary.newly_held || observed {
             record_run(tx.as_ref(), &mut run, "checkpoint_reached")?;
         }
         let result = Response::from(Disposition::CheckpointHeld {
@@ -73,6 +102,8 @@ pub(super) fn launch(
     let subject = attempt.subject.clone();
     let argv = attempt.binding.argv.clone();
     attempt.disposition = AttemptState::Running;
+    run.limits
+        .mark_start(context.clock, Start::AttemptLaunched, attempt_id);
     record_run(tx.as_ref(), &mut run, "launch_claimed")?;
     let result = Response::from(Disposition::LaunchClaimed(AttemptDecision {
         run_id: run_id.to_owned(),
@@ -126,7 +157,15 @@ pub(super) fn launch(
         Err(error) => Some(LaunchError::Preparation(error.to_string())),
     };
     if error.is_some() {
-        observe_execution(store, run_id, attempt_id, Some(executor), None, error)?;
+        observe_execution(
+            store,
+            context.clock,
+            run_id,
+            attempt_id,
+            Some(executor),
+            None,
+            error,
+        )?;
     }
     Ok(result)
 }
@@ -172,15 +211,23 @@ pub fn supervise(
         .filter(|attempt| attempt.id == attempt_id && attempt.disposition == AttemptState::Running)
         .ok_or("supervision attempt changed before start")?;
     let repo = repository_for_run(context.repositories, &run)?;
-    if attempt.scope_start_revoked
+    let scope_changed = attempt.scope_start_revoked
         || !attempt_eligible(
             repo.as_ref(),
             &run.baseline,
             attempt,
             &run.bindings,
             &run.scope,
-        )?
-    {
+        )?;
+    let withdrawal = if scope_changed {
+        Some((
+            Outcome::ScopeChangedBeforeStart,
+            "start_withdrawn_for_scope",
+        ))
+    } else {
+        start_withdrawal(&mut run, context.clock, attempt_id)
+    };
+    if let Some((outcome, event)) = withdrawal {
         let attempt = run
             .attempts
             .last_mut()
@@ -189,13 +236,13 @@ pub fn supervise(
         attempt.receipt = Some(Receipt {
             attempt_id: attempt_id.to_owned(),
             subject: attempt.subject.clone(),
-            outcome: Outcome::ScopeChangedBeforeStart,
+            outcome,
             evidence: Evidence::Withdrawn {
                 provider_execution_id: execution.execution_id.clone(),
             },
         });
         clear_unused_steps(&mut run.checkpoints, attempt_id);
-        record_run(tx.as_ref(), &mut run, "start_withdrawn_for_scope")?;
+        record_run(tx.as_ref(), &mut run, event)?;
         tx.commit()?;
         executor.cleanup(&execution.execution_id, &execution.snapshot);
         return Ok(());
@@ -227,8 +274,79 @@ pub fn supervise(
     let error = execute()
         .err()
         .map(|error| LaunchError::Uncertain(error.to_string()));
-    observe_execution(store, run_id, attempt_id, Some(executor), None, error)?;
+    observe_execution(
+        store,
+        context.clock,
+        run_id,
+        attempt_id,
+        Some(executor),
+        None,
+        error,
+    )?;
     Ok(())
+}
+
+/// Refuse a launch a new-launch deadline no longer admits. The reservation is retained.
+fn deadline_refusal(
+    tx: &dyn super::ports::Transaction,
+    run: &mut super::Run,
+    attempt_id: &str,
+    assessment: Assessment,
+) -> Result<Option<Response>> {
+    Ok(match assessment {
+        Assessment::Open => None,
+        Assessment::Expired {
+            deadline_ids,
+            at_ms,
+        } => {
+            record_run(tx, run, "deadline_expired")?;
+            Some(
+                Disposition::DeadlineExpired {
+                    run_id: run.id.clone(),
+                    attempt_id: Some(attempt_id.to_owned()),
+                    deadline_ids,
+                    observed_at_ms: at_ms,
+                    decided_revision: run.revision.to_string(),
+                }
+                .into(),
+            )
+        }
+        Assessment::Unresolved => {
+            record_run(tx, run, "clock_unresolved")?;
+            Some(refuse(
+                Disposition::Pending,
+                "the clock reading is behind a recorded reading; deadline eligibility is unresolved",
+            ))
+        }
+    })
+}
+
+/// Whether a deadline withdraws the attempt at its backend start.
+fn start_withdrawal(
+    run: &mut super::Run,
+    clock: &dyn Clock,
+    attempt_id: &str,
+) -> Option<(Outcome, &'static str)> {
+    let launches = run
+        .limits
+        .assess(clock, Boundary::Start, Governs::NewLaunches, None);
+    let running = run.limits.assess(
+        clock,
+        Boundary::Start,
+        Governs::RunningWork,
+        Some(attempt_id),
+    );
+    match (launches, running) {
+        (Assessment::Expired { .. }, _) | (_, Assessment::Expired { .. }) => Some((
+            Outcome::DeadlineExpiredBeforeStart,
+            "start_withdrawn_for_deadline",
+        )),
+        (Assessment::Unresolved, _) | (_, Assessment::Unresolved) => Some((
+            Outcome::ClockUnresolvedBeforeStart,
+            "start_withdrawn_for_clock",
+        )),
+        (Assessment::Open, Assessment::Open) => None,
+    }
 }
 
 fn record_execution(
@@ -258,6 +376,7 @@ fn record_execution(
 
 pub(super) fn observe_execution(
     store: &dyn RunStore,
+    clock: &dyn Clock,
     run_id: &str,
     attempt_id: &str,
     executor: Option<Executor<'_>>,
@@ -291,6 +410,7 @@ pub(super) fn observe_execution(
     }
 
     let mut cleanup = None;
+    let mut stop = None;
     let result = if let Some(mut run) = load_run(tx.as_ref(), run_id)?
         && let Some(attempt) = run
             .attempts
@@ -350,6 +470,25 @@ pub(super) fn observe_execution(
                 },
             });
             true
+        } else if let Observation::Pending(_) = &observation
+            && attempt.disposition == AttemptState::Running
+            && let Some(execution) = attempt.execution.as_mut()
+            && !execution.deadline_exceeded
+            && let Assessment::Expired { .. } = run.limits.assess(
+                clock,
+                Boundary::Reconcile,
+                Governs::RunningWork,
+                Some(attempt_id),
+            )
+        {
+            // Without the approved runner the expiry is only observed; the stop waits for it.
+            if executor
+                .is_some_and(|executor| attempt.runner.as_deref() == Some(&executor.identity()))
+            {
+                execution.deadline_exceeded = true;
+                stop = Some(execution.execution_id.clone());
+            }
+            true
         } else {
             false
         };
@@ -380,6 +519,9 @@ pub(super) fn observe_execution(
         record_request(tx.as_ref(), id, payload, &result)?;
     }
     tx.commit()?;
+    if let (Some(execution_id), Some(executor)) = (stop, executor) {
+        executor.backend.stop_after_timeout(&execution_id)?;
+    }
     if let (Some(execution), Some(executor)) = (cleanup, executor) {
         executor.cleanup(&execution.execution_id, &execution.snapshot);
     }

@@ -1,6 +1,7 @@
 mod delivery;
 mod evaluation;
 mod execution;
+mod limits;
 pub mod ports;
 mod receipt;
 mod reports;
@@ -34,6 +35,7 @@ use evaluation::{Evaluation, review_for_delivery};
 pub use evaluation::{ReviewerAttestation, prepare_review, record_review};
 pub use execution::supervise;
 use execution::{launch, observe_execution};
+use limits::{Assessment, Boundary, RunLimits};
 use receipt::{Outcome, Receipt};
 pub use reports::{Metrics, compare_references, dependency_evidence, repository_metrics};
 pub use request::schema as request_schema;
@@ -78,6 +80,8 @@ struct Run {
     delivery_policy: Option<DeliveryPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     deliveries: Vec<Delivery>,
+    #[serde(default, skip_serializing_if = "RunLimits::is_empty")]
+    limits: RunLimits,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -209,6 +213,7 @@ fn dispatch(
             validate_id(&attempt_id)?;
             observe_execution(
                 store,
+                context.clock,
                 &run_id,
                 &attempt_id,
                 executor,
@@ -655,6 +660,8 @@ fn submit(
             policy_ref,
             scope,
             instruction_files,
+            budgets,
+            deadlines,
         } => {
             if run_id.is_some() || expected_revision.is_some() {
                 return Ok(refuse(
@@ -667,6 +674,16 @@ fn submit(
             let policy_tree = repo.tree(&policy_ref)?;
             let discovery =
                 policy_on_tree(repo.as_ref(), &policy_tree, &scope, &instruction_files)?;
+            let limits = match RunLimits::open(context.clock, discovery.budgets, budgets, deadlines)
+            {
+                Ok(limits) => limits,
+                Err(error) => {
+                    let result = reject(error.to_string());
+                    record_request(tx.as_ref(), request_id, payload, &result)?;
+                    tx.commit()?;
+                    return Ok(result);
+                }
+            };
             let mut run = Run {
                 id: context.ids.new_id(),
                 revision: 0,
@@ -687,6 +704,7 @@ fn submit(
                 evaluations: Vec::new(),
                 delivery_policy: discovery.delivery,
                 deliveries: Vec::new(),
+                limits,
             };
             record_run(tx.as_ref(), &mut run, "opened")?;
             Disposition::Accepted {
@@ -955,7 +973,47 @@ fn reserve(
         })
         .into());
     }
+    match run.limits.assess(
+        context.clock,
+        Boundary::Reserve,
+        crate::limits::Governs::NewLaunches,
+        None,
+    ) {
+        Assessment::Open => {}
+        Assessment::Expired {
+            deadline_ids,
+            at_ms,
+        } => {
+            record_run(tx, run, "deadline_expired")?;
+            return Ok(Disposition::DeadlineExpired {
+                run_id: run.id.clone(),
+                attempt_id: None,
+                deadline_ids,
+                observed_at_ms: at_ms,
+                decided_revision: run.revision.to_string(),
+            }
+            .into());
+        }
+        Assessment::Unresolved => {
+            record_run(tx, run, "clock_unresolved")?;
+            return Ok(refuse(
+                Disposition::Pending,
+                "the clock reading is behind a recorded reading; deadline eligibility is unresolved",
+            ));
+        }
+    }
     let attempt_id = context.ids.new_id();
+    if let Err(exhausted) = run.limits.admit(&run.attempts, &binding.id, &attempt_id) {
+        return Ok(Disposition::BudgetExhausted {
+            run_id: run.id.clone(),
+            attempt_id: None,
+            budget_id: exhausted.budget_id,
+            limit: exhausted.limit,
+            settled: exhausted.settled,
+            outstanding: exhausted.outstanding,
+        }
+        .into());
+    }
     run.attempts.push(Attempt {
         id: attempt_id.clone(),
         subject,

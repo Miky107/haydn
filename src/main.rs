@@ -1,5 +1,6 @@
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use haydn::adapters::{analysis, git, lsp, system, terminal::TerminalOperator};
@@ -12,7 +13,7 @@ use haydn::adapters::{
 use haydn::analysis::definitions::{self, DefinitionSide, Occurrence};
 use haydn::analysis::units;
 use haydn::coordinator::{
-    ports::{Executor, Operator, RunContext},
+    ports::{Clock, Executor, Operator, RunContext},
     respond,
 };
 use serde::Serialize;
@@ -368,7 +369,8 @@ struct LocalExecution {
 
 impl LocalExecution {
     fn new(store: &SqliteRunStore, cli: OciCli) -> Result<Self> {
-        let supervisor = ProcessSupervisor::new(store.path(), cli.cli_args());
+        let forwarded = std::env::var_os(TEST_CLOCK).map(|value| (TEST_CLOCK.into(), value));
+        let supervisor = ProcessSupervisor::new(store.path(), cli.cli_args(), forwarded);
         Ok(Self {
             stager: TempDirStager::beside(store.path())?,
             backend: OciBackend::new(cli),
@@ -417,12 +419,30 @@ fn run_store(path: Option<PathBuf>) -> Result<SqliteRunStore> {
     Ok(SqliteRunStore::new(path.map_or_else(default_path, Ok)?))
 }
 
-fn run_context(store: &SqliteRunStore) -> RunContext<'_> {
-    RunContext {
+/// Pins the core clock to a reading in Unix epoch milliseconds, for reproducible test runs.
+const TEST_CLOCK: &str = "HAYDN_TEST_CLOCK";
+
+fn clock() -> Result<&'static dyn Clock> {
+    static PINNED: OnceLock<Option<Option<system::FixedClock>>> = OnceLock::new();
+    let pinned = PINNED.get_or_init(|| {
+        std::env::var(TEST_CLOCK)
+            .ok()
+            .map(|value| value.parse().ok().map(system::FixedClock))
+    });
+    match pinned {
+        None => Ok(&system::SystemClock),
+        Some(Some(clock)) => Ok(clock),
+        Some(None) => Err(format!("{TEST_CLOCK} must be Unix epoch milliseconds").into()),
+    }
+}
+
+fn run_context(store: &SqliteRunStore) -> Result<RunContext<'_>> {
+    Ok(RunContext {
         store,
         repositories: &git::GitRepositories,
         ids: &system::RandomIds,
-    }
+        clock: clock()?,
+    })
 }
 
 fn main() {
@@ -613,7 +633,7 @@ fn run(cli: Cli) -> Result<()> {
             store,
             full,
         } => emit(&coordinator::dependency_evidence(
-            run_context(&run_store(store)?),
+            run_context(&run_store(store)?)?,
             &run,
             &repo,
             &base,
@@ -645,7 +665,7 @@ fn run(cli: Cli) -> Result<()> {
                 subject,
                 request_id,
             } => emit(&coordinator::prepare_review(
-                run_context(&run_store(store)?),
+                run_context(&run_store(store)?)?,
                 &TerminalOperator,
                 &run,
                 &subject,
@@ -674,7 +694,7 @@ fn run(cli: Cli) -> Result<()> {
                             reference: reviewer_ref,
                         });
                 emit(&coordinator::record_review(
-                    run_context(&run_store(store)?),
+                    run_context(&run_store(store)?)?,
                     &TerminalOperator,
                     &run,
                     &request_id,
@@ -691,7 +711,7 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let store = run_store(store)?;
             emit(&coordinator::deliver(
-                run_context(&store),
+                run_context(&store)?,
                 &TerminalOperator,
                 &run,
                 &subject,
@@ -706,7 +726,7 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let store = run_store(store)?;
             emit(&coordinator::handoff(
-                run_context(&store),
+                run_context(&store)?,
                 &repo,
                 &run,
                 &subject,
@@ -716,7 +736,7 @@ fn run(cli: Cli) -> Result<()> {
             let store = run_store(store)?;
             let execution = runner.resolve(&store)?;
             emit(&respond(
-                run_context(&store),
+                run_context(&store)?,
                 &read_input()?,
                 execution.as_ref().map(LocalExecution::executor),
             )?)
@@ -740,7 +760,7 @@ fn run(cli: Cli) -> Result<()> {
                 .ok_or("supervision requires the approved runner")?;
             let token = read_input()?;
             coordinator::supervise(
-                run_context(&store),
+                run_context(&store)?,
                 &run,
                 &attempt,
                 std::str::from_utf8(&token)?,
@@ -785,7 +805,7 @@ fn run(cli: Cli) -> Result<()> {
                 CheckpointAction::Withdraw => checkpoint::Control::Withdraw,
             };
             emit(&coordinator::control_checkpoint(
-                run_context(&store),
+                run_context(&store)?,
                 &TerminalOperator,
                 run,
                 hold,
@@ -805,7 +825,7 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let store = run_store(store)?;
             emit(&coordinator::revise_scope(
-                run_context(&store),
+                run_context(&store)?,
                 &TerminalOperator,
                 run,
                 revision,

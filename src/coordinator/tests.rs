@@ -1,5 +1,5 @@
 //! Drives the coordinator through its ports only: an in-memory store, tree, and execution backend.
-//! No git, container runtime, database, clock, or randomness takes part.
+//! No git, container runtime, database, system clock, or randomness takes part.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::ports::{
-    ExecutionBackend, Executor, Ids, LaunchError, Observation, Operator, Records, RunContext,
-    RunStore, Snapshot, SnapshotStager, Supervisor, Transaction,
+    Clock, ExecutionBackend, Executor, Ids, LaunchError, Observation, Operator, Records,
+    RunContext, RunStore, Snapshot, SnapshotStager, Supervisor, Transaction,
 };
 use super::receipt::{Outcome, Receipt};
 use super::request::{Input, Request};
@@ -16,6 +16,7 @@ use super::response::{AttemptDecision, Disposition, Response};
 use super::{AttemptState, Run, approve, respond, supervise};
 use crate::Result;
 use crate::analysis::ports::SnapshotReader;
+use crate::limits::{Budget, Deadline};
 use crate::repository::{Change, EntryKind, POLICY, RepositoryProvider, RepositoryView, TreeEntry};
 
 const ROOT: &str = "/repository";
@@ -111,6 +112,7 @@ impl Ids for Sequence {
 
 struct Tree {
     materialized: RefCell<Vec<(String, PathBuf)>>,
+    policy: String,
 }
 
 impl SnapshotReader for Tree {
@@ -141,7 +143,7 @@ impl RepositoryView for Tree {
     }
     fn blob(&self, object: &str, _: usize) -> Result<Vec<u8>> {
         Ok(match object {
-            POLICY => POLICY_TEXT,
+            POLICY => self.policy.as_str(),
             _ => "test:\n\ttrue\n",
         }
         .into())
@@ -216,6 +218,8 @@ impl Operator for Confirm {
 #[derive(Default)]
 struct Backend {
     exceeds_deadline: bool,
+    /// Observation reports the execution as still running.
+    running: Cell<bool>,
     calls: RefCell<Vec<String>>,
 }
 
@@ -246,6 +250,9 @@ impl ExecutionBackend for Backend {
         self.calls
             .borrow_mut()
             .push(format!("observe {id} {attempt}"));
+        if self.running.get() {
+            return Ok(Observation::Pending("running".into()));
+        }
         Ok(Observation::Exited {
             source: "memory",
             exit_code: if self.exceeds_deadline { 137 } else { 0 },
@@ -305,20 +312,41 @@ struct World {
     backend: Backend,
     stager: Stager,
     supervisor: Handoffs,
+    clock: FakeClock,
+}
+
+/// A clock the test sets and moves, in either direction.
+#[derive(Default)]
+struct FakeClock(Cell<u64>);
+
+impl Clock for FakeClock {
+    fn now_ms(&self) -> u64 {
+        self.0.get()
+    }
 }
 
 impl World {
     fn new(backend: Backend) -> Self {
+        Self::with_policy(backend, POLICY_TEXT)
+    }
+
+    fn with_policy(backend: Backend, policy: &str) -> Self {
         Self {
             store: MemoryStore::default(),
             repositories: Repositories(Rc::new(Tree {
                 materialized: RefCell::default(),
+                policy: policy.into(),
             })),
             ids: Sequence(Cell::new(0)),
             backend,
             stager: Stager::default(),
             supervisor: Handoffs::default(),
+            clock: FakeClock(Cell::new(1_000)),
         }
+    }
+
+    fn set_clock(&self, reading: u64) {
+        self.clock.0.set(reading);
     }
 
     fn context(&self) -> RunContext<'_> {
@@ -326,6 +354,7 @@ impl World {
             store: &self.store,
             repositories: &self.repositories,
             ids: &self.ids,
+            clock: &self.clock,
         }
     }
 
@@ -342,9 +371,8 @@ impl World {
         respond(self.context(), &bytes, executor).unwrap()
     }
 
-    /// Open a run, reserve the declared verifier, and approve it. Returns (run, attempt).
-    fn approved_attempt(&self) -> (String, String) {
-        let opened = self.send(
+    fn open(&self, budgets: Vec<Budget>, deadlines: Vec<Deadline>) -> Response {
+        self.send(
             Request::Submit {
                 schema_version: 1,
                 run_id: None,
@@ -356,30 +384,55 @@ impl World {
                     policy_ref: "main".into(),
                     scope: Vec::new(),
                     instruction_files: Vec::new(),
+                    budgets,
+                    deadlines,
                 },
             },
             None,
-        );
-        let Disposition::Accepted {
-            run_id: run,
-            decided_revision,
-        } = opened.disposition
-        else {
+        )
+    }
+
+    /// Open a run with these limits. Returns the run id.
+    fn opened(&self, budgets: Vec<Budget>, deadlines: Vec<Deadline>) -> String {
+        let opened = self.open(budgets, deadlines);
+        let Disposition::Accepted { run_id, .. } = opened.disposition else {
             panic!("{}", shown(&opened));
         };
-        let reserved = self.send(
+        run_id
+    }
+
+    fn reserve(&self, run: &str, request_id: &str, verifier: &str) -> Response {
+        self.send(
             Request::Submit {
                 schema_version: 1,
-                run_id: Some(run.clone()),
-                request_id: "reserve".into(),
-                expected_revision: Some(decided_revision),
+                run_id: Some(run.into()),
+                request_id: request_id.into(),
+                expected_revision: Some(self.revision(run)),
                 input: Input::Reserve {
-                    verifier: "unit".into(),
+                    verifier: verifier.into(),
                     subject: "main".into(),
                 },
             },
             None,
-        );
+        )
+    }
+
+    fn revision(&self, run: &str) -> String {
+        self.state(run).revision.to_string()
+    }
+
+    /// Open a run, reserve the declared verifier, and approve it. Returns (run, attempt).
+    fn approved_attempt(&self) -> (String, String) {
+        self.approved_attempt_with(Vec::new(), Vec::new())
+    }
+
+    fn approved_attempt_with(
+        &self,
+        budgets: Vec<Budget>,
+        deadlines: Vec<Deadline>,
+    ) -> (String, String) {
+        let run = self.opened(budgets, deadlines);
+        let reserved = self.reserve(&run, "reserve", "unit");
         let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
             panic!("{}", shown(&reserved));
         };

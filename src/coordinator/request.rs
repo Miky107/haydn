@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::limits::{Budget, Deadline};
 use crate::{checkpoint::Control, repository::Binding};
 
 use super::evaluation::ReviewerAttestation;
@@ -80,6 +81,11 @@ pub(super) enum Input {
         scope: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         instruction_files: Vec<String>,
+        /// Run budgets in addition to the ones the policy declares.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        budgets: Vec<Budget>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        deadlines: Vec<Deadline>,
     },
     Reserve {
         verifier: String,
