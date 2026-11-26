@@ -121,6 +121,31 @@ The result lists added, removed and changed verifiers. Unstarted attempts of ver
 
 A `.haydn.toml` in a subdirectory declares verifiers and a `[workflow]` for that directory. It replaces an outer verifier of the same id only when it governs the whole scope; otherwise the verifier is listed in `policy_conflicts` and reserving it stays `pending` until the operator revises the policy or the scope. When the policy declares `[workflow]` stages, `status` adds a `workflow_step` to `select_verifier`: the next declared check without a successful receipt. Reserve it yourself; the workflow launches nothing.
 
+## Propose a restriction
+
+When the same error recurs, propose the restriction that would prevent it. A proposal is advisory: it never changes the run's policy. Only the operator adopts it, with `revise-policy` on its candidate policy tree.
+
+```sh
+scripts/haydn propose-restriction --run RUN_UUID --revision REVISION --request-id REQUEST_UUID < proposal.json
+```
+
+```json
+{"requirement":"TEXT","cause":"TEXT","consequence":"TEXT","owner":"PATH_OR_TEAM",
+ "route":"HOW_TO_REPEAT_IT","mechanism":"regression_test",
+ "instances":[{"run_id":"RUN_UUID","evidence":{"kind":"finding","finding_id":"FINDING_ID"},"cause":"confirmed"}],
+ "demonstration":{"known_failure":"ATTEMPT_UUID","valid_control":"ATTEMPT_UUID"},
+ "candidate_policy":"POLICY_REF"}
+```
+
+- `mechanism` is `owning_boundary`, `checker`, `regression_test`, `verifier_binding`, `guidance` or `command`.
+- Each instance names a review finding or a failed attempt (`{"kind":"attempt","attempt_id":"ATTEMPT_UUID"}`) of this run or another run of the same repository, and whether its cause is `confirmed`, `unconfirmed` or `different`. Only confirmed instances count. They count once per run and candidate tree. Unconfirmed ones stay open; different ones are excluded.
+- With one occurrence, the proposal needs a `route` that repeats the error. With none, it is refused: keep the correction in its task.
+- Every mechanism except `guidance` and `command` needs a `demonstration`: an attempt of the check that failed on the known failure and an attempt of the same check that succeeded on another tree.
+- `candidate_policy` names the policy tree the operator would adopt. It must declare the demonstrated check. A `verifier_binding` proposal needs one.
+- A `command` proposal names `"fact":{"fact":"TEXT","command":"TEXT","budget":N}` with 1 to 20 trials. Haydn asks a configured trial runner whether the model gets the fact wrong; it needs at least two wrong answers. Without a trial runner the proposal answers `pending` and the error stays a coverage gap. A command proposal sent through `coordinator` is rejected.
+
+`scripts/haydn restrictions --run RUN_UUID` lists the run's proposals with their adoption (`advisory`, `adopted` with the policy request, or `outside_policy`) and the proposals of other runs of the repository, for reuse.
+
 ## Inspect configured case coverage
 
 For an approved repository binding that already emits flat TAP 13, an optional `[verifications.case_report]` table in `.haydn.toml` can declare case names and verifier input paths.

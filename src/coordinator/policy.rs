@@ -41,6 +41,13 @@ pub struct WorkflowStep {
     pub source: String,
 }
 
+impl PolicyRevision {
+    /// The request that moved the run to this policy tree, if it did.
+    pub(super) fn adopted(&self, policy_tree: &str) -> Option<&str> {
+        (self.policy_tree == policy_tree).then_some(self.request_id.as_str())
+    }
+}
+
 struct PolicyChange {
     discovery: RepositoryPolicy,
     added_verifiers: Vec<String>,

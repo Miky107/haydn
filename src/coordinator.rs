@@ -17,6 +17,7 @@ mod receipt;
 mod reports;
 mod request;
 mod response;
+mod restrictions;
 mod runs;
 mod scope;
 mod status;
@@ -42,6 +43,7 @@ use lease::Lease;
 pub use lease::LeaseStatus;
 use ports::{
     Clock, ExecutionBackend, Executor, Operator, Records, RunContext, RunStore, Transaction,
+    TrialRunner,
 };
 
 pub use archive::{Archival, archive_run, show_artifact};
@@ -78,6 +80,9 @@ pub use response::Response;
 use response::{
     AttemptDecision, CaseDisposition, CaseHandoff, Check, CheckpointDecision, Disposition, Handoff,
     Inspection, Next, PendingAttempt, Rejection, Verification, refuse, reject,
+};
+pub use restrictions::{
+    FactCase, ProposalInput, RestrictionReport, TrialGrade, propose_restriction,
 };
 pub use runs::{
     RequestRecord, RunFilter, RunHistory, RunList, RunStatus, history, list_runs, request_run_id,
@@ -151,6 +156,9 @@ struct Run {
     assignments: Vec<assignments::WorkAssignment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     performance: Vec<crate::performance::Comparison>,
+    /// Advisory learned-restriction proposals (ADR 0047).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    restriction_proposals: Vec<restrictions::RestrictionProposal>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -741,6 +749,18 @@ pub fn finding_report(context: RunContext<'_>, run_id: &str) -> Result<FindingRe
     Ok(findings::report(&run))
 }
 
+/// Report a run's restriction proposals, whether the operator adopted
+/// them, and the proposals of other runs of the same repository.
+pub fn restriction_report(context: RunContext<'_>, run_id: &str) -> Result<RestrictionReport> {
+    let store = context.store;
+    if !store.exists() {
+        return Err("run store does not exist".into());
+    }
+    let records = store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("run does not exist")?;
+    restrictions::report(records.as_ref(), run)
+}
+
 pub fn handoff(
     context: RunContext<'_>,
     repository: &Path,
@@ -906,6 +926,7 @@ fn submit(
                 policy_conflicts: discovery.conflicts,
                 assignments: Vec::new(),
                 performance: Vec::new(),
+                restriction_proposals: Vec::new(),
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {
@@ -1069,6 +1090,17 @@ fn submit(
                         &mut run,
                         &assignment_id,
                         reason,
+                    )?,
+                    Input::ProposeRestriction {
+                        proposal,
+                        evaluation,
+                    } => restrictions::propose(
+                        context,
+                        tx.as_ref(),
+                        &mut run,
+                        request_id,
+                        *proposal,
+                        evaluation,
                     )?,
                     Input::DisposeFinding {
                         finding_id,

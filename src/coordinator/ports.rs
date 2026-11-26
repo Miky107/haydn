@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use super::{FactCase, TrialGrade};
 use crate::artifacts::{ArchiveRecord, ArtifactRecord, ArtifactReference, CleanupRecord};
 use crate::{Result, output::Output, repository::RepositoryProvider, transfer::TransferRecord};
 
@@ -47,6 +48,14 @@ pub trait Refs {
         new: &str,
         old: &str,
     ) -> Result<bool>;
+}
+
+/// Evaluates whether a model gets a computable fact wrong (ADR 0053 rule 5).
+/// The adapter owns the model, the trial budget accounting and the grader
+/// that compares each answer with the command's result.
+pub trait TrialRunner {
+    /// At most `budget` graded trials, or `None` when no runner is configured.
+    fn run(&self, case: &FactCase, budget: u32) -> Result<Option<Vec<TrialGrade>>>;
 }
 
 pub trait Operator {

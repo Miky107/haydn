@@ -12,6 +12,7 @@ use super::experiments::{
     EffectOutcome, ExperimentConclusion, ExperimentObservation, ExperimentProtocol,
 };
 use super::findings::FindingDisposition;
+use super::restrictions::{FactEvaluation, ProposalInput};
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -187,6 +188,14 @@ pub(super) enum Input {
     /// does not cover.
     ReconcileScope {
         subject: String,
+    },
+    /// Record an advisory learned-restriction proposal (ADR 0047).
+    ProposeRestriction {
+        proposal: Box<ProposalInput>,
+        /// Set only by `propose-restriction` from the trial runner, so a
+        /// request cannot supply its own grades.
+        #[serde(skip)]
+        evaluation: Option<FactEvaluation>,
     },
     /// Record the disposition of a recorded review finding.
     DisposeFinding {

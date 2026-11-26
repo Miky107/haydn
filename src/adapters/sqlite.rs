@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 7;
+pub const FORMAT: u32 = 8;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -62,6 +62,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 6,
         to: 7,
         apply: format_7,
+    },
+    Step {
+        from: 7,
+        to: 8,
+        apply: format_8,
     },
 ];
 
@@ -129,6 +134,12 @@ fn format_6(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
 /// Older releases would drop them, and a scope revision there would read only the root
 /// policy and admit verifiers that a nested policy withholds.
 fn format_7(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    Ok(())
+}
+
+/// Learned-restriction proposals live in the run state. Older releases would drop them
+/// when they next record the run.
+fn format_8(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
     Ok(())
 }
 

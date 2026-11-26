@@ -85,10 +85,11 @@ class Fixture:
             self.git("add", "--", name)
         return self.git("write-tree")
 
-    def cli(self, *argv, payload=None, check=True):
+    def cli(self, *argv, payload=None, check=True, env=None):
         return subprocess.run(
             [BINARY, *argv], cwd=self.repo, input=payload, text=True,
             capture_output=True, check=check, timeout=90,
+            env=None if env is None else {**os.environ, **env},
         )
 
     def request(self, request, runner=()):
@@ -1190,7 +1191,7 @@ exit "$failed"
             self.assertIn("store upgrade", refused.stderr)
 
             upgraded = json.loads(store("upgrade").stdout)
-            self.assertEqual((upgraded["from_format"], upgraded["to_format"]), (1, 7))
+            self.assertEqual((upgraded["from_format"], upgraded["to_format"]), (1, 8))
             self.assertEqual(upgraded["records"], {"runs": 2, "requests": 6, "events": 6})
             self.assertEqual(inspect(fixture.store), before)
             status = json.loads(store("status").stdout)
@@ -1213,7 +1214,7 @@ exit "$failed"
             self.assertNotEqual(fixture.cli("store", "upgrade", "--store", copy, check=False).returncode, 0)
 
             with sqlite3.connect(fixture.store) as connection:
-                connection.execute("PRAGMA user_version=8")
+                connection.execute("PRAGMA user_version=9")
             connection.close()
             newer = fixture.store.read_bytes()
             self.assertEqual(json.loads(store("status").stdout)["compatibility"], "newer")

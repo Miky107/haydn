@@ -21,6 +21,7 @@ When a question has a Haydn command, run the command and use its answer. Do not 
 | Which functions and calls changed | `structural --repo . --base TREE_ID --candidate TREE_ID` |
 | Which locked packages changed | `packages --repo . --base TREE_ID --candidate TREE_ID` |
 | What a file says on an exact tree | `read-source --repo . --tree TREE_ID --path PATH` |
+| Which restrictions were proposed, and was each adopted | `restrictions --run RUN_UUID` |
 
 The full catalog, identities, and error handling are in [the command reference](references/cli.md). Read it before your first state-changing request.
 
@@ -52,6 +53,10 @@ When you would wait for a run to move on, never sleep, sleep in a loop, or poll 
 ## Operator decisions stay with the operator
 
 `approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`, `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, `transfer export` or `transfer import`, and `run archive` ask for confirmation at an interactive terminal. Do not run them yourself, answer their prompts, or pipe input into them. Show the exact command and wait for the operator to report the result.
+
+## Propose a restriction for a recurring error
+
+When the same error recurs, propose the restriction that would prevent it with `scripts/haydn propose-restriction` ([coordinator requests](references/coordinator.md#propose-a-restriction)). The proposal is advisory. Never adopt it yourself: show the operator the `revise-policy` command for its candidate policy and wait.
 
 ## When Haydn cannot answer
 

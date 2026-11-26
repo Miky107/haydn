@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use haydn::adapters::{analysis, git, lsp, system, terminal::TerminalOperator};
+use haydn::adapters::{analysis, git, lsp, system, terminal::TerminalOperator, trials};
 use haydn::adapters::{
     artifacts::FsArtifactStore,
     oci::{OciBackend, OciCli, OciRunnerOptions, OciRuntime},
@@ -14,7 +14,7 @@ use haydn::adapters::{
 use haydn::analysis::definitions::{self, DefinitionSide, Occurrence};
 use haydn::analysis::units;
 use haydn::coordinator::{
-    ports::{Clock, Executor, Operator, RunContext, RunnerOptions as _},
+    ports::{Clock, Executor, Operator, RunContext, RunnerOptions as _, TrialRunner},
     respond,
 };
 use serde::Serialize;
@@ -264,6 +264,24 @@ enum Command {
     },
     /// Report the design experiments of one run and how their arms compare.
     Experiments {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+    },
+    /// Record an advisory learned-restriction proposal read as JSON from stdin.
+    ProposeRestriction {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        request_id: String,
+    },
+    /// Report the run's restriction proposals and whether they were adopted.
+    Restrictions {
         #[arg(long)]
         store: Option<PathBuf>,
         #[arg(long)]
@@ -799,6 +817,16 @@ fn clock() -> Result<&'static dyn Clock> {
     }
 }
 
+const TEST_TRIALS: &str = "HAYDN_TEST_TRIALS";
+
+/// No trial runner ships with this release; tests script the grades.
+fn trials() -> Result<Box<dyn TrialRunner>> {
+    Ok(match std::env::var(TEST_TRIALS) {
+        Ok(script) => Box::new(trials::Scripted::parse(&script)?),
+        Err(_) => Box::new(trials::Unconfigured),
+    })
+}
+
 fn run_context(store: &SqliteRunStore) -> Result<RunContext<'_>> {
     Ok(RunContext {
         store,
@@ -1148,6 +1176,31 @@ fn run(cli: Cli) -> Result<()> {
         Command::Experiments { store, run } => {
             let store = run_store(store)?;
             emit(&coordinator::experiment_report(run_context(&store)?, &run)?)
+        }
+        Command::ProposeRestriction {
+            store,
+            run,
+            revision,
+            request_id,
+        } => {
+            let store = run_store(store)?;
+            let input = read_input()?;
+            haydn::strict_json::validate(&input)?;
+            emit(&coordinator::propose_restriction(
+                run_context(&store)?,
+                trials()?.as_ref(),
+                run,
+                revision,
+                request_id,
+                serde_json::from_slice(&input)?,
+            )?)
+        }
+        Command::Restrictions { store, run } => {
+            let store = run_store(store)?;
+            emit(&coordinator::restriction_report(
+                run_context(&store)?,
+                &run,
+            )?)
         }
         Command::Findings { store, run } => {
             let store = run_store(store)?;

@@ -24,6 +24,10 @@ inferring the answer. `haydn` must be on `PATH`; see the Haydn README.
   `haydn validate-review --repo . --base TREE_ID --candidate TREE_ID`,
   passing the draft on standard input.
 
+- A recurring error: propose a restriction with `haydn propose-restriction`
+  and list proposals with `haydn restrictions`. A proposal is advisory;
+  only the operator adopts it with `revise-policy`.
+
 Every command prints one JSON document. A refusal is evidence: report it
 with its message, and do not retry with different inputs to get past it.
 

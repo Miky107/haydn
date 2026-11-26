@@ -12,3 +12,4 @@ pub mod staging;
 pub mod supervisor;
 pub mod system;
 pub mod terminal;
+pub mod trials;

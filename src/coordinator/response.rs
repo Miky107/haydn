@@ -18,6 +18,7 @@ use super::experiments::{
 use super::findings::RecordedDisposition;
 use super::policy::PolicyRevision;
 use super::receipt::Receipt;
+use super::restrictions::RestrictionProposal;
 use super::scope::{ScopeReconciliation, ScopeRevision};
 use super::task::{Choice, Decision, TaskRevision};
 use super::{Attempt, AttemptState};
@@ -108,6 +109,12 @@ pub(super) enum Disposition {
         run_id: String,
         decided_revision: String,
         finding: RecordedDisposition,
+    },
+    /// Advisory: adopting it is an operator policy revision.
+    RestrictionProposed {
+        run_id: String,
+        decided_revision: String,
+        proposal: Box<RestrictionProposal>,
     },
     Reserved(AttemptDecision),
     Approved(AttemptDecision),
@@ -410,6 +417,7 @@ impl Response {
             | RevisionHeld { run_id, .. }
             | ScopeReconciled { run_id, .. }
             | FindingDisposed { run_id, .. }
+            | RestrictionProposed { run_id, .. }
             | CheckpointHeld { run_id, .. }
             | TransitionHeld { run_id, .. }
             | Paused { run_id, .. }
