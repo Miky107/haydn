@@ -1,37 +1,28 @@
 //! Gate enforcement modes and host hook policy, from the `[gates]` and
-//! `[hooks]` tables of `.haydn.toml`.
+//! `[hooks]` tables of `.haydn.toml` and the pinned preset's gates.
 //!
-//! Each requirement class that holds delivery runs in one of three modes:
-//! `error` holds (the default), `warning` reports the unmet requirement
-//! without holding, and `off` drops it. The root policy sets the modes; a
-//! nested policy only tightens them for its scope. Integrity requirements
-//! (the delivery policy, target, policy tree and task revision) are not
-//! gates and always hold.
+//! Each requirement class that holds delivery runs in one of the catalog's
+//! three modes: `error` holds (the default), `warning` reports the unmet
+//! requirement without holding, and `off` drops it. A verifier can carry
+//! its own mode: the root policy's `[[gates.verifiers]]` entry, else the
+//! preset's gate for it, else its class's mode. The root policy sets the
+//! modes; a nested policy only tightens them for its scope. Integrity
+//! requirements (the delivery policy, target, policy tree and task
+//! revision) are not gates and always hold.
+
+use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// How an unmet requirement of one class is enforced.
-#[derive(
-    Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    /// The requirement is dropped from every report.
-    Off,
-    /// The requirement is reported as a warning and does not hold.
-    Warning,
-    /// The requirement holds delivery and the next action.
-    #[default]
-    Error,
-}
+pub use crate::catalog::{Gate, GateMode};
 
 /// A requirement class a mode applies to.
 #[derive(
     Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum Gate {
+pub enum GateClass {
     /// Successful receipts from the delivery policy's required verifiers.
     Verification,
     /// Regenerated outputs that match their declared generated regions.
@@ -46,48 +37,54 @@ pub enum Gate {
     Budgets,
 }
 
-impl Gate {
-    pub const ALL: [Gate; 6] = [
-        Gate::Verification,
-        Gate::Generated,
-        Gate::Findings,
-        Gate::Scope,
-        Gate::Review,
-        Gate::Budgets,
+impl GateClass {
+    pub const ALL: [GateClass; 6] = [
+        GateClass::Verification,
+        GateClass::Generated,
+        GateClass::Findings,
+        GateClass::Scope,
+        GateClass::Review,
+        GateClass::Budgets,
     ];
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Gate::Verification => "verification",
-            Gate::Generated => "generated",
-            Gate::Findings => "findings",
-            Gate::Scope => "scope",
-            Gate::Review => "review",
-            Gate::Budgets => "budgets",
+            GateClass::Verification => "verification",
+            GateClass::Generated => "generated",
+            GateClass::Findings => "findings",
+            GateClass::Scope => "scope",
+            GateClass::Review => "review",
+            GateClass::Budgets => "budgets",
         }
+    }
+
+    /// A verifier's own mode applies to these classes.
+    fn per_verifier(self) -> bool {
+        matches!(self, GateClass::Verification | GateClass::Generated)
     }
 }
 
-/// The `[gates]` table: one mode per requirement class.
+/// The `[gates]` table: one mode per requirement class, absent meaning
+/// `error` at the root and unchanged in a nested policy, and a mode per
+/// verifier.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GateModes {
-    #[serde(default, skip_serializing_if = "is_error")]
-    pub verification: Mode,
-    #[serde(default, skip_serializing_if = "is_error")]
-    pub generated: Mode,
-    #[serde(default, skip_serializing_if = "is_error")]
-    pub findings: Mode,
-    #[serde(default, skip_serializing_if = "is_error")]
-    pub scope: Mode,
-    #[serde(default, skip_serializing_if = "is_error")]
-    pub review: Mode,
-    #[serde(default, skip_serializing_if = "is_error")]
-    pub budgets: Mode,
-}
-
-fn is_error(mode: &Mode) -> bool {
-    *mode == Mode::Error
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<GateMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated: Option<GateMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings: Option<GateMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<GateMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<GateMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budgets: Option<GateMode>,
+    /// Modes for single verifiers, overriding their class's mode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verifiers: Vec<Gate>,
 }
 
 impl GateModes {
@@ -95,49 +92,98 @@ impl GateModes {
         *self == Self::default()
     }
 
-    pub fn mode(&self, gate: Gate) -> Mode {
-        *self.slot(gate)
+    /// The mode of a requirement class.
+    pub fn mode(&self, class: GateClass) -> GateMode {
+        self.slot(class).unwrap_or(GateMode::Error)
     }
 
-    pub fn enforced(&self, gate: Gate) -> bool {
-        self.mode(gate) == Mode::Error
+    pub fn enforced(&self, class: GateClass) -> bool {
+        self.mode(class) == GateMode::Error
     }
 
-    fn slot(&self, gate: Gate) -> &Mode {
-        match gate {
-            Gate::Verification => &self.verification,
-            Gate::Generated => &self.generated,
-            Gate::Findings => &self.findings,
-            Gate::Scope => &self.scope,
-            Gate::Review => &self.review,
-            Gate::Budgets => &self.budgets,
+    /// The mode of one requirement: a verifier's own mode when it has one,
+    /// else its class's.
+    pub fn requirement(&self, class: GateClass, requirement: &str) -> GateMode {
+        self.verifiers
+            .iter()
+            .find(|gate| class.per_verifier() && gate.verifier == requirement)
+            .map_or_else(|| self.mode(class), |gate| gate.mode)
+    }
+
+    fn slot(&self, class: GateClass) -> &Option<GateMode> {
+        match class {
+            GateClass::Verification => &self.verification,
+            GateClass::Generated => &self.generated,
+            GateClass::Findings => &self.findings,
+            GateClass::Scope => &self.scope,
+            GateClass::Review => &self.review,
+            GateClass::Budgets => &self.budgets,
         }
     }
 
-    fn slot_mut(&mut self, gate: Gate) -> &mut Mode {
-        match gate {
-            Gate::Verification => &mut self.verification,
-            Gate::Generated => &mut self.generated,
-            Gate::Findings => &mut self.findings,
-            Gate::Scope => &mut self.scope,
-            Gate::Review => &mut self.review,
-            Gate::Budgets => &mut self.budgets,
+    fn slot_mut(&mut self, class: GateClass) -> &mut Option<GateMode> {
+        match class {
+            GateClass::Verification => &mut self.verification,
+            GateClass::Generated => &mut self.generated,
+            GateClass::Findings => &mut self.findings,
+            GateClass::Scope => &mut self.scope,
+            GateClass::Review => &mut self.review,
+            GateClass::Budgets => &mut self.budgets,
+        }
+    }
+
+    /// Add the preset's gates beneath the root's: a verifier the root
+    /// names keeps the root's mode. Only verifiers the preset still
+    /// supplies take its gate.
+    pub fn beneath(&mut self, preset: &[Gate], supplied: &[String]) {
+        for gate in preset {
+            if supplied.contains(&gate.verifier)
+                && !self
+                    .verifiers
+                    .iter()
+                    .any(|own| own.verifier == gate.verifier)
+            {
+                self.verifiers.push(gate.clone());
+            }
         }
     }
 
     /// Apply a nested policy's modes: each may raise a mode, never lower
-    /// it. Returns the gates the nested policy tried to loosen.
-    pub fn tighten(&mut self, nested: &GateModes) -> Vec<Gate> {
+    /// it. Returns the gates and verifiers the nested policy tried to
+    /// loosen.
+    pub fn tighten(&mut self, nested: &GateModes) -> Vec<String> {
         let mut loosened = Vec::new();
-        for gate in Gate::ALL {
-            let declared = nested.mode(gate);
-            let current = self.slot_mut(gate);
-            if declared > *current {
-                *current = declared;
-            } else if declared < *current {
-                loosened.push(gate);
+        for class in GateClass::ALL {
+            let Some(declared) = *nested.slot(class) else {
+                continue;
+            };
+            let current = self.mode(class);
+            if declared > current {
+                *self.slot_mut(class) = Some(declared);
+            } else if declared < current {
+                loosened.push(class.as_str().to_owned());
             }
         }
+        let mut own: BTreeMap<_, _> = self
+            .verifiers
+            .iter()
+            .map(|gate| (gate.verifier.clone(), gate.mode))
+            .collect();
+        for gate in &nested.verifiers {
+            let current = own
+                .get(&gate.verifier)
+                .copied()
+                .unwrap_or_else(|| self.mode(GateClass::Verification));
+            if gate.mode > current {
+                own.insert(gate.verifier.clone(), gate.mode);
+            } else if gate.mode < current {
+                loosened.push(format!("verifier {}", gate.verifier));
+            }
+        }
+        self.verifiers = own
+            .into_iter()
+            .map(|(verifier, mode)| Gate { verifier, mode })
+            .collect();
         loosened
     }
 }
@@ -145,7 +191,7 @@ impl GateModes {
 /// An unmet requirement a `warning` mode reports instead of holding.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 pub struct GateWarning {
-    pub gate: Gate,
+    pub gate: GateClass,
     /// The requirement as a delivery blocker names it, such as a verifier
     /// id, `scope` or `finding:ID`.
     pub requirement: String,
@@ -199,21 +245,54 @@ mod tests {
 
     #[test]
     fn modes_order_off_below_warning_below_error() {
-        assert!(Mode::Off < Mode::Warning && Mode::Warning < Mode::Error);
-        assert_eq!(GateModes::default().mode(Gate::Scope), Mode::Error);
+        assert!(GateMode::Off < GateMode::Warning && GateMode::Warning < GateMode::Error);
+        assert_eq!(GateModes::default().mode(GateClass::Scope), GateMode::Error);
     }
 
     #[test]
     fn a_nested_policy_only_tightens() {
-        let mut root: GateModes =
-            toml::from_str("scope = \"off\"\nfindings = \"warning\"").unwrap();
-        let nested: GateModes =
-            toml::from_str("scope = \"warning\"\nfindings = \"off\"\nreview = \"off\"").unwrap();
+        let mut root: GateModes = toml::from_str(
+            "scope = \"off\"\nfindings = \"warning\"\n\
+             [[verifiers]]\nverifier = \"fmt\"\nmode = \"off\"",
+        )
+        .unwrap();
+        let nested: GateModes = toml::from_str(
+            "scope = \"warning\"\nreview = \"off\"\n\
+             [[verifiers]]\nverifier = \"fmt\"\nmode = \"warning\"\n\
+             [[verifiers]]\nverifier = \"lint\"\nmode = \"off\"",
+        )
+        .unwrap();
         let loosened = root.tighten(&nested);
-        assert_eq!(root.scope, Mode::Warning);
-        assert_eq!(root.findings, Mode::Warning);
-        assert_eq!(root.review, Mode::Error);
-        assert_eq!(loosened, vec![Gate::Findings, Gate::Review]);
+        assert_eq!(root.scope, Some(GateMode::Warning));
+        assert_eq!(root.findings, Some(GateMode::Warning));
+        assert_eq!(root.mode(GateClass::Review), GateMode::Error);
+        assert_eq!(
+            root.requirement(GateClass::Verification, "fmt"),
+            GateMode::Warning
+        );
+        assert_eq!(loosened, ["review", "verifier lint"]);
+    }
+
+    #[test]
+    fn a_verifier_mode_applies_to_its_receipts_only() {
+        let mut modes = GateModes {
+            verification: Some(GateMode::Warning),
+            ..GateModes::default()
+        };
+        let preset = [Gate {
+            verifier: "fmt".into(),
+            mode: GateMode::Off,
+        }];
+        modes.beneath(&preset, &["fmt".into()]);
+        assert_eq!(
+            modes.requirement(GateClass::Verification, "fmt"),
+            GateMode::Off
+        );
+        assert_eq!(
+            modes.requirement(GateClass::Verification, "test"),
+            GateMode::Warning
+        );
+        assert_eq!(modes.requirement(GateClass::Scope, "fmt"), GateMode::Error);
     }
 
     #[test]
@@ -226,7 +305,7 @@ mod tests {
     #[test]
     fn default_modes_serialize_to_nothing() {
         let modes = GateModes {
-            scope: Mode::Warning,
+            scope: Some(GateMode::Warning),
             ..GateModes::default()
         };
         assert_eq!(

@@ -2,7 +2,7 @@
 //! subject tree has, and the confirmed local delivery record.
 
 use super::*;
-use crate::gates::{Gate, GateWarning, Mode};
+use crate::gates::{GateClass, GateMode, GateWarning};
 use crate::generated;
 use crate::isolation::{IsolationShortfall, shortfall};
 use response::DeliveryPreview;
@@ -103,14 +103,15 @@ impl DeliveryEvidence {
     /// `warning` gate reports it, and an `off` gate drops it.
     fn apply_gates(&mut self, run: &Run) {
         for blocker in std::mem::take(&mut self.blockers) {
-            match gate_of(run, &blocker.requirement).map(|gate| (gate, run.gates.mode(gate))) {
-                None | Some((_, Mode::Error)) => self.blockers.push(blocker),
-                Some((gate, Mode::Warning)) => self.warnings.push(GateWarning {
+            let gate = gate_of(run, &blocker.requirement);
+            match gate.map(|gate| (gate, run.gates.requirement(gate, &blocker.requirement))) {
+                None | Some((_, GateMode::Error)) => self.blockers.push(blocker),
+                Some((gate, GateMode::Warning)) => self.warnings.push(GateWarning {
                     gate,
                     requirement: blocker.requirement,
                     reason: blocker.reason,
                 }),
-                Some((_, Mode::Off)) => {}
+                Some((_, GateMode::Off)) => {}
             }
         }
     }
@@ -132,20 +133,20 @@ impl DeliveryEvidence {
 
 /// The gate a delivery requirement belongs to; integrity requirements
 /// (delivery policy, target, policy tree and task revision) have none.
-pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<Gate> {
+pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
     match requirement {
-        "scope" => Some(Gate::Scope),
-        "independent_review" => Some(Gate::Review),
+        "scope" => Some(GateClass::Scope),
+        "independent_review" => Some(GateClass::Review),
         "delivery_policy" | "target" | "policy" | "task_revision" => None,
-        _ if requirement.starts_with("finding:") => Some(Gate::Findings),
+        _ if requirement.starts_with("finding:") => Some(GateClass::Findings),
         _ if run
             .bindings
             .iter()
             .any(|binding| binding.id == requirement && binding.regeneration.is_some()) =>
         {
-            Some(Gate::Generated)
+            Some(GateClass::Generated)
         }
-        _ => Some(Gate::Verification),
+        _ => Some(GateClass::Verification),
     }
 }
 

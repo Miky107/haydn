@@ -3,10 +3,10 @@
 //! what `haydn hook` holds a session on.
 
 use super::*;
-use crate::gates::{Gate, GateWarning, Mode};
+use crate::gates::{GateClass, GateMode, GateWarning};
 
 pub(super) struct Unmet {
-    pub gate: Gate,
+    pub gate: GateClass,
     pub requirement: String,
     pub reason: String,
     /// The agent can meet it; otherwise only the operator can.
@@ -47,7 +47,7 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
     for held in run.limits.metered_held(None) {
         let requirement = format!("budget:{}", held.budget_id);
         push(
-            Gate::Budgets,
+            GateClass::Budgets,
             &requirement,
             "metered_ceiling_reached",
             false,
@@ -63,16 +63,26 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
             (scope::ChangeOwner::Ambiguous, "ownership_unresolved"),
         ] {
             if blocking.iter().any(|change| change.owner == owner) {
-                push(Gate::Scope, "scope", reason, true);
+                push(GateClass::Scope, "scope", reason, true);
             }
         }
     }
     for (found, unresolved) in findings::open_findings(run) {
         let requirement = format!("finding:{}", found.id);
         if unresolved {
-            push(Gate::Findings, &requirement, "finding_unresolved", false);
+            push(
+                GateClass::Findings,
+                &requirement,
+                "finding_unresolved",
+                false,
+            );
         } else {
-            push(Gate::Findings, &requirement, "finding_undisposed", true);
+            push(
+                GateClass::Findings,
+                &requirement,
+                "finding_undisposed",
+                true,
+            );
         }
     }
     let Some(policy) = &run.delivery_policy else {
@@ -90,7 +100,7 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
                     .is_some_and(|receipt| receipt.outcome == Outcome::CommandSucceeded)
         });
         if !passed {
-            let gate = delivery::gate_of(run, required).unwrap_or(Gate::Verification);
+            let gate = delivery::gate_of(run, required).unwrap_or(GateClass::Verification);
             push(gate, required, "receipt_missing", true);
         }
     }
@@ -100,7 +110,7 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
             None => Some("review_missing"),
         };
         if let Some(reason) = reason {
-            push(Gate::Review, "independent_review", reason, true);
+            push(GateClass::Review, "independent_review", reason, true);
         }
     }
     unmet
@@ -110,7 +120,7 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
 pub(super) fn warnings(run: &Run) -> Vec<GateWarning> {
     unmet(run)
         .into_iter()
-        .filter(|unmet| run.gates.mode(unmet.gate) == Mode::Warning)
+        .filter(|unmet| run.gates.requirement(unmet.gate, &unmet.requirement) == GateMode::Warning)
         .map(|unmet| GateWarning {
             gate: unmet.gate,
             requirement: unmet.requirement,
@@ -123,6 +133,8 @@ pub(super) fn warnings(run: &Run) -> Vec<GateWarning> {
 pub(super) fn holding(run: &Run) -> Vec<Unmet> {
     unmet(run)
         .into_iter()
-        .filter(|unmet| unmet.agent && run.gates.enforced(unmet.gate))
+        .filter(|unmet| {
+            unmet.agent && run.gates.requirement(unmet.gate, &unmet.requirement) == GateMode::Error
+        })
         .collect()
 }

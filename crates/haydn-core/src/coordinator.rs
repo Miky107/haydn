@@ -110,7 +110,7 @@ pub use status::{NextAction, StatusReport, status};
 use task::{Decision, TaskRevision};
 pub use task::{decide, revise_task};
 
-use crate::gates::{Gate, GateModes, HookPolicy};
+use crate::gates::{GateClass, GateModes, HookPolicy};
 
 const CASES_PASSED: &str = "configured_cases_reported_pass";
 
@@ -1482,7 +1482,7 @@ fn reserve(
         &run.attempts,
         &binding.id,
         &attempt_id,
-        run.gates.enforced(Gate::Budgets),
+        run.gates.enforced(GateClass::Budgets),
     ) {
         return Ok(Disposition::BudgetExhausted {
             run_id: run.id.clone(),

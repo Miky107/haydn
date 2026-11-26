@@ -63,7 +63,7 @@ pub(super) fn launch(
         .metered_held(Some(&attempt.binding.id))
         .into_iter()
         .next()
-        .filter(|_| run.gates.enforced(crate::gates::Gate::Budgets))
+        .filter(|_| run.gates.enforced(crate::gates::GateClass::Budgets))
     {
         let result = Response::from(Disposition::BudgetExhausted {
             run_id: run_id.to_owned(),

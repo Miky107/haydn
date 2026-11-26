@@ -124,7 +124,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 
 ## Gates and host hooks
 
-The root `.haydn.toml` sets each delivery gate under `[gates]` (`verification`, `generated`, `findings`, `scope`, `review`, `budgets`) to `error` (the default; it blocks), `warning` (reported in `gate_warnings`, preview and deliver, never blocking) or `off`. A nested policy may only tighten a gate. `deliver` records each warning it passed in `delivery_waivers`; report them.
+The root `.haydn.toml` sets each delivery gate under `[gates]` (`verification`, `generated`, `findings`, `scope`, `review`, `budgets`) to `error` (the default; it blocks), `warning` (reported in `gate_warnings`, preview and deliver, never blocking) or `off`. A `[[gates.verifiers]]` entry (`verifier`, `mode`) sets one verifier's mode; otherwise the pinned preset's gate for a verifier it supplies applies, then the class mode. A nested policy may only tighten a gate. `deliver` records each warning it passed in `delivery_waivers`; report them.
 
 The plugin installs host hooks that run `hook stop` and `hook pre-tool-use` with the host's hook JSON on standard input. A stop is held while an `error` gate you can act on is unmet, and the reason names the next action: take it rather than stopping. When the root `[hooks]` table sets `scope_edits` or `undelivered_commits`, an edit outside the run's scope or a `git commit`/`git push` of an undelivered candidate is denied. Without a store, an active run or `[hooks] enabled`, every hook allows. Never work around a denial; report it.
 

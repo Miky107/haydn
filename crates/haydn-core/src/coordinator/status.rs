@@ -343,12 +343,12 @@ pub(super) fn next_action(
     }
     let step = next_step(run);
     if matches!(step, Next::SelectVerifier | Next::InterpretReceipt) {
-        if run.gates.enforced(Gate::Scope)
+        if run.gates.enforced(GateClass::Scope)
             && let Some(action) = line.resolve_scope(records)?
         {
             return Ok(action);
         }
-        if run.gates.enforced(Gate::Findings)
+        if run.gates.enforced(GateClass::Findings)
             && let Some(action) = line.dispose_findings(records)?
         {
             return Ok(action);
@@ -361,7 +361,7 @@ pub(super) fn next_action(
     if launching.is_some() || matches!(step, Next::SelectVerifier) || run.attempts.is_empty() {
         let verifier = launching.map(|attempt| attempt.binding.id.as_str());
         let held = run.limits.metered_held(verifier);
-        if !held.is_empty() && run.gates.enforced(Gate::Budgets) {
+        if !held.is_empty() && run.gates.enforced(GateClass::Budgets) {
             return Ok(NextAction::BudgetHeld {
                 attempt_id: launching.map(|attempt| attempt.id.clone()),
                 budget_ids: held.into_iter().map(|held| held.budget_id).collect(),

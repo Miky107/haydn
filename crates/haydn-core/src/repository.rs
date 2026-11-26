@@ -651,15 +651,15 @@ fn merge_policies(
                 }
             }
         }
-        if let Some(gates) = &bindings.gates
-            && directory.is_empty()
-        {
-            discovery.gates = gates.clone();
+        if directory.is_empty() {
+            discovery.gates = bindings.gates.clone().unwrap_or_default();
+            if let Some(preset) = discovery.catalog.as_ref().and_then(|c| c.preset.as_ref()) {
+                discovery.gates.beneath(&preset.gates, &preset.verifiers);
+            }
         } else if let Some(gates) = &bindings.gates {
             for gate in discovery.gates.tighten(gates) {
                 discovery.diagnostics.push(format!(
-                    "{source}: gate {} can only be tightened by a nested policy; the outer mode stays",
-                    gate.as_str()
+                    "{source}: gate {gate} can only be tightened by a nested policy; the outer mode stays"
                 ));
             }
         }
@@ -1249,7 +1249,7 @@ independent_review = false
 
     #[test]
     fn the_root_sets_gate_modes_and_nested_files_only_tighten_them() {
-        use crate::gates::Mode;
+        use crate::gates::GateMode as Mode;
         let root = format!(
             "{ROOT_WITH_WORKFLOW}\n[gates]\nscope = \"off\"\nfindings = \"warning\"\n\
              [hooks]\nscope_edits = true\n"
@@ -1267,12 +1267,16 @@ independent_review = false
         tree.0
             .insert(POLICY, (EntryKind::File, Box::leak(root.into_boxed_str())));
         let outside = policy_on_tree(&tree, "tree", &scope(&["c"]), &[]).unwrap();
-        assert_eq!(outside.gates.scope, Mode::Off);
-        assert_eq!(outside.gates.findings, Mode::Warning);
+        assert_eq!(outside.gates.scope, Some(Mode::Off));
+        assert_eq!(outside.gates.findings, Some(Mode::Warning));
         assert!(outside.hooks.scope_edits && outside.hooks.stop);
         let inside = policy_on_tree(&tree, "tree", &scope(&["a/src"]), &[]).unwrap();
-        assert_eq!(inside.gates.scope, Mode::Warning);
-        assert_eq!(inside.gates.review, Mode::Error);
+        assert_eq!(inside.gates.scope, Some(Mode::Warning));
+        assert_eq!(inside.gates.findings, Some(Mode::Warning));
+        assert_eq!(
+            inside.gates.mode(crate::gates::GateClass::Review),
+            Mode::Error
+        );
         assert!(inside.diagnostics[0].contains("gate review can only be tightened"));
         let hooks = policy_on_tree(&tree, "tree", &scope(&["b"]), &[]).unwrap();
         assert!(hooks.hooks.stop);
@@ -1501,6 +1505,27 @@ extensions = [
         assert_eq!(preset.verifiers, ["fmt", "clippy"]);
         assert_eq!(preset.gates.len(), 3);
         assert_eq!(applied.extensions[1].path, "catalog/audit");
+    }
+
+    #[test]
+    fn preset_gates_apply_beneath_the_root_gates() {
+        use crate::gates::{GateClass::Verification, GateMode};
+        let tree = layered(ROOT_WITH_PRESET.into(), extension("audit", "audit"));
+        let gates = policy_on_tree(&tree, "tree", &[], &[]).unwrap().gates;
+        assert_eq!(gates.requirement(Verification, "fmt"), GateMode::Warning);
+        assert_eq!(gates.requirement(Verification, "clippy"), GateMode::Error);
+        // The root policy declares `test` itself, so the preset's gate for
+        // it does not apply.
+        assert_eq!(gates.verifiers.len(), 2);
+        let root = format!(
+            "{ROOT_WITH_PRESET}\n[gates]\nverification = \"off\"\n\
+             [[gates.verifiers]]\nverifier = \"fmt\"\nmode = \"error\"\n"
+        );
+        let tree = layered(root, extension("audit", "audit"));
+        let gates = policy_on_tree(&tree, "tree", &[], &[]).unwrap().gates;
+        assert_eq!(gates.requirement(Verification, "fmt"), GateMode::Error);
+        assert_eq!(gates.requirement(Verification, "clippy"), GateMode::Error);
+        assert_eq!(gates.requirement(Verification, "test"), GateMode::Off);
     }
 
     #[test]
