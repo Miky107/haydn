@@ -171,6 +171,10 @@ pub trait ExecutionBackend {
     fn identity(&self) -> String;
     /// How strongly the command is isolated from the host, recorded with the approval.
     fn isolation(&self) -> crate::isolation::Isolation;
+    /// The fixed `PATH` a host command sees, shown at approval. `None` for a container.
+    fn search_path(&self) -> Option<String> {
+        None
+    }
     /// `input`, when given, is a kept failing input the command reads at `$HAYDN_INPUT`.
     fn create(
         &self,

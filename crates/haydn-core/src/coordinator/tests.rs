@@ -427,6 +427,9 @@ impl ExecutionBackend for Backend {
             crate::isolation::Isolation::Container
         }
     }
+    fn search_path(&self) -> Option<String> {
+        self.process.then(|| "/usr/bin:/bin".into())
+    }
     fn create(
         &self,
         attempt: &str,
@@ -865,6 +868,45 @@ fn a_backend_deadline_is_recorded_and_stops_the_execution() {
             .calls
             .borrow()
             .contains(&"stop execution-1".to_owned())
+    );
+}
+
+#[test]
+fn a_host_process_approval_shows_the_path_the_command_sees() {
+    struct Shown(RefCell<String>);
+    impl Operator for Shown {
+        fn require_available(&self) -> Result<()> {
+            Ok(())
+        }
+        fn confirm(&self, presentation: &str, _: &str) -> Result<bool> {
+            self.0.replace(presentation.to_owned());
+            Ok(true)
+        }
+    }
+    let world = World::new(Backend {
+        process: true,
+        ..Backend::default()
+    });
+    let run = world.opened(Vec::new(), Vec::new());
+    let reserved = world.reserve(&run, "reserve", "unit");
+    let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
+        panic!("{}", shown(&reserved));
+    };
+    let operator = Shown(RefCell::default());
+    approve(
+        &world.store,
+        &world.clock,
+        &operator,
+        &run,
+        &attempt_id,
+        &world.backend,
+        None,
+    )
+    .unwrap();
+    let presentation = operator.0.into_inner();
+    assert!(
+        presentation.contains("\nPATH: /usr/bin:/bin; a program installed elsewhere"),
+        "{presentation}"
     );
 }
 

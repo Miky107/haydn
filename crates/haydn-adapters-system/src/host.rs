@@ -93,6 +93,10 @@ impl ExecutionBackend for ProcessBackend {
         Isolation::Process
     }
 
+    fn search_path(&self) -> Option<String> {
+        Some(PATH.into())
+    }
+
     fn create(
         &self,
         attempt: &str,

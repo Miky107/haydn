@@ -479,6 +479,12 @@ pub fn approve(
             presentation,
             "\nWarning: the command runs as a host process; container isolation is recommended"
         )?;
+        if let Some(path) = backend.search_path() {
+            write!(
+                presentation,
+                "\nPATH: {path}; a program installed elsewhere is not found (exit 127)"
+            )?;
+        }
     }
     let required = run.verification.unwrap_or_default().isolation;
     if let Some(shortfall) = crate::isolation::shortfall(required, Some(isolation)) {
