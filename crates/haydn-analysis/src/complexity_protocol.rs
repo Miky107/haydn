@@ -14,6 +14,8 @@ pub const GO_PROVIDER: &str = "gocyclo+gocognit";
 pub const GO_PROVIDER_VERSION: &str = "gocyclo 0.6.0; gocognit 1.3.0";
 pub const GO_METHOD: &str = "go-function-recursion-in-file-v1";
 pub const GO_PARSER: &str = "go/parser go1.27.4";
+pub const TREE_PROVIDER_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const TREE_METHOD: &str = "tree-sitter-function-local-v1";
 
 pub fn grammar_version(dialect: Dialect) -> Option<&'static str> {
     match dialect {
@@ -22,6 +24,46 @@ pub fn grammar_version(dialect: Dialect) -> Option<&'static str> {
         Dialect::JavaScript => Some("tree-sitter-javascript 0.20.0"),
         Dialect::TypeScript | Dialect::Tsx => Some("tree-sitter-typescript 0.20.1"),
         _ => None,
+    }
+}
+
+/// The dialects the structural provider measures itself: those no other
+/// bundled meter qualifies.
+pub fn tree_grammar(dialect: Dialect) -> Option<&'static str> {
+    match dialect {
+        Dialect::Java => Some("tree-sitter-java 0.23.5"),
+        Dialect::Julia => Some("tree-sitter-julia 0.23.1"),
+        Dialect::CSharp => Some("tree-sitter-c-sharp 0.24.0"),
+        Dialect::Kotlin => Some("tree-sitter-kotlin-ng 1.1.0"),
+        Dialect::Swift => Some("tree-sitter-swift 0.7.4"),
+        Dialect::Php => Some("tree-sitter-php 0.25.2"),
+        Dialect::Ruby => Some("tree-sitter-ruby 0.23.1"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tree_grammars_name_the_pinned_syntax_grammars() {
+        for dialect in [
+            Dialect::Java,
+            Dialect::Julia,
+            Dialect::CSharp,
+            Dialect::Kotlin,
+            Dialect::Swift,
+            Dialect::Php,
+            Dialect::Ruby,
+        ] {
+            let (package, version) = dialect.grammar_identity();
+            assert_eq!(
+                tree_grammar(dialect).map(str::to_owned),
+                Some(format!("{package} {version}"))
+            );
+        }
+        assert_eq!(tree_grammar(Dialect::Go), None);
     }
 }
 

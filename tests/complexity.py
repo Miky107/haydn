@@ -83,16 +83,109 @@ class ComplexityTests(unittest.TestCase):
                     span = unit[side]["span"]
                     self.assertEqual(text.encode()[span["start_byte"]:span["end_byte"]], text.rstrip().encode())
 
-    def test_java_preserves_syntax_when_no_metric_supports_the_requested_measures(self):
-        baseline = self.fixture.tree({"Worker.java": "class Worker { void run(boolean ready) { if (ready) x(); } }\n"})
-        candidate = self.fixture.tree({"Worker.java": "class Worker { void run(boolean ready) { x(); } }\n"})
-        output = self.compare(baseline, candidate)
-        syntax, = output["structural"]["files"]
-        self.assertEqual(syntax["after"], "parsed")
-        self.assertEqual({fact["kind"] for fact in syntax["facts"]}, {"call_context_changed", "function_syntax_changed"})
-        metric, = output["complexity"]["files"]
-        self.assertEqual(metric["status"], "metric_provider_unavailable")
-        self.assertEqual(metric["units"], [])
+    def test_structural_method_measures_the_remaining_dialects(self):
+        sources = {
+            "Branches.java": (
+                "class B { void branches(boolean a, boolean b, boolean c) { if (a && b) { if (c) x(); } } }\n",
+                "class B { void branches(boolean a, boolean b, boolean c) { if (a) x(); } }\n",
+                "java", "tree-sitter-java 0.23.5",
+            ),
+            "Branches.cs": (
+                "class B { void branches(bool a, bool b, bool c) { if (a && b) { if (c) x(); } } }\n",
+                "class B { void branches(bool a, bool b, bool c) { if (a) x(); } }\n",
+                "csharp", "tree-sitter-c-sharp 0.24.0",
+            ),
+            "branches.kt": (
+                "fun branches(a: Boolean, b: Boolean, c: Boolean) { if (a && b) { if (c) x() } }\n",
+                "fun branches(a: Boolean, b: Boolean, c: Boolean) { if (a) x() }\n",
+                "kotlin", "tree-sitter-kotlin-ng 1.1.0",
+            ),
+            "branches.swift": (
+                "func branches(a: Bool, b: Bool, c: Bool) { if a && b { if c { x() } } }\n",
+                "func branches(a: Bool, b: Bool, c: Bool) { if a { x() } }\n",
+                "swift", "tree-sitter-swift 0.7.4",
+            ),
+            "branches.php": (
+                "<?php\nfunction branches($a, $b, $c) { if ($a && $b) { if ($c) x(); } }\n",
+                "<?php\nfunction branches($a, $b, $c) { if ($a) x(); }\n",
+                "php", "tree-sitter-php 0.25.2",
+            ),
+            "branches.rb": (
+                "def branches(a, b, c)\n  if a && b\n    x if c\n  end\nend\n",
+                "def branches(a, b, c)\n  x if a\nend\n",
+                "ruby", "tree-sitter-ruby 0.23.1",
+            ),
+            "branches.jl": (
+                "function branches(a, b, c)\n  if a && b\n    if c\n      x()\n    end\n  end\nend\n",
+                "function branches(a, b, c)\n  if a\n    x()\n  end\nend\n",
+                "julia", "tree-sitter-julia 0.23.1",
+            ),
+        }
+        before = {path: item[0] for path, item in sources.items()}
+        after = {path: item[1] for path, item in sources.items()}
+        output = self.compare(self.fixture.tree(before), self.fixture.tree(after))
+        self.assertIsNone(output["complexity_diagnostic"])
+        report = output["complexity"]
+        self.assertEqual(report["provider"], "haydn-structural")
+        self.assertEqual(report["method"], "tree-sitter-function-local-v1")
+        self.assertEqual(report["parser"], "tree-sitter 0.27.2")
+        self.assertEqual({file["path"] for file in report["files"]}, set(sources))
+        for file in report["files"]:
+            path = file["path"]
+            with self.subTest(path=path):
+                self.assertEqual((file["dialect"], file["grammar"]), sources[path][2:])
+                unit, = file["units"]
+                self.assertEqual(unit["symbol"][-1], "branches")
+                self.assertEqual(unit["before"]["scores"], {"cyclomatic": 4, "cognitive": 4})
+                self.assertEqual(unit["after"]["scores"], {"cyclomatic": 2, "cognitive": 1})
+                self.assertEqual(unit["delta"], {"cyclomatic": -2, "cognitive": -3})
+                increments = [(item["increment"], item["nesting"]) for item in unit["before"]["contributions"]]
+                self.assertEqual(sorted(increments), [(1, 0), (1, 1), (2, 1)])
+
+    def test_structural_method_scores_else_chains_switches_and_handlers(self):
+        sources = {
+            "Route.java": (
+                "class R { int route(int k, boolean a) {\n"
+                "  if (a) { return 1; } else if (k > 2) { return 2; } else { return 3; }\n"
+                "  switch (k) { case 1: return 1; case 2: return 2; default: return 0; }\n"
+                "  try { x(); } catch (Exception e) { for (;;) { y(); } }\n"
+                "  return a ? 1 : 0;\n} }\n"
+            ),
+            "route.kt": (
+                "fun route(k: Int, a: Boolean): Int {\n"
+                "  if (a) { return 1 } else if (k > 2) { return 2 } else { return 3 }\n"
+                "  when (k) { 1 -> x()\n 2 -> y()\n else -> z() }\n"
+                "  try { x() } catch (e: Exception) { for (i in 0..k) { y() } }\n"
+                "  return if (a || k > 0 || k < -1) 1 else 0\n}\n"
+            ),
+            "route.rb": (
+                "def route(k, a)\n"
+                "  if a then 1 elsif k > 2 then 2 else 3 end\n"
+                "  case k\n  when 1 then x\n  when 2 then y\n  else z\n  end\n"
+                "  begin\n    x\n  rescue StandardError\n    while k > 0 do k -= 1 end\n  end\n"
+                "  a ? 1 : 0\nend\n"
+            ),
+        }
+        baseline = self.fixture.tree({path: "\n" for path in sources})
+        file_reports = self.compare(baseline, self.fixture.tree(sources))["complexity"]["files"]
+        expected = {
+            "Route.java": ({"cyclomatic": 8, "cognitive": 8},
+                           [("if_statement", 1), ("if_statement", 1), ("block", 1), ("switch_expression", 1),
+                            ("catch_clause", 1), ("for_statement", 2), ("ternary_expression", 1)]),
+            "route.kt": ({"cyclomatic": 10, "cognitive": 10},
+                         [("if_expression", 1), ("if_expression", 1), ("else", 1), ("when_expression", 1),
+                          ("catch_block", 1), ("for_statement", 2), ("if_expression", 1), ("binary_expression", 1), ("else", 1)]),
+            "route.rb": ({"cyclomatic": 8, "cognitive": 8},
+                         [("if", 1), ("elsif", 1), ("else", 1), ("case", 1),
+                          ("rescue", 1), ("while", 2), ("conditional", 1)]),
+        }
+        for file in file_reports:
+            with self.subTest(path=file["path"]):
+                unit, = file["units"]
+                scores, contributions = expected[file["path"]]
+                self.assertEqual(unit["after"]["scores"], scores)
+                self.assertEqual([(item["construct"], item["increment"]) for item in unit["after"]["contributions"]],
+                                 contributions)
 
     def test_extraction_nested_functions_and_recursion(self):
         baseline = self.fixture.tree({

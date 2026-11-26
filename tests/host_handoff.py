@@ -363,7 +363,9 @@ def main():
         assert complexity["method"] is None
         metrics = {item["path"]: item for item in complexity["files"]}
         assert metrics["src/populated.csv"]["status"] == "unsupported_dialect"
-        assert metrics["src/Exporter.java"]["status"] == "metric_provider_unavailable"
+        assert metrics["src/Exporter.java"]["metric_provider"]["method"] == "tree-sitter-function-local-v1"
+        java_unit, = metrics["src/Exporter.java"]["units"]
+        assert java_unit["delta"] == {"cyclomatic": -1, "cognitive": -1}
         unit, = metrics["src/export.ts"]["units"]
         assert unit["symbol"] == ["exportRows"] and unit["delta"] == {"cyclomatic": -1, "cognitive": -1}
         assert metrics["src/export.ts"]["metric_provider"]["method"] == "rca-function-local-v1"

@@ -21,7 +21,7 @@ use haydn_core::Result;
 pub fn providers() -> Providers<'static> {
     Providers {
         syntax: &TreeSitter,
-        metrics: &[&RustCodeAnalysis, &GoAnalysis],
+        metrics: &[&RustCodeAnalysis, &GoAnalysis, &TreeComplexity],
     }
 }
 
@@ -123,6 +123,42 @@ impl MetricProvider for GoAnalysis {
 
     fn measure(&self, request: &metrics::Request) -> Result<metrics::Response> {
         invoke(metrics::GO_EXECUTABLE, "complexity", request)
+    }
+}
+
+struct TreeComplexity;
+
+#[derive(Serialize)]
+struct MeasureRequest<'a> {
+    operation: &'static str,
+    #[serde(flatten)]
+    request: &'a metrics::Request,
+}
+
+impl MetricProvider for TreeComplexity {
+    fn identity(&self) -> MetricIdentity {
+        MetricIdentity {
+            provider: syntax::PROVIDER_ID,
+            provider_version: metrics::TREE_PROVIDER_VERSION,
+            method: metrics::TREE_METHOD,
+            parser: syntax::PARSER,
+        }
+    }
+
+    fn grammar(&self, dialect: syntax::Dialect) -> Option<&'static str> {
+        metrics::tree_grammar(dialect)
+    }
+
+    fn location(&self) -> MetricLocation {
+        MetricLocation::Bytes
+    }
+
+    fn measure(&self, request: &metrics::Request) -> Result<metrics::Response> {
+        let request = MeasureRequest {
+            operation: "measure_complexity",
+            request,
+        };
+        invoke(syntax::PROVIDER_ID, "complexity", &request)
     }
 }
 

@@ -13,6 +13,9 @@ use haydn_analysis::unit_protocol as units;
 use serde::Deserialize;
 use tree_sitter::{Language, Node, ParseOptions, ParseState, Parser, Tree};
 
+#[path = "haydn-structural/complexity.rs"]
+mod complexity;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Functions = BTreeMap<Vec<String>, Vec<FunctionSyntax>>;
 
@@ -55,7 +58,9 @@ fn run() -> Result<()> {
     if header.schema_version != VERSION {
         return Err("unsupported structural request version".into());
     }
-    let bytes = if header.operation == "extract_units" {
+    let bytes = if header.operation == "measure_complexity" {
+        serde_json::to_vec(&complexity::measure(serde_json::from_slice(&input)?)?)?
+    } else if header.operation == "extract_units" {
         let request: units::Request = serde_json::from_slice(&input)?;
         serde_json::to_vec(&units::Response {
             schema_version: VERSION,
