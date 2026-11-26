@@ -33,6 +33,8 @@ EXIT_ONLY = (
     '[verifications.resources]\nmemory_mib = 512\nprocesses = 128\nwork_mib = 64\n'
 )
 PERSON = "Fixture <fixture@example.invalid> 0 +0000"
+# Hides any docker or podman client on the developer's PATH.
+NO_CONTAINERS = {**os.environ, "PATH": "/usr/bin:/bin"}
 
 
 def commit(repo, tree, *parents):
@@ -199,6 +201,38 @@ class ReceiptTests(unittest.TestCase):
         stale = self.verify(signed, clone, *key)
         self.assertEqual(stale["verdict"], "stale_subject", stale)
 
+
+    def test_a_host_process_receipt_exports_the_controls_it_ran_under(self):
+        reserved = self.fixture.request(request(
+            "submit", run_id=self.run, expected_revision=self.inspect()["revision"],
+            input={"kind": "reserve", "verifier": "check", "subject": self.candidate},
+        ))
+        attempt = reserved["attempt_id"]
+        self.fixture.confirm(
+            ("approve", "--store", self.fixture.store, "--run", self.run, "--attempt", attempt),
+            "approve", env=NO_CONTAINERS)
+        launched = json.loads(self.fixture.cli(
+            "coordinator", "--store", self.fixture.store, "--runtime", "process",
+            payload=json.dumps(request("launch", run_id=self.run, attempt_id=attempt)),
+            env=NO_CONTAINERS,
+        ).stdout)
+        self.assertEqual(launched["disposition"], "launch_claimed", launched)
+        self.assertEqual(self.inspect()["attempts"][-1]["receipt"]["outcome"], "command_succeeded")
+
+        text = self.export("--attempt", "1")
+        section = json.loads(text)["body"]["attempt"]
+        self.assertEqual(section["isolation"], "process")
+        controls = {control["control"]: control for control in section["enforcement"]["controls"]}
+        self.assertEqual(list(controls), ["cpu_time", "memory", "open_files", "processes", "network"])
+        self.assertNotIn("limits", section)
+        for control in controls.values():
+            self.assertEqual(control["detail"].startswith("not enforced"), not control["enforced"])
+        clone = self.clone("clone")
+        self.assertEqual(self.verify(text, clone)["verdict"], "valid")
+        edited = json.loads(text)
+        control = edited["body"]["attempt"]["enforcement"]["controls"][-1]
+        control["enforced"] = not control["enforced"]
+        self.assertEqual(self.verify(json.dumps(edited), clone)["verdict"], "tampered")
 
     @unittest.skipUnless(os.environ.get("HAYDN_TEST_RUNNER"), "requires a local Docker runner")
     def test_an_exit_only_verifier_delivers_and_records_its_limits(self):

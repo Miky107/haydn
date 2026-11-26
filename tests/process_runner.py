@@ -31,6 +31,7 @@ VERIFY = (
     'set -eu\n'
     'test "$(head -n 1 src/export.csv)" = id,total\n'
     'test -z "${DOCKER_HOST:-}${HAYDN_LEAK:-}"\n'
+    'test "$(ulimit -n)" -le 1024\n'
     'touch scratch-only\n'
     "printf 'TAP version 13\\n1..1\\nok 1 - header\\n'\n"
 )
@@ -88,6 +89,21 @@ class ProcessRunner(unittest.TestCase):
                 self.assertEqual(schema_errors(outputs[entry["command"]], schema), [], entry["name"])
             return outputs, receipt, preview["evidence"]["blockers"]
 
+    def assert_enforcement_is_honest(self, enforcement):
+        controls = {control["control"]: control for control in enforcement["controls"]}
+        self.assertEqual(
+            [control["control"] for control in enforcement["controls"]],
+            ["cpu_time", "memory", "open_files", "processes", "network"], enforcement)
+        for control in controls.values():
+            # A control the platform could not apply says so, and never claims a limit.
+            self.assertEqual(
+                control["detail"].startswith("not enforced"), not control["enforced"], control)
+            self.assertEqual(control["enforced"] and control["control"] != "network",
+                             "limit" in control, control)
+        for kind in ("cpu_time", "open_files"):
+            self.assertTrue(controls[kind]["enforced"], controls[kind])
+        self.assertLessEqual(controls["open_files"]["limit"], 1024)
+
     def test_verification_runs_as_a_host_process_without_docker(self):
         outputs, receipt, blockers = self.verify(None)
         approval = outputs["approve"]
@@ -99,6 +115,7 @@ class ProcessRunner(unittest.TestCase):
         self.assertEqual(receipt["isolation"], "process", receipt)
         self.assertEqual((receipt["runner"], receipt["exit_code"]), ("process:host", 0), receipt)
         self.assertEqual(receipt["outcome"], "command_succeeded", receipt)
+        self.assert_enforcement_is_honest(receipt["enforcement"])
         self.assertEqual(outputs["status"]["current_attempt"]["isolation"], "process")
         steps = [step for revision in outputs["history"]["revisions"]
                  for step in revision["attempts"]]
