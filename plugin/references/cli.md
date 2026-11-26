@@ -12,6 +12,7 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Which functions and calls changed? | `structural --repo . --base TREE_ID --candidate TREE_ID` |
 | Did per-function complexity change? | `complexity --repo . --base TREE_ID --candidate TREE_ID [--run RUN_UUID --store PATH]` |
 | Which dependency rules and consumers are affected? | `dependencies --repo . --base TREE_ID --candidate TREE_ID --run RUN_UUID [--full]` |
+| Which locked packages and dependency files changed? | `packages --repo . --base TREE_ID --candidate TREE_ID` |
 | Where does a C or C++ symbol resolve on each side? | `definitions --help`; needs an approved local clangd image |
 | What does a valid review look like? | `schema review` (also `review-schema`) |
 | Which contract, commands, and input schemas does this build support? | `version --json`, then `schema NAME` for `review`, `coordinator-request`, or `policy` |

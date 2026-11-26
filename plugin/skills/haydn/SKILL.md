@@ -17,6 +17,7 @@ When a question has a Haydn command, run the command and use its answer. Do not 
 | Which rules and verifiers apply | `discover --repo . --policy-ref REF` |
 | What changed, pinned to tree IDs | `review --repo . --base REF --candidate REF` |
 | Which functions and calls changed | `structural --repo . --base TREE_ID --candidate TREE_ID` |
+| Which locked packages changed | `packages --repo . --base TREE_ID --candidate TREE_ID` |
 | What a file says on an exact tree | `read-source --repo . --tree TREE_ID --path PATH` |
 
 The full catalog, identities, and error handling are in [the command reference](references/cli.md). Read it before your first state-changing request.

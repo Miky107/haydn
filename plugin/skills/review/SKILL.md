@@ -20,6 +20,7 @@ Run `scripts/haydn discover --repo . --policy-ref BASE_TREE` with `--scope PATH`
 - `structural --base BASE_TREE --candidate CANDIDATE_TREE`: changed functions and calls.
 - `complexity --base BASE_TREE --candidate CANDIDATE_TREE [--run RUN_UUID]`: per-function complexity. Apply thresholds only to the method and scope the repository approved, and cite the method and coverage.
 - `dependencies --base BASE_TREE --candidate CANDIDATE_TREE --run RUN_UUID`: dependency rules, witnesses, and affected consumers. Use `case_selection` to find existing cases. Resolve the run's scope before requesting a case marked `outside_scope`.
+- `packages --base BASE_TREE --candidate CANDIDATE_TREE`: packages added, removed, upgraded, downgraded, or re-sourced in changed lockfiles, and lockfiles that changed without their manifest. Lock entries show what resolution selected, not what is installed or used at runtime; cite the reported coverage gaps when a finding depends on either.
 - `definitions`: for C or C++ symbols, the operator runs the lookup with an approved clangd image.
 
 Then read the changed contracts, nearby implementations, and affected callers.

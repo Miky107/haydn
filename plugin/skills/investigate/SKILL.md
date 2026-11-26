@@ -18,6 +18,7 @@ Resolve each ref once to a tree ID with `scripts/haydn review --repo . --base GO
 | What changed between a good and a bad tree? | `review` (files) and `structural` (functions and calls) |
 | Did complexity move where the failure is? | `complexity --base TREE --candidate TREE` |
 | Which dependency rules or consumers are affected? | `dependencies --base TREE --candidate TREE --run RUN_UUID` |
+| Did a locked package version or source change? | `packages --base TREE --candidate TREE` |
 | Which command does the repository use to test this? | `discover --policy-ref TREE --scope PATH --intent test` |
 | What does the file say on that tree? | `read-source --tree TREE --path PATH` |
 
