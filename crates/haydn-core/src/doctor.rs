@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::GateMode;
+use crate::gates::GateClass;
 use crate::isolation::{ContainerProbe, Isolation};
 use crate::repository::RepositoryPolicy;
 use crate::store::{Compatibility, StoreStatus};
@@ -17,6 +19,9 @@ const VERSION: u32 = 1;
 pub trait Toolchains {
     /// The first line PROGRAM prints for ARGS, or why it printed none.
     fn version(&self, program: &str, args: &[&str]) -> std::result::Result<String, String>;
+    /// Whether PROGRAM's own sign-in check, run with ARGS, passes; the
+    /// error says why it did not. The answer is a verdict, never a credential.
+    fn signed_in(&self, program: &str, args: &[&str]) -> std::result::Result<(), String>;
 }
 
 /// What the composition root read before the report.
@@ -35,6 +40,8 @@ pub struct Repository {
     /// The isolation the root policy requires.
     pub isolation: Isolation,
     pub diagnostics: Vec<String>,
+    /// How firmly the policy asks the provider for approvals, when it does.
+    pub provider_approvals: Option<GateMode>,
 }
 
 impl Repository {
@@ -46,6 +53,12 @@ impl Repository {
                 .map(|verification| verification.isolation)
                 .unwrap_or_default(),
             diagnostics: policy.diagnostics.clone(),
+            provider_approvals: policy
+                .delivery
+                .as_ref()
+                .is_some_and(|delivery| delivery.external_approvals.is_some())
+                .then(|| policy.gates.mode(GateClass::ExternalApprovals))
+                .filter(|mode| *mode != GateMode::Off),
         }
     }
 }
@@ -81,6 +94,8 @@ pub enum Check {
     Container,
     Toolchain,
     Host,
+    /// The change request provider's client, when the policy needs it.
+    Provider,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -229,6 +244,7 @@ pub fn report(
             paths,
             isolation,
             diagnostics,
+            provider_approvals,
         }) => {
             items.push(Item::new(
                 Check::Repository,
@@ -256,6 +272,7 @@ pub fn report(
             for need in needs(&paths) {
                 items.push(toolchain(&need, tools));
             }
+            items.extend(provider_approvals.map(|mode| provider(mode, tools)));
             isolation
         }
         Err(error) => {
@@ -372,6 +389,44 @@ fn toolchain(need: &Need, tools: &dyn Toolchains) -> Item {
     }
 }
 
+/// The GitHub client `external approvals` reads reviews through. Where the
+/// policy enforces the gate, delivery cannot proceed without it.
+fn provider(mode: GateMode, tools: &dyn Toolchains) -> Item {
+    let blocked = match mode {
+        GateMode::Error => State::Missing,
+        GateMode::Off | GateMode::Warning => State::Warning,
+    };
+    let need = "the policy asks for provider approvals";
+    let version = match tools.version("gh", &["--version"]) {
+        Ok(version) => version,
+        Err(error) => {
+            return Item::new(
+                Check::Provider,
+                "gh",
+                blocked,
+                format!("{error}; {need}"),
+                Some("install the GitHub CLI (gh) and put it on PATH"),
+            );
+        }
+    };
+    match tools.signed_in("gh", &["auth", "status"]) {
+        Ok(()) => Item::new(
+            Check::Provider,
+            "gh",
+            State::Ok,
+            format!("{version}; signed in"),
+            None,
+        ),
+        Err(error) => Item::new(
+            Check::Provider,
+            "gh",
+            blocked,
+            format!("{version}; {error}; {need}"),
+            Some("run gh auth login"),
+        ),
+    }
+}
+
 fn hosts(names: &[String], tools: &dyn Toolchains) -> Vec<Item> {
     let found = names
         .iter()
@@ -416,6 +471,14 @@ mod tests {
                 .map(|version| (*version).to_owned())
                 .ok_or_else(|| format!("{program} is not on PATH"))
         }
+
+        fn signed_in(&self, program: &str, _: &[&str]) -> std::result::Result<(), String> {
+            match self.0.get(format!("{program}:login").as_str()) {
+                Some(&"ok") => Ok(()),
+                Some(reason) => Err((*reason).to_owned()),
+                None => Err("no sign-in".to_owned()),
+            }
+        }
     }
 
     impl ContainerProbe for Fake {
@@ -452,6 +515,7 @@ mod tests {
             paths,
             isolation,
             diagnostics: Vec::new(),
+            provider_approvals: None,
         };
         let optional = report(
             Inputs {
@@ -485,5 +549,39 @@ mod tests {
         );
         let container = required.items.iter().find(|item| item.name == "container");
         assert_eq!(container.map(|item| item.state), Some(State::Missing));
+    }
+
+    #[test]
+    fn provider_approvals_need_a_signed_in_client_only_where_the_policy_asks() {
+        let gh = |tools: &[(&'static str, &'static str)], mode| {
+            let tools = Fake(tools.iter().copied().collect());
+            let repository = Repository {
+                paths: Vec::new(),
+                isolation: Isolation::Process,
+                diagnostics: Vec::new(),
+                provider_approvals: mode,
+            };
+            let report = report(
+                Inputs {
+                    store: Err("unreadable".to_owned()),
+                    repository: Ok(repository),
+                    hosts: &[],
+                },
+                &tools,
+                &tools,
+            );
+            report
+                .items
+                .into_iter()
+                .find(|item| item.check == Check::Provider)
+                .map(|item| item.state)
+        };
+        let ready = [("gh", "gh version 2.60.0"), ("gh:login", "ok")];
+        let signed_out = [("gh", "gh version 2.60.0"), ("gh:login", "not signed in")];
+        assert_eq!(gh(&ready, None), None);
+        assert_eq!(gh(&ready, Some(GateMode::Error)), Some(State::Ok));
+        assert_eq!(gh(&signed_out, Some(GateMode::Error)), Some(State::Missing));
+        assert_eq!(gh(&[], Some(GateMode::Error)), Some(State::Missing));
+        assert_eq!(gh(&[], Some(GateMode::Warning)), Some(State::Warning));
     }
 }
