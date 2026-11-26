@@ -4,6 +4,7 @@
 use super::*;
 use crate::generated;
 use response::DeliveryPreview;
+use scope::{AttributedChange, ChangeOwner};
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct Delivery {
@@ -27,6 +28,9 @@ pub(super) struct DeliveryEvidence {
     observed_policy_tree: Option<String>,
     verifier_attempts: Vec<(String, String)>,
     independent_evaluation_id: Option<String>,
+    /// Changed paths outside the scope, by owner; existing work does not block.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    out_of_scope: Vec<AttributedChange>,
     blockers: Vec<DeliveryBlocker>,
 }
 
@@ -154,6 +158,7 @@ pub(super) fn delivery_evidence(
         observed_policy_tree: None,
         verifier_attempts: Vec::new(),
         independent_evaluation_id: None,
+        out_of_scope: Vec::new(),
         blockers: Vec::new(),
     };
     let Some(policy) = &run.delivery_policy else {
@@ -179,15 +184,27 @@ pub(super) fn delivery_evidence(
         Some(tree) if tree != run.policy_tree => evidence.block("policy", "policy_changed"),
         Some(_) => {}
     }
-    if !scope_exclusions(
-        repository.as_ref(),
-        &run.baseline,
-        &evidence.subject,
-        &run.scope,
-    )?
-    .is_empty()
+    evidence.out_of_scope =
+        scope::attribute(repository.as_ref(), run, &evidence.subject, &run.scope)?
+            .into_iter()
+            .filter(|change| !change.in_scope)
+            .collect();
+    for (owner, reason) in [
+        (ChangeOwner::Run, "candidate_outside_run_scope"),
+        (ChangeOwner::Ambiguous, "ownership_unresolved"),
+    ] {
+        if evidence
+            .out_of_scope
+            .iter()
+            .any(|change| change.owner == owner)
+        {
+            evidence.block("scope", reason);
+        }
+    }
+    for (requirement, reason) in
+        findings::finding_blockers(repository.as_ref(), run, &evidence.subject)?
     {
-        evidence.block("scope", "candidate_outside_run_scope");
+        evidence.block(requirement, reason);
     }
     if super::task::pending(run) {
         evidence.block("task_revision", "operator_decision_pending");

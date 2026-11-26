@@ -27,6 +27,16 @@ pub struct Finding {
     location: Location,
 }
 
+impl Finding {
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn path(&self) -> &str {
+        &self.location.path
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq, Hash, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {

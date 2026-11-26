@@ -229,13 +229,7 @@ pub fn supervise(
         .ok_or("supervision attempt changed before start")?;
     let repo = repository_for_run(context.repositories, &run)?;
     let scope_changed = attempt.scope_start_revoked
-        || !attempt_eligible(
-            repo.as_ref(),
-            &run.baseline,
-            attempt,
-            &run.bindings,
-            &run.scope,
-        )?;
+        || !attempt_eligible(repo.as_ref(), &run, attempt, &run.bindings, &run.scope)?;
     let withdrawal = if attempt.cancellation.is_some() {
         Some((Outcome::CancelledBeforeStart, "start_withdrawn_for_cancel"))
     } else if attempt.task_revision < super::task::current(&run) {

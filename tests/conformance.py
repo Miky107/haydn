@@ -341,12 +341,21 @@ class Conformance(unittest.TestCase):
                 "impact": "The original total of 3 is replaced by 7.",
                 "location": {"side": "candidate", "path": "src/export.csv", "start_line": 2, "end_line": 2},
             }]
-            evaluate(with_finding)
-            self.assertEqual(reasons(with_finding), {"independent_review": "review_findings_open"})
+            finding = evaluate(with_finding) + ".1"
+            open_finding = {f"finding:{finding}": "finding_undisposed"}
+            self.assertEqual(reasons(with_finding), open_finding)
             draft["findings"] = []
             evaluate(with_finding)
-            self.assertEqual(reasons(with_finding), {"independent_review": "review_findings_open"})
+            self.assertEqual(reasons(with_finding), open_finding)
             attempt = run_verifier("export", candidate)
+            self.assertEqual(reasons(), {**open_finding, "independent_review": "review_missing"})
+            corrected = fixture.request(request(
+                "submit", run_id=run, expected_revision=inspect()["revision"],
+                input={"kind": "dispose_finding", "finding_id": finding, "criterion": "CONTRIBUTING.md",
+                       "disposition": {"kind": "corrected", "subject": candidate,
+                                       "verified_by": {"kind": "attempt", "attempt_id": attempt}}},
+            ))
+            self.assertEqual(corrected["disposition"], "finding_disposed")
             self.assertEqual(reasons(), {"independent_review": "review_missing"})
             draft["coverage_gaps"] = ["Review of an affected caller is still pending."]
             evaluate(candidate)
@@ -978,6 +987,23 @@ exit "$failed"
             outputs["evaluate record"] = submit_review(
                 fixture, run, outputs["evaluate prepare"]["evaluation_id"], draft, attested=False,
             )
+            outputs["findings"] = report("findings", "--store", fixture.store, "--run", run)
+            finding = outputs["findings"]["findings"][0]["finding_id"]
+
+            def dispose(*action):
+                return ("dispose-finding", "--store", fixture.store, "--run", run, "--finding", finding,
+                        "--criterion", "CONTRIBUTING.md", "--revision", revision(),
+                        "--request-id", str(uuid.uuid4()), *action)
+
+            outputs["dispose-finding defer"] = fixture.confirm(dispose(
+                "defer", "--reason", "Tracked separately", "--scope", "export", "--revisit", "next release",
+            ), "defer")
+            clean = fixture.confirm((*review_args(fixture, "prepare", run), "--subject", candidate), "review")
+            submit_review(fixture, run, clean["evaluation_id"], {"findings": [], "coverage_gaps": []},
+                          attested=False)
+            outputs["dispose-finding refute"] = fixture.confirm(dispose(
+                "refute", "--reason", "A clean review", "--evaluation", clean["evaluation_id"],
+            ), "refute")
             outputs["deliver"] = report(
                 "deliver", "--store", fixture.store, "--run", run, "--subject", candidate,
                 "--request-id", str(uuid.uuid4()),

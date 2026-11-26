@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -134,26 +134,94 @@ pub(super) fn in_scope(path: &str, scope: &[String]) -> bool {
             .any(|prefix| Path::new(path).starts_with(prefix))
 }
 
+/// Who made a changed path: the run, the work that existed when the run
+/// opened, or both.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ChangeOwner {
+    Run,
+    ExistingWork,
+    /// The existing work and the candidate both changed the path.
+    Ambiguous,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+pub(super) struct AttributedChange {
+    pub(super) path: String,
+    pub(super) owner: ChangeOwner,
+    pub(super) in_scope: bool,
+}
+
+impl AttributedChange {
+    /// Existing work stays; a run or ambiguous change outside the scope
+    /// holds delivery.
+    pub(super) fn blocks(&self) -> bool {
+        !self.in_scope && self.owner != ChangeOwner::ExistingWork
+    }
+}
+
+/// The candidate's changes against the baseline and the existing work,
+/// each attributed to its owner.
+pub(super) fn attribute(
+    repo: &dyn RepositoryView,
+    run: &Run,
+    subject: &str,
+    scope: &[String],
+) -> Result<Vec<AttributedChange>> {
+    let paths = |base: &str, candidate: &str| -> Result<BTreeSet<String>> {
+        if base == candidate {
+            return Ok(BTreeSet::new());
+        }
+        Ok(repo
+            .changes(base, candidate)?
+            .into_iter()
+            .map(|change| change.path)
+            .collect())
+    };
+    let from_baseline = paths(&run.baseline, subject)?;
+    let (existing, since_work) = match &run.existing_work {
+        Some(work) => (paths(&run.baseline, work)?, paths(work, subject)?),
+        None => (BTreeSet::new(), from_baseline.clone()),
+    };
+    Ok(from_baseline
+        .union(&since_work)
+        .map(|path| {
+            let owner = if !since_work.contains(path) {
+                ChangeOwner::ExistingWork
+            } else if !existing.contains(path) || !from_baseline.contains(path) {
+                ChangeOwner::Run
+            } else {
+                ChangeOwner::Ambiguous
+            };
+            AttributedChange {
+                in_scope: in_scope(path, scope),
+                path: path.clone(),
+                owner,
+            }
+        })
+        .collect())
+}
+
+/// Paths outside `scope` that the run changed or may have changed.
 pub(super) fn scope_exclusions(
     repo: &dyn RepositoryView,
-    baseline: &str,
+    run: &Run,
     subject: &str,
     scope: &[String],
 ) -> Result<Vec<String>> {
-    if scope.is_empty() || baseline == subject {
+    if scope.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(repo
-        .changes(baseline, subject)?
+    Ok(attribute(repo, run, subject, scope)?
         .into_iter()
-        .filter(|change| !in_scope(&change.path, scope))
+        .filter(AttributedChange::blocks)
         .map(|change| change.path)
         .collect())
 }
 
 pub(super) fn attempt_eligible(
     repo: &dyn RepositoryView,
-    baseline: &str,
+    run: &Run,
     attempt: &Attempt,
     bindings: &[Binding],
     scope: &[String],
@@ -163,7 +231,7 @@ pub(super) fn attempt_eligible(
     } else {
         attempt.binding.applies_to(scope)
     };
-    Ok(bound && scope_exclusions(repo, baseline, &attempt.subject, scope)?.is_empty())
+    Ok(bound && scope_exclusions(repo, run, &attempt.subject, scope)?.is_empty())
 }
 
 fn plan_scope_change(
@@ -190,7 +258,7 @@ fn plan_scope_change(
     {
         if attempt_eligible(
             repo.as_ref(),
-            &run.baseline,
+            run,
             attempt,
             &change.discovery.verifications,
             scope,
@@ -253,6 +321,53 @@ pub(super) fn apply_scope_change(
         run_id: run.id.clone(),
         decided_revision: run.revision.to_string(),
         scope_revision: run.scope_revisions.last().cloned(),
+    }
+    .into())
+}
+
+/// A candidate's attributed changes, recorded so status can hold the run
+/// on the ones the scope does not cover.
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+pub(super) struct ScopeReconciliation {
+    pub(super) subject: String,
+    pub(super) changes: Vec<AttributedChange>,
+}
+
+impl ScopeReconciliation {
+    /// The changes that hold delivery under `scope`.
+    pub(super) fn blocking(&self, scope: &[String]) -> Vec<&AttributedChange> {
+        self.changes
+            .iter()
+            .filter(|change| {
+                change.owner != ChangeOwner::ExistingWork && !in_scope(&change.path, scope)
+            })
+            .collect()
+    }
+}
+
+pub(super) fn reconcile_scope(
+    context: RunContext<'_>,
+    tx: &dyn Transaction,
+    run: &mut Run,
+    subject: &str,
+) -> Result<Response> {
+    let repo = repository_for_run(context.repositories, run)?;
+    let subject = repo.tree(subject)?;
+    let changes = attribute(repo.as_ref(), run, &subject, &run.scope)?;
+    run.scope_reconciliations
+        .retain(|reconciliation| reconciliation.subject != subject);
+    let reconciliation = ScopeReconciliation { subject, changes };
+    run.scope_reconciliations.push(reconciliation.clone());
+    record_run(tx, context.clock, run, "scope_reconciled")?;
+    Ok(Disposition::ScopeReconciled {
+        run_id: run.id.clone(),
+        decided_revision: run.revision.to_string(),
+        blocking: reconciliation
+            .blocking(&run.scope)
+            .into_iter()
+            .map(|change| change.path.clone())
+            .collect(),
+        reconciliation,
     }
     .into())
 }

@@ -255,6 +255,13 @@ enum Command {
         #[arg(long)]
         run: String,
     },
+    /// Report the run's review findings and their dispositions.
+    Findings {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+    },
     /// Read a versioned JSON request from stdin.
     Coordinator {
         #[arg(long)]
@@ -420,6 +427,50 @@ enum Command {
         option: u32,
         #[arg(long)]
         request_id: String,
+    },
+    /// Confirm and record that a review finding is refuted or deferred.
+    DisposeFinding {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        finding: String,
+        /// The criterion the disposition answers, `path` or `path#anchor`.
+        #[arg(long)]
+        criterion: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        request_id: String,
+        #[command(subcommand)]
+        action: DisposeAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum DisposeAction {
+    /// Evidence on the reviewed candidate shows the finding does not hold.
+    Refute {
+        #[arg(long)]
+        reason: String,
+        #[arg(
+            long,
+            required_unless_present = "evaluation",
+            conflicts_with = "evaluation"
+        )]
+        attempt: Option<String>,
+        #[arg(long)]
+        evaluation: Option<String>,
+    },
+    /// Accept the finding for now and name when to revisit it.
+    Defer {
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        revisit: String,
     },
 }
 
@@ -980,6 +1031,10 @@ fn run(cli: Cli) -> Result<()> {
             let store = run_store(store)?;
             emit(&coordinator::experiment_report(run_context(&store)?, &run)?)
         }
+        Command::Findings { store, run } => {
+            let store = run_store(store)?;
+            emit(&coordinator::finding_report(run_context(&store)?, &run)?)
+        }
         Command::Coordinator { store, runner } => {
             let store = run_store(store)?;
             let execution = runner.resolve(&store)?;
@@ -1206,6 +1261,52 @@ fn run(cli: Cli) -> Result<()> {
                 digest,
                 option,
                 request_id,
+            )?)
+        }
+        Command::DisposeFinding {
+            store,
+            run,
+            finding,
+            criterion,
+            revision,
+            request_id,
+            action,
+        } => {
+            let disposition = match action {
+                DisposeAction::Refute {
+                    reason,
+                    attempt,
+                    evaluation,
+                } => coordinator::FindingDisposition::Refuted {
+                    reason,
+                    evidence: match (attempt, evaluation) {
+                        (Some(attempt_id), _) => coordinator::Evidence::Attempt { attempt_id },
+                        (None, Some(evaluation_id)) => {
+                            coordinator::Evidence::Evaluation { evaluation_id }
+                        }
+                        (None, None) => return Err("refute takes --attempt or --evaluation".into()),
+                    },
+                },
+                DisposeAction::Defer {
+                    reason,
+                    scope,
+                    revisit,
+                } => coordinator::FindingDisposition::Deferred {
+                    reason,
+                    scope,
+                    revisit,
+                },
+            };
+            let store = run_store(store)?;
+            emit(&coordinator::dispose_finding(
+                run_context(&store)?,
+                &TerminalOperator,
+                run,
+                revision,
+                request_id,
+                finding,
+                criterion,
+                disposition,
             )?)
         }
     }

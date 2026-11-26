@@ -27,7 +27,7 @@ pub const SCHEMAS: [(&str, &str); 3] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 40] = [
+pub const OUTPUTS: [(&str, &str); 43] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("review-output", "review"),
@@ -43,6 +43,9 @@ pub const OUTPUTS: [(&str, &str); 40] = [
     ("revise-scope-output", "revise-scope"),
     ("revise-task-output", "revise-task"),
     ("decide-output", "decide"),
+    ("findings-output", "findings"),
+    ("dispose-finding-refute-output", "dispose-finding refute"),
+    ("dispose-finding-defer-output", "dispose-finding defer"),
     ("evaluate-prepare-output", "evaluate prepare"),
     ("evaluate-record-output", "evaluate record"),
     ("pause-output", "pause"),
@@ -93,6 +96,9 @@ pub fn schema(name: &str) -> Result<Schema> {
         "revise-scope-output" => output::<coordinator::Response>(),
         "revise-task-output" => output::<coordinator::Response>(),
         "decide-output" => output::<coordinator::Response>(),
+        "findings-output" => output::<coordinator::FindingReport>(),
+        "dispose-finding-refute-output" => output::<coordinator::Response>(),
+        "dispose-finding-defer-output" => output::<coordinator::Response>(),
         "evaluate-prepare-output" => output::<coordinator::Response>(),
         "evaluate-record-output" => output::<coordinator::Response>(),
         "checkpoint-continue-output" => output::<coordinator::Response>(),

@@ -412,6 +412,7 @@ impl World {
                     instruction_files: Vec::new(),
                     budgets,
                     deadlines,
+                    existing_work: None,
                 },
             },
             None,

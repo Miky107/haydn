@@ -11,6 +11,7 @@ use super::evaluation::ReviewerAttestation;
 use super::experiments::{
     EffectOutcome, ExperimentConclusion, ExperimentObservation, ExperimentProtocol,
 };
+use super::findings::FindingDisposition;
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -106,6 +107,10 @@ pub(super) enum Input {
         budgets: Vec<Budget>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         deadlines: Vec<Deadline>,
+        /// A tree with the user's changes that predate the run, which the
+        /// run must preserve.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        existing_work: Option<String>,
     },
     Reserve {
         verifier: String,
@@ -164,6 +169,17 @@ pub(super) enum Input {
     ConcludeExperiment {
         experiment_id: String,
         conclusion: ExperimentConclusion,
+    },
+    /// Attribute a candidate's changes and record which ones the scope
+    /// does not cover.
+    ReconcileScope {
+        subject: String,
+    },
+    /// Record the disposition of a recorded review finding.
+    DisposeFinding {
+        finding_id: String,
+        criterion: String,
+        disposition: FindingDisposition,
     },
 }
 

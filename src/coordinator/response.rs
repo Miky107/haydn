@@ -14,8 +14,9 @@ use super::experiments::{
     AttemptAdmission, AttemptRecord, EffectReconciliation, ExperimentDecision, ExperimentRefusal,
     ExperimentStop,
 };
+use super::findings::RecordedDisposition;
 use super::receipt::Receipt;
-use super::scope::ScopeRevision;
+use super::scope::{ScopeReconciliation, ScopeRevision};
 use super::task::{Choice, Decision, TaskRevision};
 use super::{Attempt, AttemptState};
 use crate::checkpoint::Checkpoint;
@@ -87,6 +88,19 @@ pub(super) enum Disposition {
         task_revision: u32,
         decision_id: Option<String>,
         decided_revision: String,
+    },
+    /// The candidate's changes, attributed; `blocking` lists the paths
+    /// that hold delivery until the scope covers them or they go.
+    ScopeReconciled {
+        run_id: String,
+        decided_revision: String,
+        reconciliation: ScopeReconciliation,
+        blocking: Vec<String>,
+    },
+    FindingDisposed {
+        run_id: String,
+        decided_revision: String,
+        finding: RecordedDisposition,
     },
     Reserved(AttemptDecision),
     Approved(AttemptDecision),
@@ -375,6 +389,8 @@ impl Response {
             | DecisionSettled { run_id, .. }
             | DecisionRepresented { run_id, .. }
             | RevisionHeld { run_id, .. }
+            | ScopeReconciled { run_id, .. }
+            | FindingDisposed { run_id, .. }
             | CheckpointHeld { run_id, .. }
             | TransitionHeld { run_id, .. }
             | Paused { run_id, .. }

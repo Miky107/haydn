@@ -4,6 +4,7 @@ mod delivery;
 mod evaluation;
 mod execution;
 mod experiments;
+mod findings;
 mod generation;
 mod lease;
 mod limits;
@@ -49,6 +50,7 @@ pub use evaluation::{ReviewerAttestation, prepare_review, record_review};
 pub use execution::supervise;
 use execution::{launch, observe_execution};
 pub use experiments::ExperimentReport;
+pub use findings::{Evidence, FindingDisposition, FindingReport, dispose_finding};
 pub use generation::generated_evidence;
 use generation::regeneration_check;
 pub use limits::BudgetReport;
@@ -117,6 +119,14 @@ struct Run {
     task_revisions: Vec<TaskRevision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     decisions: Vec<Decision>,
+    /// The tree of the work that existed when the run opened; its changes
+    /// belong to the user, not the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    existing_work: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    finding_dispositions: Vec<findings::RecordedDisposition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scope_reconciliations: Vec<scope::ScopeReconciliation>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -529,7 +539,7 @@ fn inspect_verification(
 ) -> Result<Response> {
     let repository = repository_for_run(repositories, run)?;
     let subject = repository.tree(subject)?;
-    let outside = scope_exclusions(repository.as_ref(), &run.baseline, &subject, &run.scope)?;
+    let outside = scope_exclusions(repository.as_ref(), run, &subject, &run.scope)?;
     if !outside.is_empty() {
         return Ok(Disposition::VerificationOutsideScope {
             subject,
@@ -691,6 +701,17 @@ pub fn experiment_report(context: RunContext<'_>, run_id: &str) -> Result<Experi
     Ok(experiments::report(&run, context.clock))
 }
 
+/// Report every finding of one run's observed reviews and its disposition.
+pub fn finding_report(context: RunContext<'_>, run_id: &str) -> Result<FindingReport> {
+    let store = context.store;
+    if !store.exists() {
+        return Err("run store does not exist".into());
+    }
+    let records = store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("run does not exist")?;
+    Ok(findings::report(&run))
+}
+
 pub fn handoff(
     context: RunContext<'_>,
     repository: &Path,
@@ -770,6 +791,14 @@ fn submit(
             "checkpoint control requires local operator confirmation",
         ));
     }
+    if let Input::DisposeFinding { disposition, .. } = &input
+        && disposition.needs_operator()
+        && !operator_confirmed
+    {
+        return Ok(reject(
+            "refuting or deferring a finding requires local operator confirmation",
+        ));
+    }
     let tx = store.begin()?;
     if let Some(result) = replay(tx.as_ref(), request_id, payload)? {
         return Ok(result);
@@ -783,6 +812,7 @@ fn submit(
             instruction_files,
             budgets,
             deadlines,
+            existing_work,
         } => {
             if run_id.is_some() || expected_revision.is_some() {
                 return Ok(refuse(
@@ -793,6 +823,10 @@ fn submit(
             let repo = context.repositories.open(&repository)?;
             let baseline = repo.tree(&baseline)?;
             let policy_tree = repo.tree(&policy_ref)?;
+            let existing_work = existing_work
+                .map(|work| repo.tree(&work))
+                .transpose()?
+                .filter(|work| *work != baseline);
             let discovery =
                 policy_on_tree(repo.as_ref(), &policy_tree, &scope, &instruction_files)?;
             let limits = match RunLimits::open(context.clock, discovery.budgets, budgets, deadlines)
@@ -830,6 +864,9 @@ fn submit(
                 experiments: Vec::new(),
                 task_revisions: Vec::new(),
                 decisions: Vec::new(),
+                existing_work,
+                finding_dispositions: Vec::new(),
+                scope_reconciliations: Vec::new(),
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {
@@ -955,6 +992,21 @@ fn submit(
                         experiments::submit(context, tx.as_ref(), &mut run, experiment)?
                     }
                     Input::Open { .. } | Input::Decide { .. } => unreachable!(),
+                    Input::ReconcileScope { subject } => {
+                        scope::reconcile_scope(context, tx.as_ref(), &mut run, &subject)?
+                    }
+                    Input::DisposeFinding {
+                        finding_id,
+                        criterion,
+                        disposition,
+                    } => findings::dispose(
+                        context,
+                        tx.as_ref(),
+                        &mut run,
+                        finding_id,
+                        criterion,
+                        disposition,
+                    )?,
                 }
             }
         }
@@ -1152,7 +1204,7 @@ fn reserve(
         _ => return Err("invalid verifier selection".into()),
     };
     let subject = repo.tree(&subject)?;
-    let outside = scope_exclusions(repo.as_ref(), &run.baseline, &subject, &run.scope)?;
+    let outside = scope_exclusions(repo.as_ref(), run, &subject, &run.scope)?;
     if !outside.is_empty() {
         return Ok(Disposition::Rejected(Rejection {
             reason: "subject changes paths outside the selected scope".to_owned(),

@@ -6,7 +6,7 @@ use serde_json::value::RawValue;
 
 use crate::{
     Result,
-    review::{self, Manifest, Packet, ReviewDraft},
+    review::{self, Finding, Manifest, Packet, ReviewDraft},
 };
 
 use super::ports::{Operator, RunContext};
@@ -355,21 +355,63 @@ pub(super) fn review_for_delivery<'a>(
     if packet_criteria != review_criteria_paths(run) {
         return Err("review_criteria_changed");
     }
-    if !review.findings.is_empty() {
-        return Err("review_findings_open");
-    }
-    if run.evaluations.iter().any(|previous| {
-        previous.subject == subject
-            && matches!(previous.state, EvaluationState::Observed)
-            && matches!(
-                &previous.observation,
-                Some(Observation::Reviewed { review, .. }) if !review.findings.is_empty()
-            )
-    }) {
-        return Err("review_findings_open");
-    }
     if !review.coverage_gaps.is_empty() {
         return Err("review_coverage_pending");
     }
     Ok(&evaluation.id)
+}
+
+/// A finding of an observed review, named `<evaluation id>.<n>`.
+pub(super) struct RecordedFinding<'a> {
+    pub(super) id: String,
+    pub(super) evaluation_id: &'a str,
+    pub(super) subject: &'a str,
+    pub(super) finding: &'a Finding,
+    /// The criteria of the packet the reviewer judged against.
+    pub(super) criteria: Vec<&'a str>,
+}
+
+/// The observed review of an evaluation: its subject and draft.
+pub(super) fn reviewed<'a>(
+    run: &'a Run,
+    evaluation_id: &str,
+) -> Option<(&'a str, &'a ReviewDraft)> {
+    run.evaluations
+        .iter()
+        .filter(|evaluation| {
+            evaluation.id == evaluation_id && evaluation.state == EvaluationState::Observed
+        })
+        .find_map(|evaluation| match &evaluation.observation {
+            Some(Observation::Reviewed { review, .. }) => {
+                Some((evaluation.subject.as_str(), review))
+            }
+            _ => None,
+        })
+}
+
+pub(super) fn recorded_findings(run: &Run) -> Vec<RecordedFinding<'_>> {
+    run.evaluations
+        .iter()
+        .filter_map(|evaluation| {
+            reviewed(run, &evaluation.id).map(|(subject, review)| (evaluation, subject, review))
+        })
+        .flat_map(|(evaluation, subject, review)| {
+            review
+                .findings
+                .iter()
+                .enumerate()
+                .map(move |(index, finding)| RecordedFinding {
+                    id: format!("{}.{}", evaluation.id, index + 1),
+                    evaluation_id: &evaluation.id,
+                    subject,
+                    finding,
+                    criteria: evaluation
+                        .packet
+                        .criteria
+                        .iter()
+                        .map(|criterion| criterion.path.as_str())
+                        .collect(),
+                })
+        })
+        .collect()
 }
