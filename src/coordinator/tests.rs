@@ -462,7 +462,15 @@ impl World {
         let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
             panic!("{}", shown(&reserved));
         };
-        let approved = approve(&self.store, &Confirm, &run, &attempt_id, &self.backend).unwrap();
+        let approved = approve(
+            &self.store,
+            &self.clock,
+            &Confirm,
+            &run,
+            &attempt_id,
+            &self.backend,
+        )
+        .unwrap();
         assert!(
             matches!(approved.disposition, Disposition::Approved(_)),
             "{}",
@@ -1093,4 +1101,135 @@ fn an_expired_running_attempt_is_stopped_at_reconcile() {
     world.backend.running.set(false);
     reconcile("exited", Some(world.executor()));
     assert_eq!(world.receipt(&run).outcome, Outcome::DeadlineExceeded);
+}
+
+struct Options;
+
+impl super::ports::RunnerOptions for Options {
+    fn arguments(&self, identity: &str) -> Option<Vec<String>> {
+        (identity == "memory").then(|| vec!["--runner".into(), identity.into()])
+    }
+}
+
+/// The status report as JSON, at the world's current clock reading.
+fn status_of(world: &World, run: &str) -> serde_json::Value {
+    let report = super::status(world.context(), &Options, None, run).unwrap();
+    serde_json::to_value(report).unwrap()
+}
+
+#[test]
+fn status_names_the_next_action_from_the_records_alone() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    let opened = status_of(&world, &run);
+    assert_eq!(opened["next_action"]["action"], "select_verifier");
+    assert_eq!(opened["next_action"]["verifiers"][0], "unit");
+
+    let reserved = world.reserve(&run, "reserve", "unit");
+    let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
+        panic!("{}", shown(&reserved));
+    };
+    let awaiting = status_of(&world, &run);
+    assert_eq!(awaiting["next_action"]["action"], "await_approval");
+    assert_eq!(awaiting["next_action"]["command"]["actor"], "operator");
+    assert_eq!(
+        awaiting["current_attempt"]["attempt_id"],
+        attempt_id.as_str()
+    );
+
+    approve(
+        &world.store,
+        &world.clock,
+        &Confirm,
+        &run,
+        &attempt_id,
+        &world.backend,
+    )
+    .unwrap();
+    world.set_clock(9_999_999);
+    let first = status_of(&world, &run);
+    assert_eq!(first["next_action"]["action"], "launch");
+    let argv = &first["next_action"]["command"]["argv"];
+    assert_eq!(argv[2], "--runner");
+    assert_eq!(argv[3], "memory");
+    assert_eq!(
+        first["next_action"]["command"]["stdin"]["operation"],
+        "launch"
+    );
+    world.set_clock(1);
+    assert_eq!(
+        first["next_action"],
+        status_of(&world, &run)["next_action"],
+        "the clock moves only the lease"
+    );
+
+    world.launch(&run, &attempt_id, Some(world.executor()));
+    let launched = status_of(&world, &run);
+    assert_eq!(launched["next_action"]["action"], "reconcile_attempt");
+    assert_eq!(
+        launched["next_action"]["command"]["stdin"]["operation"],
+        "reconcile"
+    );
+
+    let handoff = world.supervisor.0.borrow()[0].2.clone();
+    supervise(
+        world.context(),
+        &run,
+        &attempt_id,
+        &handoff,
+        42,
+        world.executor(),
+    )
+    .unwrap();
+    let finished = status_of(&world, &run);
+    assert_eq!(finished["next_action"]["action"], "interpret_receipt");
+    assert_eq!(finished["current_attempt"]["outcome"], "command_succeeded");
+}
+
+#[test]
+fn the_lease_is_renewed_by_each_change_and_expires_against_the_clock() {
+    let world = World::new(Backend::default());
+    world.set_clock(10_000);
+    let run = world.opened(Vec::new(), Vec::new());
+    let expiry = super::lease::DURATION_MS + 10_000;
+
+    world.set_clock(expiry - 1);
+    let current = status_of(&world, &run);
+    assert_eq!(current["lease"]["state"], "current");
+    assert_eq!(current["lease"]["renewed_at_ms"], 10_000);
+    assert_eq!(current["lease"]["expires_at_ms"], expiry);
+
+    world.set_clock(expiry);
+    assert_eq!(status_of(&world, &run)["lease"]["state"], "expired");
+
+    world.set_clock(9_000);
+    assert_eq!(status_of(&world, &run)["lease"]["state"], "clock_behind");
+
+    world.set_clock(expiry + 5);
+    world.reserve(&run, "reserve", "unit");
+    let again = status_of(&world, &run);
+    assert_eq!(again["lease"]["state"], "current");
+    assert_eq!(again["lease"]["renewed_at_ms"], expiry + 5);
+
+    world.set_clock(1);
+    world.reserve(&run, "reserve-again", "unit");
+    let kept = serde_json::to_value(world.state(&run).lease).unwrap();
+    assert_eq!(
+        kept["renewed_at_ms"],
+        expiry + 5,
+        "a reading behind keeps the renewal"
+    );
+}
+
+#[test]
+fn status_refuses_a_run_the_store_does_not_hold() {
+    let world = World::new(Backend::default());
+    world.opened(Vec::new(), Vec::new());
+    let missing = super::status(
+        world.context(),
+        &Options,
+        None,
+        "00000000-0000-4000-8000-000000000000",
+    );
+    assert!(missing.is_err());
 }

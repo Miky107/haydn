@@ -2,6 +2,7 @@ mod delivery;
 mod evaluation;
 mod execution;
 mod generation;
+mod lease;
 mod limits;
 pub mod ports;
 mod receipt;
@@ -10,6 +11,7 @@ mod request;
 mod response;
 mod runs;
 mod scope;
+mod status;
 #[cfg(test)]
 mod tests;
 
@@ -27,7 +29,11 @@ use crate::repository::{
     Binding, Change, DeliveryPolicy, RepositoryProvider, RepositoryView, policy_on_tree,
     validate_proposal, verifiers_outside_scope,
 };
-use ports::{ExecutionBackend, Executor, Operator, Records, RunContext, RunStore, Transaction};
+use lease::Lease;
+pub use lease::LeaseStatus;
+use ports::{
+    Clock, ExecutionBackend, Executor, Operator, Records, RunContext, RunStore, Transaction,
+};
 
 pub use delivery::deliver;
 use delivery::{
@@ -59,6 +65,7 @@ pub use runs::{
 };
 pub use scope::revise_scope;
 use scope::{ScopeRevision, apply_scope_change, in_scope, scope_exclusions};
+pub use status::{FRESH_REQUEST_ID, NextAction, StatusReport, status};
 
 const CASES_PASSED: &str = "configured_cases_reported_pass";
 
@@ -94,6 +101,8 @@ struct Run {
     deliveries: Vec<Delivery>,
     #[serde(default, skip_serializing_if = "RunLimits::is_empty")]
     limits: RunLimits,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lease: Option<Lease>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -243,6 +252,7 @@ fn dispatch(
 
 pub fn approve(
     store: &dyn RunStore,
+    clock: &dyn Clock,
     operator: &dyn Operator,
     run_id: &str,
     attempt_id: &str,
@@ -302,7 +312,7 @@ pub fn approve(
         .ok_or("unknown attempt")?;
     attempt.runner = Some(approved_runner);
     attempt.disposition = AttemptState::Approved;
-    record_run(tx.as_ref(), &mut current, "approved")?;
+    record_run(tx.as_ref(), clock, &mut current, "approved")?;
     tx.commit()?;
     Ok(Response::from(Disposition::Approved(AttemptDecision {
         run_id: run_id.to_owned(),
@@ -714,8 +724,9 @@ fn submit(
                 delivery_policy: discovery.delivery,
                 deliveries: Vec::new(),
                 limits,
+                lease: None,
             };
-            record_run(tx.as_ref(), &mut run, "opened")?;
+            record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {
                 run_id: run.id,
                 decided_revision: run.revision.to_string(),
@@ -760,7 +771,7 @@ fn submit(
                             .collect();
                         let id = checkpoint.id.clone();
                         run.checkpoints.push(checkpoint);
-                        record_run(tx.as_ref(), &mut run, "checkpoint_armed")?;
+                        record_run(tx.as_ref(), context.clock, &mut run, "checkpoint_armed")?;
                         Disposition::Armed {
                             run_id: run.id,
                             checkpoint_id: id,
@@ -770,11 +781,12 @@ fn submit(
                         .into()
                     }
                     Input::ControlCheckpoint { hold_id, control } => {
-                        change_checkpoint(tx.as_ref(), &mut run, &hold_id, control)?
+                        change_checkpoint(tx.as_ref(), context.clock, &mut run, &hold_id, control)?
                     }
                     Input::ReviseScope { scope, reason } => apply_scope_change(
                         context.repositories,
                         tx.as_ref(),
+                        context.clock,
                         &mut run,
                         request_id,
                         scope,
@@ -795,6 +807,7 @@ fn submit(
 
 fn change_checkpoint(
     tx: &dyn Transaction,
+    clock: &dyn Clock,
     run: &mut Run,
     hold_id: &str,
     control: Control,
@@ -810,7 +823,7 @@ fn change_checkpoint(
             ));
         }
         hold.state = State::Withdrawn;
-        record_run(tx, run, "checkpoint_withdrawn")?;
+        record_run(tx, clock, run, "checkpoint_withdrawn")?;
         return Ok(checkpoint_result(run, Disposition::Withdrawn, hold_id));
     }
     if hold.state != State::Held {
@@ -867,7 +880,7 @@ fn change_checkpoint(
             (Disposition::StepAllowed, "checkpoint_step_allowed")
         }
     };
-    record_run(tx, run, event)?;
+    record_run(tx, clock, run, event)?;
     Ok(checkpoint_result(run, kind, hold_id))
 }
 
@@ -993,7 +1006,7 @@ fn reserve(
             deadline_ids,
             at_ms,
         } => {
-            record_run(tx, run, "deadline_expired")?;
+            record_run(tx, context.clock, run, "deadline_expired")?;
             return Ok(Disposition::DeadlineExpired {
                 run_id: run.id.clone(),
                 attempt_id: None,
@@ -1004,7 +1017,7 @@ fn reserve(
             .into());
         }
         Assessment::Unresolved => {
-            record_run(tx, run, "clock_unresolved")?;
+            record_run(tx, context.clock, run, "clock_unresolved")?;
             return Ok(refuse(
                 Disposition::Pending,
                 "the clock reading is behind a recorded reading; deadline eligibility is unresolved",
@@ -1035,7 +1048,7 @@ fn reserve(
         scope_start_revoked: false,
         execution: None,
     });
-    record_run(tx, run, "reserved")?;
+    record_run(tx, context.clock, run, "reserved")?;
     Ok(Disposition::Reserved(AttemptDecision {
         run_id: run.id.clone(),
         attempt_id,
@@ -1097,8 +1110,9 @@ fn load_run(records: &dyn Records, id: &str) -> Result<Option<Run>> {
         .transpose()?)
 }
 
-fn record_run(tx: &dyn Transaction, run: &mut Run, event: &str) -> Result<()> {
+fn record_run(tx: &dyn Transaction, clock: &dyn Clock, run: &mut Run, event: &str) -> Result<()> {
     run.revision = run.revision.checked_add(1).ok_or("revision exhausted")?;
+    run.lease = Some(Lease::renew(run.lease, clock));
     tx.save_run(&run.id, run.revision, event, &serde_json::to_string(run)?)
 }
 

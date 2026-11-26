@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use haydn::adapters::{analysis, git, lsp, system, terminal::TerminalOperator};
 use haydn::adapters::{
-    oci::{OciBackend, OciCli},
+    oci::{OciBackend, OciCli, OciRunnerOptions},
     sqlite::{self, SqliteRunStore, default_path},
     staging::TempDirStager,
     supervisor::ProcessSupervisor,
@@ -267,6 +267,13 @@ enum Command {
     },
     /// Rebuild a run's history from its recorded revisions.
     History {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+    },
+    /// Report where a run stands, its holds and lease, and the next command to run.
+    Status {
         #[arg(long)]
         store: Option<PathBuf>,
         #[arg(long)]
@@ -904,6 +911,15 @@ fn run(cli: Cli) -> Result<()> {
             action: RequestAction::Show { store, request_id },
         } => emit(&coordinator::show_request(&run_store(store)?, &request_id)?),
         Command::History { store, run } => emit(&coordinator::history(&run_store(store)?, &run)?),
+        Command::Status { store, run } => {
+            let records = run_store(store.clone())?;
+            emit(&coordinator::status(
+                run_context(&records)?,
+                &OciRunnerOptions,
+                store.as_deref(),
+                &run,
+            )?)
+        }
         Command::Transfer { action } => transfer(action),
         Command::Store { action } => match action {
             StoreAction::Status { store } => emit(&sqlite::status(run_store(store)?.path())?),
@@ -946,6 +962,7 @@ fn run(cli: Cli) -> Result<()> {
             );
             emit(&coordinator::approve(
                 &store,
+                clock()?,
                 &TerminalOperator,
                 &run,
                 &attempt,

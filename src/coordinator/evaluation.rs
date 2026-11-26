@@ -147,7 +147,12 @@ pub fn prepare_review(
         state: EvaluationState::Claimed,
         observation: None,
     });
-    record_run(tx.as_ref(), &mut current, "evaluation_claimed")?;
+    record_run(
+        tx.as_ref(),
+        context.clock,
+        &mut current,
+        "evaluation_claimed",
+    )?;
     let claim = |assignment| Disposition::EvaluationClaimed {
         run_id: run_id.to_owned(),
         evaluation_id: id.clone(),
@@ -257,7 +262,12 @@ pub fn record_review(
         review,
         independence: independence.clone(),
     });
-    record_run(tx.as_ref(), &mut current, "evaluation_observation_recorded")?;
+    record_run(
+        tx.as_ref(),
+        context.clock,
+        &mut current,
+        "evaluation_observation_recorded",
+    )?;
     let result = Response::from(Disposition::EvaluationRecorded {
         run_id: run_id.to_owned(),
         evaluation_id: submission.assignment_id,

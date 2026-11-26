@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     Result,
-    coordinator::ports::{Operator, RunContext, Transaction},
+    coordinator::ports::{Clock, Operator, RunContext, Transaction},
     repository::{
         Binding, RepositoryPolicy, RepositoryProvider, RepositoryView, policy_on_tree,
         validate_path,
@@ -213,6 +213,7 @@ fn plan_scope_change(
 pub(super) fn apply_scope_change(
     repositories: &dyn RepositoryProvider,
     tx: &dyn Transaction,
+    clock: &dyn Clock,
     run: &mut Run,
     request_id: &str,
     scope: Vec<String>,
@@ -247,7 +248,7 @@ pub(super) fn apply_scope_change(
         retired_attempts: change.retired_attempts,
         reconciling_attempts: change.reconciling_attempts,
     });
-    record_run(tx, run, "scope_revised")?;
+    record_run(tx, clock, run, "scope_revised")?;
     Ok(Disposition::ScopeRevised {
         run_id: run.id.clone(),
         decided_revision: run.revision.to_string(),

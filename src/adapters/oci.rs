@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 
 use crate::Result;
 use crate::adapters::process::{Capture, capture};
-use crate::coordinator::ports::{ExecutionBackend, Observation};
+use crate::coordinator::ports::{ExecutionBackend, Observation, RunnerOptions};
 
 #[derive(Debug)]
 pub struct OciCli {
@@ -342,6 +342,40 @@ impl ExecutionBackend for OciBackend {
     }
 }
 
+/// Reads the `--docker-bin`, `--docker-socket` and `--runner-image` options
+/// back from an [`OciBackend`] identity. An identity whose paths cannot be
+/// told apart yields none.
+pub struct OciRunnerOptions;
+
+impl RunnerOptions for OciRunnerOptions {
+    fn arguments(&self, identity: &str) -> Option<Vec<String>> {
+        let split = identity.len().checked_sub(72)?;
+        let (paths, image) = (
+            identity.get(..split)?,
+            identity.get(split..)?.strip_prefix(':')?,
+        );
+        image
+            .strip_prefix("sha256:")
+            .filter(|digest| is_digest(digest))?;
+        let [(separator, _)] = paths.match_indices(":/").collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let (docker, socket) = (&paths[..separator], &paths[separator + 1..]);
+        docker.starts_with('/').then(|| {
+            [
+                "--docker-bin",
+                docker,
+                "--docker-socket",
+                socket,
+                "--runner-image",
+                image,
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        })
+    }
+}
+
 fn is_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -355,4 +389,34 @@ fn check(output: &Capture, operation: &str) -> Result<()> {
         .into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runner_options_are_recovered_from_an_approved_identity() {
+        let image = format!("sha256:{}", "0".repeat(64));
+        let identity = format!("/bin/sh:/tmp/docker.sock:{image}");
+        let expected = [
+            "--docker-bin",
+            "/bin/sh",
+            "--docker-socket",
+            "/tmp/docker.sock",
+            "--runner-image",
+            &image,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(OciRunnerOptions.arguments(&identity), Some(expected));
+        for foreign in [
+            "memory".to_owned(),
+            format!("/bin/sh:/a:/b:{image}"),
+            format!("sh:/tmp/docker.sock:{image}"),
+            format!("/bin/sh:/tmp/docker.sock:sha256:{}", "z".repeat(64)),
+        ] {
+            assert_eq!(OciRunnerOptions.arguments(&foreign), None, "{foreign}");
+        }
+    }
 }

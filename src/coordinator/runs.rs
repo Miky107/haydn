@@ -21,7 +21,7 @@ pub enum RunStatus {
 }
 
 impl RunStatus {
-    fn of(run: &Run, ownership: &Ownership) -> Self {
+    pub(super) fn of(run: &Run, ownership: &Ownership) -> Self {
         if matches!(ownership, Ownership::Transferred { .. }) {
             return Self::Transferred;
         }

@@ -23,6 +23,12 @@ pub trait Clock {
     fn now_ms(&self) -> u64;
 }
 
+/// Recovers the runner options an approved runner identity was built from,
+/// so a next action can repeat them.
+pub trait RunnerOptions {
+    fn arguments(&self, identity: &str) -> Option<Vec<String>>;
+}
+
 pub trait Operator {
     fn require_available(&self) -> Result<()>;
     fn confirm(&self, presentation: &str, word: &str) -> Result<bool>;

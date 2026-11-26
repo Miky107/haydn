@@ -291,7 +291,12 @@ pub fn deliver(
                 id: id.clone(),
                 evidence,
             });
-            record_run(tx.as_ref(), &mut current, "local_delivery_recorded")?;
+            record_run(
+                tx.as_ref(),
+                context.clock,
+                &mut current,
+                "local_delivery_recorded",
+            )?;
             id
         };
         Disposition::LocalDeliveryRecorded {

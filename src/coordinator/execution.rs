@@ -59,7 +59,9 @@ pub(super) fn launch(
     let assessment = run
         .limits
         .assess(context.clock, Boundary::Launch, Governs::NewLaunches, None);
-    if let Some(result) = deadline_refusal(tx.as_ref(), &mut run, attempt_id, assessment)? {
+    if let Some(result) =
+        deadline_refusal(tx.as_ref(), context.clock, &mut run, attempt_id, assessment)?
+    {
         record_request(tx.as_ref(), request_id, payload, &result)?;
         tx.commit()?;
         return Ok(result);
@@ -86,7 +88,7 @@ pub(super) fn launch(
             );
         }
         if boundary.newly_held || observed {
-            record_run(tx.as_ref(), &mut run, "checkpoint_reached")?;
+            record_run(tx.as_ref(), context.clock, &mut run, "checkpoint_reached")?;
         }
         let result = Response::from(Disposition::CheckpointHeld {
             run_id: run_id.to_owned(),
@@ -104,7 +106,7 @@ pub(super) fn launch(
     attempt.disposition = AttemptState::Running;
     run.limits
         .mark_start(context.clock, Start::AttemptLaunched, attempt_id);
-    record_run(tx.as_ref(), &mut run, "launch_claimed")?;
+    record_run(tx.as_ref(), context.clock, &mut run, "launch_claimed")?;
     let result = Response::from(Disposition::LaunchClaimed(AttemptDecision {
         run_id: run_id.to_owned(),
         attempt_id: attempt_id.to_owned(),
@@ -131,6 +133,7 @@ pub(super) fn launch(
         };
         if let Err(error) = record_execution(
             store,
+            context.clock,
             run_id,
             attempt_id,
             &execution,
@@ -198,7 +201,7 @@ pub fn supervise(
     execution.supervisor_pid = Some(supervisor_pid);
     attempt.execution = Some(execution.clone());
     run.supervision_handoff = None;
-    record_run(tx.as_ref(), &mut run, "supervision_claimed")?;
+    record_run(tx.as_ref(), context.clock, &mut run, "supervision_claimed")?;
     tx.commit()?;
 
     // The durable supervisor claim precedes the backend start so a lost outcome stays attributable.
@@ -242,7 +245,7 @@ pub fn supervise(
             },
         });
         clear_unused_steps(&mut run.checkpoints, attempt_id);
-        record_run(tx.as_ref(), &mut run, event)?;
+        record_run(tx.as_ref(), context.clock, &mut run, event)?;
         tx.commit()?;
         executor.cleanup(&execution.execution_id, &execution.snapshot);
         return Ok(());
@@ -259,6 +262,7 @@ pub fn supervise(
             execution.deadline_exceeded = true;
             let recorded = record_execution(
                 store,
+                context.clock,
                 run_id,
                 attempt_id,
                 &execution,
@@ -289,6 +293,7 @@ pub fn supervise(
 /// Refuse a launch a new-launch deadline no longer admits. The reservation is retained.
 fn deadline_refusal(
     tx: &dyn super::ports::Transaction,
+    clock: &dyn Clock,
     run: &mut super::Run,
     attempt_id: &str,
     assessment: Assessment,
@@ -299,7 +304,7 @@ fn deadline_refusal(
             deadline_ids,
             at_ms,
         } => {
-            record_run(tx, run, "deadline_expired")?;
+            record_run(tx, clock, run, "deadline_expired")?;
             Some(
                 Disposition::DeadlineExpired {
                     run_id: run.id.clone(),
@@ -312,7 +317,7 @@ fn deadline_refusal(
             )
         }
         Assessment::Unresolved => {
-            record_run(tx, run, "clock_unresolved")?;
+            record_run(tx, clock, run, "clock_unresolved")?;
             Some(refuse(
                 Disposition::Pending,
                 "the clock reading is behind a recorded reading; deadline eligibility is unresolved",
@@ -351,6 +356,7 @@ fn start_withdrawal(
 
 fn record_execution(
     store: &dyn RunStore,
+    clock: &dyn Clock,
     run_id: &str,
     attempt_id: &str,
     execution: &Execution,
@@ -369,7 +375,7 @@ fn record_execution(
     }
     attempt.execution = Some(execution.clone());
     run.supervision_handoff = handoff;
-    record_run(tx.as_ref(), &mut run, event)?;
+    record_run(tx.as_ref(), clock, &mut run, event)?;
     tx.commit()?;
     Ok(())
 }
@@ -495,7 +501,7 @@ pub(super) fn observe_execution(
         let finished = attempt.disposition == AttemptState::Finished;
         let receipt = attempt.receipt.clone();
         if changed {
-            record_run(tx.as_ref(), &mut run, "observation_recorded")?;
+            record_run(tx.as_ref(), clock, &mut run, "observation_recorded")?;
         }
         if finished {
             Disposition::Observed {
