@@ -231,6 +231,19 @@ enum Command {
         #[arg(long)]
         request_id: String,
     },
+    /// Move an assignment's target ref to a commit with a compare-and-swap.
+    Integrate {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        assignment: String,
+        #[arg(long)]
+        commit: String,
+        #[arg(long)]
+        request_id: String,
+    },
     /// Inspect an explicitly selected run and candidate from this repository.
     Handoff {
         #[arg(long)]
@@ -1060,6 +1073,23 @@ fn run(cli: Cli) -> Result<()> {
                 &TerminalOperator,
                 &run,
                 &subject,
+                &request_id,
+            )?)
+        }
+        Command::Integrate {
+            store,
+            run,
+            assignment,
+            commit,
+            request_id,
+        } => {
+            let store = run_store(store)?;
+            emit(&coordinator::integrate(
+                run_context(&store)?,
+                &git::GitRefs,
+                &run,
+                &assignment,
+                &commit,
                 &request_id,
             )?)
         }

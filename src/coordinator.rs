@@ -44,6 +44,7 @@ use ports::{
 };
 
 pub use archive::{Archival, archive_run, show_artifact};
+pub use assignments::integrate;
 pub use continuation::{ContinueReport, approved_runner, continue_run};
 pub use delivery::deliver;
 use delivery::{
@@ -257,6 +258,7 @@ fn dispatch(
         | Request::PrepareReview { schema_version, .. }
         | Request::RecordReview { schema_version, .. }
         | Request::Deliver { schema_version, .. }
+        | Request::Integrate { schema_version, .. }
         | Request::Pause { schema_version, .. }
         | Request::Cancel { schema_version, .. } => *schema_version,
     };
@@ -331,6 +333,7 @@ fn dispatch(
             Ok(reject("evaluation requires local operator confirmation"))
         }
         Request::Deliver { .. } => Ok(reject("delivery requires local operator confirmation")),
+        Request::Integrate { .. } => Ok(reject("integration requires the integrate command")),
         Request::Pause {
             run_id,
             request_id,
@@ -1412,6 +1415,7 @@ fn request_run<'a>(request: &'a Request, decision: &'a Response) -> Option<&'a s
         | Request::PrepareReview { run_id, .. }
         | Request::RecordReview { run_id, .. }
         | Request::Deliver { run_id, .. }
+        | Request::Integrate { run_id, .. }
         | Request::Pause { run_id, .. }
         | Request::Cancel { run_id, .. } => Some(run_id.as_str()),
         Request::Inspect { .. } => None,

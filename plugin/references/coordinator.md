@@ -166,7 +166,30 @@ scripts/haydn checkpoint --run RUN_UUID --hold HOLD_UUID --revision REVISION --r
 scripts/haydn checkpoint --run RUN_UUID --hold HOLD_UUID --revision REVISION --request-id REQUEST_UUID withdraw
 ```
 
-Arm a checkpoint on a transition instead with `"transition":"delivery"` or `"transition":"integration"` and no verifier. The first delivery of a subject that reaches a delivery checkpoint returns `transition_held` with the subject and hold IDs, and records nothing until the operator continues the hold. Integration checkpoints are recorded for the integration step and do not hold delivery.
+Arm a checkpoint on a transition instead with `"transition":"delivery"` or `"transition":"integration"` and no verifier. The first delivery of a subject that reaches a delivery checkpoint returns `transition_held` with the subject and hold IDs, and records nothing until the operator continues the hold. An integration checkpoint holds `integrate` the same way, at the boundary `integration`, and does not hold delivery.
+
+## Parallel assignments
+
+Split parallel work into assignments that declare the paths they write, inside the run's scope. An assignment is admitted only when its writes overlap no active assignment and every prerequisite assignment has integrated; otherwise `assignment_not_admitted` lists the overlaps and pending prerequisites, and nothing is recorded.
+
+```json
+{"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"assign","target_ref":"refs/heads/BRANCH","writes":["src/parser"],"resources":[],"prerequisites":[]}}
+```
+
+`scripts/haydn integrate --run RUN_UUID --assignment ASSIGNMENT_UUID --commit COMMIT --request-id REQUEST_UUID` moves the target ref to the commit with a compare-and-swap. It returns `integrated`, or `integration_blocked` with a `blocker`:
+- `revision_held`: the assignment belongs to an earlier task revision;
+- `conflict`: the commit changes paths that another active assignment writes, and the conflict is recorded on both;
+- `outside_writes`: the commit changes paths outside the assignment's writes;
+- `target_moved`: the commit does not build on the target, or the target moved during the swap;
+- `target_checked_out`: a worktree has the target checked out.
+
+Rebase on the moved target and integrate again. When `status` reports `assignment_held`, retire the assignment with its reason and replan the work:
+
+```json
+{"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"retire_assignment","assignment_id":"ASSIGNMENT_UUID","reason":"REASON"}}
+```
+
+`integration_held` means an integration checkpoint holds the swap; only the operator continues it.
 
 `scripts/haydn pause --run RUN_UUID --request-id REQUEST_UUID --reason REASON` holds the whole run: `inspect` reports `next: "paused"`, reservations and proposals return `transition_held` at `admission`, launches return `checkpoint_held`, and delivery returns `transition_held`. The output lists held reservations and executions that are still active. `scripts/haydn cancel --run RUN_UUID --attempt ATTEMPT_UUID --request-id REQUEST_UUID` retires an unlaunched attempt, or asks the approved runner to stop a launched one; reconcile it as usual and its receipt reports `cancelled`. Only the operator continues a pause, with the `continue` control above on the pause's hold ID.
 

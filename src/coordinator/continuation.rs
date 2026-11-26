@@ -113,13 +113,15 @@ pub fn continue_run(
             NextAction::SelectVerifier { .. }
             | NextAction::InterpretReceipt { .. }
             | NextAction::ResolveScope { .. }
-            | NextAction::DisposeFindings { .. } => {
+            | NextAction::DisposeFindings { .. }
+            | NextAction::AssignmentHeld { .. } => {
                 return Ok(stop(Stop::NeedsAgent, transitions, action));
             }
             NextAction::AwaitApproval { .. }
             | NextAction::CheckpointHeld { .. }
             | NextAction::Paused { .. }
-            | NextAction::RevisionHeld { .. } => {
+            | NextAction::RevisionHeld { .. }
+            | NextAction::IntegrationHeld { .. } => {
                 return Ok(stop(Stop::NeedsOperator, transitions, action));
             }
             NextAction::Archived { .. } => {

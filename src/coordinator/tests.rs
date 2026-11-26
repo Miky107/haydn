@@ -2,6 +2,7 @@
 //! No git, container runtime, database, system clock, or randomness takes part.
 
 mod assignments;
+mod integration;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
-use super::assignments::{AssignmentDecision, AssignmentRefusal};
+use super::assignments::{AssignmentDecision, AssignmentRefusal, Integration, IntegrationRefusal};
 use super::control::Stop;
 use super::delivery::{Delivery, DeliveryEvidence};
 use super::evaluation::{Evaluation, Independence};
@@ -180,6 +180,8 @@ pub(super) enum Disposition {
     AssignmentAdmitted(AssignmentDecision),
     AssignmentNotAdmitted(AssignmentRefusal),
     AssignmentRetired(AssignmentDecision),
+    Integrated(Integration),
+    IntegrationBlocked(IntegrationRefusal),
     Observed {
         run_id: String,
         attempt_id: String,
@@ -439,6 +441,8 @@ impl Response {
             ExperimentStopped(stop) => Some(&stop.run_id),
             AssignmentAdmitted(decision) | AssignmentRetired(decision) => Some(&decision.run_id),
             AssignmentNotAdmitted(refusal) => Some(&refusal.run_id),
+            Integrated(integration) => Some(&integration.run_id),
+            IntegrationBlocked(refusal) => Some(&refusal.run_id),
             Unsupported(_)
             | Rejected(_)
             | Cancelled(_)

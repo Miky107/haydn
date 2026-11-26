@@ -150,6 +150,21 @@ pub enum NextAction {
         finding_ids: Vec<String>,
         commands: Vec<Invocation>,
     },
+    /// An integration checkpoint holds an integration; only the operator
+    /// continues each hold.
+    IntegrationHeld {
+        hold_ids: Vec<String>,
+        commands: Vec<Invocation>,
+    },
+    /// An active assignment cannot integrate: it belongs to an earlier
+    /// task revision or conflicts with active assignments. Retire it and
+    /// replan the work in order.
+    AssignmentHeld {
+        assignment_id: String,
+        task_revision: u32,
+        conflicts: Vec<String>,
+        commands: Vec<Invocation>,
+    },
     /// Another store owns the run; this store takes no further step.
     Transferred { store_id: String, revision: String },
     /// The run was archived at `revision` and is read-only; no step remains.
@@ -249,6 +264,9 @@ pub(super) fn next_action(
             return Ok(action);
         }
         if let Some(action) = line.dispose_findings(records)? {
+            return Ok(action);
+        }
+        if let Some(action) = line.assignments(records)? {
             return Ok(action);
         }
     }
@@ -596,14 +614,48 @@ impl Line<'_> {
     }
 
     fn paused(&self, records: &dyn Records, hold_ids: Vec<String>) -> Result<NextAction> {
+        let commands = self.continue_holds(records, &hold_ids)?;
+        Ok(NextAction::Paused { hold_ids, commands })
+    }
+
+    /// The operator's `checkpoint continue` for each hold.
+    fn continue_holds(
+        &self,
+        records: &dyn Records,
+        hold_ids: &[String],
+    ) -> Result<Vec<Invocation>> {
         let revision = self.run.revision.to_string();
         let mut commands = Vec::new();
-        for hold in &hold_ids {
+        for hold in hold_ids {
             let id = request_id(records, self.run, &format!("checkpoint {hold} continue"))?;
             let flags = ["--hold", hold, "--revision", &revision, "--request-id", &id];
             commands.push(self.operator("checkpoint", &[&flags[..], &["continue"]].concat()));
         }
-        Ok(NextAction::Paused { hold_ids, commands })
+        Ok(commands)
+    }
+
+    /// Holds the run on a held integration or an assignment that cannot
+    /// integrate.
+    fn assignments(&self, records: &dyn Records) -> Result<Option<NextAction>> {
+        let hold_ids = assignments::held_integrations(self.run);
+        if !hold_ids.is_empty() {
+            let commands = self.continue_holds(records, &hold_ids)?;
+            return Ok(Some(NextAction::IntegrationHeld { hold_ids, commands }));
+        }
+        let Some((assignment, conflicts)) = assignments::stuck(self.run) else {
+            return Ok(None);
+        };
+        let retire = Input::RetireAssignment {
+            assignment_id: assignment.id.clone(),
+            reason: "REASON".to_owned(),
+        };
+        let step = format!("retire-assignment {}", assignment.id);
+        Ok(Some(NextAction::AssignmentHeld {
+            assignment_id: assignment.id.clone(),
+            task_revision: assignment.task_revision,
+            conflicts,
+            commands: vec![self.submit(records, &step, retire)?],
+        }))
     }
 
     fn select_verifier(&self, records: &dyn Records) -> Result<NextAction> {

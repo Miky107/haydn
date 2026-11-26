@@ -1034,6 +1034,26 @@ exit "$failed"
             outputs["continue"] = report(
                 "continue", "--store", fixture.store, "--run", run, "--max-transitions", "1",
             )
+            def commit(tree, *parents):
+                header = "".join(f"parent {parent}\n" for parent in parents)
+                person = "Fixture <fixture@example.invalid> 0 +0000"
+                body = f"tree {tree}\n{header}author {person}\ncommitter {person}\n\nfixture\n"
+                return subprocess.check_output(
+                    ["/usr/bin/git", "-C", fixture.repo, "hash-object", "-t", "commit", "-w", "--stdin"],
+                    input=body, text=True,
+                ).strip()
+
+            base = commit(baseline)
+            fixture.git("update-ref", "refs/heads/integration", base)
+            assignment = submit(
+                "assign", target_ref="refs/heads/integration", writes=["src"], resources=[],
+                prerequisites=[],
+            )["assignment_id"]
+            outputs["integrate"] = report(
+                "integrate", "--store", fixture.store, "--run", run, "--assignment", assignment,
+                "--commit", commit(candidate, base), "--request-id", str(uuid.uuid4()),
+            )
+            self.assertEqual(outputs["integrate"]["disposition"], "integrated")
             other = Path(directory) / "other" / "runs.sqlite3"
             outputs["transfer identity"] = report("transfer", "identity", "--store", other)
             bundle = Path(directory) / "run.bundle"

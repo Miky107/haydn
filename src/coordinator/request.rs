@@ -73,6 +73,14 @@ pub(super) enum Request {
         request_id: String,
         subject: String,
     },
+    /// Move an assignment's target ref to its commit (ADR 0013).
+    Integrate {
+        schema_version: u32,
+        run_id: String,
+        request_id: String,
+        assignment_id: String,
+        commit: String,
+    },
     /// Hold new admissions, launches, integrations and deliveries of the run (ADR 0042).
     /// Only the local operator releases the hold.
     Pause {

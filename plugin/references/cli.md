@@ -39,6 +39,7 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Which runs does the store hold, and where does each stand? | `runs list [--store PATH] [--repository PATH] [--status STATUS] [--subject TREE_ID]` |
 | What did a recorded request ask, and what was decided? | `request show [--store PATH] --request-id UUID` |
 | Hold new work in a run for the operator | `pause [--store PATH] --run RUN_UUID --request-id UUID [--reason TEXT]` |
+| Move an assignment's target ref to its commit | `integrate [--store PATH] --run RUN_UUID --assignment ASSIGNMENT_UUID --commit COMMIT --request-id UUID` |
 | Stop one attempt: retire a reservation or stop its execution | `cancel [--store PATH] --run RUN_UUID --attempt ATTEMPT_UUID --request-id UUID [runner options]` |
 | How did a run reach its current state? | `history [--store PATH] --run RUN_UUID` |
 | Where does a run stand, and what runs next? | `status [--store PATH] --run RUN_UUID` |

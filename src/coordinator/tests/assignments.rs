@@ -1,6 +1,6 @@
 use super::*;
 
-fn submit(world: &World, run: &str, request_id: &str, input: Input) -> Response {
+pub(super) fn submit(world: &World, run: &str, request_id: &str, input: Input) -> Response {
     world.send(
         Request::Submit {
             schema_version: 1,
@@ -13,7 +13,7 @@ fn submit(world: &World, run: &str, request_id: &str, input: Input) -> Response 
     )
 }
 
-fn assign(
+pub(super) fn assign(
     world: &World,
     run: &str,
     request_id: &str,
@@ -33,7 +33,7 @@ fn assign(
     )
 }
 
-fn admitted(world: &World, run: &str, request_id: &str, writes: &[&str]) -> String {
+pub(super) fn admitted(world: &World, run: &str, request_id: &str, writes: &[&str]) -> String {
     let response = assign(world, run, request_id, writes, &[]);
     let Disposition::AssignmentAdmitted(ref decision) = response.disposition else {
         panic!("{}", shown(&response));
@@ -41,7 +41,7 @@ fn admitted(world: &World, run: &str, request_id: &str, writes: &[&str]) -> Stri
     decision.assignment_id.clone()
 }
 
-fn retire(world: &World, run: &str, request_id: &str, assignment: &str) -> Response {
+pub(super) fn retire(world: &World, run: &str, request_id: &str, assignment: &str) -> Response {
     submit(
         world,
         run,
