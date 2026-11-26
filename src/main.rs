@@ -318,6 +318,29 @@ enum Command {
         #[arg(long)]
         run: String,
     },
+    /// List every attempt's result for each case the run's verifiers name.
+    Cases {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        case: Option<String>,
+    },
+    /// Compare a case's candidate results with the baseline under matched conditions.
+    Attribute {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        case: String,
+        #[arg(long)]
+        verifier: Option<String>,
+        /// A subject reference; defaults to the latest candidate observed.
+        #[arg(long)]
+        candidate: Option<String>,
+    },
     /// Report where a run stands, its holds and lease, and the next command to run.
     Status {
         #[arg(long)]
@@ -1235,6 +1258,30 @@ fn run(cli: Cli) -> Result<()> {
             action: RequestAction::Show { store, request_id },
         } => emit(&coordinator::show_request(&run_store(store)?, &request_id)?),
         Command::History { store, run } => emit(&coordinator::history(&run_store(store)?, &run)?),
+        Command::Cases { store, run, case } => {
+            let store = run_store(store)?;
+            emit(&coordinator::case_history(
+                run_context(&store)?,
+                &run,
+                case.as_deref(),
+            )?)
+        }
+        Command::Attribute {
+            store,
+            run,
+            case,
+            verifier,
+            candidate,
+        } => {
+            let store = run_store(store)?;
+            emit(&coordinator::attribute(
+                run_context(&store)?,
+                &run,
+                &case,
+                verifier.as_deref(),
+                candidate.as_deref(),
+            )?)
+        }
         Command::Status { store, run } => {
             let records = run_store(store.clone())?;
             emit(&coordinator::status(

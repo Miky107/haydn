@@ -1,5 +1,6 @@
 mod archive;
 mod assignments;
+mod attribution;
 mod continuation;
 mod control;
 mod delivery;
@@ -48,6 +49,7 @@ use ports::{
 
 pub use archive::{Archival, archive_run, show_artifact};
 pub use assignments::integrate;
+pub use attribution::{Attribution, CaseHistory, attribute, case_history};
 pub use continuation::{ContinueReport, approved_runner, continue_run};
 pub use delivery::deliver;
 use delivery::{

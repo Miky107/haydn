@@ -90,6 +90,10 @@ struct Suite<'a> {
 }
 
 impl Binding {
+    pub fn required_cases(&self) -> &[String] {
+        &self.required_cases
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.required_cases.is_empty() {
             return Err("a case report requires at least one named case".into());
