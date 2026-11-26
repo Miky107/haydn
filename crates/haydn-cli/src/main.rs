@@ -10,10 +10,10 @@ use haydn_adapters_sqlite::{self as sqlite, SqliteRunStore, default_path};
 use haydn_adapters_system::{
     approvals,
     artifacts::FsArtifactStore,
-    catalogs, github, grouping,
+    catalogs, config, github, grouping,
     host::{ProcessBackend, ProcessRunnerOptions},
     probes,
-    signing::FakeSigner,
+    signing::{AllowedSigners, FakeSigner, SshSigner},
     staging::TempDirStager,
     supervisor::ProcessSupervisor,
     system,
@@ -32,7 +32,7 @@ use haydn_core::coordinator::{
 };
 use serde::Serialize;
 
-use haydn_core::receipts::{self, Signer, Trust};
+use haydn_core::receipts::{self, Signer, SignerTrust, Trust};
 use haydn_core::repository::{self, RepositoryView};
 use haydn_core::subject::Selection;
 use haydn_core::{Result, checkpoint, commands, contract, coordinator, isolation, review};
@@ -901,16 +901,30 @@ enum ReceiptAction {
         /// Export the latest recorded delivery and the attempts it cites.
         #[arg(long)]
         delivery: bool,
+        /// Sign with this SSH key: a private key file, or the .pub file of a
+        /// key that ssh-agent holds. Without it the receipt is signed with
+        /// the `receipts.signing_key` of the user config, when there is one.
+        #[arg(long, conflicts_with_all = ["fake_signing_key", "unsigned"])]
+        signing_key: Option<PathBuf>,
         /// Sign with the fake test signer under this key.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "unsigned")]
         fake_signing_key: Option<String>,
+        /// Leave the receipt unsigned, even when the user config names a key.
+        #[arg(long)]
+        unsigned: bool,
     },
     /// Check a receipt file against a repository, without any run store.
     Verify {
         file: PathBuf,
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        /// Check the signature with the fake test signer under this key.
+        /// Trust the keys in this OpenSSH allowed-signers file, and refuse
+        /// an unsigned receipt. Without it the `receipts.allowed_signers` of
+        /// the user config is used, when there is one; an unsigned receipt
+        /// is then still checked as usual.
+        #[arg(long, conflicts_with = "fake_signing_key")]
+        allowed_signers: Option<PathBuf>,
+        /// Trust the fake test signer under this key, and refuse an unsigned receipt.
         #[arg(long)]
         fake_signing_key: Option<String>,
     },
@@ -2370,19 +2384,21 @@ fn receipt(action: ReceiptAction) -> Result<()> {
             run,
             attempt,
             delivery,
+            signing_key,
             fake_signing_key,
+            unsigned,
         } => {
             let selection = match (attempt, delivery) {
                 (_, true) => coordinator::Selection::Delivery,
                 (Some(attempt), false) => coordinator::Selection::Attempt(attempt),
                 (None, false) => coordinator::Selection::Latest,
             };
-            let signer = fake_signing_key.map(FakeSigner::new);
+            let signer = receipt_signer(signing_key, fake_signing_key, unsigned)?;
             let document = coordinator::export_receipt(
                 &run_store(store)?,
                 &run,
                 &selection,
-                signer.as_ref().map(|signer| signer as &dyn Signer),
+                signer.as_deref(),
             )?;
             let mut stdout = io::stdout().lock();
             stdout.write_all(&document.to_canonical()?)?;
@@ -2392,6 +2408,7 @@ fn receipt(action: ReceiptAction) -> Result<()> {
         ReceiptAction::Verify {
             file,
             repo,
+            allowed_signers,
             fake_signing_key,
         } => {
             const LIMIT: u64 = 64 * 1024 * 1024;
@@ -2402,17 +2419,71 @@ fn receipt(action: ReceiptAction) -> Result<()> {
             if bytes.len() as u64 > LIMIT {
                 return Err("receipt exceeds 64 MiB".into());
             }
-            let signer = fake_signing_key.map(FakeSigner::new);
-            let trust = match &signer {
-                Some(signer) => Trust::Require(signer),
-                None => Trust::None,
-            };
+            let trusted = ReceiptTrust::choose(allowed_signers, fake_signing_key)?;
             emit(&receipts::verify(
                 &bytes,
                 &git::GitRepositories,
                 &repo,
-                trust,
+                trusted.trust(),
             ))
+        }
+    }
+}
+
+/// The signer `receipt export` uses: the flag that names one, else the key
+/// in the user config. No flag and no configured key means no signature.
+fn receipt_signer(
+    signing_key: Option<PathBuf>,
+    fake_signing_key: Option<String>,
+    unsigned: bool,
+) -> Result<Option<Box<dyn Signer>>> {
+    if unsigned {
+        return Ok(None);
+    }
+    if let Some(key) = fake_signing_key {
+        return Ok(Some(Box::new(FakeSigner::new(key))));
+    }
+    if let Some(key) = signing_key {
+        return Ok(Some(Box::new(SshSigner::new(key)?)));
+    }
+    let Some(location) = config::load_default()?.receipts.signing_key else {
+        return Ok(None);
+    };
+    let key = location.resolve(config::home().as_deref())?;
+    let signer = SshSigner::new(key)
+        .map_err(|error| format!("the signing key of the user config: {error}"))?;
+    Ok(Some(Box::new(signer)))
+}
+
+/// Whose signatures `receipt verify` trusts, and whether it insists on one.
+enum ReceiptTrust {
+    Nobody,
+    /// Trust from the user config: an unsigned receipt still verifies.
+    Optional(Box<dyn SignerTrust>),
+    /// Trust the caller asked for: an unsigned receipt is unverifiable.
+    Required(Box<dyn SignerTrust>),
+}
+
+impl ReceiptTrust {
+    fn choose(allowed_signers: Option<PathBuf>, fake_signing_key: Option<String>) -> Result<Self> {
+        if let Some(key) = fake_signing_key {
+            return Ok(Self::Required(Box::new(FakeSigner::new(key))));
+        }
+        if let Some(file) = allowed_signers {
+            return Ok(Self::Required(Box::new(AllowedSigners::new(file))));
+        }
+        let Some(location) = config::load_default()?.receipts.allowed_signers else {
+            return Ok(Self::Nobody);
+        };
+        let file = location.resolve(config::home().as_deref())?;
+        Ok(Self::Optional(Box::new(AllowedSigners::new(file))))
+    }
+
+    fn trust(&self) -> Trust<'_> {
+        match self {
+            Self::Nobody => Trust::None,
+            Self::Optional(trust) => Trust::Check(trust.as_ref()),
+            Self::Required(trust) => Trust::Require(trust.as_ref()),
         }
     }
 }
