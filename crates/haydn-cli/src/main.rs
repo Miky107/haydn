@@ -1130,14 +1130,27 @@ impl Backend {
     }
 }
 
-/// Recovers the flags of either local runner from its approved identity.
-struct LocalRunnerOptions;
+/// Recovers the flags of either local runner from its approved identity,
+/// and probes once for a container runtime before any is approved.
+#[derive(Default)]
+struct LocalRunnerOptions(OnceLock<bool>);
 
 impl coordinator::ports::RunnerOptions for LocalRunnerOptions {
     fn arguments(&self, identity: &str) -> Option<Vec<String>> {
         ProcessRunnerOptions
             .arguments(identity)
             .or_else(|| OciRunnerOptions.arguments(identity))
+    }
+
+    fn unapproved(&self) -> Vec<String> {
+        let container = *self.0.get_or_init(|| {
+            isolation::RuntimeReadiness::probe(&PathProbe::from_env()).container_runtime_responded
+        });
+        if container {
+            coordinator::ports::container_placeholders()
+        } else {
+            vec!["--runtime".into(), "process".into()]
+        }
     }
 }
 
@@ -1859,7 +1872,7 @@ fn run(cli: Cli) -> Result<()> {
             let records = run_store(store.clone())?;
             emit(&coordinator::status(
                 run_context(&records)?,
-                &LocalRunnerOptions,
+                &LocalRunnerOptions::default(),
                 store.as_deref(),
                 &run,
             )?)
@@ -1884,7 +1897,7 @@ fn run(cli: Cli) -> Result<()> {
                 .transpose()?;
             emit(&coordinator::continue_run(
                 run_context(&records)?,
-                &LocalRunnerOptions,
+                &LocalRunnerOptions::default(),
                 execution.as_ref().map(LocalExecution::executor),
                 store.as_deref(),
                 &run,

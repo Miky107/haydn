@@ -499,22 +499,15 @@ pub(super) fn next_action(
     let attempt_id = attempt.id.clone();
     Ok(match step {
         Next::SelectVerifier => line.select_verifier(records)?,
-        Next::AwaitApproval => NextAction::AwaitApproval {
-            command: line.operator(
-                "approve",
-                &[
-                    "--attempt",
-                    &attempt.id,
-                    "--docker-bin",
-                    "DOCKER_BIN",
-                    "--docker-socket",
-                    "DOCKER_SOCKET",
-                    "--runner-image",
-                    "RUNNER_IMAGE",
-                ],
-            ),
-            attempt_id,
-        },
+        Next::AwaitApproval => {
+            let flags = runner.unapproved();
+            let mut arguments = vec!["--attempt", &attempt.id];
+            arguments.extend(flags.iter().map(String::as_str));
+            NextAction::AwaitApproval {
+                command: line.operator("approve", &arguments),
+                attempt_id,
+            }
+        }
         Next::CheckpointHeld => {
             let hold_ids: Vec<String> = run
                 .checkpoints
@@ -641,25 +634,14 @@ fn request_id(records: &dyn Records, run: &Run, step: &str) -> Result<String> {
     }
 }
 
-/// The approved runner's options, or placeholders when its identity does
-/// not name them.
+/// The approved runner's options, or the unapproved offer when its
+/// identity does not name them.
 fn runner_flags(runner: &dyn RunnerOptions, attempt: &Attempt) -> Vec<String> {
     attempt
         .runner
         .as_deref()
         .and_then(|identity| runner.arguments(identity))
-        .unwrap_or_else(|| {
-            [
-                "--docker-bin",
-                "DOCKER_BIN",
-                "--docker-socket",
-                "DOCKER_SOCKET",
-                "--runner-image",
-                "RUNNER_IMAGE",
-            ]
-            .map(str::to_owned)
-            .to_vec()
-        })
+        .unwrap_or_else(|| runner.unapproved())
 }
 
 /// The `[handoff]` limit the run has reached, with the command that

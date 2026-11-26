@@ -32,6 +32,26 @@ pub trait Clock {
 /// so a next action can repeat them.
 pub trait RunnerOptions {
     fn arguments(&self, identity: &str) -> Option<Vec<String>>;
+    /// The flags to offer before a runner is approved: container
+    /// placeholders, or `--runtime process` where no container runtime
+    /// responds.
+    fn unapproved(&self) -> Vec<String> {
+        container_placeholders()
+    }
+}
+
+/// Container runner flags with placeholders for the operator to fill in.
+pub fn container_placeholders() -> Vec<String> {
+    [
+        "--docker-bin",
+        "DOCKER_BIN",
+        "--docker-socket",
+        "DOCKER_SOCKET",
+        "--runner-image",
+        "RUNNER_IMAGE",
+    ]
+    .map(str::to_owned)
+    .to_vec()
 }
 
 /// Reads and moves the repository refs an integration updates.

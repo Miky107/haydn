@@ -36,13 +36,20 @@ class StatusTests(unittest.TestCase):
         })
         self.schema = json.loads(self.fixture.cli("schema", "status-output").stdout)
 
-    def env(self, clock):
-        return {**os.environ, "HAYDN_TEST_CLOCK": str(clock)}
+    def env(self, clock, path=None):
+        if path is None:
+            # A container client that responds, so approval offers its flags.
+            path = self.directory / "bin"
+            path.mkdir(exist_ok=True)
+            (path / "docker").write_text("#!/bin/sh\nexit 0\n")
+            (path / "docker").chmod(0o755)
+            path = f"{path}{os.pathsep}{os.environ['PATH']}"
+        return {**os.environ, "HAYDN_TEST_CLOCK": str(clock), "PATH": path}
 
-    def at(self, clock, *argv, payload=None, check=True):
+    def at(self, clock, *argv, payload=None, check=True, path=None):
         return subprocess.run(
             [BINARY, *argv], cwd=self.fixture.repo, input=payload, text=True,
-            capture_output=True, check=check, timeout=90, env=self.env(clock),
+            capture_output=True, check=check, timeout=90, env=self.env(clock, path),
         )
 
     def send(self, clock, payload, runner=()):
@@ -79,6 +86,19 @@ class StatusTests(unittest.TestCase):
         listener.bind(str(path))
         return {"DOCKER_BIN": "/bin/sh", "DOCKER_SOCKET": str(path),
                 "RUNNER_IMAGE": "sha256:" + "0" * 64}
+
+    def test_without_a_container_runtime_approval_offers_a_host_process(self):
+        run = self.send(1_000, opening(self.tree))["run_id"]
+        selecting = self.status(1_000, run)["next_action"]
+        self.follow(1_000, selecting["command"], VERIFIER_ID="unit", SUBJECT_TREE=self.tree)
+        empty = self.directory / "empty"
+        empty.mkdir()
+        result = self.at(1_000, "status", "--store", self.fixture.store, "--run", run,
+                         path=str(empty))
+        approving = json.loads(result.stdout)["next_action"]
+        self.assertEqual(approving["action"], "await_approval")
+        self.assertEqual(approving["command"]["argv"][-2:], ["--runtime", "process"])
+        self.assertFalse(any(flag.startswith("--docker") for flag in approving["command"]["argv"]))
 
     def test_each_next_action_carries_the_command_that_takes_it(self):
         run = self.send(1_000, opening(self.tree))["run_id"]
