@@ -29,6 +29,8 @@ pub struct Resolution {
     pub roots: BTreeMap<String, BTreeSet<String>>,
     /// Whether the format records dependency edges.
     pub graph: bool,
+    /// Requirements that select no single version.
+    pub unpinned: Vec<String>,
 }
 
 impl Resolution {
@@ -329,7 +331,7 @@ pub fn poetry(text: &str) -> Result<Resolution> {
 }
 
 /// PEP 503 name normalization, so dependency edges meet their entries.
-fn normalize_python(name: &str) -> String {
+pub(super) fn normalize_python(name: &str) -> String {
     let mut normalized = String::with_capacity(name.len());
     for character in name.chars() {
         if matches!(character, '-' | '_' | '.') {

@@ -6,6 +6,7 @@
 
 mod lockfiles;
 mod node_locks;
+mod pins;
 mod version;
 
 use std::cmp::Ordering;
@@ -29,6 +30,7 @@ pub enum Ecosystem {
     Pypi,
     Rubygems,
     Packagist,
+    Julia,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -156,6 +158,7 @@ pub enum GapKind {
     InstalledInventoryNotObserved,
     RuntimeUseNotObserved,
     AdvisoriesNotEvaluated,
+    UnpinnedRequirements,
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
@@ -189,12 +192,20 @@ enum Format {
     Poetry,
     Yarn,
     Pnpm,
+    Requirements,
+    JuliaManifest,
 }
 
 /// Classify a repository path by its file name.
 fn classify(path: &str) -> Option<(Ecosystem, FileRole, Option<Format>)> {
     use {Ecosystem::*, FileRole::*};
     let name = path.rsplit('/').next().unwrap_or(path);
+    if name.starts_with("requirements") && name.ends_with(".txt") {
+        return Some((Pypi, Lockfile, Some(Format::Requirements)));
+    }
+    if name.starts_with("Manifest-v") && name.ends_with(".toml") {
+        return Some((Julia, Lockfile, Some(Format::JuliaManifest)));
+    }
     Some(match name {
         "Cargo.toml" => (Cargo, Manifest, None),
         "Cargo.lock" => (Cargo, Lockfile, Some(Format::Cargo)),
@@ -205,7 +216,7 @@ fn classify(path: &str) -> Option<(Ecosystem, FileRole, Option<Format>)> {
         "bun.lock" => (Npm, Lockfile, None),
         "go.mod" => (Go, Manifest, None),
         "go.sum" => (Go, Lockfile, Some(Format::GoSum)),
-        "pyproject.toml" | "requirements.txt" | "Pipfile" => (Pypi, Manifest, None),
+        "pyproject.toml" | "Pipfile" => (Pypi, Manifest, None),
         "uv.lock" => (Pypi, Lockfile, Some(Format::Uv)),
         "poetry.lock" => (Pypi, Lockfile, Some(Format::Poetry)),
         "Pipfile.lock" | "pdm.lock" => (Pypi, Lockfile, None),
@@ -213,6 +224,8 @@ fn classify(path: &str) -> Option<(Ecosystem, FileRole, Option<Format>)> {
         "Gemfile.lock" => (Rubygems, Lockfile, None),
         "composer.json" => (Packagist, Manifest, None),
         "composer.lock" => (Packagist, Lockfile, None),
+        "Project.toml" | "JuliaProject.toml" => (Julia, Manifest, None),
+        "Manifest.toml" | "JuliaManifest.toml" => (Julia, Lockfile, Some(Format::JuliaManifest)),
         _ => return None,
     })
 }
@@ -226,6 +239,8 @@ fn format_name(format: Format) -> &'static str {
         Format::Poetry => "poetry-lock",
         Format::Yarn => "yarn-lock-v1-berry",
         Format::Pnpm => "pnpm-lock-v6-v9",
+        Format::Requirements => "requirements-pins",
+        Format::JuliaManifest => "julia-manifest-v2",
     }
 }
 
@@ -371,6 +386,16 @@ pub fn compare(
                     .into(),
             });
         }
+        if !new.unpinned.is_empty() {
+            coverage.insert(CoverageGap {
+                kind: GapKind::UnpinnedRequirements,
+                scope: Some(lockfile.clone()),
+                detail: format!(
+                    "requirements without one == version are not compared: {}",
+                    new.unpinned.join(", ")
+                ),
+            });
+        }
         diff(&lockfile, file.ecosystem, old, new, &mut changes);
     }
 
@@ -448,6 +473,15 @@ fn resolve(side: &Side, format: Format, path: &str) -> std::result::Result<Resol
         Format::Npm => lockfiles::npm(&text),
         Format::Uv => lockfiles::uv(&text),
         Format::Poetry => lockfiles::poetry(&text),
+        Format::Requirements => pins::requirements(&text),
+        Format::JuliaManifest => {
+            let dir = prefix(directory(path));
+            let project = match side.read(&format!("{dir}JuliaProject.toml"))? {
+                Some(project) => Some(project),
+                None => side.read(&format!("{dir}Project.toml"))?,
+            };
+            pins::julia(&text, project.as_deref())
+        }
         Format::Yarn | Format::Pnpm => {
             let manifest = side.read(&format!("{}package.json", prefix(directory(path))))?;
             match format {

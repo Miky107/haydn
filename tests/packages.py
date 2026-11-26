@@ -205,6 +205,74 @@ class PackageTests(unittest.TestCase):
         self.assertEqual((flask["kind"], flask["after"]["role"]), ("integrity_changed", "production"))
         self.assertNotIn("source", flask["after"], "the default index stays unestablished")
 
+    def test_requirements_pins_compare_selections_and_report_unpinned_lines(self):
+        baseline = self.fixture.tree({
+            "requirements.txt": "Flask==3.0.0 \\\n    --hash=sha256:a\nidna==3.6\nold-lib==1.0\n",
+            "requirements-dev.txt": "pytest==8.0.0\n",
+        })
+        candidate = self.fixture.tree({
+            "requirements.txt": "flask==3.0.0 \\\n    --hash=sha256:b\nidna==3.4  # via requests\nrequests>=2\n",
+            "requirements-dev.txt": "pytest==8.1.0\n-r requirements.txt\n",
+            "pyproject.toml": "[project]\nname = 'app'\n",
+        })
+        report = self.compare(baseline, candidate)
+        files = {entry["path"]: (entry["role"], entry["pairing"], entry.get("format")) for entry in report["files"]}
+        self.assertEqual(files, {
+            "requirements.txt": ("lockfile", "paired", "requirements-pins"),
+            "requirements-dev.txt": ("lockfile", "paired", "requirements-pins"),
+            "pyproject.toml": ("manifest", "paired", None),
+        })
+        kinds = {(change["file"], change["name"]): change["kind"] for change in report["changes"]}
+        self.assertEqual(kinds, {
+            ("requirements.txt", "flask"): "integrity_changed",
+            ("requirements.txt", "idna"): "downgraded",
+            ("requirements.txt", "old-lib"): "removed",
+            ("requirements-dev.txt", "pytest"): "upgraded",
+        })
+        self.assertNotIn("path", report["changes"][0])
+        gaps = self.gaps(report)
+        self.assertIn(("unpinned_requirements", "requirements.txt"), gaps)
+        self.assertNotIn(("unpinned_requirements", "requirements-dev.txt"), gaps)
+        self.assertIn(("dependency_paths_unavailable", "requirements.txt"), gaps)
+        unpinned, = [gap for gap in report["coverage"] if gap["kind"] == "unpinned_requirements"]
+        self.assertTrue(unpinned["detail"].endswith(": requests>=2"))
+
+    def test_julia_manifest_selections_with_project_roots(self):
+        def manifest(json_version, parsers):
+            return (
+                'julia_version = "1.11.1"\nmanifest_format = "2.0"\n\n'
+                f'[[deps.JSON]]\ndeps = ["Dates", "Parsers"]\ngit-tree-sha1 = "j{json_version}"\n'
+                f'uuid = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"\nversion = "{json_version}"\n\n'
+                f'[[deps.Parsers]]\ngit-tree-sha1 = "p"\nuuid = "69de0a69-1ddd-5017-9359-2bf0b02dc9f0"\n{parsers}\n'
+                '[[deps.Dates]]\nuuid = "ade2ca70-3891-5945-98fb-dc099432e06a"\n'
+            )
+
+        project = 'name = "App"\nuuid = "1"\n\n[deps]\nJSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"\n'
+        baseline = self.fixture.tree({
+            "Project.toml": project, "Manifest.toml": manifest("0.21.3", 'version = "2.8.0"\n'),
+            "old/Manifest.toml": '[[JSON]]\nversion = "0.21.3"\n',
+        })
+        candidate = self.fixture.tree({
+            "Project.toml": project, "Manifest.toml": manifest(
+                "0.21.4", 'version = "2.8.0"\nrepo-url = "https://github.com/me/Parsers.jl"\nrepo-rev = "fix"\n'),
+            "old/Manifest.toml": '[[JSON]]\nversion = "0.21.4"\n',
+        })
+        report = self.compare(baseline, candidate)
+        files = {entry["path"]: entry for entry in report["files"]}
+        self.assertEqual((files["Manifest.toml"]["ecosystem"], files["Manifest.toml"]["format"]),
+                         ("julia", "julia-manifest-v2"))
+        self.assertEqual(files["Manifest.toml"]["pairing"], "lockfile_without_manifest")
+        changes = self.changes(report, "Manifest.toml")
+        self.assertEqual(set(changes), {"JSON", "Parsers"})
+        self.assertEqual(changes["JSON"]["kind"], "upgraded")
+        self.assertEqual(changes["JSON"]["after"]["integrity"], "j0.21.4")
+        self.assertEqual(changes["JSON"]["path"], ["App", "JSON"])
+        self.assertEqual(changes["Parsers"]["kind"], "source_changed")
+        self.assertEqual(changes["Parsers"]["after"]["source"], "git+https://github.com/me/Parsers.jl#fix")
+        self.assertEqual(changes["Parsers"]["path"], ["App", "JSON", "Parsers"])
+        self.assertIn(("unreadable", "old/Manifest.toml"), self.gaps(report))
+        self.assertNotIn("dependency_paths_unavailable", {kind for kind, _ in self.gaps(report)})
+
     def test_yarn_classic_and_berry_selections_with_manifest_roles(self):
         manifest = json.dumps({"name": "web", "dependencies": {"left": "^1"}, "devDependencies": {"tap": "^1"}})
 
