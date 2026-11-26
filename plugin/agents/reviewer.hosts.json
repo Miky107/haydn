@@ -1,8 +1,9 @@
 {
+  "$comment": "The reviewer reads and searches files and changes nothing, on every host: no editor, no network, and no shell except Codex's, whose read-only sandbox cannot write. The agents host has no subagent file; its review skill carries the role as references/reviewer.md.",
   "claude": {
     "file": "agents/haydn-reviewer.md",
     "frontmatter": {
-      "tools": "Read"
+      "tools": "Read, Grep, Glob"
     }
   },
   "cursor": {
@@ -25,7 +26,7 @@
   "omp": {
     "file": "agents/haydn-reviewer.md",
     "frontmatter": {
-      "tools": [],
+      "tools": ["read", "grep", "find", "ls"],
       "spawns": []
     }
   },
