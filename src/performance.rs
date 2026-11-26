@@ -6,6 +6,9 @@
 //! submitted work; a ratio compares a measure with the same measure of
 //! another measurement, so 10000 is unchanged and 10500 is 5% higher.
 
+mod assess;
+mod selection;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
@@ -14,6 +17,13 @@ use serde::{Deserialize, Serialize};
 use crate::Result;
 use crate::artifacts::Availability;
 use crate::coordinator::validate_id;
+
+pub use assess::{
+    ArrivalClaim, ComparisonReport, CriterionResult, Decision, Difference, MeasureValue,
+    MeasurementReport, Observed, PendingReason, PopulationReport, PopulationStatus, Preference,
+    Resolution, Setup, Status, assess,
+};
+pub use selection::{Claim, ConfirmationOutcome, Investigation, Selection, Target};
 
 /// A ratio of equal measures, in basis points.
 pub const UNCHANGED: u64 = 10_000;
