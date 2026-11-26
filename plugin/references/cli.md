@@ -62,6 +62,26 @@ A run has one owning store. After `transfer export` the source keeps a read-only
 
 `run archive` makes a settled run read-only: `runs list` then reports it as `archived`. The archive catalogues the run record and each attempt's output as artifacts and removes only the containers that carry the attempt's ownership label. `artifact show` reports a payload as `available`, `missing`, or `corrupt`; never repair a missing or corrupt payload yourself.
 
+## Performance comparisons
+
+| Step | Command |
+| --- | --- |
+| Declare a comparison before measuring it | `performance protocol [--store PATH] --run RUN_UUID` with the protocol on standard input |
+| Publish one measurement set | `performance record [--store PATH] --run RUN_UUID --comparison ID` with the set on standard input |
+| Assess the comparisons from their published sets | `performance report [--store PATH] --run RUN_UUID [--comparison ID]` |
+
+Declare the protocol before taking any data: the outcome, workload and arrival model, correctness check, conditions that must match, measures with their population (`succeeded`, or `finished` for succeeded and failed work), criteria, objective (`speed` on a measure, or `maintenance`), an optional equivalence bound, and, for a confirmation, its budget and `on_rejection` rule (`close`, `promote_next` or `repeat`). A declared protocol never changes; declare a new comparison ID instead. Rates, ratios and interval bounds are basis points, so 10000 means unchanged and 10500 means +5%.
+
+Each measurement set records every submission, success, failure and timeout, one latency per finished item, the conditions it ran under, the correctness evidence, any maintenance obligations, interval estimates against another set, and `tuned_on` for sets whose results guided the variant. Take a set with the repository's own benchmark method; never invent numbers. The set is stored as an artifact and indexed in the run; recording the same ID again with other data is refused.
+
+`performance report` computes every fact from the stored sets. Quote it rather than recomputing:
+
+- A latency measure names its population and the timed-out work it excludes; read it beside the outcome-rate criteria.
+- A population is `unknown` when submissions fell short of the intended work, and the report then withholds an independent-arrival claim.
+- Criteria stay `pending` with a reason: `population_unknown`, `setup_differs`, `interval_spans_limit`, `payload_unavailable`, and others. Repeat with comparable setup or more data; do not resolve a pending criterion by argument.
+- `preferences` apply the declared objective and equivalence bound; `unresolved` means the interval does not settle it.
+- `selection` ranks exploratory variants, applies the confirmation budget and rule, lists variants that `needs_fresh_confirmation` after tuning on confirmation data, and states the strongest supported `claim`. Report that claim, and a rough estimate only when the protocol asked for one.
+
 ## Operator-only commands
 
 These ask for confirmation at an interactive terminal. A model must not run them on the operator's behalf, answer their prompts, or pipe input into them. Present the exact command and wait.

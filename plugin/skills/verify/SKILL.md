@@ -37,7 +37,11 @@ Use the run the user named. Otherwise open one with an `open` request to `script
 4. For a `generated.ID` verifier, the receipt shows the regenerated outputs. Run `generated --base BASE_TREE --candidate CANDIDATE_TREE --run RUN_UUID --store PATH` to compare them with the candidate. `regenerated_outputs_differ` names each output that is stale, missing, or not produced by the generator. Fix the sources or generator and regenerate; do not edit the outputs by hand.
 5. If the binding declares a case report, inspect with `verification_subject` to read per-case statuses.
 
-## 6. Report
+## 6. Compare performance
+
+When the task asks whether a change is faster, slower, or no worse, declare the comparison with `scripts/haydn performance protocol --run RUN_UUID` before taking any measurement. Publish each measured set with `scripts/haydn performance record --run RUN_UUID --comparison ID`, then quote `scripts/haydn performance report --run RUN_UUID --comparison ID`. Keep the baseline and candidates under the same declared conditions. Report pending criteria with their reasons, and state no stronger result than the report's `claim`. See [performance comparisons](references/cli.md#performance-comparisons).
+
+## 7. Report
 
 State which command ran, on which tree, with which exit status, and which cases passed, failed, or were skipped. Coverage comes only from attributable observations. A missing required verifier stays visible as pending.
 
