@@ -405,11 +405,30 @@ impl RunnerOptions for OciRunnerOptions {
 }
 
 fn local_paths(docker: &Path, socket: &Path) -> Result<(PathBuf, PathBuf)> {
-    if !docker.is_absolute() || !socket.is_absolute() {
-        return Err("runner executable and socket must be absolute local paths".into());
+    if !docker.is_absolute() {
+        return Err(format!(
+            "--docker-bin {} must be an absolute path to the Docker executable",
+            docker.display()
+        )
+        .into());
     }
-    let docker = fs::canonicalize(docker)?;
-    let socket = fs::canonicalize(socket)?;
+    if !socket.is_absolute() {
+        // `docker context ls` prints endpoints as unix:///path URLs.
+        let hint = socket
+            .to_str()
+            .and_then(|text| text.strip_prefix("unix://"))
+            .map(|path| format!("; pass {path} without unix://"))
+            .unwrap_or_default();
+        return Err(format!(
+            "--docker-socket {} must be an absolute path to the Docker Unix socket{hint}",
+            socket.display()
+        )
+        .into());
+    }
+    let docker = fs::canonicalize(docker)
+        .map_err(|error| format!("--docker-bin {}: {error}", docker.display()))?;
+    let socket = fs::canonicalize(socket)
+        .map_err(|error| format!("--docker-socket {}: {error}", socket.display()))?;
     if !fs::metadata(&docker)?.is_file() || !fs::metadata(&socket)?.file_type().is_socket() {
         return Err("runner requires a local Docker executable and Unix socket".into());
     }
@@ -580,6 +599,29 @@ mod tests {
         ] {
             assert_eq!(OciRunnerOptions.arguments(&foreign), None, "{foreign}");
         }
+    }
+
+    #[test]
+    fn a_bad_runner_path_names_the_flag_and_the_value() {
+        let error = |docker: &str, socket: &str| {
+            local_paths(Path::new(docker), Path::new(socket))
+                .map(|_| ())
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(
+            error("/bin/sh", "unix:///tmp/docker.sock"),
+            "--docker-socket unix:///tmp/docker.sock must be an absolute path to \
+             the Docker Unix socket; pass /tmp/docker.sock without unix://"
+        );
+        assert_eq!(
+            error("docker", "/tmp/docker.sock"),
+            "--docker-bin docker must be an absolute path to the Docker executable"
+        );
+        assert!(
+            error("/bin/sh", "/nonexistent/docker.sock")
+                .starts_with("--docker-socket /nonexistent/docker.sock: ")
+        );
     }
 
     #[test]
