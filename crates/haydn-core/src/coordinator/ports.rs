@@ -140,6 +140,8 @@ pub trait Records {
     fn retired(&self, id: &str) -> Result<Option<RetiredRequest>>;
     /// How many context compactions host hooks recorded for a run.
     fn compactions(&self, run: &str) -> Result<u32>;
+    /// When host hooks last recorded a compaction for a run, in Unix epoch milliseconds.
+    fn last_compaction_ms(&self, run: &str) -> Result<Option<u64>>;
 }
 
 pub trait Transaction: Records {

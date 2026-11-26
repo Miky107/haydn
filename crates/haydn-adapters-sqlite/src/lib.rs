@@ -365,6 +365,18 @@ impl Records for Session {
         )?;
         Ok(u32::try_from(count)?)
     }
+
+    fn last_compaction_ms(&self, run: &str) -> Result<Option<u64>> {
+        if !table(&self.0, "host_events")? {
+            return Ok(None);
+        }
+        let last: Option<i64> = self.0.query_row(
+            "SELECT max(recorded_ms) FROM host_events WHERE run_id=?1 AND kind='compaction'",
+            [run],
+            |row| row.get(0),
+        )?;
+        Ok(last.map(u64::try_from).transpose()?)
+    }
 }
 
 fn transfers(connection: &Connection, run: &str) -> Result<Vec<TransferRecord>> {

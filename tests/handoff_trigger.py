@@ -40,11 +40,12 @@ class HandoffTriggerTests(unittest.TestCase):
         self.fixture.git("update-ref", TARGET, self.tree)
         self.run = self.fixture.request(opening(self.tree))["run_id"]
 
-    def session(self, source, store=None):
+    def session(self, source, store=None, at=None):
         payload = {"session_id": "s1", "cwd": str(self.fixture.repo),
                    "hook_event_name": "SessionStart", "source": source}
         output = self.fixture.cli("hook", "session-start", "--store", store or self.fixture.store,
-                                  payload=json.dumps(payload)).stdout
+                                  payload=json.dumps(payload),
+                                  env=None if at is None else {"HAYDN_TEST_CLOCK": str(at)}).stdout
         if not output.strip():
             return None
         reply = json.loads(output)
@@ -67,9 +68,9 @@ class HandoffTriggerTests(unittest.TestCase):
     def test_compactions_past_the_limit_recommend_a_handoff(self):
         self.open("after_compactions = 2\n")
         self.assertIsNone(self.session("startup"))
-        self.assertIsNone(self.session("compact"))
+        self.assertIsNone(self.session("compact", at=1_000_000))
         self.assertIsNone(self.status())
-        advice = self.session("compact")
+        advice = self.session("compact", at=1_100_000)
         self.assertIn(self.run, advice)
         self.assertIn("2 context compactions", advice)
         self.assertEqual(self.status(), {"reason": "compactions", "count": 2, "limit": 2})
@@ -82,8 +83,8 @@ class HandoffTriggerTests(unittest.TestCase):
 
     def test_a_transferred_run_keeps_the_compactions_it_counted(self):
         self.open("after_compactions = 3\n")
-        self.session("compact")
-        self.session("compact")
+        self.session("compact", at=1_000_000)
+        self.session("compact", at=1_010_000)
         self.assertIsNone(self.status())
         other = self.directory / "other" / "runs.sqlite3"
         destination = json.loads(self.fixture.cli("transfer", "identity", "--store", other).stdout)["store_id"]
@@ -93,7 +94,7 @@ class HandoffTriggerTests(unittest.TestCase):
         self.fixture.confirm(("transfer", "import", "--store", other, "--from", bundle), "transfer")
 
         self.assertIsNone(self.status(other))
-        advice = self.session("compact", other)
+        advice = self.session("compact", other, at=1_020_000)
         self.assertIn("3 context compactions", advice)
         self.assertEqual(self.status(other), {"reason": "compactions", "count": 3, "limit": 3})
 
@@ -105,6 +106,14 @@ class HandoffTriggerTests(unittest.TestCase):
         self.fixture.confirm(("transfer", "import", "--store", self.fixture.store, "--from", returned),
                              "transfer")
         self.assertEqual(self.status(), {"reason": "compactions", "count": 3, "limit": 3})
+
+    def test_a_compaction_reported_twice_counts_once(self):
+        self.open("after_compactions = 2\n")
+        self.assertIsNone(self.session("compact", at=1_000_000))
+        self.assertIsNone(self.session("compact", at=1_000_400))
+        self.assertIsNone(self.status())
+        self.assertIsNotNone(self.session("compact", at=1_006_000))
+        self.assertEqual(self.status(), {"reason": "compactions", "count": 2, "limit": 2})
 
     def test_attempts_past_the_limit_recommend_a_handoff(self):
         self.open("after_attempts = 1\n")

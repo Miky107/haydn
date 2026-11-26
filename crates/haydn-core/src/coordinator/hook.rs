@@ -10,6 +10,11 @@ use super::*;
 use crate::gates::{GateClass, GateMode};
 use crate::transfer::Ownership;
 
+/// Compactions reported closer together than this count once: a host
+/// compacts over several seconds, so a second report is the same event
+/// reaching the hook twice.
+const COMPACTION_DEBOUNCE_MS: u64 = 5_000;
+
 /// A host hook event, reduced to what a decision needs.
 pub enum HookEvent {
     /// The agent is about to stop; `active` when a stop hook already
@@ -58,8 +63,14 @@ pub fn hook(
     if let HookEvent::SessionStart { compacted } = event {
         drop(records);
         if *compacted {
+            let now = clock.now_ms();
             let tx = store.begin()?;
-            tx.save_compaction(&run.id, clock.now_ms())?;
+            let repeated = tx
+                .last_compaction_ms(&run.id)?
+                .is_some_and(|last| now.saturating_sub(last) < COMPACTION_DEBOUNCE_MS);
+            if !repeated {
+                tx.save_compaction(&run.id, now)?;
+            }
             tx.commit()?;
         }
         let records = store.read()?;
