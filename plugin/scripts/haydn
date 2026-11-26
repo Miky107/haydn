@@ -34,6 +34,10 @@ elif [ -x "$cache" ]; then
 elif command -v haydn >/dev/null 2>&1 &&
     [ "$(haydn --version 2>/dev/null || true)" = "haydn $HAYDN_VERSION" ]; then
     haydn="$(command -v haydn)"
+elif [ "${1:-}" = hook ]; then
+    # A host hook never downloads; without an executable it allows.
+    [ "${2:-}" = stop ] && printf '%s\n' '{"continue":true}'
+    exit 0
 elif [ -f "$here/install.sh" ] && haydn="$(sh "$here/install.sh" --quiet)"; then
     :
 else

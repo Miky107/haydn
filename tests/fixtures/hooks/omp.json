@@ -1,0 +1,15 @@
+[
+  {"name": "agent end", "event": "stop", "expect": "hold",
+   "payload": {"cwd": "$REPO", "hook_event_name": "Stop", "session_id": "omp-1", "stop_hook_active": false}},
+  {"name": "agent end after a hold", "event": "stop", "expect": "proceed",
+   "payload": {"cwd": "$REPO", "hook_event_name": "Stop", "session_id": "omp-1", "stop_hook_active": true}},
+  {"name": "write outside scope", "event": "pre-tool-use", "expect": "deny",
+   "payload": {"cwd": "$REPO", "hook_event_name": "PreToolUse", "session_id": "omp-1", "tool_name": "Write",
+               "tool_input": {"file_path": "docs/notes.md"}}},
+  {"name": "edit inside scope", "event": "pre-tool-use", "expect": "silent",
+   "payload": {"cwd": "$REPO", "hook_event_name": "PreToolUse", "session_id": "omp-1", "tool_name": "Edit",
+               "tool_input": {"file_path": "src/lib.rs"}}},
+  {"name": "push of an undelivered candidate", "event": "pre-tool-use", "expect": "deny",
+   "payload": {"cwd": "$REPO", "hook_event_name": "PreToolUse", "session_id": "omp-1", "tool_name": "Bash",
+               "tool_input": {"command": "git push"}}}
+]

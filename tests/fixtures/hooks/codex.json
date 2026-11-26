@@ -1,0 +1,19 @@
+[
+  {"name": "stop with an unmet gate", "event": "stop", "expect": "hold",
+   "payload": {"session_id": "s1", "turn_id": "u1", "transcript_path": null, "cwd": "$REPO", "hook_event_name": "Stop",
+               "model": "m", "permission_mode": "default", "stop_hook_active": false, "last_assistant_message": "Done."}},
+  {"name": "delegated agent stop after a hold", "event": "stop", "expect": "proceed",
+   "payload": {"session_id": "s1", "turn_id": "u1", "transcript_path": null, "cwd": "$REPO", "hook_event_name": "SubagentStop",
+               "model": "m", "stop_hook_active": true, "last_assistant_message": "Done."}},
+  {"name": "patch outside scope", "event": "pre-tool-use", "expect": "deny",
+   "payload": {"session_id": "s1", "turn_id": "u1", "transcript_path": null, "cwd": "$REPO", "hook_event_name": "PreToolUse",
+               "model": "m", "tool_name": "apply_patch", "tool_use_id": "c1",
+               "tool_input": {"command": "*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-a\n+b\n*** Add File: docs/notes.md\n+x\n*** End Patch\n"}}},
+  {"name": "patch inside scope", "event": "pre-tool-use", "expect": "silent",
+   "payload": {"session_id": "s1", "turn_id": "u1", "transcript_path": null, "cwd": "$REPO", "hook_event_name": "PreToolUse",
+               "model": "m", "tool_name": "apply_patch", "tool_use_id": "c2",
+               "tool_input": {"command": "*** Begin Patch\n*** Add File: src/new.rs\n+x\n*** End Patch\n"}}},
+  {"name": "push of an undelivered candidate", "event": "pre-tool-use", "expect": "deny",
+   "payload": {"session_id": "s1", "turn_id": "u1", "transcript_path": null, "cwd": "$REPO", "hook_event_name": "PreToolUse",
+               "model": "m", "tool_name": "Bash", "tool_use_id": "c3", "tool_input": {"command": "git push origin HEAD"}}}
+]

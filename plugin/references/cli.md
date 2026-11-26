@@ -122,6 +122,12 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 | Close a settled run and clean up its containers | `run archive --run RUN_UUID [--docker-bin PATH --docker-socket PATH]` |
 | Reclaim payloads and request records past their retention | `artifact prune [--store PATH]` |
 
+## Gates and host hooks
+
+The root `.haydn.toml` sets each delivery gate under `[gates]` (`verification`, `generated`, `findings`, `scope`, `review`, `budgets`) to `error` (the default; it blocks), `warning` (reported in `gate_warnings`, preview and deliver, never blocking) or `off`. A nested policy may only tighten a gate. `deliver` records each warning it passed in `delivery_waivers`; report them.
+
+The plugin installs host hooks that run `hook stop` and `hook pre-tool-use` with the host's hook JSON on standard input. A stop is held while an `error` gate you can act on is unmet, and the reason names the next action: take it rather than stopping. When the root `[hooks]` table sets `scope_edits` or `undelivered_commits`, an edit outside the run's scope or a `git commit`/`git push` of an undelivered candidate is denied. Without a store, an active run or `[hooks] enabled`, every hook allows. Never work around a denial; report it.
+
 ## Identities
 
 - A **tree ID** is a 40- or 64-character hex Git tree ID. Resolve refs once with `review`, then use tree IDs so every later fact refers to the same content.

@@ -31,6 +31,9 @@ PACKAGES = {
     "opencode": "opencode/.opencode",
     "agents": "agents/.agents",
 }
+# The file in each package that wires `haydn hook` into the host.
+HOOK_FILES = {"claude": "hooks/hooks.json", "codex": "hooks/hooks.json", "omp": "index.ts",
+              "opencode": "plugins/haydn.ts"}
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json",
              ".cursor-plugin/plugin.json", "hosts/omp/package.json")
 # Words that name a coding agent, a model vendor, or AI tooling. ADR 0051 keeps
@@ -263,6 +266,9 @@ def check_source(binary):
             if tree:
                 check_commands(path, text, tree)
 
+    if tree:
+        require("hook" in tree["commands"], "the executable lacks `haydn hook`, which the hook wiring runs")
+
     fallback = (SOURCE / "AGENTS.md").read_text()
     if tree:
         check_commands(SOURCE / "AGENTS.md", fallback, tree)
@@ -320,11 +326,32 @@ def check_package(host, package, version, role, identities):
     references = [p for p in skills if p.name.endswith("review")]
     require(len(references) == 1 and frontmatter(references[0] / "references/reviewer.md")[1] == role,
             f"{host}: the review skill lacks the reviewer role")
+    if host in HOOK_FILES:
+        check_hooks(host, package, package / HOOK_FILES[host])
     for path in package.rglob("agents/haydn-reviewer.md"):
         require(frontmatter(path)[1] == role, f"{host}: reviewer role differs from agents/reviewer.md")
     for path in package.rglob("haydn-reviewer.toml"):
         instructions = tomllib.loads(path.read_text())["developer_instructions"]
         require(instructions.strip() == role, f"{host}: Codex reviewer role differs")
+
+
+def check_hooks(host, package, path):
+    """The hook wiring runs the entry skill's wrapper for both hook events."""
+    require(path.is_file(), f"{host}: missing {path.relative_to(package)}")
+    text = path.read_text()
+    if path.suffix == ".json":
+        commands = [hook["command"] for groups in json.loads(text)["hooks"].values()
+                    for group in groups for hook in group["hooks"]]
+        wrappers = {str(Path(command.split('"')[1].replace("${CLAUDE_PLUGIN_ROOT}", str(package))).resolve())
+                    for command in commands}
+        events = {command.rsplit(" ", 1)[1] for command in commands}
+    else:
+        wrappers = {str((path.parent / target).resolve())
+                    for target in re.findall(r'new URL\("([^"]+)", import\.meta\.url\)', text)}
+        events = set(re.findall(r'decide\("([a-z-]+)"', text))
+    require(events == {"stop", "pre-tool-use"}, f"{host}: hooks cover {sorted(events)}")
+    require(wrappers == {str((package / "skills/haydn/scripts/haydn").resolve())},
+            f"{host}: hooks must run skills/haydn/scripts/haydn, not {sorted(wrappers)}")
 
 
 def load(path):
@@ -353,6 +380,7 @@ def check_marketplace(tree, version, role):
     omp = tree / "plugins/claude"
     for name in ("plugin.json", "package.json", "index.ts"):
         require((omp / name).is_file(), f"plugins/claude lacks {name} for Oh My Pi")
+    check_hooks("omp", omp, omp / "index.ts")
     require(load(omp / "package.json")["version"] == version, "plugins/claude/package.json version differs")
 
     for catalog, url in ((".claude-plugin/marketplace.json", "miguelcsx/haydn"),

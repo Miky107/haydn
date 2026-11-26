@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // The extension runs the same wrapper the skills use, so discovery sees the
 // same instruction files on every host. It passes the arguments through
@@ -47,5 +48,32 @@ export default function (pi: ExtensionAPI) {
       }
       pi.sendMessage({ customType: `haydn-${argv[0]}`, content: result.stdout.trim(), display: true });
     },
+  });
+
+  // `haydn hook` reads the payload in tests/fixtures/hooks/omp.json.
+  const tools: Record<string, string> = { edit: "Edit", write: "Write", bash: "Bash" };
+  const decide = (event: "stop" | "pre-tool-use", payload: Record<string, unknown>) => {
+    const store = process.env.HAYDN_RUN_STORE;
+    const argv = ["hook", event, ...(store ? ["--store", store] : [])];
+    const result = spawnSync(executable, argv, { input: JSON.stringify(payload), encoding: "utf8", timeout: 30000 });
+    if (result.status !== 0 || !result.stdout.trim()) return undefined;
+    const reply = JSON.parse(result.stdout);
+    return reply.hookSpecificOutput?.permissionDecisionReason ?? (reply.decision === "block" ? reply.reason : undefined);
+  };
+  pi.on("tool_call", async (event, ctx) => {
+    const name = tools[event.toolName];
+    if (!name) return;
+    const input = event.input as Record<string, unknown>;
+    const reason = decide("pre-tool-use", {
+      cwd: ctx.cwd, hook_event_name: "PreToolUse", tool_name: name,
+      tool_input: { file_path: input.path ?? input.file_path, command: input.command },
+    });
+    return reason ? { block: true, reason } : undefined;
+  });
+  let held = false;
+  pi.on("agent_end", async (_event, ctx) => {
+    const reason = decide("stop", { cwd: ctx.cwd, hook_event_name: "Stop", stop_hook_active: held });
+    held = reason !== undefined;
+    if (reason) pi.sendUserMessage(reason, { deliverAs: "followUp" });
   });
 }

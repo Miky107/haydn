@@ -51,6 +51,7 @@ HOSTS = {
         "output": "claude/haydn",
         "content": ".",
         "manifests": [".claude-plugin/plugin.json"],
+        "extra": {"hooks/hooks.json": "hooks/hooks.json"},
     },
     "cursor": {
         "output": "cursor/haydn",
@@ -61,6 +62,7 @@ HOSTS = {
         "output": "codex/plugins/haydn",
         "content": ".",
         "manifests": [".codex-plugin/plugin.json"],
+        "extra": {"hooks/hooks.json": "hooks/hooks.json"},
         "catalog": ("codex", "haydn-local", "../.."),
     },
     "omp": {
@@ -74,6 +76,7 @@ HOSTS = {
         "content": ".",
         "manifests": [],
         "prefix": True,
+        "extra": {"hosts/opencode/haydn.ts": "plugins/haydn.ts"},
     },
     "agents": {
         "output": "agents/.agents",
