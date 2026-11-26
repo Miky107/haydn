@@ -186,7 +186,7 @@ class ReceiptTests(unittest.TestCase):
 
         self.assertEqual(self.verify(signed, clone, *key)["verdict"], "valid")
         wrong = self.verify(signed, clone, "--fake-signing-key", "other-key")
-        self.assertEqual(wrong["verdict"], "tampered", wrong)
+        self.assertEqual((wrong["verdict"], wrong["signature"]), ("invalid_signature", "invalid"), wrong)
         unchecked = self.verify(signed, clone)
         self.assertEqual(unchecked["verdict"], "valid")
         self.assertIn("not checked", unchecked["reasons"][0]["detail"])

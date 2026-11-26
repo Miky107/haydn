@@ -17,18 +17,35 @@ use crate::artifacts::digest;
 use crate::coordinator::Outcome;
 use crate::isolation::{Enforcement, Isolation, Limits};
 
-pub use verify::{Reason, Verdict, VerifyReport, verify};
+pub use verify::{Reason, SignatureStatus, Trust, Verdict, VerifyReport, verify};
 
 pub const FORMAT: &str = "haydn.receipt";
 pub const VERSION: u32 = 1;
 
-/// Signs a receipt digest. Real key custody is external; the composition
-/// root chooses the adapter.
+/// Signs a receipt digest. Key custody is the adapter's: the core never
+/// sees a private key, and the composition root chooses the adapter.
 pub trait Signer {
+    /// Names the signing key the way the receipt will carry it.
     fn identity(&self) -> String;
     fn sign(&self, digest: &str) -> Result<String>;
-    /// Whether `signature` is this signer's signature over `digest`.
-    fn verify(&self, signature: &Signature, digest: &str) -> Result<bool>;
+}
+
+/// Judges a receipt's signature against the signers the operator trusts.
+pub trait SignerTrust {
+    /// Names the trusted set in messages.
+    fn describe(&self) -> String;
+    fn check(&self, signature: &Signature, digest: &str) -> Result<Standing>;
+}
+
+/// What a trusted set makes of one signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// The signature verifies and a trusted signer holds its key.
+    Trusted { principal: String },
+    /// The signature verifies, but no trusted signer holds its key.
+    Untrusted,
+    /// The signature does not verify over the digest.
+    Invalid,
 }
 
 /// A portable receipt as `receipt export` writes it.

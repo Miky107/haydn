@@ -32,7 +32,7 @@ use haydn_core::coordinator::{
 };
 use serde::Serialize;
 
-use haydn_core::receipts::{self, Signer};
+use haydn_core::receipts::{self, Signer, Trust};
 use haydn_core::repository::{self, RepositoryView};
 use haydn_core::subject::Selection;
 use haydn_core::{Result, checkpoint, commands, contract, coordinator, isolation, review};
@@ -2403,11 +2403,15 @@ fn receipt(action: ReceiptAction) -> Result<()> {
                 return Err("receipt exceeds 64 MiB".into());
             }
             let signer = fake_signing_key.map(FakeSigner::new);
+            let trust = match &signer {
+                Some(signer) => Trust::Require(signer),
+                None => Trust::None,
+            };
             emit(&receipts::verify(
                 &bytes,
                 &git::GitRepositories,
                 &repo,
-                signer.as_ref().map(|signer| signer as &dyn Signer),
+                trust,
             ))
         }
     }

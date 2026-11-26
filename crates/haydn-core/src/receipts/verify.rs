@@ -6,7 +6,7 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Body, Document, FORMAT, Signer, VERSION, body_digest};
+use super::{Body, Document, FORMAT, SignerTrust, Standing, VERSION, body_digest};
 use crate::artifacts::digest;
 use crate::isolation::Isolation;
 use crate::repository::{RepositoryProvider, RepositoryView, TreeEntry};
@@ -23,8 +23,28 @@ pub enum Verdict {
     StaleSubject,
     /// A check could not run: the format is unknown, or the repository lacks a cited tree.
     Unverifiable,
-    /// The receipt does not match its own digests or signature.
+    /// The signature is genuine, but its key is not among the trusted signers.
+    UntrustedSigner,
+    /// The signature does not verify over the receipt's digest.
+    InvalidSignature,
+    /// The receipt does not match its own digests.
     Tampered,
+}
+
+/// What the verifier made of the receipt's signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SignatureStatus {
+    /// The receipt carries no signature.
+    Unsigned,
+    /// The receipt is signed, but the signature was not checked.
+    Unchecked,
+    /// The signature verifies and a trusted signer holds its key.
+    Trusted,
+    /// The signature verifies, but no trusted signer holds its key.
+    Untrusted,
+    /// The signature does not verify over the receipt's digest.
+    Invalid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -48,6 +68,10 @@ pub struct VerifyReport {
     pub run_id: Option<String>,
     /// The signer the receipt names, when it is signed.
     pub signer: Option<String>,
+    pub signature: SignatureStatus,
+    /// The trusted principal that holds the signing key, when the
+    /// signature is trusted.
+    pub principal: Option<String>,
     /// The weakest isolation among the receipt's attempts; absent when an
     /// attempt records none.
     #[serde(default)]
@@ -61,12 +85,24 @@ struct Header {
     schema_version: Option<u32>,
 }
 
+/// What the verifier is given to judge the signature with.
+#[derive(Clone, Copy)]
+pub enum Trust<'a> {
+    /// No trusted signers: a signature is reported but not checked.
+    None,
+    /// Check a signature when the receipt has one; an unsigned receipt
+    /// passes and reports `unsigned`.
+    Check(&'a dyn SignerTrust),
+    /// Check the signature and fail a receipt that has none.
+    Require(&'a dyn SignerTrust),
+}
+
 /// Verify a receipt against the repository at `repository`.
 pub fn verify(
     bytes: &[u8],
     repositories: &dyn RepositoryProvider,
     repository: &Path,
-    signer: Option<&dyn Signer>,
+    trust: Trust<'_>,
 ) -> VerifyReport {
     let mut report = VerifyReport {
         schema_version: VERSION,
@@ -76,6 +112,8 @@ pub fn verify(
         kind: None,
         run_id: None,
         signer: None,
+        signature: SignatureStatus::Unsigned,
+        principal: None,
         isolation: None,
     };
     if let Some(document) = read(bytes, &mut report) {
@@ -93,7 +131,7 @@ pub fn verify(
             .as_ref()
             .map(|signature| signature.signer.clone());
         report.isolation = isolation(&document, &mut report);
-        if integrity(&document, signer, &mut report) {
+        if integrity(&document, trust, &mut report) {
             subject(&document, repositories, repository, &mut report);
         }
     }
@@ -207,8 +245,9 @@ fn isolation(document: &Document, report: &mut VerifyReport) -> Option<Isolation
     weakest.filter(|_| !document.body.attempts().is_empty())
 }
 
-/// Check the document against itself and its signature; false when it is tampered.
-fn integrity(document: &Document, signer: Option<&dyn Signer>, report: &mut VerifyReport) -> bool {
+/// Check the document against itself and its signature; false when it is
+/// tampered or its signature is invalid.
+fn integrity(document: &Document, trust: Trust<'_>, report: &mut VerifyReport) -> bool {
     let before = report.reasons.len();
     match body_digest(&document.format, document.schema_version, &document.body) {
         Ok(computed) if computed == document.digest => {}
@@ -270,45 +309,73 @@ fn integrity(document: &Document, signer: Option<&dyn Signer>, report: &mut Veri
             }
         }
     }
-    match (&document.signature, signer) {
-        (Some(signature), Some(signer)) => match signer.verify(signature, &document.digest) {
-            Ok(true) => {}
-            Ok(false) => note(
-                report,
-                Verdict::Tampered,
-                format!(
-                    "the signature by {} does not verify with {}",
-                    signature.signer,
-                    signer.identity()
-                ),
-            ),
-            Err(error) => note(
+    signature(document, trust, report);
+    !report.reasons[before..]
+        .iter()
+        .any(|reason| reason.verdict >= Verdict::InvalidSignature)
+}
+
+/// Judge the signature against the trusted signers, when there are any.
+fn signature(document: &Document, trust: Trust<'_>, report: &mut VerifyReport) {
+    let Some(signature) = &document.signature else {
+        if let Trust::Require(trusted) = trust {
+            note(
                 report,
                 Verdict::Unverifiable,
-                format!("the signature could not be checked: {error}"),
-            ),
-        },
-        (None, Some(signer)) => note(
-            report,
-            Verdict::Unverifiable,
-            format!(
-                "a signature by {} was expected, but the receipt is unsigned",
-                signer.identity()
-            ),
-        ),
-        (Some(signature), None) => note(
+                format!(
+                    "a signature trusted by {} was expected, but the receipt is unsigned",
+                    trusted.describe()
+                ),
+            );
+        }
+        return;
+    };
+    report.signature = SignatureStatus::Unchecked;
+    let (Trust::Check(trusted) | Trust::Require(trusted)) = trust else {
+        note(
             report,
             Verdict::Valid,
             format!(
-                "signature by {} not checked: no signer was given",
+                "signature by {} not checked: no trusted signers were given",
                 signature.signer
             ),
+        );
+        return;
+    };
+    match trusted.check(signature, &document.digest) {
+        Ok(Standing::Trusted { principal }) => {
+            report.signature = SignatureStatus::Trusted;
+            report.principal = Some(principal);
+        }
+        Ok(Standing::Untrusted) => {
+            report.signature = SignatureStatus::Untrusted;
+            note(
+                report,
+                Verdict::UntrustedSigner,
+                format!(
+                    "the signature by {} is genuine, but {} does not trust that key",
+                    signature.signer,
+                    trusted.describe()
+                ),
+            );
+        }
+        Ok(Standing::Invalid) => {
+            report.signature = SignatureStatus::Invalid;
+            note(
+                report,
+                Verdict::InvalidSignature,
+                format!(
+                    "the signature by {} does not verify over the receipt digest",
+                    signature.signer
+                ),
+            );
+        }
+        Err(error) => note(
+            report,
+            Verdict::Unverifiable,
+            format!("the signature could not be checked: {error}"),
         ),
-        (None, None) => {}
     }
-    !report.reasons[before..]
-        .iter()
-        .any(|reason| reason.verdict == Verdict::Tampered)
 }
 
 /// Check that the cited trees exist and that the candidate is still current.
@@ -403,7 +470,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::super::tests::{attempt, run, verification};
-    use super::super::{CitedAttempt, DeliverySection, Signature};
+    use super::super::{CitedAttempt, DeliverySection, Signature, Signer};
     use super::*;
     use crate::Result;
     use crate::isolation::{Control, ControlKind, Enforcement, Limits};
@@ -481,6 +548,7 @@ mod tests {
         }
     }
 
+    /// Signs with a key named by its string; anyone can recompute it.
     struct Key(&'static str);
 
     impl Signer for Key {
@@ -490,13 +558,55 @@ mod tests {
         fn sign(&self, digest: &str) -> Result<String> {
             Ok(format!("{}:{digest}", self.0))
         }
-        fn verify(&self, signature: &Signature, digest: &str) -> Result<bool> {
-            Ok(signature.value == self.sign(digest)?)
+    }
+
+    /// Trusts the keys it names; a signature by any other key is genuine
+    /// but untrusted, and one that does not match its digest is invalid.
+    struct Trusted(&'static [&'static str]);
+
+    impl SignerTrust for Trusted {
+        fn describe(&self) -> String {
+            "the test keys".into()
+        }
+        fn check(&self, signature: &Signature, digest: &str) -> Result<Standing> {
+            let key = signature.signer.trim_start_matches("test:");
+            if signature.value != format!("{key}:{digest}") {
+                return Ok(Standing::Invalid);
+            }
+            Ok(if self.0.contains(&key) {
+                Standing::Trusted {
+                    principal: format!("{key}@example"),
+                }
+            } else {
+                Standing::Untrusted
+            })
         }
     }
 
-    fn check(bytes: &[u8], clone: Clone, signer: Option<&dyn Signer>) -> VerifyReport {
-        verify(bytes, &clone, &PathBuf::from("/clone"), signer)
+    /// A trust set whose check cannot run.
+    struct Broken;
+
+    impl SignerTrust for Broken {
+        fn describe(&self) -> String {
+            "a broken set".into()
+        }
+        fn check(&self, _: &Signature, _: &str) -> Result<Standing> {
+            Err("ssh-keygen is not installed".into())
+        }
+    }
+
+    fn check(bytes: &[u8], clone: Clone, trust: Option<&dyn SignerTrust>) -> VerifyReport {
+        let trust = trust.map_or(Trust::None, Trust::Check);
+        verify(bytes, &clone, &PathBuf::from("/clone"), trust)
+    }
+
+    fn require(bytes: &[u8], clone: Clone, trust: &dyn SignerTrust) -> VerifyReport {
+        verify(
+            bytes,
+            &clone,
+            &PathBuf::from("/clone"),
+            Trust::Require(trust),
+        )
     }
 
     fn current() -> Clone {
@@ -705,25 +815,87 @@ mod tests {
         }
     }
 
-    #[test]
-    fn signatures_verify_only_with_the_signing_key() {
+    fn signed(key: &'static str) -> Vec<u8> {
         let body = verification(CANDIDATE).body;
-        let signed = bytes(&Document::seal(body, Some(&Key("k1"))).unwrap());
-        let report = check(&signed, current(), Some(&Key("k1")));
+        bytes(&Document::seal(body, Some(&Key(key))).unwrap())
+    }
+
+    #[test]
+    fn a_trusted_signature_names_its_principal() {
+        let report = check(&signed("k1"), current(), Some(&Trusted(&["k1", "k2"])));
         assert_eq!(report.verdict, Verdict::Valid, "{:?}", report.reasons);
         assert_eq!(report.signer.as_deref(), Some("test:k1"));
-        assert_eq!(
-            check(&signed, current(), Some(&Key("k2"))).verdict,
-            Verdict::Tampered
-        );
-        let unchecked = check(&signed, current(), None);
-        assert_eq!(unchecked.verdict, Verdict::Valid);
-        assert!(unchecked.reasons[0].detail.contains("not checked"));
+        assert_eq!(report.signature, SignatureStatus::Trusted);
+        assert_eq!(report.principal.as_deref(), Some("k1@example"));
+    }
+
+    #[test]
+    fn a_genuine_signature_by_an_unknown_key_is_untrusted() {
+        let report = check(&signed("k3"), current(), Some(&Trusted(&["k1"])));
+        assert_eq!(report.verdict, Verdict::UntrustedSigner);
+        assert_eq!(report.signature, SignatureStatus::Untrusted);
+        assert_eq!(report.principal, None);
+        assert!(report.reasons[0].detail.contains("does not trust"));
+    }
+
+    #[test]
+    fn a_signature_that_does_not_match_the_digest_is_invalid() {
+        // Another body, same signature: the signature no longer covers the digest.
+        let mut other = verification(CANDIDATE);
+        if let Body::Verification { attempt, .. } = &mut other.body {
+            attempt.exit_code = Some(1);
+        }
+        let mut forged = Document::seal(other.body, None).unwrap();
+        forged.signature = serde_json::from_slice::<Document>(&signed("k1"))
+            .unwrap()
+            .signature;
+        let report = check(&bytes(&forged), current(), Some(&Trusted(&["k1"])));
+        assert_eq!(report.verdict, Verdict::InvalidSignature);
+        assert_eq!(report.signature, SignatureStatus::Invalid);
+        assert_eq!(report.principal, None);
+        // An invalid signature outranks an untrusted one, and tampering both.
+        assert!(Verdict::UntrustedSigner < Verdict::InvalidSignature);
+        assert!(Verdict::InvalidSignature < Verdict::Tampered);
+    }
+
+    #[test]
+    fn a_signed_receipt_without_trusted_signers_is_unchecked() {
+        let report = check(&signed("k1"), current(), None);
+        assert_eq!(report.verdict, Verdict::Valid);
+        assert_eq!(report.signature, SignatureStatus::Unchecked);
+        assert!(report.reasons[0].detail.contains("not checked"));
+    }
+
+    #[test]
+    fn an_unsigned_receipt_says_so_and_fails_only_when_a_signature_is_required() {
         let unsigned = bytes(&verification(CANDIDATE));
-        assert_eq!(
-            check(&unsigned, current(), Some(&Key("k1"))).verdict,
-            Verdict::Unverifiable
-        );
+        let plain = check(&unsigned, current(), None);
+        assert_eq!(plain.verdict, Verdict::Valid);
+        assert_eq!(plain.signature, SignatureStatus::Unsigned);
+        let optional = check(&unsigned, current(), Some(&Trusted(&["k1"])));
+        assert_eq!(optional.verdict, Verdict::Valid);
+        assert_eq!(optional.signature, SignatureStatus::Unsigned);
+        let required = require(&unsigned, current(), &Trusted(&["k1"]));
+        assert_eq!(required.verdict, Verdict::Unverifiable);
+        assert_eq!(required.signature, SignatureStatus::Unsigned);
+        assert!(required.reasons[0].detail.contains("unsigned"));
+    }
+
+    #[test]
+    fn a_trust_check_that_cannot_run_leaves_the_signature_unchecked() {
+        let report = check(&signed("k1"), current(), Some(&Broken));
+        assert_eq!(report.verdict, Verdict::Unverifiable);
+        assert_eq!(report.signature, SignatureStatus::Unchecked);
+        assert!(report.reasons[0].detail.contains("not installed"));
+    }
+
+    #[test]
+    fn a_good_signature_does_not_excuse_a_tampered_body() {
+        // The digest check still rules: a tampered body is tampered, signed or not.
+        let text = String::from_utf8(signed("k1")).unwrap();
+        let edited = text.replace(r#""text":"ok\n""#, r#""text":"ko\n""#);
+        let report = check(edited.as_bytes(), current(), Some(&Trusted(&["k1"])));
+        assert_eq!(report.verdict, Verdict::Tampered);
     }
 
     #[test]
