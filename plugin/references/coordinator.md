@@ -181,7 +181,8 @@ Split parallel work into assignments that declare the paths they write, inside t
 - `conflict`: the commit changes paths that another active assignment writes, and the conflict is recorded on both;
 - `outside_writes`: the commit changes paths outside the assignment's writes;
 - `target_moved`: the commit does not build on the target, or the target moved during the swap;
-- `target_checked_out`: a worktree has the target checked out.
+- `target_checked_out`: a worktree has the target checked out;
+- `criteria_unmet`: the commit's tree (`subject`) has open findings, a pending task decision, or lacks a verifier or review the delivery policy requires. Each entry of `blockers` names the requirement; verify or review that subject as for delivery, then integrate again.
 
 Rebase on the moved target and integrate again. When `status` reports `assignment_held`, retire the assignment with its reason and replan the work:
 

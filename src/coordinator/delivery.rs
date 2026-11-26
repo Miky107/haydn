@@ -48,6 +48,24 @@ impl DeliveryEvidence {
         });
     }
 
+    fn new(run: &Run, subject: String) -> Self {
+        Self {
+            subject,
+            baseline: run.baseline.clone(),
+            policy_tree: run.policy_tree.clone(),
+            scope: run.scope.clone(),
+            task_revision: super::task::current(run),
+            target_ref: None,
+            observed_target_tree: None,
+            policy_ref: None,
+            observed_policy_tree: None,
+            verifier_attempts: Vec::new(),
+            independent_evaluation_id: None,
+            out_of_scope: Vec::new(),
+            blockers: Vec::new(),
+        }
+    }
+
     pub(super) fn preview(self, run: &Run) -> Response {
         let kind = if self.blockers.is_empty() {
             Disposition::DeliveryReady
@@ -145,22 +163,7 @@ pub(super) fn delivery_evidence(
     subject: &str,
 ) -> Result<DeliveryEvidence> {
     let repository = repository_for_run(repositories, run)?;
-    let subject = repository.tree(subject)?;
-    let mut evidence = DeliveryEvidence {
-        subject,
-        baseline: run.baseline.clone(),
-        policy_tree: run.policy_tree.clone(),
-        scope: run.scope.clone(),
-        task_revision: super::task::current(run),
-        target_ref: None,
-        observed_target_tree: None,
-        policy_ref: None,
-        observed_policy_tree: None,
-        verifier_attempts: Vec::new(),
-        independent_evaluation_id: None,
-        out_of_scope: Vec::new(),
-        blockers: Vec::new(),
-    };
+    let mut evidence = DeliveryEvidence::new(run, repository.tree(subject)?);
     let Some(policy) = &run.delivery_policy else {
         evidence.block("delivery_policy", "approved_policy_unavailable");
         return Ok(evidence);
@@ -201,9 +204,36 @@ pub(super) fn delivery_evidence(
             evidence.block("scope", reason);
         }
     }
-    for (requirement, reason) in
-        findings::finding_blockers(repository.as_ref(), run, &evidence.subject)?
-    {
+    acceptance(repository.as_ref(), run, policy, &mut evidence)?;
+    Ok(evidence)
+}
+
+/// The acceptance criteria `subject` has yet to meet before an integration
+/// accepts it: open findings, a pending task decision, and the verifiers
+/// and review the delivery policy requires.
+pub(super) fn unmet_criteria(
+    repository: &dyn RepositoryView,
+    run: &Run,
+    subject: &str,
+) -> Result<Vec<DeliveryBlocker>> {
+    let mut evidence = DeliveryEvidence::new(run, subject.to_owned());
+    let policy = run.delivery_policy.clone().unwrap_or(DeliveryPolicy {
+        target_ref: String::new(),
+        policy_ref: None,
+        required_verifiers: Vec::new(),
+        independent_review: false,
+    });
+    acceptance(repository, run, &policy, &mut evidence)?;
+    Ok(evidence.blockers)
+}
+
+fn acceptance(
+    repository: &dyn RepositoryView,
+    run: &Run,
+    policy: &DeliveryPolicy,
+    evidence: &mut DeliveryEvidence,
+) -> Result<()> {
+    for (requirement, reason) in findings::finding_blockers(repository, run, &evidence.subject)? {
         evidence.block(requirement, reason);
     }
     if super::task::pending(run) {
@@ -222,12 +252,11 @@ pub(super) fn delivery_evidence(
                 continue;
             };
             let attempt = approved_attempt(run, &evidence.subject, binding);
-            let status =
-                match regeneration_check(repository.as_ref(), binding, attempt, &evidence.subject)?
-                {
-                    Some(check) => check.status.as_str(),
-                    None => verification_disposition(binding, attempt, &changes, &policy_files).0,
-                };
+            let status = match regeneration_check(repository, binding, attempt, &evidence.subject)?
+            {
+                Some(check) => check.status.as_str(),
+                None => verification_disposition(binding, attempt, &changes, &policy_files).0,
+            };
             if let Some(attempt) = attempt.filter(|_| {
                 status == CASES_PASSED
                     || status == generated::Status::RegeneratedOutputsMatch.as_str()
@@ -246,7 +275,7 @@ pub(super) fn delivery_evidence(
             Err(reason) => evidence.block("independent_review", reason),
         }
     }
-    Ok(evidence)
+    Ok(())
 }
 
 pub fn deliver(

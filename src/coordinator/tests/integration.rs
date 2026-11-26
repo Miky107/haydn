@@ -134,12 +134,13 @@ impl RepositoryView for CommitView {
         let changes = self.0.changes.borrow();
         let paths = changes
             .get(&(base.to_owned(), candidate.to_owned()))
-            .ok_or("no recorded changes")?;
+            .cloned()
+            .unwrap_or_default();
         Ok(paths
-            .iter()
+            .into_iter()
             .map(|path| Change {
                 status: "M".into(),
-                path: path.clone(),
+                path,
             })
             .collect())
     }
@@ -354,4 +355,30 @@ fn changes_outside_the_declared_writes_do_not_integrate() {
         integrate(&world, &commits, &refs, &run, "j", &id, "missing").disposition,
         Disposition::Rejected(_)
     ));
+}
+
+#[test]
+fn a_commit_short_of_the_required_verifiers_does_not_integrate() {
+    let policy = format!(
+        "{POLICY_TEXT}\n[delivery]\ntarget_ref = \"{TARGET}\"\n\
+         required_verifiers = [\"unit\"]\nindependent_review = false\n"
+    );
+    let world = World::with_policy(Backend::default(), &policy);
+    let run = world.opened(Vec::new(), Vec::new());
+    let id = admitted(&world, &run, "a", &["src"]);
+    let commits = Commits::new(&world);
+    let refs = FakeRefs::with_target("base");
+    refs.descends("base", "work");
+    commits.change("base", "work", &["src/lib.rs"]);
+
+    let unmet = integrate(&world, &commits, &refs, &run, "i", &id, "work");
+    let blocker = blocker(&unmet);
+    assert_eq!(blocker["kind"], "criteria_unmet");
+    assert_eq!(blocker["subject"], "tree-work");
+    assert_eq!(blocker["blockers"][0]["requirement"], "unit");
+    assert_eq!(
+        refs.get(TARGET),
+        "base",
+        "the target stays until the criteria hold"
+    );
 }

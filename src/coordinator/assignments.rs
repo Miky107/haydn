@@ -287,11 +287,18 @@ pub(super) enum Blocker {
     /// The commit changes paths the assignment or the run scope does not
     /// cover.
     OutsideWrites { paths: Vec<String> },
+    /// The commit's tree has yet to meet the acceptance criteria: open
+    /// findings, a pending task decision, or a required verifier or review.
+    CriteriaUnmet {
+        subject: String,
+        blockers: Vec<delivery::DeliveryBlocker>,
+    },
 }
 
 /// Move the assignment's target ref to `commit` when the commit builds on
-/// the target, changes only the assignment's writes, and no hold, newer
-/// task revision or conflicting active assignment stands in the way.
+/// the target, changes only the assignment's writes, meets the acceptance
+/// criteria, and no hold, newer task revision or conflicting active
+/// assignment stands in the way.
 pub fn integrate(
     context: RunContext<'_>,
     refs: &dyn Refs,
@@ -402,9 +409,7 @@ fn guarded(
     {
         return Ok(held);
     }
-    let previous = if old == new {
-        None
-    } else {
+    if old != new {
         if !refs.is_ancestor(&repository, &old, &new)? {
             let blocker = Blocker::TargetMoved { target_commit: old };
             return Ok(blocked(run, assignment_id, blocker));
@@ -424,6 +429,18 @@ fn guarded(
         if !outside.is_empty() {
             return conflict_or_outside(context.clock, tx, run, index, outside);
         }
+    }
+    let unmet = delivery::unmet_criteria(view.as_ref(), run, &tree)?;
+    if !unmet.is_empty() {
+        let blocker = Blocker::CriteriaUnmet {
+            subject: tree,
+            blockers: unmet,
+        };
+        return Ok(blocked(run, assignment_id, blocker));
+    }
+    let previous = if old == new {
+        None
+    } else {
         if !refs.compare_and_swap(&repository, &assignment.target_ref, &new, &old)? {
             let target_commit = refs
                 .commit(&repository, &assignment.target_ref)?
