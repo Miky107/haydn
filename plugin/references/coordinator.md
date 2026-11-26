@@ -60,6 +60,25 @@ Open an experiment only when an unresolved observation can change a design choic
 
 Send each input in a `submit` request. Run an attempt only after `experiment_attempt_admitted`. Outcomes are `satisfied`, `violated`, `setup_failure`, `stopped` or `inconclusive`; report a missing dependency as `setup_failure`, not as a violation. Record every observation, including those after `experiment_stopped`. A write outside the grant or a met stop condition stops further admissions. Reconcile every live effect before concluding. A `preferred_arm` needs a qualifying satisfied attempt or a finished attempt of a `reused_checks` verifier in the basis. Read the comparison with `scripts/haydn experiments --run RUN_UUID`. Integration stays `pending_approval`: apply a prototype only through the normal approval, review and verification.
 
+## Settle scope and review findings
+
+Delivery stays pending while the candidate changes a path outside the run's scope (`candidate_outside_run_scope`) or a path whose owner is unclear (`ownership_unresolved`). Changes already in the working tree when the run opened belong to the user: pass their tree as `"existing_work":"EXISTING_TREE"` in `open` so Haydn keeps them apart. Record the scope check of a candidate, then follow `status`; it names the paths and the commands:
+
+```json
+{"kind":"reconcile_scope","subject":"SUBJECT_TREE"}
+```
+
+Revert the run's out-of-scope changes, or ask the operator to `revise-scope`. Never revert or rewrite the user's existing work.
+
+Each finding of an observed review is held as `finding:FINDING_ID` until it is settled. `scripts/haydn findings --run RUN_UUID` lists them with their criteria. Record a correction on a later candidate, checked by a successful attempt or a clean review of that candidate, or leave the finding unresolved:
+
+```json
+{"kind":"dispose_finding","finding_id":"FINDING_ID","criterion":"CRITERION_PATH","disposition":{"kind":"corrected","subject":"FIXED_TREE","verified_by":{"kind":"evaluation","evaluation_id":"EVALUATION_UUID"}}}
+{"kind":"dispose_finding","finding_id":"FINDING_ID","criterion":"CRITERION_PATH","disposition":{"kind":"unresolved","reason":"REASON"}}
+```
+
+An unresolved finding keeps delivery pending. Only the operator refutes or defers a finding, with `dispose-finding` at a local terminal. A later candidate that changes the finding's path again makes the disposition stale.
+
 ## Revise the selected run's paths
 
 Use the same run when the operator changes the allowed repository paths. Inspect the current revision and present the complete requested scope and reason. The operator confirms the change at a local interactive terminal.

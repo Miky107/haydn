@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::evaluation::{recorded_findings, reviewed};
+use super::evaluation::{RecordedFinding, recorded_findings, reviewed};
 use super::*;
 use crate::review::Finding;
 
@@ -194,6 +194,20 @@ fn latest<'a>(run: &'a Run, finding_id: &str) -> Option<&'a RecordedDisposition>
         .iter()
         .rev()
         .find(|recorded| recorded.finding_id == finding_id)
+}
+
+/// Findings with no disposition, or one that leaves them unresolved.
+pub(super) fn open_findings(run: &Run) -> Vec<(RecordedFinding<'_>, bool)> {
+    recorded_findings(run)
+        .into_iter()
+        .filter_map(
+            |found| match latest(run, &found.id).map(|recorded| &recorded.disposition) {
+                None => Some((found, false)),
+                Some(FindingDisposition::Unresolved { .. }) => Some((found, true)),
+                Some(_) => None,
+            },
+        )
+        .collect()
 }
 
 /// Each finding that holds delivery of `subject`, with the reason.

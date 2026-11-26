@@ -26,7 +26,21 @@ pub struct StatusReport {
     holds: Vec<Hold>,
     current_attempt: Option<CurrentAttempt>,
     lease: LeaseStatus,
+    /// Review findings without a disposition, or left unresolved; each
+    /// holds delivery.
+    open_findings: Vec<OpenFinding>,
     next_action: NextAction,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct OpenFinding {
+    finding_id: String,
+    /// The reviewed candidate tree.
+    subject: String,
+    title: String,
+    path: String,
+    /// The finding has an `unresolved` disposition rather than none.
+    unresolved: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -115,6 +129,24 @@ pub enum NextAction {
         hold_ids: Vec<String>,
         commands: Vec<Invocation>,
     },
+    /// The latest reconciled candidate changes paths outside the scope.
+    /// Revert the run's edits there and reconcile the corrected
+    /// candidate, or have the operator revise the scope.
+    ResolveScope {
+        subject: String,
+        /// Paths the run changed outside the scope.
+        paths: Vec<String>,
+        /// Paths both the run and the existing work changed.
+        ownership_unresolved: Vec<String>,
+        commands: Vec<Invocation>,
+    },
+    /// Review findings have no disposition. The agent records a
+    /// correction or leaves a finding unresolved; the operator refutes
+    /// or defers it.
+    DisposeFindings {
+        finding_ids: Vec<String>,
+        commands: Vec<Invocation>,
+    },
     /// Another store owns the run; this store takes no further step.
     Transferred { store_id: String, revision: String },
 }
@@ -166,6 +198,16 @@ pub fn status(
             outcome: attempt.receipt.as_ref().map(|receipt| receipt.outcome),
         }),
         lease: LeaseStatus::observe(run.lease, &ownership, context.clock),
+        open_findings: findings::open_findings(&run)
+            .into_iter()
+            .map(|(found, unresolved)| OpenFinding {
+                finding_id: found.id,
+                subject: found.subject.to_owned(),
+                title: found.finding.title().to_owned(),
+                path: found.finding.path().to_owned(),
+                unresolved,
+            })
+            .collect(),
         next_action: next_action(records.as_ref(), &run, &ownership, runner, store)?,
         ownership,
     })
@@ -190,11 +232,20 @@ pub(super) fn next_action(
     if !pauses.is_empty() {
         return line.paused(records, pauses);
     }
+    let step = next_step(run);
+    if matches!(step, Next::SelectVerifier | Next::InterpretReceipt) {
+        if let Some(action) = line.resolve_scope(records)? {
+            return Ok(action);
+        }
+        if let Some(action) = line.dispose_findings(records)? {
+            return Ok(action);
+        }
+    }
     let Some(attempt) = run.attempts.last() else {
         return line.select_verifier(records);
     };
     let attempt_id = attempt.id.clone();
-    Ok(match next_step(run) {
+    Ok(match step {
         Next::SelectVerifier => line.select_verifier(records)?,
         Next::AwaitApproval => NextAction::AwaitApproval {
             command: line.operator(
@@ -373,6 +424,156 @@ impl Line<'_> {
         }
     }
 
+    fn agent(&self, command: &str) -> Invocation {
+        let mut argv = self.base(command);
+        argv.extend(["--run".to_owned(), self.run.id.clone()]);
+        Invocation {
+            actor: Actor::Agent,
+            argv,
+            stdin: None,
+        }
+    }
+
+    fn submit(&self, records: &dyn Records, step: &str, input: Input) -> Result<Invocation> {
+        Ok(self.coordinator(
+            Vec::new(),
+            Request::Submit {
+                schema_version: 1,
+                run_id: Some(self.run.id.clone()),
+                request_id: request_id(records, self.run, step)?,
+                expected_revision: Some(self.run.revision.to_string()),
+                input,
+            },
+        ))
+    }
+
+    /// Holds the run while its latest reconciled candidate changes paths
+    /// the scope does not cover.
+    fn resolve_scope(&self, records: &dyn Records) -> Result<Option<NextAction>> {
+        let Some(latest) = self.run.scope_reconciliations.last() else {
+            return Ok(None);
+        };
+        let blocking = latest.blocking(&self.run.scope);
+        if blocking.is_empty() {
+            return Ok(None);
+        }
+        let paths_owned_by = |owner| {
+            blocking
+                .iter()
+                .filter(|change| change.owner == owner)
+                .map(|change| change.path.clone())
+                .collect()
+        };
+        let revision = self.run.revision.to_string();
+        let revise_id = request_id(records, self.run, "revise-scope")?;
+        Ok(Some(NextAction::ResolveScope {
+            subject: latest.subject.clone(),
+            paths: paths_owned_by(scope::ChangeOwner::Run),
+            ownership_unresolved: paths_owned_by(scope::ChangeOwner::Ambiguous),
+            commands: vec![
+                self.submit(
+                    records,
+                    "reconcile-scope",
+                    Input::ReconcileScope {
+                        subject: "SUBJECT_TREE".to_owned(),
+                    },
+                )?,
+                self.operator(
+                    "revise-scope",
+                    &[
+                        "--revision",
+                        &revision,
+                        "--request-id",
+                        &revise_id,
+                        "--scope",
+                        "SCOPE_PATH",
+                        "--reason",
+                        "REASON",
+                    ],
+                ),
+            ],
+        }))
+    }
+
+    /// Holds the run while a review finding has no disposition.
+    fn dispose_findings(&self, records: &dyn Records) -> Result<Option<NextAction>> {
+        let undisposed: Vec<_> = findings::open_findings(self.run)
+            .into_iter()
+            .filter(|(_, unresolved)| !unresolved)
+            .map(|(found, _)| found)
+            .collect();
+        let Some(first) = undisposed.first() else {
+            return Ok(None);
+        };
+        let criterion = first.criteria.first().copied().unwrap_or("CRITERION");
+        let revision = self.run.revision.to_string();
+        let step = |action: &str| format!("dispose-finding {} {action}", first.id);
+        let refute_id = request_id(records, self.run, &step("refute"))?;
+        let defer_id = request_id(records, self.run, &step("defer"))?;
+        let control = |id| {
+            [
+                "--finding",
+                first.id.as_str(),
+                "--criterion",
+                criterion,
+                "--revision",
+                revision.as_str(),
+                "--request-id",
+                id,
+            ]
+        };
+        Ok(Some(NextAction::DisposeFindings {
+            finding_ids: undisposed.iter().map(|found| found.id.clone()).collect(),
+            commands: vec![
+                self.agent("findings"),
+                self.submit(
+                    records,
+                    &step("correct"),
+                    Input::DisposeFinding {
+                        finding_id: first.id.clone(),
+                        criterion: criterion.to_owned(),
+                        disposition: FindingDisposition::Corrected {
+                            subject: "SUBJECT_TREE".to_owned(),
+                            verified_by: Evidence::Evaluation {
+                                evaluation_id: "EVALUATION_ID".to_owned(),
+                            },
+                        },
+                    },
+                )?,
+                self.operator(
+                    "dispose-finding",
+                    &[
+                        &control(&refute_id)[..],
+                        &[
+                            "refute",
+                            "--reason",
+                            "REASON",
+                            "--evaluation",
+                            "EVALUATION_ID",
+                        ],
+                    ]
+                    .concat(),
+                ),
+                self.operator(
+                    "dispose-finding",
+                    &[
+                        &control(&defer_id)[..],
+                        &[
+                            "defer",
+                            "--reason",
+                            "REASON",
+                            "--scope",
+                            "SCOPE",
+                            "--revisit",
+                            "REVISIT",
+                        ],
+                    ]
+                    .concat(),
+                ),
+            ],
+        }))
+    }
+
     fn coordinator(&self, runner: Vec<String>, request: Request) -> Invocation {
         let mut argv = self.base("coordinator");
         argv.extend(runner);
@@ -402,19 +603,14 @@ impl Line<'_> {
                 .iter()
                 .map(|binding| binding.id.clone())
                 .collect(),
-            command: self.coordinator(
-                Vec::new(),
-                Request::Submit {
-                    schema_version: 1,
-                    run_id: Some(self.run.id.clone()),
-                    request_id: request_id(records, self.run, "reserve")?,
-                    expected_revision: Some(self.run.revision.to_string()),
-                    input: Input::Reserve {
-                        verifier: "VERIFIER_ID".to_owned(),
-                        subject: "SUBJECT_TREE".to_owned(),
-                    },
+            command: self.submit(
+                records,
+                "reserve",
+                Input::Reserve {
+                    verifier: "VERIFIER_ID".to_owned(),
+                    subject: "SUBJECT_TREE".to_owned(),
                 },
-            ),
+            )?,
         })
     }
 }

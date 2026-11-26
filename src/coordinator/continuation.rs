@@ -53,7 +53,8 @@ enum Step {
 #[derive(Serialize, JsonSchema)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 enum Stop {
-    /// The next action needs the agent's judgment.
+    /// The next action needs the agent's judgment, including a scope or
+    /// finding hold, which the agent may settle or hand to the operator.
     NeedsAgent,
     /// The next action is the operator's, at an interactive terminal.
     NeedsOperator,
@@ -107,7 +108,10 @@ pub fn continue_run(
             NextAction::ReconcileAttempt { attempt_id, .. } => {
                 (Step::ReconcileAttempt, attempt_id.clone())
             }
-            NextAction::SelectVerifier { .. } | NextAction::InterpretReceipt { .. } => {
+            NextAction::SelectVerifier { .. }
+            | NextAction::InterpretReceipt { .. }
+            | NextAction::ResolveScope { .. }
+            | NextAction::DisposeFindings { .. } => {
                 return Ok(stop(Stop::NeedsAgent, transitions, action));
             }
             NextAction::AwaitApproval { .. }

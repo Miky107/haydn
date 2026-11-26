@@ -11,7 +11,7 @@ Delivery is a recorded decision about one exact tree. Haydn checks that the requ
 
 Send an `inspect` request with `delivery_subject` set to the candidate tree to `scripts/haydn coordinator` ([coordinator requests](references/coordinator.md)).
 
-- **Pending:** report each outstanding requirement exactly as Haydn names it, for example a missing verifier or `review_independence_unverified`. Route to the `verify` or `review` skill. Do not argue that a requirement is satisfied by other evidence.
+- **Pending:** report each outstanding requirement exactly as Haydn names it, for example a missing verifier or `review_independence_unverified`. Route to the `verify` or `review` skill. Settle `finding:` and `scope` holds as `status` directs ([settle scope and review findings](references/coordinator.md#settle-scope-and-review-findings)). Do not argue that a requirement is satisfied by other evidence.
 - **Ready:** continue.
 
 ## 2. Compare the evidence

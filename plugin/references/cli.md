@@ -43,6 +43,7 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | How did a run reach its current state? | `history [--store PATH] --run RUN_UUID` |
 | Where does a run stand, and what runs next? | `status [--store PATH] --run RUN_UUID` |
 | Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] --run RUN_UUID --max-transitions N` |
+| Which review findings does a run hold, and how was each settled? | `findings [--store PATH] --run RUN_UUID` |
 | Which identity must a transfer bundle name to enter this store? | `transfer identity [--store PATH]` |
 
 A refusal naming `store upgrade` means the store predates this build: report it and upgrade only when the operator asks. A store under maintenance keeps state changes pending; retry after it ends. A backup passed as `--store` answers reads but never admits or launches work.
@@ -68,6 +69,7 @@ These ask for confirmation at an interactive terminal. A model must not run them
 | Change the requested outcome and criteria | `revise-task --run RUN_UUID --revision REV --request-id UUID --outcome TEXT [--criterion TEXT...] --reason TEXT` |
 | Answer a decision on held work | `decide --run RUN_UUID --decision DECISION_UUID --digest SHA256 --option N --request-id UUID` |
 | Continue a pause or control a held checkpoint | `checkpoint --run RUN_UUID --hold HOLD_UUID --revision REV --request-id UUID (continue \| withdraw \| step --attempt ATTEMPT_UUID)` |
+| Refute or defer a review finding | `dispose-finding --run RUN_UUID --finding FINDING_ID --criterion PATH --revision REV --request-id UUID (refute --reason TEXT (--attempt ATTEMPT_UUID \| --evaluation EVALUATION_UUID) \| defer --reason TEXT --scope TEXT --revisit TEXT)` |
 | Release a review packet | `evaluate prepare --run RUN_UUID --subject TREE_ID --request-id UUID` |
 | Attest an independent review | `evaluate record ... --draft FILE --reviewer-session ID --reviewer-evidence LOCATOR` |
 | Record delivery of a candidate | `deliver --run RUN_UUID --subject TREE_ID --request-id UUID` |
