@@ -15,10 +15,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::Result;
+
+mod layer;
 use crate::generated::{self, Declaration};
 use crate::repository::{
     Binding, RepositoryView, TreeEntry, Workflow, validate_path, validate_verifier_id,
 };
+pub use layer::{Applied, AppliedExtension, AppliedPreset, Layer, open, resolve};
 
 pub const SCHEMA_VERSION: u32 = 1;
 /// The index file at the root of every catalog.

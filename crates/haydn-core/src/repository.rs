@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::ownership;
 use crate::artifacts::RetentionPolicy;
-use crate::{Result, cases, commands, dependencies, generated, limits, provider_report};
+use crate::{Result, cases, catalog, commands, dependencies, generated, limits, provider_report};
 use haydn_analysis::ports::SnapshotReader;
 
 mod workflow;
@@ -221,6 +221,13 @@ struct Bindings {
     workflow: Option<Workflow>,
     /// How long published payloads outlive their archived runs.
     retention: Option<RetentionPolicy>,
+    /// The preset beneath this policy, pinned by version or digest.
+    preset: Option<catalog::PresetPin>,
+    /// Extensions beneath this policy, each pinned by version or digest.
+    #[serde(default)]
+    extensions: Vec<catalog::ExtensionPin>,
+    #[serde(skip)]
+    applied: Option<(catalog::Applied, Vec<PolicyConflict>)>,
 }
 
 /// What `discover` reports.
@@ -330,7 +337,7 @@ pub fn owner_registry(
     else {
         return Ok(None);
     };
-    let (bindings, _) = read_bindings(repository, entry, "", &[], &[])
+    let (bindings, _) = read_bindings(repository, tree, entry, "", &[], &[])
         .map_err(|error| format!("{POLICY}: {error}"))?;
     Ok(Some(bindings.owners))
 }
@@ -371,6 +378,7 @@ fn discover_tree(
         conflicts: Vec::new(),
         workflow: None,
         retention: None,
+        catalog: None,
         diagnostics: Vec::new(),
     };
     let files = policy_files(&entries, scope, &mut discovery.diagnostics);
@@ -585,7 +593,15 @@ fn merge_policies(
             .filter(|(outer, _)| within(directory, outer))
             .map(|(_, binding)| binding)
             .collect::<Vec<_>>();
-        let (bindings, own) = match read_bindings(repository, entry, directory, &inherited, scope) {
+        let read = read_bindings(
+            repository,
+            &discovery.policy_tree,
+            entry,
+            directory,
+            &inherited,
+            scope,
+        );
+        let (bindings, own) = match read {
             Ok(read) => read,
             Err(error) => {
                 discovery.diagnostics.push(format!("{source}: {error}"));
@@ -598,6 +614,17 @@ fn merge_policies(
             discovery.budgets = bindings.budgets;
             discovery.generated = bindings.generated;
             discovery.retention = bindings.retention;
+            if let Some((applied, conflicts)) = bindings.applied {
+                for conflict in &conflicts {
+                    discovery.diagnostics.push(format!(
+                        "verifier {} is declared by {}; it stays pending",
+                        conflict.verifier,
+                        conflict.sources.join(" and ")
+                    ));
+                }
+                discovery.catalog = Some(applied);
+                discovery.conflicts = conflicts;
+            }
             if let Some(delivery) = bindings.delivery {
                 match validate_delivery(repository, &delivery) {
                     Ok(()) => discovery.delivery = Some(delivery),
@@ -660,6 +687,7 @@ fn merge_policies(
 /// every verifier it declares.
 fn read_bindings(
     repository: &dyn RepositoryView,
+    tree: &str,
     entry: &TreeEntry,
     directory: &str,
     inherited: &[&Binding],
@@ -677,11 +705,13 @@ fn read_bindings(
             || !config.generated.is_empty()
             || !config.dependency_rules.is_empty()
             || !config.owners.is_empty()
+            || config.preset.is_some()
+            || !config.extensions.is_empty()
         {
             return Err(
                 "a nested policy declares only verifications and a workflow; \
-                 delivery, retention, budgets, generated outputs, owners and \
-                 dependency rules \
+                 delivery, retention, budgets, generated outputs, owners, \
+                 dependency rules, presets and extensions \
                  belong to the root policy"
                     .into(),
             );
@@ -702,6 +732,14 @@ fn read_bindings(
                 .into());
             }
         }
+    }
+    if directory.is_empty() && (config.preset.is_some() || !config.extensions.is_empty()) {
+        let layer = catalog::resolve(repository, tree, config.preset.as_ref(), &config.extensions)?;
+        config.applied = Some(layer.under(
+            &mut config.verifications,
+            &mut config.generated,
+            &mut config.workflow,
+        ));
     }
     if config
         .verifications
@@ -876,6 +914,9 @@ pub struct RepositoryPolicy {
     pub workflow: Option<BoundWorkflow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retention: Option<RetentionPolicy>,
+    /// The preset and extensions the root policy applied beneath itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<catalog::Applied>,
     pub diagnostics: Vec<String>,
 }
 
@@ -1291,5 +1332,145 @@ stages = [
         let policy = policy_on_tree(&tree, "tree", &[], &[]).unwrap();
         assert!(policy.verifications.is_empty());
         assert!(policy.diagnostics[0].contains("shared order"));
+    }
+
+    const ROOT_WITH_PRESET: &str = r#"
+schema_version = 1
+preset = { name = "rust-cli", version = "1.0.0" }
+extensions = [
+  { id = "review", version = "0.1.0", catalog = "catalog" },
+  { id = "audit", version = "0.1.0", catalog = "catalog" },
+]
+
+[[verifications]]
+id = "test"
+stage = "verify"
+argv = ["make", "test"]
+criterion = "Cargo.toml"
+"#;
+
+    const TEAM_INDEX: &str = r#"
+schema_version = 1
+name = "team"
+extensions = [
+  { name = "review", version = "0.1.0", path = "review" },
+  { name = "audit", version = "0.1.0", path = "audit" },
+]
+"#;
+
+    fn extension(id: &str, verifier: &str) -> &'static str {
+        let text = format!(
+            "schema_version = 1\nid = \"{id}\"\nversion = \"0.1.0\"\n\n\
+             [[verifications]]\nid = \"{verifier}\"\nstage = \"verify\"\n\
+             argv = [\"make\", \"{verifier}\"]\ncriterion = \"Cargo.toml\"\n"
+        );
+        Box::leak(text.into_boxed_str())
+    }
+
+    fn layered(root: String, audit: &'static str) -> Tree {
+        Tree(BTreeMap::from([
+            (
+                POLICY,
+                (EntryKind::File, &*Box::leak(root.into_boxed_str())),
+            ),
+            ("Cargo.toml", (EntryKind::File, "[package]\n")),
+            ("catalog/catalog.toml", (EntryKind::File, TEAM_INDEX)),
+            (
+                "catalog/review/extension.toml",
+                (EntryKind::File, extension("review", "review-lint")),
+            ),
+            ("catalog/audit/extension.toml", (EntryKind::File, audit)),
+        ]))
+    }
+
+    fn ids(policy: &RepositoryPolicy) -> Vec<&str> {
+        let mut ids = policy
+            .verifications
+            .iter()
+            .map(|binding| binding.id.as_str())
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn a_preset_and_extensions_lie_beneath_the_root_policy() {
+        let tree = layered(ROOT_WITH_PRESET.into(), extension("audit", "audit"));
+        let policy = policy_on_tree(&tree, "tree", &[], &[]).unwrap();
+        assert!(policy.diagnostics.is_empty(), "{:?}", policy.diagnostics);
+        assert_eq!(
+            ids(&policy),
+            ["audit", "clippy", "fmt", "review-lint", "test"]
+        );
+        let test = policy.verifications.iter().find(|b| b.id == "test");
+        assert_eq!(test.unwrap().argv, ["make", "test"]);
+        assert_eq!(policy.workflow.unwrap().stages[0].checks.len(), 3);
+        let applied = policy.catalog.unwrap();
+        let preset = applied.preset.unwrap();
+        assert_eq!(preset.catalog, catalog::Origin::Builtin);
+        assert_eq!(preset.verifiers, ["fmt", "clippy"]);
+        assert_eq!(preset.gates.len(), 3);
+        assert_eq!(applied.extensions[1].path, "catalog/audit");
+    }
+
+    #[test]
+    fn extensions_that_share_a_verifier_id_leave_it_pending() {
+        let tree = layered(ROOT_WITH_PRESET.into(), extension("audit", "review-lint"));
+        let policy = policy_on_tree(&tree, "tree", &[], &[]).unwrap();
+        assert_eq!(ids(&policy), ["clippy", "fmt", "test"]);
+        assert_eq!(policy.conflicts[0].verifier, "review-lint");
+        assert_eq!(
+            policy.conflicts[0].sources,
+            [
+                "catalog/review/extension.toml",
+                "catalog/audit/extension.toml"
+            ]
+        );
+        assert!(policy.diagnostics[0].contains("stays pending"));
+        let resolved = format!(
+            "{ROOT_WITH_PRESET}\n[[verifications]]\nid = \"review-lint\"\n\
+             stage = \"verify\"\nargv = [\"true\"]\ncriterion = \"Cargo.toml\"\n"
+        );
+        let tree = layered(resolved, extension("audit", "review-lint"));
+        let policy = policy_on_tree(&tree, "tree", &[], &[]).unwrap();
+        assert!(policy.conflicts.is_empty());
+        assert!(policy.catalog.unwrap().extensions[0].verifiers.is_empty());
+    }
+
+    #[test]
+    fn pins_must_match_the_catalog() {
+        let digest = format!("sha256:{}", "0".repeat(64));
+        let wrong = ROOT_WITH_PRESET.replace(
+            "version = \"1.0.0\" }",
+            &format!("version = \"1.0.0\", digest = \"{digest}\" }}"),
+        );
+        let policy = policy_on_tree(
+            &layered(wrong, extension("audit", "audit")),
+            "tree",
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(policy.verifications.is_empty());
+        assert!(policy.diagnostics[0].contains("preset rust-cli"));
+        let unpinned = ROOT_WITH_PRESET.replace(", version = \"1.0.0\" }", " }");
+        let policy = policy_on_tree(
+            &layered(unpinned, extension("audit", "audit")),
+            "tree",
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(policy.diagnostics[0].contains("version or digest"));
+    }
+
+    #[test]
+    fn a_nested_policy_cannot_pin_a_preset() {
+        let tree = nested(&[(
+            "crates/a/.haydn.toml",
+            "schema_version = 1\npreset = { name = \"go-module\", version = \"1.0.0\" }\n",
+        )]);
+        let policy = policy_on_tree(&tree, "tree", &[], &[]).unwrap();
+        assert!(policy.diagnostics[0].contains("presets and extensions"));
     }
 }
