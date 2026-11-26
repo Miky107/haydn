@@ -74,6 +74,34 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(items["claude-like"]["state"], "ok")
         self.assertTrue(report["ready"])
 
+    def test_provider_approvals_need_a_signed_in_gh_only_where_the_policy_asks(self):
+        asks = (
+            "schema_version = 1\n[delivery]\ntarget_ref = \"refs/heads/main\"\n"
+            "required_verifiers = []\nindependent_review = false\n[delivery.external_approvals]\n"
+            "min_reviewers = 1\nmin_approvals = 1\n"
+        )
+        self.commit({".haydn.toml": "schema_version = 1\n"})
+        self.assertNotIn("gh", self.items(self.doctor(GIT)))
+
+        self.commit({".haydn.toml": asks})
+        absent = self.items(self.doctor(GIT))["gh"]
+        self.assertEqual(absent["state"], "missing")
+        self.assertIn("install the GitHub CLI", absent["fix"])
+
+        signed_out = self.items(self.doctor(f"{GIT};gh=gh version 2.60.0;gh:login=not signed in"))
+        self.assertEqual(signed_out["gh"]["state"], "missing")
+        self.assertIn("not signed in", signed_out["gh"]["detail"])
+        self.assertEqual(signed_out["gh"]["fix"], "run gh auth login")
+
+        report = self.doctor(f"{GIT};gh=gh version 2.60.0;gh:login=ok")
+        self.assertEqual(self.items(report)["gh"]["state"], "ok")
+        self.assertIn("signed in", self.items(report)["gh"]["detail"])
+
+        self.commit({".haydn.toml": asks + '[gates]\nexternal_approvals = "warning"\n'})
+        self.assertEqual(self.items(self.doctor(GIT))["gh"]["state"], "warning")
+        self.commit({".haydn.toml": asks + '[gates]\nexternal_approvals = "off"\n'})
+        self.assertNotIn("gh", self.items(self.doctor(GIT)))
+
     def test_store_and_repository_problems_are_reported_not_raised(self):
         self.fixture.request(opening(self.commit({"README.md": "x\n"})))
         self.assertEqual(self.items(self.doctor(GIT))["store"]["state"], "ok")

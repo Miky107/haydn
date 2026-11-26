@@ -7,11 +7,17 @@ A draft that carries a secret is refused, not redacted.
 
 Provider approvals come the other way: `external approvals` reads the change
 request's reviewers and approvals through a port, and only approvals on the
-current head count toward `[delivery.external_approvals]`.
+current head count toward `[delivery.external_approvals]`. The GitHub adapter
+reads them with `gh api` GET requests, from the repository `origin` names, and
+fails closed with a typed reason when `gh` cannot answer.
 """
 
+import itertools
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 import uuid
@@ -150,7 +156,7 @@ def approvals_policy(extra=""):
     )
 
 
-class ProviderApprovalTests(unittest.TestCase):
+class ApprovalsCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="haydn-approvals-")
         self.addCleanup(folder.cleanup)
@@ -173,27 +179,33 @@ class ProviderApprovalTests(unittest.TestCase):
         return ({item["requirement"]: item["reason"] for item in evidence["blockers"]},
                 {item["requirement"]: item["reason"] for item in evidence.get("warnings", [])})
 
-    def observe(self, head, approvals, env=True):
-        path = self.folder / f"{uuid.uuid4()}.json"
-        path.write_text(json.dumps({
-            "change": "owner/repo#12", "head": head, "reviewers": ["ana"],
-            "approvals": [{"reviewer": "ana", "commit": commit} for commit in approvals],
-        }), encoding="utf-8")
+    def approvals(self, *extra, env=None):
         result = self.fixture.cli(
             "external", "approvals", "--store", str(self.fixture.store), "--run", self.run,
-            "--request-id", str(uuid.uuid4()),
-            env={"HAYDN_TEST_PROVIDER_REVIEW": str(path)} if env else None,
+            "--request-id", str(uuid.uuid4()), *extra, env=env,
         )
         output = json.loads(result.stdout)
         schema = json.loads(self.fixture.cli("schema", "external-approvals-output").stdout)
         self.assertEqual(schema_errors(output, schema), [], output)
         return output
 
+
+class ProviderApprovalTests(ApprovalsCase):
+    def observe(self, head, approvals, env=True):
+        path = self.folder / f"{uuid.uuid4()}.json"
+        path.write_text(json.dumps({
+            "change": "owner/repo#12", "head": head, "reviewers": ["ana"],
+            "approvals": [{"reviewer": "ana", "commit": commit} for commit in approvals],
+        }), encoding="utf-8")
+        return self.approvals(env={"HAYDN_TEST_PROVIDER_REVIEW": str(path)} if env else None)
+
     def test_only_approvals_on_the_current_head_count(self):
         self.open()
         self.assertEqual(self.preview()[0]["external_approvals"], "provider_approvals_missing")
-        unconfigured = self.observe(self.head, [self.head], env=False)
-        self.assertEqual(unconfigured["disposition"], "rejected", unconfigured)
+        unnamed = self.observe(self.head, [self.head], env=False)
+        self.assertEqual(unnamed["disposition"], "provider_unavailable", unnamed)
+        self.assertEqual(unnamed["reason"], "change_not_named")
+        self.assertEqual(self.preview()[0]["external_approvals"], "provider_approvals_missing")
 
         stale = self.observe(self.head, [self.old])
         self.assertEqual(stale["disposition"], "approvals_observed", stale)
@@ -225,6 +237,202 @@ class ProviderApprovalTests(unittest.TestCase):
             }},
         ))
         self.assertEqual(response["disposition"], "rejected", response)
+        self.assertEqual(self.preview()[0]["external_approvals"], "provider_approvals_missing")
+
+
+GH = r"""#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/calls.log"
+if [ -f "$dir/exit" ]; then
+    cat "$dir/stderr" >&2
+    exit "$(cat "$dir/exit")"
+fi
+case "$*" in
+    */reviews*) cat "$dir/reviews.json" ;;
+    *) cat "$dir/pull.json" ;;
+esac
+"""
+
+ORIGIN = "https://github.com/owner/repo.git"
+REVIEW_IDS = itertools.count(1)
+
+
+def review(login, state, commit, at, association="MEMBER"):
+    return {
+        "id": next(REVIEW_IDS), "user": {"login": login, "id": 7}, "state": state,
+        "commit_id": commit, "submitted_at": f"2026-01-01T{at}:00Z",
+        "author_association": association, "body": "",
+    }
+
+
+class GitHubApprovalTests(ApprovalsCase):
+    """The real adapter against a stub `gh` that answers from recorded JSON."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = self.folder / "bin"
+        self.bin.mkdir()
+        gh = self.bin / "gh"
+        gh.write_text(GH, encoding="utf-8")
+        gh.chmod(0o755)
+        self.env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
+        self.open()
+        self.fixture.git("remote", "add", "origin", ORIGIN)
+
+    def answer(self, reviews, requested=(), teams=(), head=None):
+        (self.bin / "pull.json").write_text(json.dumps({
+            "number": 12, "state": "open", "head": {"sha": head or self.head, "ref": "topic"},
+            "requested_reviewers": [{"login": login} for login in requested],
+            "requested_teams": [{"slug": slug} for slug in teams],
+        }), encoding="utf-8")
+        (self.bin / "reviews.json").write_text(json.dumps(reviews), encoding="utf-8")
+
+    def fail(self, code, message):
+        (self.bin / "exit").write_text(str(code), encoding="utf-8")
+        (self.bin / "stderr").write_text(message, encoding="utf-8")
+
+    def calls(self):
+        log = self.bin / "calls.log"
+        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+    def observe(self, change="12", env=None):
+        return self.approvals("--change", change, env=env or self.env)
+
+    def test_the_latest_review_of_each_reviewer_on_the_head_counts(self):
+        self.answer([review("ana", "APPROVED", self.old, "10:00")], requested=["bo"])
+        stale = self.observe()
+        self.assertEqual(stale["disposition"], "approvals_observed", stale)
+        self.assertEqual(stale["record"]["review"]["change"], "owner/repo#12")
+        self.assertEqual(stale["record"]["review"]["reviewers"], ["ana", "bo"])
+        self.assertEqual(stale["record"]["subject"], self.candidate)
+        self.assertEqual(stale["stale_approvals"], ["ana"])
+        self.assertEqual(self.preview()[0]["external_approvals"], "approvals_missing")
+
+        self.answer([
+            review("ana", "APPROVED", self.old, "10:00"),
+            review("ana", "APPROVED", self.head, "11:00"),
+            review("ana", "COMMENTED", self.head, "12:00"),
+        ])
+        current = self.observe("#12")
+        self.assertEqual(current["stale_approvals"], [])
+        self.assertEqual(current["record"]["review"]["approvals"], [
+            {"reviewer": "ana", "commit": self.head}])
+        self.assertNotIn("external_approvals", self.preview()[0])
+
+        self.answer([
+            review("ana", "APPROVED", self.head, "11:00"),
+            review("ana", "CHANGES_REQUESTED", self.head, "12:00"),
+        ])
+        self.assertEqual(self.observe("owner/repo#12")["record"]["review"]["approvals"], [])
+        self.assertEqual(self.preview()[0]["external_approvals"], "approvals_missing")
+
+        self.answer([review("ana", "APPROVED", self.head, "11:00")], head=self.old)
+        self.observe("https://github.com/owner/repo/pull/12")
+        self.assertEqual(self.preview()[0]["external_approvals"], "provider_head_differs")
+
+    def test_gh_is_only_asked_to_read(self):
+        self.answer([review("ana", "APPROVED", self.head, "10:00")])
+        self.observe()
+        calls = self.calls()
+        self.assertEqual(len(calls), 2, calls)
+        self.assertTrue(calls[0].endswith("repos/owner/repo/pulls/12"), calls)
+        self.assertIn("repos/owner/repo/pulls/12/reviews", calls[1])
+        for call in calls:
+            self.assertTrue(call.startswith("api --method GET --hostname github.com "), call)
+            for write in ("-X", "--input", "-f", "-F", "--field", "--raw-field"):
+                self.assertNotIn(write, call.split(), call)
+
+    def test_only_people_who_may_approve_are_counted(self):
+        self.answer([
+            review("stranger", "APPROVED", self.head, "10:00", "NONE"),
+            review("fan", "APPROVED", self.head, "10:00", "CONTRIBUTOR"),
+        ])
+        result = self.observe()
+        self.assertEqual(result["record"]["review"]["reviewers"], [])
+        self.assertEqual(result["record"]["review"]["approvals"], [])
+        self.assertEqual(self.preview()[0]["external_approvals"], "reviewers_unassigned")
+
+    def test_requested_reviewers_and_teams_are_assigned(self):
+        self.answer([], requested=["ana"], teams=["core"])
+        result = self.observe()
+        self.assertEqual(result["record"]["review"]["reviewers"], ["ana", "team:core"])
+        self.assertEqual(self.preview()[0]["external_approvals"], "approvals_missing")
+
+    def test_a_change_outside_the_origin_never_reaches_gh(self):
+        self.answer([review("ana", "APPROVED", self.head, "10:00")])
+        empty = self.folder / "empty"
+        empty.mkdir()
+        cases = [
+            ("no change named", [], self.env, "change_not_named"),
+            ("not a change", ["--change", "soon"], self.env, "change_not_named"),
+            ("another repository", ["--change", "other/repo#12"], self.env, "repository_mismatch"),
+            ("another host", ["--change", "https://example.com/owner/repo/pull/12"],
+             self.env, "repository_mismatch"),
+            ("gh is not installed", ["--change", "12"], {"PATH": str(empty)}, "client_missing"),
+        ]
+        for label, argv, env, reason in cases:
+            with self.subTest(label):
+                result = self.approvals(*argv, env=env)
+                self.assertEqual(result["disposition"], "provider_unavailable", result)
+                self.assertEqual(result["reason"], reason, result)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.preview()[0]["external_approvals"], "provider_approvals_missing")
+
+    def test_a_repository_without_a_github_origin_is_refused(self):
+        self.answer([review("ana", "APPROVED", self.head, "10:00")])
+        self.fixture.git("remote", "set-url", "origin", str(self.folder))
+        self.assertEqual(self.observe()["reason"], "repository_mismatch")
+        self.fixture.git("remote", "remove", "origin")
+        self.assertEqual(self.observe()["reason"], "repository_mismatch")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_gh_that_cannot_answer_leaves_the_gate_unmet(self):
+        self.answer([review("ana", "APPROVED", self.head, "10:00")])
+        for label, code, message, reason in [
+            ("gh asks to sign in", 4, "To get started with GitHub CLI, run: gh auth login",
+             "unauthenticated"),
+            ("a bad token", 1, "gh: Bad credentials (HTTP 401)", "unauthenticated"),
+            ("no such pull request", 1, "gh: Not Found (HTTP 404)", "change_not_found"),
+            ("a rate limit", 1, "gh: API rate limit exceeded (HTTP 403)", "failed"),
+        ]:
+            with self.subTest(label):
+                self.fail(code, message)
+                result = self.observe()
+                self.assertEqual(result["disposition"], "provider_unavailable", result)
+                self.assertEqual(result["reason"], reason, result)
+        self.assertEqual(self.preview()[0]["external_approvals"], "provider_approvals_missing")
+
+        (self.bin / "exit").unlink()
+        (self.bin / "pull.json").write_text('{"head": "nowhere"}', encoding="utf-8")
+        self.assertEqual(self.observe()["reason"], "malformed")
+        (self.bin / "pull.json").write_text("not json", encoding="utf-8")
+        self.assertEqual(self.observe()["reason"], "malformed")
+        self.assertEqual(self.preview()[0]["external_approvals"], "provider_approvals_missing")
+
+
+def gh_reads_github():
+    """Whether a signed-in `gh` can reach GitHub, found by one read."""
+    if shutil.which("gh") is None:
+        return False
+    try:
+        return subprocess.run(
+            ["gh", "api", "--method", "GET", "repos/cli/cli/pulls/100"],
+            capture_output=True, timeout=30,
+        ).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+@unittest.skipUnless(gh_reads_github(), "gh is missing, signed out or offline")
+class GitHubReadOnlySmokeTests(ApprovalsCase):
+    """Reads a public pull request with the real `gh`; nothing is written."""
+
+    def test_a_public_pull_request_is_read_and_its_head_checked_against_the_repository(self):
+        self.open()
+        self.fixture.git("remote", "add", "origin", "https://github.com/cli/cli.git")
+        result = self.approvals("--change", "cli/cli#100")
+        self.assertEqual(result["disposition"], "rejected", result)
+        self.assertIn("not a commit in the local repository", result["reason"])
         self.assertEqual(self.preview()[0]["external_approvals"], "provider_approvals_missing")
 
 
