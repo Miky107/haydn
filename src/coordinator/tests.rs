@@ -1347,3 +1347,156 @@ fn cancelling_a_launch_stops_it_and_withdraws_an_unstarted_execution() {
             .contains(&"start execution-1".to_owned())
     );
 }
+
+/// A continuation's report as JSON.
+fn continued(
+    world: &World,
+    run: &str,
+    max: u32,
+    executor: Option<Executor<'_>>,
+) -> serde_json::Value {
+    let report = super::continue_run(world.context(), &Options, executor, None, run, max).unwrap();
+    serde_json::to_value(report).unwrap()
+}
+
+fn steps(report: &serde_json::Value) -> Vec<String> {
+    report["transitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|transition| transition["action"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn continue_launches_and_reconciles_then_hands_back_for_interpretation() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    let offered = status_of(&world, &run)["next_action"]["command"]["stdin"]["request_id"].clone();
+
+    let report = continued(&world, &run, 8, Some(world.executor()));
+    assert_eq!(steps(&report), ["launch", "reconcile_attempt"]);
+    let launch = &report["transitions"][0];
+    assert_eq!(
+        launch["request_id"], offered,
+        "the step runs the offered command"
+    );
+    assert_eq!(launch["attempt_id"], attempt.as_str());
+    assert_eq!(launch["response"]["disposition"], "launch_claimed");
+    assert_eq!(report["stop"]["reason"], "needs_agent");
+    assert_eq!(report["next_action"]["action"], "interpret_receipt");
+    assert_eq!(report["revision"], world.revision(&run));
+    assert_eq!(world.receipt(&run).outcome, Outcome::CommandSucceeded);
+}
+
+#[test]
+fn an_outstanding_observation_stops_as_a_repeat_without_retrying() {
+    let world = World::new(Backend::default());
+    world.backend.running.set(true);
+    let (run, _) = world.approved_attempt();
+
+    let report = continued(&world, &run, 8, Some(world.executor()));
+    assert_eq!(steps(&report), ["launch", "reconcile_attempt"]);
+    assert_eq!(
+        report["transitions"][1]["response"]["disposition"],
+        "pending"
+    );
+    assert_eq!(report["stop"]["reason"], "repeated");
+    assert_eq!(report["stop"]["first_seen_after"], 1);
+    assert_eq!(report["next_action"]["action"], "reconcile_attempt");
+    let observed = || {
+        world
+            .backend
+            .calls
+            .borrow()
+            .iter()
+            .filter(|call| call.starts_with("observe"))
+            .count()
+    };
+    assert_eq!(observed(), 1, "the repeat is reported, not observed again");
+
+    let again = continued(&world, &run, 8, Some(world.executor()));
+    assert_eq!(steps(&again), ["reconcile_attempt"]);
+    assert_ne!(
+        again["transitions"][0]["request_id"], report["transitions"][1]["request_id"],
+        "a recorded pending reconcile is not replayed"
+    );
+    assert_eq!(observed(), 2);
+}
+
+#[test]
+fn continue_stops_at_its_bound() {
+    let world = World::new(Backend::default());
+    let (run, _) = world.approved_attempt();
+    let report = continued(&world, &run, 1, Some(world.executor()));
+    assert_eq!(steps(&report), ["launch"]);
+    assert_eq!(report["stop"]["reason"], "transition_limit");
+    assert_eq!(report["next_action"]["action"], "reconcile_attempt");
+}
+
+#[test]
+fn continue_never_takes_an_agent_or_operator_step() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    let selecting = continued(&world, &run, 8, Some(world.executor()));
+    assert!(steps(&selecting).is_empty());
+    assert_eq!(selecting["stop"]["reason"], "needs_agent");
+    assert_eq!(selecting["next_action"]["action"], "select_verifier");
+
+    world.reserve(&run, "reserve", "unit");
+    let revision = world.revision(&run);
+    let approving = continued(&world, &run, 8, Some(world.executor()));
+    assert!(steps(&approving).is_empty());
+    assert_eq!(approving["stop"]["reason"], "needs_operator");
+    assert_eq!(approving["next_action"]["action"], "await_approval");
+    assert_eq!(world.revision(&run), revision);
+    assert!(matches!(
+        world.state(&run).attempts[0].disposition,
+        AttemptState::Reserved
+    ));
+    assert!(world.backend.calls.borrow().is_empty());
+}
+
+#[test]
+fn continue_leaves_a_pause_to_the_operator() {
+    let world = World::new(Backend::default());
+    let (run, _) = world.approved_attempt();
+    pause(&world, &run, "pause");
+    let revision = world.revision(&run);
+    let paused = continued(&world, &run, 8, Some(world.executor()));
+    assert!(steps(&paused).is_empty());
+    assert_eq!(paused["stop"]["reason"], "needs_operator");
+    assert_eq!(paused["next_action"]["action"], "paused");
+    assert_eq!(world.revision(&run), revision);
+    assert!(world.backend.calls.borrow().is_empty());
+}
+
+#[test]
+fn offered_request_ids_are_derived_and_run_as_written() {
+    let world = World::new(Backend::default());
+    let (run, _) = world.approved_attempt();
+    let offered = || status_of(&world, &run)["next_action"]["command"]["stdin"].clone();
+    let first = offered();
+    assert_eq!(first, offered(), "the same records offer the same request");
+
+    let other = World::new(Backend::default());
+    let (other_run, _) = other.approved_attempt();
+    assert_eq!(other_run, run);
+    assert_eq!(
+        status_of(&other, &run)["next_action"]["command"]["stdin"],
+        first
+    );
+
+    let request = || serde_json::from_value::<Request>(first.clone()).unwrap();
+    let launched = world.send(request(), Some(world.executor()));
+    assert!(
+        matches!(launched.disposition, Disposition::LaunchClaimed(_)),
+        "{}",
+        shown(&launched)
+    );
+    assert_eq!(
+        shown(&world.send(request(), Some(world.executor()))),
+        shown(&launched),
+        "running the command again replays its result"
+    );
+}

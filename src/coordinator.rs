@@ -1,3 +1,4 @@
+mod continuation;
 mod control;
 mod delivery;
 mod evaluation;
@@ -37,6 +38,7 @@ use ports::{
     Clock, ExecutionBackend, Executor, Operator, Records, RunContext, RunStore, Transaction,
 };
 
+pub use continuation::{ContinueReport, approved_runner, continue_run};
 pub use delivery::deliver;
 use delivery::{
     Delivery, approved_attempt, delivery_evidence, verification_disposition, verifier_input_status,
@@ -68,7 +70,7 @@ pub use runs::{
 };
 pub use scope::revise_scope;
 use scope::{ScopeRevision, apply_scope_change, in_scope, scope_exclusions};
-pub use status::{FRESH_REQUEST_ID, NextAction, StatusReport, status};
+pub use status::{NextAction, StatusReport, status};
 
 const CASES_PASSED: &str = "configured_cases_reported_pass";
 

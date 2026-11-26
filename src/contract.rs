@@ -27,7 +27,7 @@ pub const SCHEMAS: [(&str, &str); 3] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 37] = [
+pub const OUTPUTS: [(&str, &str); 38] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("review-output", "review"),
@@ -61,6 +61,7 @@ pub const OUTPUTS: [(&str, &str); 37] = [
     ("request-show-output", "request show"),
     ("history-output", "history"),
     ("status-output", "status"),
+    ("continue-output", "continue"),
     ("transfer-identity-output", "transfer identity"),
     ("transfer-export-output", "transfer export"),
     ("transfer-import-output", "transfer import"),
@@ -106,6 +107,7 @@ pub fn schema(name: &str) -> Result<Schema> {
         "request-show-output" => output::<coordinator::RequestRecord>(),
         "history-output" => output::<coordinator::RunHistory>(),
         "status-output" => output::<coordinator::StatusReport>(),
+        "continue-output" => output::<coordinator::ContinueReport>(),
         "transfer-identity-output" => output::<crate::transfer::StoreIdentity>(),
         "transfer-export-output" => output::<crate::transfer::TransferExport>(),
         "transfer-import-output" => output::<crate::transfer::TransferImport>(),

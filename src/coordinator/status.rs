@@ -1,9 +1,10 @@
 //! `status --run`: where a run stands and the one command that moves it
-//! on. The next action derives only from the stored run and its ownership,
-//! so the same records always yield the same action; only the lease reads
-//! the clock.
+//! on. The next action derives only from the stored records, so the same
+//! records always yield the same action; only the lease reads the clock.
 
 use std::path::Path;
+
+use sha2::{Digest, Sha256};
 
 use super::lease::LeaseStatus;
 use super::ports::RunnerOptions;
@@ -11,9 +12,6 @@ use super::*;
 use crate::transfer::Ownership;
 
 const VERSION: u32 = 1;
-
-/// Stands for a fresh UUID the caller generates for each new request.
-pub const FRESH_REQUEST_ID: &str = "REQUEST_UUID";
 
 /// What `status` reports.
 #[derive(Serialize, JsonSchema)]
@@ -68,7 +66,7 @@ pub enum Actor {
 pub struct Invocation {
     actor: Actor,
     argv: Vec<String>,
-    stdin: Option<Request>,
+    pub(super) stdin: Option<Request>,
 }
 
 /// The step the run's records call for, with the command that takes it.
@@ -159,35 +157,36 @@ pub fn status(
             outcome: attempt.receipt.as_ref().map(|receipt| receipt.outcome),
         }),
         lease: LeaseStatus::observe(run.lease, &ownership, context.clock),
-        next_action: next_action(&run, &ownership, runner, store),
+        next_action: next_action(records.as_ref(), &run, &ownership, runner, store)?,
         ownership,
     })
 }
 
 /// The next action for a run, from its records alone.
-fn next_action(
+pub(super) fn next_action(
+    records: &dyn Records,
     run: &Run,
     ownership: &Ownership,
     runner: &dyn RunnerOptions,
     store: Option<&Path>,
-) -> NextAction {
+) -> Result<NextAction> {
     if let Ownership::Transferred { store_id, revision } = ownership {
-        return NextAction::Transferred {
+        return Ok(NextAction::Transferred {
             store_id: store_id.clone(),
             revision: revision.clone(),
-        };
+        });
     }
     let line = Line { store, run };
     let pauses = crate::checkpoint::pauses(&run.checkpoints);
     if !pauses.is_empty() {
-        return line.paused(pauses);
+        return line.paused(records, pauses);
     }
     let Some(attempt) = run.attempts.last() else {
-        return line.select_verifier();
+        return line.select_verifier(records);
     };
     let attempt_id = attempt.id.clone();
-    match next_step(run) {
-        Next::SelectVerifier => line.select_verifier(),
+    Ok(match next_step(run) {
+        Next::SelectVerifier => line.select_verifier(records)?,
         Next::AwaitApproval => NextAction::AwaitApproval {
             command: line.operator(
                 "approve",
@@ -212,40 +211,29 @@ fn next_action(
                 .map(|hold| hold.id.clone())
                 .collect();
             let revision = run.revision.to_string();
-            let commands = hold_ids
-                .iter()
-                .flat_map(|hold| {
-                    let control = [
-                        "--hold",
-                        hold,
-                        "--revision",
-                        &revision,
-                        "--request-id",
-                        FRESH_REQUEST_ID,
-                    ];
-                    [
-                        line.operator(
-                            "checkpoint",
-                            &[&control[..], &["step", "--attempt", &attempt.id]].concat(),
-                        ),
-                        line.operator("checkpoint", &[&control[..], &["continue"]].concat()),
-                    ]
-                })
-                .collect();
+            let mut commands = Vec::new();
+            for hold in &hold_ids {
+                for control in [vec!["step", "--attempt", &attempt.id], vec!["continue"]] {
+                    let step = format!("checkpoint {hold} {}", control[0]);
+                    let id = request_id(records, run, &step)?;
+                    let flags = ["--hold", hold, "--revision", &revision, "--request-id", &id];
+                    commands.push(line.operator("checkpoint", &[&flags[..], &control].concat()));
+                }
+            }
             NextAction::CheckpointHeld {
                 attempt_id,
                 hold_ids,
                 commands,
             }
         }
-        Next::Paused => line.paused(crate::checkpoint::pauses(&run.checkpoints)),
+        Next::Paused => line.paused(records, crate::checkpoint::pauses(&run.checkpoints))?,
         Next::Launch => NextAction::Launch {
             command: line.coordinator(
                 runner_flags(runner, attempt),
                 Request::Launch {
                     schema_version: 1,
                     run_id: run.id.clone(),
-                    request_id: FRESH_REQUEST_ID.to_owned(),
+                    request_id: request_id(records, run, &format!("launch {attempt_id}"))?,
                     attempt_id: attempt.id.clone(),
                 },
             ),
@@ -257,7 +245,7 @@ fn next_action(
                 Request::Reconcile {
                     schema_version: 1,
                     run_id: run.id.clone(),
-                    request_id: FRESH_REQUEST_ID.to_owned(),
+                    request_id: request_id(records, run, &format!("reconcile {attempt_id}"))?,
                     attempt_id: attempt.id.clone(),
                 },
             ),
@@ -276,6 +264,26 @@ fn next_action(
             ),
             attempt_id,
         },
+    })
+}
+
+/// A request id derived from the run, its revision and the step, so a
+/// command runs exactly as written and running it again replays. The first
+/// id the store has not recorded is the one offered: a step recorded
+/// without changing the run, such as a pending reconcile, gets a new one.
+fn request_id(records: &dyn Records, run: &Run, step: &str) -> Result<String> {
+    let mut ordinal = 0u64;
+    loop {
+        let digest = Sha256::digest(format!("{}\0{}\0{step}\0{ordinal}", run.id, run.revision));
+        let mut bytes = [0; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        let id = uuid::Builder::from_custom_bytes(bytes)
+            .into_uuid()
+            .to_string();
+        if records.request(&id)?.is_none() {
+            return Ok(id);
+        }
+        ordinal += 1;
     }
 }
 
@@ -335,30 +343,19 @@ impl Line<'_> {
         }
     }
 
-    fn paused(&self, hold_ids: Vec<String>) -> NextAction {
+    fn paused(&self, records: &dyn Records, hold_ids: Vec<String>) -> Result<NextAction> {
         let revision = self.run.revision.to_string();
-        let commands = hold_ids
-            .iter()
-            .map(|hold| {
-                self.operator(
-                    "checkpoint",
-                    &[
-                        "--hold",
-                        hold,
-                        "--revision",
-                        &revision,
-                        "--request-id",
-                        FRESH_REQUEST_ID,
-                        "continue",
-                    ],
-                )
-            })
-            .collect();
-        NextAction::Paused { hold_ids, commands }
+        let mut commands = Vec::new();
+        for hold in &hold_ids {
+            let id = request_id(records, self.run, &format!("checkpoint {hold} continue"))?;
+            let flags = ["--hold", hold, "--revision", &revision, "--request-id", &id];
+            commands.push(self.operator("checkpoint", &[&flags[..], &["continue"]].concat()));
+        }
+        Ok(NextAction::Paused { hold_ids, commands })
     }
 
-    fn select_verifier(&self) -> NextAction {
-        NextAction::SelectVerifier {
+    fn select_verifier(&self, records: &dyn Records) -> Result<NextAction> {
+        Ok(NextAction::SelectVerifier {
             verifiers: self
                 .run
                 .bindings
@@ -370,7 +367,7 @@ impl Line<'_> {
                 Request::Submit {
                     schema_version: 1,
                     run_id: Some(self.run.id.clone()),
-                    request_id: FRESH_REQUEST_ID.to_owned(),
+                    request_id: request_id(records, self.run, "reserve")?,
                     expected_revision: Some(self.run.revision.to_string()),
                     input: Input::Reserve {
                         verifier: "VERIFIER_ID".to_owned(),
@@ -378,6 +375,6 @@ impl Line<'_> {
                     },
                 },
             ),
-        }
+        })
     }
 }

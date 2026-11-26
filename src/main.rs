@@ -13,7 +13,7 @@ use haydn::adapters::{
 use haydn::analysis::definitions::{self, DefinitionSide, Occurrence};
 use haydn::analysis::units;
 use haydn::coordinator::{
-    ports::{Clock, Executor, Operator, RunContext},
+    ports::{Clock, Executor, Operator, RunContext, RunnerOptions as _},
     respond,
 };
 use serde::Serialize;
@@ -286,6 +286,18 @@ enum Command {
         #[arg(long)]
         run: String,
     },
+    /// Take a run's launch and reconcile steps up to a bound, and stop at
+    /// the first action that needs the agent or the operator.
+    Continue {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        max_transitions: u32,
+        #[command(flatten)]
+        runner: RunnerOptions,
+    },
     /// Move a run's ownership to another store.
     Transfer {
         #[command(subcommand)]
@@ -551,6 +563,22 @@ impl RunnerOptions {
         self.runtime()?
             .map(|cli| LocalExecution::new(store, cli))
             .transpose()
+    }
+
+    /// The runner an approval recorded, when its identity names one.
+    fn approved(identity: &str) -> Result<Option<OciCli>> {
+        let Some([_, bin, _, socket, _, image]) = OciRunnerOptions
+            .arguments(identity)
+            .and_then(|arguments| <[String; 6]>::try_from(arguments).ok())
+        else {
+            return Ok(None);
+        };
+        Self {
+            docker_bin: Some(bin.into()),
+            docker_socket: Some(socket.into()),
+            runner_image: Some(image),
+        }
+        .runtime()
     }
 
     fn runtime(self) -> Result<Option<OciCli>> {
@@ -954,6 +982,30 @@ fn run(cli: Cli) -> Result<()> {
                 &OciRunnerOptions,
                 store.as_deref(),
                 &run,
+            )?)
+        }
+        Command::Continue {
+            store,
+            run,
+            max_transitions,
+            runner,
+        } => {
+            let records = run_store(store.clone())?;
+            let runner = match runner.runtime()? {
+                Some(cli) => Some(cli),
+                None => coordinator::approved_runner(run_context(&records)?, &run)?
+                    .map_or(Ok(None), |identity| RunnerOptions::approved(&identity))?,
+            };
+            let execution = runner
+                .map(|cli| LocalExecution::new(&records, cli))
+                .transpose()?;
+            emit(&coordinator::continue_run(
+                run_context(&records)?,
+                &OciRunnerOptions,
+                execution.as_ref().map(LocalExecution::executor),
+                store.as_deref(),
+                &run,
+                max_transitions,
             )?)
         }
         Command::Transfer { action } => transfer(action),
