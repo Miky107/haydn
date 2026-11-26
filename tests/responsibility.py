@@ -145,6 +145,37 @@ class ResponsibilityTests(unittest.TestCase):
         self.assertEqual(subject["matches"], [])
         self.assertEqual(self.similar(baseline, candidate)["subjects"][0]["matches"][0]["path"], "export/csv.py")
 
+    def test_registry_locates_the_owner_beyond_a_capped_index(self):
+        registry = (
+            'schema_version = 1\n[[owners]]\ncontract = "csv-header"\npath = "export/csv.py"\n'
+            'symbol = ["header_name"]\ngoverns = ["util", "export"]\n'
+        )
+        baseline = self.fixture.tree({".haydn.toml": registry, "export/csv.py": OWNER, "a/other.py": "def other():\n    pass\n"})
+        candidate = self.fixture.tree({"util/text.py": COPY})
+        report = self.similar(baseline, candidate, "--max-files", "1")
+        self.assertEqual(report["scope"]["omitted_files"], 1)
+        [subject] = report["subjects"]
+        self.assertEqual((subject["matches"], subject["owners"]), ([], ["csv-header"]))
+        self.assertEqual((report["registry"]["status"], report["registry"]["policy_tree"]), ("declared", baseline))
+        [owner] = report["registry"]["owners"]
+        self.assertEqual((owner["path"], owner["resolution"], owner["span"]["start_line"]), ("export/csv.py", "resolved", 1))
+
+        stale = self.fixture.tree({"export/csv.py": OWNER.replace("header_name", "column_name"), "util/text.py": COPY})
+        report = self.similar(baseline, stale, "--max-files", "1")
+        self.assertEqual(report["registry"]["owners"][0]["resolution"], "stale_symbol")
+        surface = self.run_command("surface", baseline, stale)
+        self.assertEqual(surface["registry"]["owners"][0]["resolution"], "stale_symbol")
+        removed = [change for change in surface["changes"] if change["symbol"] == ["header_name"]]
+        self.assertEqual([(change["change"], change["owners"]) for change in removed], [("removed", ["csv-header"])])
+
+        broken = self.fixture.tree({".haydn.toml": registry.replace("governs", "governed"), "util/text.py": COPY})
+        report = self.similar(broken, candidate, "--max-files", "1")
+        self.assertEqual(report["registry"]["status"], "unavailable")
+        self.assertIn("unknown field", report["registry"]["diagnostic"])
+        self.assertNotIn("owners", report["subjects"][0])
+        plain = self.similar(self.fixture.tree({".haydn.toml": "schema_version = 1\n"}), candidate)
+        self.assertEqual((plain["registry"]["status"], plain["registry"]["owners"]), ("not_declared", []))
+
     def test_existing_bypass_and_incomplete_baseline(self):
         baseline = self.fixture.tree({"export/csv.py": OWNER, "util/text.py": COPY + "\ndef other():\n    pass\n"})
         candidate = self.fixture.tree({"util/text.py": COPY + "\ndef other():\n    return 1\n"})

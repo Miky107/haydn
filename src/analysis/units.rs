@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::Comparison;
+use super::ownership::{self, Registry};
 use super::ports::{SnapshotReader, UnitProvider};
 use crate::{
     Result,
@@ -41,6 +42,9 @@ pub struct SurfaceReport {
     /// Coverage of each changed path; changes are listed only where both sides are comparable.
     pub files: Vec<FileCoverage>,
     pub changes: Vec<SurfaceChange>,
+    /// The policy's owner registry, resolved on the candidate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registry: Option<Registry>,
     pub diagnostic: Option<String>,
 }
 
@@ -60,6 +64,9 @@ pub struct SurfaceChange {
     pub change: SurfaceChangeKind,
     pub before: Option<Declaration>,
     pub after: Option<Declaration>,
+    /// Contracts the registry declares this unit owns.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<String>,
 }
 
 #[derive(Clone, Copy, Serialize, JsonSchema)]
@@ -95,6 +102,7 @@ pub fn surface(
         git_changes: subject.changes.to_vec(),
         files: Vec::new(),
         changes: Vec::new(),
+        registry: None,
         diagnostic: None,
     };
     let (before, after) = match sides(provider, snapshots, &subject) {
@@ -130,7 +138,8 @@ pub fn surface_references(
     let baseline = repository.tree(baseline)?;
     let candidate = repository.tree(candidate)?;
     let changes = repository.changes(&baseline, &candidate)?;
-    Ok(surface(
+    let tracked = repository.tracked_files(&candidate)?;
+    let mut report = surface(
         provider,
         repository,
         Comparison {
@@ -139,7 +148,13 @@ pub fn surface_references(
             candidate: &candidate,
             changes: &changes,
         },
-    ))
+    );
+    let registry = ownership::registry(provider, repository, &baseline, &candidate, &tracked);
+    for change in &mut report.changes {
+        change.owners = registry.owned_by(&change.path, &change.symbol);
+    }
+    report.registry = Some(registry);
+    Ok(report)
 }
 
 /// `similar` between two references of one repository, searching the candidate tree.
@@ -157,7 +172,7 @@ pub fn similar_references(
     let candidate = repository.tree(candidate)?;
     let changes = repository.changes(&baseline, &candidate)?;
     let tracked = repository.tracked_files(&candidate)?;
-    Ok(similar(
+    let mut report = similar(
         provider,
         repository,
         Comparison {
@@ -168,7 +183,13 @@ pub fn similar_references(
         },
         &tracked,
         settings,
-    ))
+    );
+    let registry = ownership::registry(provider, repository, &baseline, &candidate, &tracked);
+    for subject in &mut report.subjects {
+        subject.owners = registry.governing(&subject.unit.path, &subject.unit.symbol);
+    }
+    report.registry = Some(registry);
+    Ok(report)
 }
 
 fn sides(
@@ -229,6 +250,7 @@ fn diff_surface(path: &str, before: &[Unit], after: &[Unit], changes: &mut Vec<S
                 change,
                 before: old.map(declaration),
                 after: new.map(declaration),
+                owners: Vec::new(),
             });
         };
         if let ([old], [new]) = (old, new) {
@@ -272,6 +294,10 @@ pub struct SimilarReport {
     pub method: SimilarityMethod,
     pub scope: SearchScope,
     pub subjects: Vec<SimilarSubject>,
+    /// The policy's owner registry, resolved on the candidate. It locates
+    /// owners whether or not the capped search reached them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registry: Option<Registry>,
     pub diagnostic: Option<String>,
 }
 
@@ -329,6 +355,9 @@ pub struct SimilarSubject {
     pub matches: Vec<SimilarMatch>,
     /// Matches above the threshold beyond `max_matches`.
     pub omitted_matches: usize,
+    /// Registered owner contracts whose governed paths cover this unit.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -404,6 +433,7 @@ pub fn similar(
             ..SearchScope::default()
         },
         subjects: Vec::new(),
+        registry: None,
         diagnostic: None,
     };
     if let Err(error) = search(
@@ -550,6 +580,7 @@ fn search(
                 change,
                 matches,
                 omitted_matches,
+                owners: Vec::new(),
             });
         }
     }

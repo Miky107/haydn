@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::ports::SnapshotReader;
+use crate::analysis::{ownership, ports::SnapshotReader};
 use crate::{Result, cases, commands, dependencies, generated, limits, provider_report};
 
 mod workflow;
@@ -212,6 +212,9 @@ struct Bindings {
     /// Generated outputs; each declaration also runs as verifier `generated.ID`.
     #[serde(default)]
     generated: Vec<generated::Declaration>,
+    /// Units that own a contract or decision, for `surface` and `similar`.
+    #[serde(default)]
+    owners: Vec<ownership::Owner>,
     /// The order in which the agent runs this policy's checks.
     workflow: Option<Workflow>,
 }
@@ -311,6 +314,23 @@ pub fn discover(
 }
 
 /// Discover the policy recorded on an already resolved tree.
+/// The root policy's `[[owners]]` on TREE; `None` without a root policy.
+pub fn owner_registry(
+    repository: &dyn RepositoryView,
+    tree: &str,
+) -> Result<Option<Vec<ownership::Owner>>> {
+    let entries = repository.entries(tree)?;
+    let Some(entry) = entries
+        .iter()
+        .find(|entry| entry.path == POLICY && entry.is_regular())
+    else {
+        return Ok(None);
+    };
+    let (bindings, _) = read_bindings(repository, entry, "", &[], &[])
+        .map_err(|error| format!("{POLICY}: {error}"))?;
+    Ok(Some(bindings.owners))
+}
+
 pub fn policy_on_tree(
     repository: &dyn RepositoryView,
     tree: &str,
@@ -649,11 +669,12 @@ fn read_bindings(
             || !config.budgets.is_empty()
             || !config.generated.is_empty()
             || !config.dependency_rules.is_empty()
+            || !config.owners.is_empty()
         {
             return Err(
                 "a nested policy declares only verifications and a workflow; \
-                 delivery, budgets, generated outputs and dependency rules belong to \
-                 the root policy"
+                 delivery, budgets, generated outputs, owners and dependency rules \
+                 belong to the root policy"
                     .into(),
             );
         }
@@ -682,6 +703,7 @@ fn read_bindings(
         return Err("regeneration belongs to [[generated]] declarations".into());
     }
     generated::validate(&config.generated)?;
+    ownership::validate(&config.owners)?;
     config
         .verifications
         .extend(config.generated.iter().map(generated::Declaration::binding));
