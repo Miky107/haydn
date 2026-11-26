@@ -361,6 +361,7 @@ impl ExecutionBackend for OciBackend {
             source: "docker_container_inspect",
             exit_code: container.state.exit_code,
             logs,
+            enforcement: None,
         })
     }
 

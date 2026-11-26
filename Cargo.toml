@@ -17,6 +17,7 @@ haydn-adapters-git = { path = "crates/haydn-adapters-git" }
 haydn-adapters-oci = { path = "crates/haydn-adapters-oci" }
 haydn-adapters-analysis = { path = "crates/haydn-adapters-analysis" }
 clap = { version = "4.6", features = ["derive"] }
+libc = "0.2"
 marked-yaml = { version = "=0.8.0", features = ["serde"] }
 percent-encoding = "=2.3.2"
 pulldown-cmark = { version = "=0.13.6", default-features = false }

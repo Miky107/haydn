@@ -145,16 +145,18 @@ pub fn shortfall(required: Isolation, observed: Option<Isolation>) -> Option<Iso
     (observed < Some(required)).then_some(IsolationShortfall { required, observed })
 }
 
-/// `[verifications.resources]`: container limits a verifier needs beyond
+/// `[verifications.resources]`: limits a verifier needs beyond
 /// [`Limits::DEFAULT`]. A preset or the root policy declares them, the
-/// operator approves them, and the receipt records them.
+/// operator approves them, and the receipt records them. A container
+/// applies them all; a host process applies the ones its platform can.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Resources {
     /// Memory in MiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_mib: Option<u32>,
-    /// The most processes the container may run.
+    /// The most processes the container may run. A host process may start
+    /// this many more than its user already runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub processes: Option<u32>,
     /// Size of `/tmp` in MiB. It still cannot hold executables.
@@ -196,7 +198,7 @@ impl Resources {
     }
 }
 
-/// The resource limits one container runs under.
+/// The resource limits one execution runs under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
@@ -233,6 +235,62 @@ impl Limits {
             text.push_str(&format!(", a {work} MiB executable /work"));
         }
         text
+    }
+}
+
+/// A restriction a host process can run under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlKind {
+    /// Seconds of CPU time each process may use.
+    CpuTime,
+    /// MiB of memory the process may map for its data.
+    Memory,
+    /// Descriptors the process may hold open.
+    OpenFiles,
+    /// Processes the verifier may start beyond those its user already runs.
+    Processes,
+    /// No network.
+    Network,
+}
+
+/// One control, and whether this host applied it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Control {
+    pub control: ControlKind,
+    pub enforced: bool,
+    /// The bound applied: seconds, MiB or a count, by kind. Absent for
+    /// the network and for a control that was not enforced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    /// The mechanism when enforced, the reason when not.
+    pub detail: String,
+}
+
+/// What a host process was actually held to. A container applies its own
+/// limits and reports none of this; a host process applies what its
+/// platform allows and records the rest as not enforced.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Enforcement {
+    pub controls: Vec<Control>,
+}
+
+impl Enforcement {
+    pub fn enforced(&self, kind: ControlKind) -> bool {
+        self.controls
+            .iter()
+            .any(|control| control.control == kind && control.enforced)
+    }
+
+    /// No kind appears twice.
+    pub fn is_consistent(&self) -> bool {
+        self.controls.iter().enumerate().all(|(index, control)| {
+            self.controls[..index]
+                .iter()
+                .all(|earlier| earlier.control != control.control)
+        })
     }
 }
 
@@ -382,5 +440,40 @@ mod tests {
         ] {
             assert!(resources.validate().is_err());
         }
+    }
+
+    #[test]
+    fn enforcement_reports_each_control_once() {
+        let control = |control, enforced| Control {
+            control,
+            enforced,
+            limit: enforced.then_some(7),
+            detail: "why".into(),
+        };
+        let held = Enforcement {
+            controls: vec![
+                control(ControlKind::Network, false),
+                control(ControlKind::OpenFiles, true),
+            ],
+        };
+        assert!(held.is_consistent());
+        assert!(held.enforced(ControlKind::OpenFiles));
+        assert!(!held.enforced(ControlKind::Network));
+        assert!(!held.enforced(ControlKind::Memory));
+        let twice = Enforcement {
+            controls: vec![
+                control(ControlKind::Network, true),
+                control(ControlKind::Network, false),
+            ],
+        };
+        assert!(!twice.is_consistent());
+        let encoded = serde_json::to_string(&held).unwrap();
+        assert!(encoded.contains(r#""control":"open_files""#), "{encoded}");
+        assert!(!encoded.contains("null"), "{encoded}");
+        assert_eq!(serde_json::from_str::<Enforcement>(&encoded).unwrap(), held);
+        assert!(
+            serde_json::from_str::<Enforcement>(r#"{"controls":[],"extra":1}"#).is_err(),
+            "unknown fields are rejected"
+        );
     }
 }

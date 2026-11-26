@@ -492,14 +492,15 @@ pub fn approve(
         isolation.as_str()
     );
     let limits = attempt.binding.resources.unwrap_or_default().limits();
-    if isolation == crate::isolation::Isolation::Container {
-        write!(presentation, "\nLimits: {}", limits.describe())?;
-    } else if attempt.binding.resources.is_some() {
-        write!(
+    match isolation {
+        crate::isolation::Isolation::Container => {
+            write!(presentation, "\nLimits: {}", limits.describe())?;
+        }
+        crate::isolation::Isolation::Process => write!(
             presentation,
-            "\nLimits: a host process cannot apply the declared {}",
-            limits.describe()
-        )?;
+            "\nLimits: {} MiB of memory, {} processes, the deadline in CPU time and no network, each applied only where the platform can; the receipt records which were enforced",
+            limits.memory_mib, limits.processes
+        )?,
     }
     if isolation < crate::isolation::Isolation::Container {
         write!(

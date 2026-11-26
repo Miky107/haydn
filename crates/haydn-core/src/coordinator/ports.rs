@@ -202,7 +202,8 @@ pub trait ExecutionBackend {
         None
     }
     /// `input`, when given, is a kept failing input the command reads at `$HAYDN_INPUT`.
-    /// A container applies `limits`; a host process cannot.
+    /// A container applies `limits`. A host process applies the ones its platform can and
+    /// reports which in the observation's `enforcement`.
     fn create(
         &self,
         attempt: &str,
@@ -274,5 +275,7 @@ pub enum Observation {
         source: &'static str,
         exit_code: i32,
         logs: Option<(Output, Output)>,
+        /// What a host process was held to; `None` for a container.
+        enforcement: Option<crate::isolation::Enforcement>,
     },
 }

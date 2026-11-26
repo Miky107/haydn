@@ -67,6 +67,10 @@ pub(super) struct Exit {
     /// Absent when the defaults applied or no container ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<crate::isolation::Limits>,
+    /// The controls a host process ran under and whether each was enforced.
+    /// Absent for a container.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enforcement: Option<crate::isolation::Enforcement>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]

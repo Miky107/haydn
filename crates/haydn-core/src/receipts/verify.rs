@@ -190,6 +190,18 @@ fn isolation(document: &Document, report: &mut VerifyReport) -> Option<Isolation
                 );
             }
         }
+        if let Some(enforcement) = &attempt.enforcement
+            && (attempt.isolation != Some(Isolation::Process) || !enforcement.is_consistent())
+        {
+            note(
+                report,
+                Verdict::Tampered,
+                format!(
+                    "attempt {} records host-process controls no host process reported",
+                    attempt.attempt_id
+                ),
+            );
+        }
         weakest = weakest.min(attempt.isolation);
     }
     weakest.filter(|_| !document.body.attempts().is_empty())
@@ -394,7 +406,7 @@ mod tests {
     use super::super::{CitedAttempt, DeliverySection, Signature};
     use super::*;
     use crate::Result;
-    use crate::isolation::Limits;
+    use crate::isolation::{Control, ControlKind, Enforcement, Limits};
     use crate::repository::{Change, EntryKind, Listing};
 
     const CANDIDATE: &str = "cccccccccccccccccccccccccccccccccccccccc";
@@ -643,6 +655,51 @@ mod tests {
                     ..raised
                 }),
             ),
+        ] {
+            assert_eq!(check(&forged, current(), None).verdict, Verdict::Tampered);
+        }
+    }
+
+    #[test]
+    fn enforcement_belongs_to_a_host_process_and_is_optional() {
+        let control = |control| Control {
+            control,
+            enforced: false,
+            limit: None,
+            detail: "not enforced here".into(),
+        };
+        let seal = |isolation, enforcement| {
+            let mut section = attempt("a1", CANDIDATE);
+            section.isolation = Some(isolation);
+            section.runner.image = (isolation == Isolation::Container).then(|| "sha256:00".into());
+            section.enforcement = enforcement;
+            bytes(
+                &Document::seal(
+                    Body::Verification {
+                        run: run(),
+                        attempt: Box::new(section),
+                    },
+                    None,
+                )
+                .unwrap(),
+            )
+        };
+        let held = Enforcement {
+            controls: vec![control(ControlKind::Network), control(ControlKind::Memory)],
+        };
+        let without = seal(Isolation::Process, None);
+        assert!(!String::from_utf8_lossy(&without).contains("enforcement"));
+        assert_eq!(check(&without, current(), None).verdict, Verdict::Valid);
+        let with = seal(Isolation::Process, Some(held.clone()));
+        assert!(String::from_utf8_lossy(&with).contains(r#""control":"network""#));
+        let report = check(&with, current(), None);
+        assert_eq!(report.verdict, Verdict::Valid, "{:?}", report.reasons);
+        let twice = Enforcement {
+            controls: vec![control(ControlKind::Network), control(ControlKind::Network)],
+        };
+        for forged in [
+            seal(Isolation::Container, Some(held)),
+            seal(Isolation::Process, Some(twice)),
         ] {
             assert_eq!(check(&forged, current(), None).verdict, Verdict::Tampered);
         }

@@ -8,6 +8,7 @@
 pub mod approvals;
 pub mod artifacts;
 pub mod catalogs;
+mod confine;
 pub mod github;
 pub mod grouping;
 pub mod host;

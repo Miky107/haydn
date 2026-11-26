@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::Result;
 use crate::artifacts::digest;
 use crate::coordinator::Outcome;
-use crate::isolation::{Isolation, Limits};
+use crate::isolation::{Enforcement, Isolation, Limits};
 
 pub use verify::{Reason, Verdict, VerifyReport, verify};
 
@@ -101,6 +101,10 @@ pub struct AttemptSection {
     /// absent when the defaults applied or in older receipts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<Limits>,
+    /// The controls a host process ran under and whether each was
+    /// enforced; absent for a container and in older receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enforcement: Option<Enforcement>,
     pub outcome: Outcome,
     pub exit_code: Option<i32>,
     /// How the exit status was observed.
@@ -352,6 +356,7 @@ pub(crate) mod tests {
             },
             isolation: Some(Isolation::Container),
             limits: None,
+            enforcement: None,
             outcome: Outcome::CommandSucceeded,
             exit_code: Some(0),
             exit_source: Some("docker_inspect".into()),

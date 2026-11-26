@@ -2,7 +2,9 @@
 //!
 //! The command runs in the scratch checkout the coordinator staged, never in the working tree,
 //! in its own process group, with a scrubbed environment and the same deadline as a container.
-//! Its state lives in a directory beside the run store so any later invocation can observe it.
+//! It is held to the verifier's limits and kept off the network as far as the platform allows,
+//! and the observation says which controls were enforced. Its state lives in a directory beside
+//! the run store so any later invocation can observe it.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -16,8 +18,10 @@ use std::time::{Duration, Instant};
 
 use haydn_core::Result;
 use haydn_core::coordinator::ports::{ExecutionBackend, Observation, RunnerOptions};
-use haydn_core::isolation::Isolation;
+use haydn_core::isolation::{Enforcement, Isolation, Limits};
 use haydn_core::output::Output;
+
+use crate::confine;
 
 /// The runner identity an approval records for a host process.
 pub const IDENTITY: &str = "process:host";
@@ -71,6 +75,11 @@ fn bounded(path: &Path) -> Result<Output> {
     })
 }
 
+/// What `start` recorded; absent when the execution predates the record or it cannot be read.
+fn enforcement(directory: &Path) -> Option<Enforcement> {
+    serde_json::from_slice(&fs::read(directory.join("enforcement.json")).ok()?).ok()
+}
+
 fn kill_group(pid: &str) -> Result<()> {
     let pid: u32 = pid
         .trim()
@@ -104,7 +113,7 @@ impl ExecutionBackend for ProcessBackend {
         snapshot: &Path,
         input: Option<&Path>,
         argv: &[String],
-        _limits: &haydn_core::isolation::Limits,
+        limits: &Limits,
     ) -> Result<String> {
         if argv.is_empty() || argv.iter().any(|argument| argument.contains('\0')) {
             return Err("invalid verifier command".into());
@@ -127,6 +136,7 @@ impl ExecutionBackend for ProcessBackend {
             fs::write(directory.join("input"), input.as_os_str().as_bytes())?;
         }
         fs::write(directory.join("argv"), argv.join("\0"))?;
+        fs::write(directory.join("limits.json"), serde_json::to_vec(limits)?)?;
         Ok(id)
     }
 
@@ -136,7 +146,25 @@ impl ExecutionBackend for ProcessBackend {
         let snapshot = PathBuf::from(std::ffi::OsStr::from_bytes(&fs::read(
             directory.join("snapshot"),
         )?));
-        let mut command = Command::new("/bin/sh");
+        // An execution created before limits were recorded gets the defaults.
+        let limits = match fs::read(directory.join("limits.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Limits::DEFAULT,
+            Err(error) => return Err(error.into()),
+        };
+        let plan = confine::plan(&limits, self.deadline);
+        fs::write(
+            directory.join("enforcement.json"),
+            serde_json::to_vec(&plan.enforcement)?,
+        )?;
+        let mut command = match plan.jail.split_first() {
+            Some((program, arguments)) => {
+                let mut jailed = Command::new(program);
+                jailed.args(arguments).arg("/bin/sh");
+                jailed
+            }
+            None => Command::new("/bin/sh"),
+        };
         command
             .arg("-c")
             .arg(WRAPPER)
@@ -156,6 +184,7 @@ impl ExecutionBackend for ProcessBackend {
         if let Ok(input) = fs::read(directory.join("input")) {
             command.env("HAYDN_INPUT", std::ffi::OsStr::from_bytes(&input));
         }
+        confine::limit_child(&mut command, plan.rlimits);
         let child = command.spawn()?;
         fs::write(directory.join("pid"), child.id().to_string())?;
         Ok(())
@@ -210,6 +239,7 @@ impl ExecutionBackend for ProcessBackend {
             source: "process_exit_status",
             exit_code,
             logs,
+            enforcement: enforcement(&directory),
         })
     }
 
@@ -233,18 +263,38 @@ impl RunnerOptions for ProcessRunnerOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use haydn_core::isolation::ControlKind;
 
     fn run(backend: &ProcessBackend, snapshot: &Path, script: &str) -> Result<String> {
+        run_under(backend, snapshot, script, &Limits::DEFAULT)
+    }
+
+    fn run_under(
+        backend: &ProcessBackend,
+        snapshot: &Path,
+        script: &str,
+        limits: &Limits,
+    ) -> Result<String> {
         let argv = ["/bin/sh", "-c", script].map(str::to_owned);
-        let id = backend.create(
-            "attempt-1",
-            snapshot,
-            None,
-            &argv,
-            &haydn_core::isolation::Limits::DEFAULT,
-        )?;
+        let id = backend.create("attempt-1", snapshot, None, &argv, limits)?;
         backend.start(&id)?;
         Ok(id)
+    }
+
+    /// Wait for the run to end and return its exit code, stdout and what it recorded.
+    fn finished(backend: &ProcessBackend, id: &str) -> Result<(i32, String, Option<Enforcement>)> {
+        assert!(!backend.wait_for_deadline(id)?);
+        let Observation::Exited {
+            exit_code,
+            logs,
+            enforcement,
+            ..
+        } = backend.observe(id, "attempt-1")?
+        else {
+            panic!("the process did not exit");
+        };
+        let (stdout, _) = logs.ok_or("missing logs")?;
+        Ok((exit_code, stdout.text(), enforcement))
     }
 
     #[test]
@@ -299,6 +349,109 @@ mod tests {
             backend.observe(&id, "attempt-1")?,
             Observation::Exited { exit_code: 137, .. }
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn the_limits_a_process_runs_under_are_the_ones_it_records() -> Result<()> {
+        let parent = tempfile::tempdir()?;
+        let snapshot = tempfile::tempdir_in(parent.path())?;
+        let backend = ProcessBackend::beside(&parent.path().join("runs.sqlite"))?;
+        let limits = Limits {
+            memory_mib: 512,
+            processes: 5,
+            ..Limits::DEFAULT
+        };
+        let id = run_under(
+            &backend,
+            snapshot.path(),
+            // dash has no `-u`.
+            "ulimit -t; ulimit -n; ulimit -u 2>/dev/null || echo unsupported; ulimit -d",
+            &limits,
+        )?;
+        let (code, stdout, enforcement) = finished(&backend, &id)?;
+        assert_eq!(code, 0, "{stdout}");
+        let enforcement = enforcement.ok_or("the run recorded no enforcement")?;
+        assert!(enforcement.is_consistent());
+        let [cpu, files, processes, memory]: [&str; 4] = stdout
+            .lines()
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| "unexpected ulimit output")?;
+        let recorded = |kind| {
+            enforcement
+                .controls
+                .iter()
+                .find(|control| control.control == kind)
+                .and_then(|control| control.enforced.then_some(control.limit))
+                .flatten()
+        };
+        // The kernel limits are not assumed: these two apply wherever limits can be read.
+        assert_eq!(recorded(ControlKind::CpuTime), cpu.parse().ok());
+        assert_eq!(recorded(ControlKind::OpenFiles), files.parse().ok());
+        if let (Some(allowance), Ok(absolute)) =
+            (recorded(ControlKind::Processes), processes.parse::<u64>())
+        {
+            // The user's own processes come first, and they are counted when the run starts.
+            assert!(
+                absolute > allowance,
+                "{absolute} leaves no room for {allowance}"
+            );
+        }
+        match recorded(ControlKind::Memory) {
+            // `ulimit -d` counts KiB.
+            Some(mib) => assert_eq!(memory.parse().ok(), Some(mib * 1024)),
+            None => assert!(!enforcement.enforced(ControlKind::Memory)),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_network_is_denied_exactly_when_the_record_says_so() -> Result<()> {
+        if !Path::new("/bin/bash").exists() {
+            return Ok(());
+        }
+        let parent = tempfile::tempdir()?;
+        let snapshot = tempfile::tempdir_in(parent.path())?;
+        let backend = ProcessBackend::beside(&parent.path().join("runs.sqlite"))?;
+        // A local listener keeps the test off the internet; it queues the connection unaccepted.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let script = format!("exec 3<>/dev/tcp/127.0.0.1/{port}");
+        let argv = ["/bin/bash", "-c", &script].map(str::to_owned);
+        let id = backend.create("attempt-1", snapshot.path(), None, &argv, &Limits::DEFAULT)?;
+        backend.start(&id)?;
+        let (code, _, enforcement) = finished(&backend, &id)?;
+        let enforcement = enforcement.ok_or("the run recorded no enforcement")?;
+        let network = enforcement
+            .controls
+            .iter()
+            .find(|control| control.control == ControlKind::Network)
+            .ok_or("the network control is missing")?;
+        assert_eq!(code != 0, network.enforced, "{network:?}");
+        if !network.enforced {
+            assert!(network.detail.starts_with("not enforced: "));
+            assert!(network.detail.ends_with("keeps the host network"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_that_recorded_nothing_reports_nothing() -> Result<()> {
+        let parent = tempfile::tempdir()?;
+        let snapshot = tempfile::tempdir_in(parent.path())?;
+        let backend = ProcessBackend::beside(&parent.path().join("runs.sqlite"))?;
+        let argv = ["/bin/true".to_owned()];
+        let id = backend.create("attempt-1", snapshot.path(), None, &argv, &Limits::DEFAULT)?;
+        let directory = backend.root.join(&id);
+        fs::write(directory.join("exit"), "0")?;
+        fs::write(directory.join("stdout"), "")?;
+        fs::write(directory.join("stderr"), "")?;
+        let (_, _, enforcement) = finished(&backend, &id)?;
+        assert_eq!(enforcement, None);
+        fs::write(directory.join("enforcement.json"), "{")?;
+        let (_, _, enforcement) = finished(&backend, &id)?;
+        assert_eq!(enforcement, None);
         Ok(())
     }
 

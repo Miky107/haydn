@@ -425,6 +425,8 @@ struct Backend {
     exit: RefCell<Option<(i32, String)>>,
     /// Runs the command as a host process instead of a container.
     process: bool,
+    /// The controls a host process reports having enforced.
+    enforcement: Option<crate::isolation::Enforcement>,
 }
 
 impl ExecutionBackend for Backend {
@@ -492,12 +494,14 @@ impl ExecutionBackend for Backend {
                 source: "memory",
                 exit_code,
                 logs,
+                enforcement: self.enforcement.clone(),
             });
         }
         Ok(Observation::Exited {
             source: "memory",
             exit_code: if self.exceeds_deadline { 137 } else { 0 },
             logs: None,
+            enforcement: self.enforcement.clone(),
         })
     }
     fn remove(&self, id: &str) -> Result<()> {
@@ -927,6 +931,12 @@ fn a_host_process_approval_shows_the_path_the_command_sees() {
         presentation.contains("\nPATH: /usr/bin:/bin; a program installed elsewhere"),
         "{presentation}"
     );
+    assert!(
+        presentation.contains(
+            "\nLimits: 256 MiB of memory, 64 processes, the deadline in CPU time and no network, each applied only where the platform can; the receipt records which were enforced"
+        ),
+        "{presentation}"
+    );
 }
 
 #[test]
@@ -985,6 +995,71 @@ fn declared_resources_are_approved_applied_and_recorded() {
     let recorded = world.receipt(&run).exit().unwrap().limits.unwrap();
     assert_eq!(recorded.work_mib, Some(512));
     assert_eq!(recorded.tmp_mib, 64);
+}
+
+#[test]
+fn a_host_process_receipt_records_which_controls_were_enforced() {
+    use crate::isolation::{Control, ControlKind, Enforcement};
+    let enforcement = Enforcement {
+        controls: vec![
+            Control {
+                control: ControlKind::OpenFiles,
+                enforced: true,
+                limit: Some(1024),
+                detail: "RLIMIT_NOFILE per process".into(),
+            },
+            Control {
+                control: ControlKind::Network,
+                enforced: false,
+                limit: None,
+                detail: "not enforced: neither tool is installed".into(),
+            },
+        ],
+    };
+    let world = World::new(Backend {
+        process: true,
+        enforcement: Some(enforcement.clone()),
+        ..Backend::default()
+    });
+    let (run, attempt) = world.approved_attempt();
+    world.launch(&run, &attempt, Some(world.executor()));
+    let (_, _, handoff) = world.supervisor.0.borrow()[0].clone();
+    supervise(
+        world.context(),
+        &run,
+        &attempt,
+        &handoff,
+        42,
+        world.executor(),
+    )
+    .unwrap();
+    let receipt = world.receipt(&run);
+    assert_eq!(receipt.exit().unwrap().enforcement, Some(enforcement));
+    let text = serde_json::to_string(&receipt).unwrap();
+    assert!(
+        text.contains(r#""control":"network","enforced":false,"detail":"not enforced: "#),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_container_receipt_carries_no_enforcement() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    world.launch(&run, &attempt, Some(world.executor()));
+    let (_, _, handoff) = world.supervisor.0.borrow()[0].clone();
+    supervise(
+        world.context(),
+        &run,
+        &attempt,
+        &handoff,
+        42,
+        world.executor(),
+    )
+    .unwrap();
+    assert_eq!(world.receipt(&run).exit().unwrap().enforcement, None);
+    let receipt = serde_json::to_string(&world.receipt(&run)).unwrap();
+    assert!(!receipt.contains("enforcement"), "{receipt}");
 }
 
 #[test]

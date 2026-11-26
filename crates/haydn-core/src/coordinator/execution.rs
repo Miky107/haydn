@@ -568,6 +568,7 @@ pub(super) fn observe_execution(
                 source,
                 exit_code,
                 logs,
+                enforcement,
             },
             Some(execution),
         ) = (&observation, &attempt.execution)
@@ -580,6 +581,7 @@ pub(super) fn observe_execution(
                 source,
                 *exit_code,
                 logs.as_ref(),
+                enforcement.clone(),
             ));
             cleanup = attempt.execution.clone();
             true
@@ -698,6 +700,7 @@ fn exit_receipt(
     source: &str,
     exit_code: i32,
     logs: Option<&(Output, Output)>,
+    enforcement: Option<crate::isolation::Enforcement>,
 ) -> Receipt {
     let outcome = if execution.deadline_exceeded {
         Outcome::DeadlineExceeded
@@ -737,6 +740,7 @@ fn exit_receipt(
                 .resources
                 .filter(|_| attempt.isolation() == Some(crate::isolation::Isolation::Container))
                 .map(|resources| resources.limits()),
+            enforcement,
         })),
     }
 }
