@@ -1474,6 +1474,52 @@ fn status_names_the_next_action_from_the_records_alone() {
 }
 
 #[test]
+fn a_warning_gate_cites_the_passing_attempt_delivery_relies_on() {
+    let policy = format!(
+        "{POLICY_TEXT}\n[delivery]\ntarget_ref = \"refs/heads/main\"\n\
+         required_verifiers = [\"unit\"]\nindependent_review = false\n[gates]\nverification = \"warning\"\n"
+    );
+    let world = World::with_policy(Backend::default(), &policy);
+    let run = world.opened(Vec::new(), Vec::new());
+    let reserved = world.reserve(&run, "reserve", "unit");
+    let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
+        panic!("{}", shown(&reserved));
+    };
+    approve(
+        &world.store,
+        &world.clock,
+        &Confirm,
+        &run,
+        &attempt_id,
+        &world.backend,
+        None,
+    )
+    .unwrap();
+    continued(&world, &run, 8, Some(world.executor()));
+    let preview = world.send(
+        Request::Inspect {
+            schema_version: 1,
+            run_id: run.clone(),
+            request_id: None,
+            verification_subject: None,
+            delivery_subject: Some("main".into()),
+        },
+        None,
+    );
+    let preview = serde_json::to_value(preview).unwrap();
+    let evidence = &preview["evidence"];
+    assert_eq!(
+        evidence["warnings"][0]["reason"], "case_report_unconfigured",
+        "{preview}"
+    );
+    assert_eq!(
+        evidence["verifier_attempts"],
+        serde_json::json!([["unit", attempt_id]]),
+        "the waived check still cites the attempt that passed"
+    );
+}
+
+#[test]
 fn a_failed_receipt_stays_for_interpretation() {
     let world = World::new(Backend {
         exit: RefCell::new(Some((1, String::new()))),

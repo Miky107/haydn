@@ -80,6 +80,21 @@ impl DeliveryEvidence {
         });
     }
 
+    /// Cites a passing attempt a gate short of `error` lets delivery rely
+    /// on, though it misses the evidence that gate would demand.
+    fn cite_waived(&mut self, run: &Run, requirement: &str, attempt: &Attempt) {
+        let waived = gate_of(run, requirement)
+            .is_some_and(|gate| run.gates.requirement(gate, requirement) != GateMode::Error);
+        let passed = attempt
+            .receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.outcome == Outcome::CommandSucceeded);
+        if waived && passed {
+            self.verifier_attempts
+                .push((requirement.to_owned(), attempt.id.clone()));
+        }
+    }
+
     fn new(run: &Run, subject: String) -> Self {
         Self {
             subject,
@@ -352,13 +367,19 @@ fn acceptance(
                     || status == generated::Status::RegeneratedOutputsMatch.as_str()
             }) {
                 match shortfall(minimum, attempt.isolation()) {
-                    Some(shortfall) => evidence.block_isolation(required, shortfall),
+                    Some(shortfall) => {
+                        evidence.block_isolation(required, shortfall);
+                        evidence.cite_waived(run, required, attempt);
+                    }
                     None => evidence
                         .verifier_attempts
                         .push((required.clone(), attempt.id.clone())),
                 }
             } else {
                 evidence.block(required, status);
+                if let Some(attempt) = attempt {
+                    evidence.cite_waived(run, required, attempt);
+                }
             }
         }
     }
