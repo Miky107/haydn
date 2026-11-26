@@ -158,6 +158,8 @@ fn grammar(dialect: Dialect) -> Language {
         Dialect::CSharp => tree_sitter_c_sharp::LANGUAGE,
         Dialect::Kotlin => tree_sitter_kotlin_ng::LANGUAGE,
         Dialect::Swift => tree_sitter_swift::LANGUAGE,
+        Dialect::Php => tree_sitter_php::LANGUAGE_PHP,
+        Dialect::Ruby => tree_sitter_ruby::LANGUAGE,
     }
     .into()
 }
@@ -272,6 +274,11 @@ fn function_kind(node: Node<'_>, dialect: Dialect) -> bool {
                 | "protocol_function_declaration"
                 | "lambda_literal"
         ),
+        Dialect::Php => matches!(
+            node.kind(),
+            "function_definition" | "method_declaration" | "arrow_function" | "anonymous_function"
+        ),
+        Dialect::Ruby => matches!(node.kind(), "method" | "singleton_method" | "lambda"),
     }
 }
 
@@ -373,6 +380,9 @@ fn lexical_symbol(
                 | "struct_declaration"
                 | "object_declaration"
                 | "protocol_declaration"
+                | "trait_declaration"
+                | "class"
+                | "module"
                 | "mod_item"
                 | "trait_item"
                 | "internal_module"
@@ -411,7 +421,14 @@ fn inspect_function(
         }
         if matches!(
             descendant.kind(),
-            "call" | "call_expression" | "method_invocation" | "invocation_expression"
+            "call"
+                | "call_expression"
+                | "method_invocation"
+                | "invocation_expression"
+                | "function_call_expression"
+                | "member_call_expression"
+                | "nullsafe_member_call_expression"
+                | "scoped_call_expression"
         ) {
             info.direct_calls += 1;
             calls
@@ -486,6 +503,22 @@ fn control_construct(node: Node<'_>) -> bool {
                 | "guard_statement"
                 | "repeat_while_statement"
                 | "switch_entry"
+                | "else_if_clause"
+                | "case_statement"
+                | "match_conditional_expression"
+                | "if"
+                | "elsif"
+                | "unless"
+                | "while"
+                | "until"
+                | "for"
+                | "when"
+                | "rescue"
+                | "conditional"
+                | "if_modifier"
+                | "unless_modifier"
+                | "while_modifier"
+                | "until_modifier"
         )
 }
 
@@ -758,6 +791,14 @@ fn type_name(node: Node<'_>, dialect: Dialect, text: &str) -> Option<String> {
                 | "delegate_declaration"
         ),
         Dialect::Kotlin => matches!(node.kind(), "class_declaration" | "object_declaration"),
+        Dialect::Php => matches!(
+            node.kind(),
+            "class_declaration"
+                | "interface_declaration"
+                | "trait_declaration"
+                | "enum_declaration"
+        ),
+        Dialect::Ruby => matches!(node.kind(), "class" | "module"),
         Dialect::Swift => {
             node.kind() == "protocol_declaration"
                 || (node.kind() == "class_declaration"
@@ -867,7 +908,9 @@ fn exported(
             child.kind() == "visibility_modifier" && &text[child.byte_range()] == "pub"
         }),
         Dialect::Go => name.starts_with(char::is_uppercase),
-        Dialect::Java | Dialect::CSharp | Dialect::Kotlin | Dialect::Swift => {
+        Dialect::Php if matches!(node.kind(), "arrow_function" | "anonymous_function") => false,
+        Dialect::Ruby => node.kind() != "method" || ruby_public(node, text),
+        Dialect::Java | Dialect::CSharp | Dialect::Kotlin | Dialect::Swift | Dialect::Php => {
             let mut scope = Some(node);
             while let Some(current) = scope {
                 if (current == node || type_name(current, dialect, text).is_some())
@@ -928,8 +971,38 @@ fn declared_public(node: Node<'_>, dialect: Dialect, text: &str) -> bool {
                     .iter()
                     .any(|modifier| modifier.starts_with("public") || modifier.starts_with("open"))
         }
+        Dialect::Php => children(node)
+            .filter(|child| child.kind() == "visibility_modifier")
+            .all(|modifier| &text[modifier.byte_range()] == "public"),
         _ => interface || modifiers.contains(&"public"),
     }
+}
+
+/// Whether a Ruby method escapes `private` and `protected`, either as a
+/// prefix call or as a bare section marker earlier in the same body.
+fn ruby_public(node: Node<'_>, text: &str) -> bool {
+    let hiding = |marker: Node<'_>| matches!(&text[marker.byte_range()], "private" | "protected");
+    if let Some(call) = node
+        .parent()
+        .filter(|parent| parent.kind() == "argument_list")
+        .and_then(|arguments| arguments.parent())
+        .and_then(|call| call.child_by_field_name("method"))
+    {
+        return !hiding(call);
+    }
+    let mut sibling = node.prev_named_sibling();
+    while let Some(marker) = sibling {
+        if marker.kind() == "identifier"
+            && matches!(
+                &text[marker.byte_range()],
+                "private" | "protected" | "public"
+            )
+        {
+            return !hiding(marker);
+        }
+        sibling = marker.prev_named_sibling();
+    }
+    true
 }
 
 fn top_level(node: Node<'_>) -> bool {
@@ -989,6 +1062,9 @@ fn signature(node: Node<'_>, dialect: Dialect, text: &str, budget: &mut Budget) 
             | "class_declaration"
             | "abstract_class_declaration"
             | "object_declaration"
+            | "trait_declaration"
+            | "class"
+            | "module"
     );
     let mut signature = String::new();
     let mut end = None;

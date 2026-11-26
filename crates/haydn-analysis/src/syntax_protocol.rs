@@ -60,6 +60,8 @@ pub enum Dialect {
     CSharp,
     Kotlin,
     Swift,
+    Php,
+    Ruby,
 }
 
 impl Dialect {
@@ -75,6 +77,8 @@ impl Dialect {
             Self::CSharp => ("tree-sitter-c-sharp", "0.24.0"),
             Self::Kotlin => ("tree-sitter-kotlin-ng", "1.1.0"),
             Self::Swift => ("tree-sitter-swift", "0.7.4"),
+            Self::Php => ("tree-sitter-php", "0.25.2"),
+            Self::Ruby => ("tree-sitter-ruby", "0.23.1"),
         }
     }
 
@@ -91,6 +95,8 @@ impl Dialect {
             "cs" => Some(Self::CSharp),
             "kt" | "kts" => Some(Self::Kotlin),
             "swift" => Some(Self::Swift),
+            "php" => Some(Self::Php),
+            "rb" => Some(Self::Ruby),
             _ => None,
         }
     }

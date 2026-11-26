@@ -177,6 +177,47 @@ class ResponsibilityTests(unittest.TestCase):
         dialects = {entry["path"]: entry["dialect"] for entry in report["files"]}
         self.assertEqual(dialects, {"Api.cs": "csharp", "Api.kt": "kotlin", "Api.swift": "swift"})
 
+    def test_surface_follows_php_and_ruby_visibility(self):
+        baseline = self.fixture.tree({
+            "api.php": "<?php\nclass Api {\n  public function load($p) { return 1; }\n  function keep() {}\n}\n",
+            "api.rb": "class Api\n  def load(p)\n    1\n  end\n  def keep; end\nend\n",
+        })
+        candidate = self.fixture.tree({
+            "api.php": (
+                "<?php\nnamespace N;\nclass Api {\n  public function load($p, $n) { $f = fn($v) => $v; return 1; }\n"
+                "  private function keep() {}\n  protected function guarded() {}\n}\n"
+                "interface Shape { public function area(); }\ntrait Loud { function shout() {} }\n"
+                "function helper() {}\n$sq = fn($v) => $v * $v;\n"
+            ),
+            "api.rb": (
+                "module Store\n  class Api\n    def load(p, n)\n      1\n    end\n    def self.build; end\n"
+                "    private\n    def keep; end\n    public\n    def again; end\n  end\n"
+                "  private def gone; end\nend\nclass Api\n  def load(p, n)\n    1\n  end\n"
+                "  protected def keep; end\nend\ndef helper; end\n"
+            ),
+        })
+        report = self.run_command("surface", baseline, candidate)
+        changes = {(change["path"], ".".join(change["symbol"]), change["change"]) for change in report["changes"]}
+        self.assertEqual(changes, {
+            ("api.php", "Api.load", "signature_changed"),
+            ("api.php", "Api.keep", "unexported"),
+            ("api.php", "Shape", "added"),
+            ("api.php", "Shape.area", "added"),
+            ("api.php", "Loud", "added"),
+            ("api.php", "Loud.shout", "added"),
+            ("api.php", "helper", "added"),
+            ("api.rb", "Api.load", "signature_changed"),
+            ("api.rb", "Api.keep", "unexported"),
+            ("api.rb", "Store", "added"),
+            ("api.rb", "Store.Api", "added"),
+            ("api.rb", "Store.Api.load", "added"),
+            ("api.rb", "Store.Api.build", "added"),
+            ("api.rb", "Store.Api.again", "added"),
+            ("api.rb", "helper", "added"),
+        })
+        dialects = {entry["path"]: entry["dialect"] for entry in report["files"]}
+        self.assertEqual(dialects, {"api.php": "php", "api.rb": "ruby"})
+
     def test_standalone_utility_is_matched_to_the_existing_owner(self):
         baseline = self.fixture.tree({"export/csv.py": OWNER, "export/writer.py": "def write(rows):\n    return rows\n"})
         candidate = self.fixture.tree({"util/text.py": COPY})

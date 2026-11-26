@@ -83,6 +83,16 @@ class StructuralTests(unittest.TestCase):
                 "func exportRows(ready: Bool) {\n    BODY\n}\n",
                 "if ready { flush() }", "flush()",
             ),
+            "export.php": (
+                "php", "tree-sitter-php", "exportRows",
+                "<?php\nfunction exportRows($ready) {\n    BODY\n}\n",
+                "if ($ready) { flush(); }", "flush();",
+            ),
+            "export.rb": (
+                "ruby", "tree-sitter-ruby", "export_rows",
+                "def export_rows(ready)\n  BODY\nend\n",
+                "if ready\n    flush()\n  end", "flush()",
+            ),
         }
         before = {path: template.replace("BODY", guarded) for path, (_, _, _, template, guarded, _) in cases.items()}
         after = {path: template.replace("BODY", direct) for path, (_, _, _, template, _, direct) in cases.items()}
@@ -115,7 +125,7 @@ class StructuralTests(unittest.TestCase):
                 self.assertEqual((function["before"]["control_constructs"], function["after"]["control_constructs"]), (1, 0))
                 call = facts["call_context_changed"]
                 self.assertEqual(len(call["before"]["context"]), 1)
-                self.assertIn(call["before"]["context"][0]["kind"], {"if_statement", "if_expression"})
+                self.assertIn(call["before"]["context"][0]["kind"], {"if_statement", "if_expression", "if"})
                 self.assertIn("ready", call["before"]["context"][0]["condition"])
                 self.assertEqual(call["after"]["context"], [])
                 for contents, side in ((before, "before"), (after, "after")):
