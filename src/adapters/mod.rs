@@ -4,4 +4,3 @@
 
 pub mod analysis;
 pub mod lsp;
-pub mod oci;

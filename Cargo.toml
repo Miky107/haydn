@@ -14,6 +14,7 @@ haydn-core = { path = "crates/haydn-core" }
 haydn-adapters-system = { path = "crates/haydn-adapters-system" }
 haydn-adapters-sqlite = { path = "crates/haydn-adapters-sqlite" }
 haydn-adapters-git = { path = "crates/haydn-adapters-git" }
+haydn-adapters-oci = { path = "crates/haydn-adapters-oci" }
 clap = { version = "4.6", features = ["derive"] }
 marked-yaml = { version = "=0.8.0", features = ["serde"] }
 percent-encoding = "=2.3.2"
@@ -53,6 +54,7 @@ haydn-core.workspace = true
 haydn-adapters-system.workspace = true
 haydn-adapters-sqlite.workspace = true
 haydn-adapters-git.workspace = true
+haydn-adapters-oci.workspace = true
 clap.workspace = true
 percent-encoding.workspace = true
 serde.workspace = true
@@ -67,7 +69,6 @@ tree-sitter-javascript.workspace = true
 tree-sitter-python.workspace = true
 tree-sitter-rust.workspace = true
 tree-sitter-typescript.workspace = true
-uuid = { workspace = true, features = ["v4"] }
 
 [lints]
 workspace = true

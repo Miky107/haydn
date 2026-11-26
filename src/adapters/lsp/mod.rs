@@ -19,7 +19,7 @@ use haydn_analysis::{
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 
-use crate::adapters::oci::{OciBinding, OciCli};
+use haydn_adapters_oci::{OciBinding, OciCli};
 use haydn_core::{
     Result,
     repository::{RepositoryView, validate_path},

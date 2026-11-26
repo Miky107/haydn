@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use haydn::adapters::oci::{OciBackend, OciCli, OciRunnerOptions, OciRuntime};
 use haydn::adapters::{analysis, lsp};
 use haydn_adapters_git as git;
+use haydn_adapters_oci::{OciBackend, OciCli, OciRunnerOptions, OciRuntime};
 use haydn_adapters_sqlite::{self as sqlite, SqliteRunStore, default_path};
 use haydn_adapters_system::{
     artifacts::FsArtifactStore, grouping, staging::TempDirStager, supervisor::ProcessSupervisor,
