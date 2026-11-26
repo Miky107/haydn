@@ -463,6 +463,11 @@ enum Command {
         #[command(subcommand)]
         action: ReceiptAction,
     },
+    /// Draft an outward write, approve it, or record where it was published.
+    External {
+        #[command(subcommand)]
+        action: ExternalAction,
+    },
     /// Move a run's ownership to another store.
     Transfer {
         #[command(subcommand)]
@@ -874,6 +879,77 @@ enum ReceiptAction {
         #[arg(long)]
         fake_signing_key: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ExternalAction {
+    /// Record a draft of a comment or ticket update; haydn never publishes it.
+    Draft {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        request_id: String,
+        #[arg(long, value_enum)]
+        target: TargetChoice,
+        /// The provider's name for the target, such as `owner/repo#12`.
+        #[arg(long)]
+        target_ref: String,
+        /// File with the body; standard input when absent.
+        #[arg(long)]
+        body_file: Option<PathBuf>,
+    },
+    /// Approve a draft's exact body at an interactive local terminal.
+    Approve {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        draft: String,
+        #[arg(long)]
+        request_id: String,
+        /// The body digest the operator approves.
+        #[arg(long)]
+        digest: String,
+    },
+    /// Record where the agent published an approved draft.
+    RecordPublished {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        draft: String,
+        #[arg(long)]
+        request_id: String,
+        /// File with the body as published; it must match the approved one.
+        #[arg(long)]
+        body_file: PathBuf,
+        #[arg(long)]
+        url: String,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum TargetChoice {
+    PrComment,
+    IssueComment,
+    TicketUpdate,
+}
+
+impl From<TargetChoice> for coordinator::TargetKind {
+    fn from(choice: TargetChoice) -> Self {
+        match choice {
+            TargetChoice::PrComment => Self::PrComment,
+            TargetChoice::IssueComment => Self::IssueComment,
+            TargetChoice::TicketUpdate => Self::TicketUpdate,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -1815,6 +1891,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Performance { action } => performance(action),
         Command::Receipt { action } => receipt(action),
+        Command::External { action } => external(action),
         Command::Transfer { action } => transfer(action),
         Command::Store { action } => match action {
             StoreAction::Status { store } => emit(&sqlite::status(run_store(store)?.path())?),
@@ -2077,6 +2154,72 @@ fn run(cli: Cli) -> Result<()> {
                 finding,
                 criterion,
                 disposition,
+            )?)
+        }
+    }
+}
+
+fn external(action: ExternalAction) -> Result<()> {
+    match action {
+        ExternalAction::Draft {
+            store,
+            run,
+            revision,
+            request_id,
+            target,
+            target_ref,
+            body_file,
+        } => {
+            let body = match body_file {
+                Some(path) => read_bounded(std::fs::File::open(path)?)?,
+                None => read_bounded(io::stdin().lock())?,
+            };
+            let body = String::from_utf8(body).map_err(|_| "the body is not UTF-8")?;
+            let store = run_store(store)?;
+            emit(&coordinator::draft_external(
+                run_context(&store)?,
+                run,
+                revision,
+                request_id,
+                target.into(),
+                target_ref,
+                body,
+            )?)
+        }
+        ExternalAction::Approve {
+            store,
+            run,
+            draft,
+            request_id,
+            digest,
+        } => {
+            let store = run_store(store)?;
+            emit(&coordinator::approve_external(
+                run_context(&store)?,
+                &TerminalOperator,
+                run,
+                request_id,
+                draft,
+                digest,
+            )?)
+        }
+        ExternalAction::RecordPublished {
+            store,
+            run,
+            draft,
+            request_id,
+            body_file,
+            url,
+        } => {
+            let body = read_bounded(std::fs::File::open(body_file)?)?;
+            let store = run_store(store)?;
+            emit(&coordinator::record_publication(
+                run_context(&store)?,
+                run,
+                request_id,
+                draft,
+                &body,
+                url,
             )?)
         }
     }

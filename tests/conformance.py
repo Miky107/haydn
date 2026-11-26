@@ -1020,6 +1020,29 @@ exit "$failed"
             outputs["dispose-finding refute"] = fixture.confirm(dispose(
                 "refute", "--reason", "A clean review", "--evaluation", clean["evaluation_id"],
             ), "refute")
+            body = Path(directory) / "comment.md"
+            body.write_text("Totals now lead the export.\n", encoding="utf-8")
+            external = ("--store", fixture.store, "--run", run)
+
+            def drafted():
+                return report(
+                    "external", "draft", *external, "--revision", revision(),
+                    "--request-id", str(uuid.uuid4()), "--target", "pr_comment",
+                    "--target-ref", "owner/repo#12", "--body-file", body,
+                )
+
+            outputs["external draft"] = drafted()
+            written = outputs["external draft"]["draft"]
+            outputs["external approve"] = fixture.confirm((
+                "external", "approve", *external, "--draft", written["draft_id"],
+                "--digest", written["body_digest"], "--request-id", str(uuid.uuid4()),
+            ), "approve")
+            outputs["external record-published"] = report(
+                "external", "record-published", *external, "--draft", written["draft_id"],
+                "--request-id", str(uuid.uuid4()), "--body-file", body,
+                "--url", "https://example.test/owner/repo/pull/12#comment-1",
+            )
+            drafted()
             outputs["deliver"] = report(
                 "deliver", "--store", fixture.store, "--run", run, "--subject", candidate,
                 "--request-id", str(uuid.uuid4()),

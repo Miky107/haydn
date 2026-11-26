@@ -27,7 +27,7 @@ Skills call Haydn through `scripts/haydn`, which also passes the coding-agent in
 
 ## Operator commands
 
-`approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`, `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, and `deliver` ask for confirmation at an interactive terminal. The skills show you the exact command and wait; run it yourself.
+`approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`, `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, and `external approve` ask for confirmation at an interactive terminal. The skills show you the exact command and wait; run it yourself.
 
 An agent may record a restriction proposal with `propose-restriction` when an error recurs. Proposals are advisory; `restrictions` lists them, and you adopt one by running `revise-policy` on its candidate policy.
 

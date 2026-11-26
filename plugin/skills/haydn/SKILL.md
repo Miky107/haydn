@@ -55,6 +55,10 @@ Commands that ask for confirmation at an interactive terminal, and `artifact pru
 
 You may still `pause` a run, `cancel` an attempt, read `history`, and report usage with `report_usage` yourself. Assign parallel work with `assign`, `integrate` its commit, and `retire_assignment` when `status` reports `assignment_held` ([parallel assignments](references/coordinator.md#parallel-assignments)).
 
+## Comment or update a ticket only through a draft
+
+Before you post a pull request comment, an issue comment or a ticket update, record its exact body with `scripts/haydn external draft` and show the operator the `external approve` command that `status` lists. Publish only after approval, with your own tools and the exact approved body, then record the URL with `external record-published` ([the command reference](references/cli.md#run-state)). Never publish a draft twice.
+
 ## Propose a restriction for a recurring error
 
 When the same error recurs, propose the restriction that would prevent it with `scripts/haydn propose-restriction` ([coordinator requests](references/coordinator.md#propose-a-restriction)). The proposal is advisory. Never adopt it yourself: show the operator the `revise-policy` command for its candidate policy and wait.

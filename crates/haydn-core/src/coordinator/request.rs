@@ -11,6 +11,7 @@ use super::evaluation::ReviewerAttestation;
 use super::experiments::{
     EffectOutcome, ExperimentConclusion, ExperimentObservation, ExperimentProtocol,
 };
+use super::external::TargetKind;
 use super::findings::FindingDisposition;
 use super::restrictions::{FactEvaluation, ProposalInput};
 
@@ -233,6 +234,24 @@ pub(super) enum Input {
     RetireAssignment {
         assignment_id: String,
         reason: String,
+    },
+    /// Draft an outward write; haydn records it and never publishes it.
+    DraftExternal {
+        target: TargetKind,
+        target_ref: String,
+        body: String,
+    },
+    /// The operator's approval of the draft whose body has this digest.
+    ApproveExternal {
+        draft_id: String,
+        body_digest: String,
+    },
+    /// Where the agent published an approved draft, and the digest of the
+    /// body it published. It needs no run revision.
+    RecordPublished {
+        draft_id: String,
+        body_digest: String,
+        url: String,
     },
     /// Metered usage the agent or host observed, charged once per request id.
     /// It needs no run revision: a report can arrive while the run moves on.

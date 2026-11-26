@@ -8,6 +8,7 @@ mod evaluation;
 mod execution;
 mod experiments;
 mod export;
+mod external;
 mod findings;
 mod generation;
 mod hook;
@@ -70,6 +71,7 @@ pub use execution::supervise;
 use execution::{launch, observe_execution};
 pub use experiments::ExperimentReport;
 pub use export::{Selection, export_receipt};
+pub use external::{TargetKind, approve_external, draft_external, record_publication};
 pub use findings::{Evidence, FindingDisposition, FindingReport, dispose_finding};
 pub use generation::generated_evidence;
 use generation::regeneration_check;
@@ -194,6 +196,9 @@ struct Run {
     /// What `haydn hook` enforces in a host session.
     #[serde(default, skip_serializing_if = "HookPolicy::is_default")]
     hooks: HookPolicy,
+    /// Outward writes the agent drafted, in draft order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    external_drafts: Vec<external::ExternalDraft>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -923,6 +928,11 @@ fn submit(
             "checkpoint control requires local operator confirmation",
         ));
     }
+    if matches!(input, Input::ApproveExternal { .. }) && !operator_confirmed {
+        return Ok(reject(
+            "approving an outward write requires local operator confirmation",
+        ));
+    }
     if let Input::DisposeFinding { disposition, .. } = &input
         && disposition.needs_operator()
         && !operator_confirmed
@@ -1010,6 +1020,7 @@ fn submit(
                 verification: discovery.verification,
                 gates: discovery.gates,
                 hooks: discovery.hooks,
+                external_drafts: Vec::new(),
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {
@@ -1056,6 +1067,34 @@ fn submit(
                     &decision_id,
                     &digest,
                     option,
+                )?
+            } else if let Input::ApproveExternal {
+                draft_id,
+                body_digest,
+            } = input
+            {
+                // The digest, not the run revision, binds the approval to the body.
+                external::approve(
+                    context.clock,
+                    tx.as_ref(),
+                    &mut run,
+                    &draft_id,
+                    &body_digest,
+                )?
+            } else if let Input::RecordPublished {
+                draft_id,
+                body_digest,
+                url,
+            } = input
+            {
+                // Publication happens outside the run, so it needs no revision.
+                external::record_published(
+                    context.clock,
+                    tx.as_ref(),
+                    &mut run,
+                    &draft_id,
+                    &body_digest,
+                    url,
                 )?
             } else if expected_revision != Some(run.revision.to_string().as_str()) {
                 refuse(
@@ -1161,7 +1200,11 @@ fn submit(
                     | Input::ConcludeExperiment { .. }) => {
                         experiments::submit(context, tx.as_ref(), &mut run, experiment)?
                     }
-                    Input::Open { .. } | Input::Decide { .. } | Input::ReportUsage { .. } => {
+                    Input::Open { .. }
+                    | Input::Decide { .. }
+                    | Input::ReportUsage { .. }
+                    | Input::ApproveExternal { .. }
+                    | Input::RecordPublished { .. } => {
                         unreachable!()
                     }
                     Input::ReconcileScope { subject } => {
@@ -1214,6 +1257,11 @@ fn submit(
                         criterion,
                         disposition,
                     )?,
+                    Input::DraftExternal {
+                        target,
+                        target_ref,
+                        body,
+                    } => external::draft(context, tx.as_ref(), &mut run, target, target_ref, body)?,
                 }
             }
         }

@@ -2346,3 +2346,126 @@ fn a_shown_artifact_reports_missing_and_corrupt_payloads() {
     assert!(show_artifact(&world.store, &payloads, &unknown).is_err());
     assert!(show_artifact(&world.store, &payloads, "sha256:short").is_err());
 }
+
+const COMMENT: &str = "The export keeps its column order.\n";
+
+/// Draft a comment on the run. Returns (draft id, body digest).
+fn drafted(world: &World, run: &str) -> (String, String) {
+    let drafted = super::draft_external(
+        world.context(),
+        run.into(),
+        world.revision(run),
+        "draft".into(),
+        super::TargetKind::PrComment,
+        "owner/repo#12".into(),
+        COMMENT.into(),
+    )
+    .unwrap();
+    let Disposition::ExternalDrafted { ref draft, .. } = drafted.disposition else {
+        panic!("{}", shown(&drafted));
+    };
+    (draft.draft_id.clone(), draft.body_digest.clone())
+}
+
+fn approve_draft(world: &World, run: &str, draft: &str, digest: &str, id: &str) -> Response {
+    super::approve_external(
+        world.context(),
+        &Confirm,
+        run.into(),
+        id.into(),
+        draft.into(),
+        digest.into(),
+    )
+    .unwrap()
+}
+
+fn published(world: &World, run: &str, draft: &str, body: &str, id: &str) -> Response {
+    super::record_publication(
+        world.context(),
+        run.into(),
+        id.into(),
+        draft.into(),
+        body.as_bytes(),
+        "https://example.test/owner/repo/pull/12#comment-1".into(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_outward_write_is_drafted_approved_and_recorded_once() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    let (draft, digest) = drafted(&world, &run);
+    let pending = status_of(&world, &run);
+    assert_eq!(pending["pending_external_writes"][0]["state"], "drafted");
+    assert_eq!(
+        pending["pending_external_writes"][0]["command"]["actor"],
+        "operator"
+    );
+
+    let early = published(&world, &run, &draft, COMMENT, "early");
+    assert!(matches!(early.disposition, Disposition::Rejected(_)));
+
+    let approved = approve_draft(&world, &run, &draft, &digest, "approve");
+    assert!(
+        matches!(approved.disposition, Disposition::ExternalApproved { .. }),
+        "{}",
+        shown(&approved)
+    );
+    let pending = status_of(&world, &run);
+    assert_eq!(pending["pending_external_writes"][0]["state"], "approved");
+    assert_eq!(
+        pending["pending_external_writes"][0]["command"]["argv"][2],
+        "record-published"
+    );
+
+    let altered = published(&world, &run, &draft, "Something else.\n", "altered");
+    assert!(matches!(altered.disposition, Disposition::Rejected(_)));
+    let recorded = published(&world, &run, &draft, COMMENT, "publish");
+    assert!(
+        matches!(recorded.disposition, Disposition::ExternalPublished { .. }),
+        "{}",
+        shown(&recorded)
+    );
+    assert_eq!(
+        shown(&published(&world, &run, &draft, COMMENT, "publish")),
+        shown(&recorded)
+    );
+    let again = published(&world, &run, &draft, COMMENT, "again");
+    assert!(matches!(again.disposition, Disposition::Conflict(_)));
+    assert!(
+        status_of(&world, &run)
+            .get("pending_external_writes")
+            .is_none()
+    );
+}
+
+#[test]
+fn only_the_operator_approves_the_drafted_body() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    let (draft, digest) = drafted(&world, &run);
+    let submitted = world.send(
+        Request::Submit {
+            schema_version: 1,
+            run_id: Some(run.clone()),
+            request_id: "self-approve".into(),
+            expected_revision: None,
+            input: Input::ApproveExternal {
+                draft_id: draft.clone(),
+                body_digest: digest.clone(),
+            },
+        },
+        None,
+    );
+    assert!(matches!(submitted.disposition, Disposition::Rejected(_)));
+
+    let other = crate::artifacts::digest(b"another body");
+    let stale = approve_draft(&world, &run, &draft, &other, "stale");
+    assert!(matches!(stale.disposition, Disposition::Stale(_)));
+    assert!(world.state(&run).external_drafts[0].approved_ms.is_none());
+
+    approve_draft(&world, &run, &draft, &digest, "approve");
+    let twice = approve_draft(&world, &run, &draft, &digest, "twice");
+    assert!(matches!(twice.disposition, Disposition::Conflict(_)));
+}

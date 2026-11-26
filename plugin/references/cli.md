@@ -57,6 +57,8 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Which result did each attempt give each required case, and which failing inputs are kept? | `cases [--store PATH] --run RUN_UUID [--case NAME]` |
 | Did the candidate break a case under matched conditions? | `attribute [--store PATH] --run RUN_UUID --case NAME [--verifier ID] [--candidate TREE_ID]` |
 | Keep the input that made a case fail | `keep-input [--store PATH] --run RUN_UUID --revision REV --attempt ATTEMPT_UUID --case NAME --input FILE --kind concrete\|seed\|replay_token\|reference --generator NAME [--minimized-from sha256:HEX]` |
+| Draft a PR comment, issue comment or ticket update for the operator to approve | `external draft [--store PATH] --run RUN_UUID --revision REV --request-id UUID --target pr_comment\|issue_comment\|ticket_update --target-ref REF [--body-file FILE]` |
+| Record where you published an approved draft | `external record-published [--store PATH] --run RUN_UUID --draft DRAFT_UUID --request-id UUID --body-file FILE --url URL` |
 | What would a commit, the index, the working tree or a patch need before delivery? | `preview [--store PATH] --run RUN_UUID --request-id UUID (--subject TREE_ID \| --staged \| --working-tree [--include PATH]... \| --patch FILE --base TREE_ID)` |
 
 A refusal naming `store upgrade` means the store predates this build: report it and upgrade only when the operator asks. A store under maintenance keeps state changes pending; retry after it ends. A backup passed as `--store` answers reads but never admits or launches work.
@@ -66,6 +68,8 @@ A refusal naming `store upgrade` means the store predates this build: report it 
 `continue` takes the steps the coordinator owns, launch and reconcile, with the request each `next_action` offers, and stops at the first action for the agent or the operator, at a transferred or archived run, or after `--max-transitions` steps. It reports each transition with its request and response, the `stop` reason, and the final `next_action`. It stops with `repeated` when a step leaves the run and its next action as they were, such as a reconcile still pending, rather than retrying. It never waits, approves, resumes, or lifts a checkpoint. Approved runner options come from the run unless you pass them. Each continuation records its steps and stop under `--request-id`: running it again with the same inputs returns the recorded report, finishes an interrupted one within its original bound, and different inputs under the same ID are an error. `history` lists every recorded continuation and `status` shows the last as `last_continuation`.
 
 A candidate that changes a path outside the run's scope, or a review finding not yet settled, keeps delivery pending; `status` names the hold and its commands. Record the scope check with a `reconcile_scope` request, then read `scope-review`: it groups the out-of-scope changes and gives the resolutions for each group, including the operator's `revise-scope` command. Revert only the run's own changes, never the user's existing work. `findings` lists each finding with its criterion; record it as corrected or unresolved with a `dispose_finding` request. Refuting or deferring one is the operator's `dispose-finding`. See [settle scope and review findings](coordinator.md#settle-scope-and-review-findings).
+
+Haydn never writes outside the repository. To comment on a pull request or issue, or to update a ticket, record the exact body with `external draft` (from `--body-file`, or standard input) and show the operator the `external approve` command that `status` lists under `pending_external_writes`. Once it is approved, publish that exact body with your own tools, then run `external record-published` with the same body file and the URL it landed at. Haydn refuses a body whose digest differs from the approved one, and records a draft's publication once: a second record is a `conflict`, so never publish a draft again. A draft that is still pending stays in `status` until its publication is recorded.
 
 `propose-restriction` records an advisory proposal; see [coordinator requests](coordinator.md#propose-a-restriction). It never changes the run's policy.
 
@@ -119,6 +123,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 | Release a review packet | `evaluate prepare --run RUN_UUID --subject TREE_ID --request-id UUID` |
 | Attest an independent review | `evaluate record ... --draft FILE --reviewer-session ID --reviewer-evidence LOCATOR` |
 | Record delivery of a candidate | `deliver --run RUN_UUID --subject TREE_ID --request-id UUID` |
+| Approve the exact body of an outward write | `external approve --run RUN_UUID --draft DRAFT_UUID --digest SHA256 --request-id UUID` |
 | Hand a run to another store | `transfer export --run RUN_UUID --to-store STORE_ID --to NEW_PATH` |
 | Take a run handed to this store | `transfer import --from BUNDLE_PATH` |
 | Close a settled run and clean up its containers | `run archive --run RUN_UUID [--docker-bin PATH --docker-socket PATH]` |

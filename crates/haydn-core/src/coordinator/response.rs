@@ -16,6 +16,7 @@ use super::experiments::{
     AttemptAdmission, AttemptRecord, EffectReconciliation, ExperimentDecision, ExperimentRefusal,
     ExperimentStop,
 };
+use super::external::ExternalDraft;
 use super::findings::RecordedDisposition;
 use super::policy::PolicyRevision;
 use super::receipt::Receipt;
@@ -110,6 +111,24 @@ pub(super) enum Disposition {
         run_id: String,
         decided_revision: String,
         finding: RecordedDisposition,
+    },
+    /// A recorded outward write that waits for the operator's approval.
+    ExternalDrafted {
+        run_id: String,
+        decided_revision: String,
+        draft: Box<ExternalDraft>,
+    },
+    /// The operator approved the draft's body; the agent may publish it.
+    ExternalApproved {
+        run_id: String,
+        decided_revision: String,
+        draft: Box<ExternalDraft>,
+    },
+    /// The agent published the approved body at `draft.publication.url`.
+    ExternalPublished {
+        run_id: String,
+        decided_revision: String,
+        draft: Box<ExternalDraft>,
     },
     /// Advisory: adopting it is an operator policy revision.
     RestrictionProposed {
@@ -451,6 +470,9 @@ impl Response {
             | RevisionHeld { run_id, .. }
             | ScopeReconciled { run_id, .. }
             | FindingDisposed { run_id, .. }
+            | ExternalDrafted { run_id, .. }
+            | ExternalApproved { run_id, .. }
+            | ExternalPublished { run_id, .. }
             | RestrictionProposed { run_id, .. }
             | CheckpointHeld { run_id, .. }
             | TransitionHeld { run_id, .. }

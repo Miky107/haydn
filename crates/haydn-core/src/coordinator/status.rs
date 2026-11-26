@@ -31,6 +31,9 @@ pub struct StatusReport {
     open_findings: Vec<OpenFinding>,
     /// Previewed manifests and patches, oldest first, readable with `artifact show`.
     previews: Vec<PreviewArtifact>,
+    /// Outward writes not yet recorded as published, in draft order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pending_external_writes: Vec<PendingWrite>,
     /// Cleanups taken on at launch that neither recovery nor archive has discharged.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     undischarged_cleanups: Vec<crate::artifacts::CleanupObligation>,
@@ -52,6 +55,18 @@ struct PreviewArtifact {
     preview_id: Option<String>,
     role: crate::artifacts::Role,
     digest: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct PendingWrite {
+    draft_id: String,
+    target: super::external::TargetKind,
+    target_ref: String,
+    body_digest: String,
+    state: super::external::DraftState,
+    /// The operator approves a draft; the agent records where it
+    /// published an approved one.
+    command: Invocation,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -304,6 +319,7 @@ pub fn status(
                 digest: reference.digest,
             })
             .collect(),
+        pending_external_writes: pending_writes(records.as_ref(), &run, store)?,
         gate_warnings: unmet::warnings(&run),
         delivery_waivers: run
             .deliveries
@@ -314,6 +330,59 @@ pub fn status(
         next_action: next_action(records.as_ref(), &run, &ownership, runner, store)?,
         ownership,
     })
+}
+
+fn pending_writes(
+    records: &dyn Records,
+    run: &Run,
+    store: Option<&Path>,
+) -> Result<Vec<PendingWrite>> {
+    use super::external::DraftState;
+    let mut pending = Vec::new();
+    for draft in &run.external_drafts {
+        let state = draft.state();
+        let (action, actor) = match state {
+            DraftState::Drafted => ("approve", Actor::Operator),
+            DraftState::Approved => ("record-published", Actor::Agent),
+            DraftState::Published => continue,
+        };
+        let mut argv = vec!["haydn".to_owned(), "external".to_owned(), action.to_owned()];
+        if let Some(store) = store {
+            argv.extend(["--store".to_owned(), store.display().to_string()]);
+        }
+        let step = format!("external {action} {}", draft.draft_id);
+        argv.extend(
+            [
+                "--run",
+                &run.id,
+                "--draft",
+                &draft.draft_id,
+                "--request-id",
+                &request_id(records, run, &step)?,
+            ]
+            .map(str::to_owned),
+        );
+        argv.extend(match state {
+            DraftState::Drafted => ["--digest", &draft.body_digest].map(str::to_owned),
+            _ => ["--body-file", "BODY_FILE"].map(str::to_owned),
+        });
+        if state == DraftState::Approved {
+            argv.extend(["--url", "URL"].map(str::to_owned));
+        }
+        pending.push(PendingWrite {
+            draft_id: draft.draft_id.clone(),
+            target: draft.target,
+            target_ref: draft.target_ref.clone(),
+            body_digest: draft.body_digest.clone(),
+            state,
+            command: Invocation {
+                actor,
+                argv,
+                stdin: None,
+            },
+        });
+    }
+    Ok(pending)
 }
 
 /// The next action for a run, from its records alone.
