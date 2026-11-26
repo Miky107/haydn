@@ -58,6 +58,10 @@ pub struct Rule {
     reach: Reach,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     except_edges: Vec<[String; 2]>,
+    /// Further configurations of the same query and relation that the rule
+    /// covers through reported transitions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    transition_configurations: Vec<String>,
 }
 
 impl Rule {
@@ -79,7 +83,24 @@ impl Rule {
         {
             return Err("invalid dependency exception endpoints".into());
         }
+        let configurations: BTreeSet<_> = self.transition_configurations.iter().collect();
+        if configurations.len() != self.transition_configurations.len()
+            || configurations.contains(&self.scope.configuration)
+            || configurations.iter().any(|tag| !valid_tag(tag))
+            || (!configurations.is_empty() && matches!(self.reach, Reach::Direct))
+        {
+            return Err("invalid dependency transition configurations".into());
+        }
         Ok(())
+    }
+
+    fn covers(&self, scope: &Scope) -> bool {
+        scope.query == self.scope.query
+            && scope.relation == self.scope.relation
+            && (scope.configuration == self.scope.configuration
+                || self
+                    .transition_configurations
+                    .contains(&scope.configuration))
     }
 }
 
@@ -89,6 +110,25 @@ struct WireReport {
     schema_version: u32,
     provider: Provider,
     graphs: Vec<Graph>,
+    #[serde(default)]
+    transitions: Vec<Transition>,
+}
+
+#[derive(Clone, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Endpoint {
+    scope: Scope,
+    vertex: String,
+}
+
+/// A reported change of configuration between two vertices of one relation.
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Transition {
+    from: Endpoint,
+    to: Endpoint,
+    path: String,
+    span: Span,
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -126,6 +166,7 @@ pub struct Edge {
 
 pub struct Report {
     graphs: BTreeMap<Scope, Graph>,
+    transitions: Vec<Transition>,
 }
 
 impl Report {
@@ -183,6 +224,34 @@ impl Report {
                 return Err("duplicate dependency graph scope".into());
             }
         }
+        let mut transitions = parsed.transitions;
+        transitions.sort_by(|left, right| (&left.from, &left.to).cmp(&(&right.from, &right.to)));
+        let has = |endpoint: &Endpoint| {
+            graphs.get(&endpoint.scope).map(|graph: &Graph| {
+                graph
+                    .vertices
+                    .iter()
+                    .any(|vertex| vertex.id == endpoint.vertex)
+            })
+        };
+        let mut keys = BTreeSet::new();
+        for transition in &transitions {
+            let (from, to) = (&transition.from, &transition.to);
+            if from.scope.relation != to.scope.relation
+                || from.scope.configuration == to.scope.configuration
+                || !to.scope.valid()
+                || !valid_tag(&to.vertex)
+                || has(from) != Some(true)
+                || has(to) == Some(false)
+                || !tracked.contains(&transition.path)
+                || !keys.insert((from, to))
+            {
+                return Err(
+                    "invalid dependency transition endpoints, source path or duplicate".into(),
+                );
+            }
+            evidence.insert(transition.path.clone());
+        }
         let paths: Vec<_> = evidence.iter().map(String::as_str).collect();
         let sources: BTreeMap<_, _> = repo.text_sources(tree, &paths)?.into_iter().collect();
         let locations: BTreeMap<_, _> = sources
@@ -192,13 +261,18 @@ impl Report {
         if graphs
             .values()
             .flat_map(|graph| &graph.edges)
-            .any(|edge| locations[&edge.path].slice(edge.span).is_none())
+            .map(|edge| (&edge.path, edge.span))
+            .chain(transitions.iter().map(|item| (&item.path, item.span)))
+            .any(|(path, span)| locations[path].slice(span).is_none())
         {
             return Err(
                 "dependency evidence span is unavailable or outside the recorded source".into(),
             );
         }
-        Ok(Self { graphs })
+        Ok(Self {
+            graphs,
+            transitions,
+        })
     }
 }
 
@@ -241,8 +315,8 @@ pub fn compare(
     let rules = rules
         .iter()
         .map(|rule| {
-            let old = rule_result(before.graphs.get(&rule.scope), rule);
-            let new = rule_result(after.graphs.get(&rule.scope), rule);
+            let old = rule_result(before, rule);
+            let new = rule_result(after, rule);
             let disposition = match (&old, &new) {
                 (Finding::Violation { .. }, Finding::Violation { .. }) => RuleDisposition::Existing,
                 (Finding::Clear, Finding::Violation { .. }) => RuleDisposition::Introduced,
@@ -259,7 +333,25 @@ pub fn compare(
             }
         })
         .collect();
-    Comparison { graphs, rules }
+    Comparison {
+        graphs,
+        rules,
+        transitions_only_before: only_transitions(before, after),
+        transitions_only_after: only_transitions(after, before),
+    }
+}
+
+fn only_transitions(left: &Report, right: &Report) -> Vec<Transition> {
+    let present: BTreeSet<_> = right
+        .transitions
+        .iter()
+        .map(|item| (&item.from, &item.to))
+        .collect();
+    left.transitions
+        .iter()
+        .filter(|item| !present.contains(&(&item.from, &item.to)))
+        .cloned()
+        .collect()
 }
 
 /// What `dependencies` reports for one run: each dependency verifier's
@@ -311,6 +403,10 @@ pub enum ReportOutcome {
 pub struct Comparison {
     graphs: Vec<GraphComparison>,
     rules: Vec<RuleComparison>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    transitions_only_before: Vec<Transition>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    transitions_only_after: Vec<Transition>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -364,9 +460,16 @@ fn edge_index(graph: Option<&Graph>) -> EdgeIndex<'_> {
 #[derive(Serialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Finding {
-    Violation { path: Vec<Edge> },
+    Violation {
+        path: Vec<Edge>,
+        /// Transitions the path crosses; `at` counts the edges before each.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        crossings: Vec<Crossing>,
+    },
     Clear,
-    Unresolved { reason: Unresolved },
+    Unresolved {
+        reason: Unresolved,
+    },
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -375,64 +478,119 @@ enum Unresolved {
     GraphScopeMissing,
     RuleEndpointUncovered,
     PartialGraphCoverage,
+    TransitionScopeMissing,
 }
 
-fn rule_result(graph: Option<&Graph>, rule: &Rule) -> Finding {
-    let Some(graph) = graph else {
-        return Finding::Unresolved {
-            reason: Unresolved::GraphScopeMissing,
-        };
+#[derive(Serialize, JsonSchema)]
+struct Crossing {
+    at: usize,
+    transition: Transition,
+}
+
+#[derive(Clone, Copy)]
+enum Step<'a> {
+    Edge(&'a Edge),
+    Cross(&'a Transition),
+}
+
+type Node<'a> = (&'a Scope, &'a str);
+
+fn rule_result(report: &Report, rule: &Rule) -> Finding {
+    let unresolved = |reason| Finding::Unresolved { reason };
+    let Some(graph) = report.graphs.get(&rule.scope) else {
+        return unresolved(Unresolved::GraphScopeMissing);
     };
-    if !graph.vertices.iter().any(|vertex| vertex.id == rule.from)
-        || !graph.vertices.iter().any(|vertex| vertex.id == rule.to)
-    {
-        return Finding::Unresolved {
-            reason: Unresolved::RuleEndpointUncovered,
-        };
+    let has = |graph: &Graph, id: &str| graph.vertices.iter().any(|vertex| vertex.id == id);
+    let covered: Vec<_> = report
+        .graphs
+        .iter()
+        .filter(|(scope, _)| rule.covers(scope))
+        .collect();
+    if !has(graph, &rule.from) || !covered.iter().any(|(_, graph)| has(graph, &rule.to)) {
+        return unresolved(Unresolved::RuleEndpointUncovered);
     }
-    let mut forward = BTreeMap::<&str, Vec<&Edge>>::new();
     let exceptions: BTreeSet<_> = rule
         .except_edges
         .iter()
         .map(|pair| (pair[0].as_str(), pair[1].as_str()))
         .collect();
-    for edge in &graph.edges {
-        if !exceptions.contains(&(edge.from.as_str(), edge.to.as_str())) {
-            forward.entry(&edge.from).or_default().push(edge);
+    let mut forward = BTreeMap::<Node<'_>, Vec<(Node<'_>, Step<'_>)>>::new();
+    for (scope, graph) in &covered {
+        for edge in &graph.edges {
+            if !exceptions.contains(&(edge.from.as_str(), edge.to.as_str())) {
+                forward
+                    .entry((scope, &edge.from))
+                    .or_default()
+                    .push(((scope, &edge.to), Step::Edge(edge)));
+            }
         }
     }
-    let mut queue = VecDeque::from([rule.from.as_str()]);
-    let mut predecessor = BTreeMap::<&str, &Edge>::new();
-    while let Some(from) = queue.pop_front() {
-        for edge in forward.get(from).into_iter().flatten() {
-            if edge.to == rule.from || predecessor.contains_key(edge.to.as_str()) {
+    let transitive = matches!(rule.reach, Reach::Transitive);
+    for transition in &report.transitions {
+        let (from, to) = (&transition.from, &transition.to);
+        if transitive && rule.covers(&from.scope) && rule.covers(&to.scope) {
+            forward
+                .entry((&from.scope, &from.vertex))
+                .or_default()
+                .push(((&to.scope, &to.vertex), Step::Cross(transition)));
+        }
+    }
+    let start: Node<'_> = (&rule.scope, &rule.from);
+    let mut queue = VecDeque::from([start]);
+    let mut previous = BTreeMap::<Node<'_>, (Node<'_>, Step<'_>)>::new();
+    let mut entered = BTreeSet::from([&rule.scope]);
+    let mut missing = false;
+    while let Some(node) = queue.pop_front() {
+        for &(target, step) in forward.get(&node).into_iter().flatten() {
+            if !report.graphs.contains_key(target.0) {
+                missing = true;
                 continue;
             }
-            predecessor.insert(&edge.to, edge);
-            if edge.to == rule.to {
-                let mut path = vec![*edge];
-                while let Some(previous) =
-                    predecessor.get(path.last().map_or("", |edge| &edge.from))
-                {
-                    path.push(previous);
-                }
-                path.reverse();
-                return Finding::Violation {
-                    path: path.into_iter().cloned().collect(),
-                };
+            if target == start || previous.contains_key(&target) {
+                continue;
             }
-            if matches!(rule.reach, Reach::Transitive) {
-                queue.push_back(&edge.to);
+            previous.insert(target, (node, step));
+            entered.insert(target.0);
+            if target.1 == rule.to {
+                return violation(&previous, target);
+            }
+            if transitive {
+                queue.push_back(target);
             }
         }
     }
-    if graph.coverage == Coverage::Complete {
+    if missing {
+        unresolved(Unresolved::TransitionScopeMissing)
+    } else if entered
+        .iter()
+        .all(|scope| report.graphs[*scope].coverage == Coverage::Complete)
+    {
         Finding::Clear
     } else {
-        Finding::Unresolved {
-            reason: Unresolved::PartialGraphCoverage,
+        unresolved(Unresolved::PartialGraphCoverage)
+    }
+}
+
+fn violation<'a>(previous: &BTreeMap<Node<'a>, (Node<'a>, Step<'a>)>, target: Node<'a>) -> Finding {
+    let mut steps = Vec::new();
+    let mut node = target;
+    while let Some(&(before, step)) = previous.get(&node) {
+        steps.push(step);
+        node = before;
+    }
+    steps.reverse();
+    let mut path = Vec::new();
+    let mut crossings = Vec::new();
+    for step in steps {
+        match step {
+            Step::Edge(edge) => path.push(edge.clone()),
+            Step::Cross(transition) => crossings.push(Crossing {
+                at: path.len(),
+                transition: transition.clone(),
+            }),
         }
     }
+    Finding::Violation { path, crossings }
 }
 
 #[derive(Clone, Copy)]
@@ -762,4 +920,142 @@ fn consumers<'a>(
         }
     }
     (roots, result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPAN: &str = r#""span":{"start_byte":0,"end_byte":1,"start_line":1,"end_line":1}"#;
+
+    fn scope(configuration: &str) -> String {
+        format!(
+            r#"{{"configuration":"{configuration}","query":"all","relation":"configured_dependency"}}"#
+        )
+    }
+
+    fn graph(
+        configuration: &str,
+        coverage: &str,
+        vertices: &[&str],
+        edges: &[(&str, &str)],
+    ) -> String {
+        let vertices: Vec<_> = vertices
+            .iter()
+            .map(|id| format!(r#"{{"id":"{id}"}}"#))
+            .collect();
+        let edges: Vec<_> = edges
+            .iter()
+            .map(|(from, to)| format!(r#"{{"from":"{from}","to":"{to}","path":"BUILD",{SPAN}}}"#))
+            .collect();
+        format!(
+            r#"{{"scope":{},"coverage":"{coverage}","vertices":[{}],"edges":[{}]}}"#,
+            scope(configuration),
+            vertices.join(","),
+            edges.join(",")
+        )
+    }
+
+    fn crossing(from: (&str, &str), to: (&str, &str)) -> String {
+        format!(
+            r#"{{"from":{{"scope":{},"vertex":"{}"}},"to":{{"scope":{},"vertex":"{}"}},"path":"BUILD",{SPAN}}}"#,
+            scope(from.0),
+            from.1,
+            scope(to.0),
+            to.1
+        )
+    }
+
+    fn report(graphs: &[String], transitions: &[String]) -> Report {
+        let text = format!(
+            r#"{{"schema_version":1,"provider":{{"name":"p","version":"1","method":"m","configuration":"c"}},"graphs":[{}],"transitions":[{}]}}"#,
+            graphs.join(","),
+            transitions.join(",")
+        );
+        let wire: WireReport = serde_json::from_str(&text).unwrap();
+        Report {
+            graphs: wire
+                .graphs
+                .into_iter()
+                .map(|graph| (graph.scope.clone(), graph))
+                .collect(),
+            transitions: wire.transitions,
+        }
+    }
+
+    fn rule(configurations: &[&str]) -> Rule {
+        let rule: Rule = serde_json::from_str(&format!(
+            r#"{{"id":"r","verifier":"v","criterion":"README.md","scope":{},"from":"app","to":"db","reach":"transitive","transition_configurations":{}}}"#,
+            scope("target"),
+            serde_json::to_string(configurations).unwrap()
+        ))
+        .unwrap();
+        rule.validate().unwrap();
+        rule
+    }
+
+    fn status(finding: &Finding) -> String {
+        serde_json::to_string(finding).unwrap()
+    }
+
+    #[test]
+    fn a_covered_transition_joins_configurations_and_is_recorded() {
+        let target = graph(
+            "target",
+            "complete",
+            &["app", "tool", "db"],
+            &[("app", "tool")],
+        );
+        let exec = graph("exec", "complete", &["tool", "db"], &[("tool", "db")]);
+        let cross = crossing(("target", "tool"), ("exec", "tool"));
+        let joined = report(
+            &[target.clone(), exec.clone()],
+            std::slice::from_ref(&cross),
+        );
+        let Finding::Violation { path, crossings } = rule_result(&joined, &rule(&["exec"])) else {
+            panic!("expected a violation");
+        };
+        assert_eq!(path.len(), 2);
+        assert_eq!((crossings.len(), crossings[0].at), (1, 1));
+        assert!(status(&rule_result(&joined, &rule(&[]))).contains("\"clear\""));
+        let apart = report(&[target, exec], &[]);
+        assert!(status(&rule_result(&apart, &rule(&["exec"]))).contains("\"clear\""));
+    }
+
+    #[test]
+    fn clearance_needs_every_entered_scope_and_target_present() {
+        let target = graph(
+            "target",
+            "complete",
+            &["app", "tool", "db"],
+            &[("app", "tool")],
+        );
+        let partial = graph("exec", "partial", &["tool"], &[]);
+        let cross = crossing(("target", "tool"), ("exec", "tool"));
+        let entered = report(&[target.clone(), partial], std::slice::from_ref(&cross));
+        assert!(
+            status(&rule_result(&entered, &rule(&["exec"]))).contains("partial_graph_coverage")
+        );
+        let absent = report(&[target], &[cross]);
+        assert!(
+            status(&rule_result(&absent, &rule(&["exec"]))).contains("transition_scope_missing")
+        );
+        assert!(status(&rule_result(&absent, &rule(&[]))).contains("\"clear\""));
+    }
+
+    #[test]
+    fn transition_configurations_need_transitive_reach_and_distinct_tags() {
+        let invalid = |reach: &str, configurations: &str| {
+            let rule: Rule = serde_json::from_str(&format!(
+                r#"{{"id":"r","verifier":"v","criterion":"README.md","scope":{},"from":"app","to":"db","reach":"{reach}","transition_configurations":{configurations}}}"#,
+                scope("target")
+            ))
+            .unwrap();
+            rule.validate().is_err()
+        };
+        assert!(invalid("direct", r#"["exec"]"#));
+        assert!(invalid("transitive", r#"["target"]"#));
+        assert!(invalid("transitive", r#"["exec","exec"]"#));
+        assert!(!invalid("transitive", r#"["exec"]"#));
+    }
 }

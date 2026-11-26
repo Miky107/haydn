@@ -38,8 +38,18 @@ $1 == "edge" {
     line = ($4 == "invalid" ? 999 : NR)
     printf "{\"from\":\"%s\",\"to\":\"%s\",\"path\":\"src/graph.txt\",\"span\":{\"start_byte\":%d,\"end_byte\":%d,\"start_line\":%d,\"end_line\":%d}}", $2, $3, offset, offset+length($0), line, line
 }
+$1 == "transition" {
+    scope = "{\"configuration\":\"%s\",\"query\":\"workspace\",\"relation\":\"configured_dependency\"}"
+    crossing = "{\"from\":{\"scope\":" scope ",\"vertex\":\"%s\"},\"to\":{\"scope\":" scope ",\"vertex\":\"%s\"},\"path\":\"src/graph.txt\",\"span\":{\"start_byte\":%d,\"end_byte\":%d,\"start_line\":%d,\"end_line\":%d}}"
+    crossings = crossings (count++ ? "," : "") sprintf(crossing, $2, $3, $4, $5, offset, offset+length($0), NR, NR)
+}
 { offset += length($0)+1 }
-END { if (graphs) finish(); printf "]}\n" }
+END {
+    if (graphs) finish()
+    printf "]"
+    if (count) printf ",\"transitions\":[%s]", crossings
+    printf "}\n"
+}
 ' src/graph.txt
 """
 
@@ -118,11 +128,11 @@ def graph(configuration, edges, *, query="workspace", relation="configured_depen
             + "".join(f"edge {' '.join(pair)}\n" for pair in edges))
 
 
-def rule(id, configuration, reach="transitive", *, query="workspace", exceptions="[]"):
+def rule(id, configuration, reach="transitive", *, query="workspace", exceptions="[]", transitions="[]"):
     return (
         f'[[dependency_rules]]\nid = "{id}"\nverifier = "graph"\n'
         f'criterion = "CONTRIBUTING.md#architecture"\nfrom = "domain"\nto = "db"\nreach = "{reach}"\n'
-        f'except_edges = {exceptions}\n'
+        f'except_edges = {exceptions}\ntransition_configurations = {transitions}\n'
         f'[dependency_rules.scope]\nconfiguration = "{configuration}"\nquery = "{query}"\n'
         'relation = "configured_dependency"\n'
     )
@@ -479,6 +489,46 @@ class DependencyTests(unittest.TestCase):
             "before": {"status": "passed", "attempt_id": passed},
             "after": {"status": "failed", "attempt_id": failed},
         })
+
+    @unittest.skipUnless(os.environ.get("HAYDN_TEST_RUNNER"), "requires a local Docker runner")
+    def test_follows_only_covered_configuration_transitions(self):
+        runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
+        split = graph("target", [("domain", "bridge")]) + graph("exec", [("bridge", "db")])
+        self.baseline = self.fixture.tree({
+            **self.files, "src/graph.txt": split,
+            ".haydn.toml": 'schema_version = 1\n' + GRAPH_POLICY
+            + rule("crosses-to-exec", "target", transitions='["exec"]')
+            + rule("target-only", "target")
+            + rule("crosses-to-host", "target", transitions='["host"]'),
+        })
+        self.candidate = self.fixture.tree({
+            "src/graph.txt": split + "transition target bridge exec bridge\ntransition target bridge host bridge\n",
+        })
+        opened = opening(self.baseline)
+        opened["input"]["scope"] = []
+        self.run = self.fixture.request(opened)["run_id"]
+        self.execute(self.baseline, runner)
+        self.execute(self.candidate, runner)
+        comparison = self.compare()["reports"][0]["comparison"]
+        by_rule = {entry["rule"]["id"]: entry for entry in comparison["rules"]}
+        crossed = by_rule["crosses-to-exec"]
+        self.assertEqual((crossed["before"]["status"], crossed["disposition"]), ("clear", "introduced"))
+        self.assertEqual([(edge["from"], edge["to"]) for edge in crossed["after"]["path"]],
+                         [("domain", "bridge"), ("bridge", "db")])
+        crossing, = crossed["after"]["crossings"]
+        self.assertEqual(crossing["at"], 1)
+        self.assertEqual((crossing["transition"]["from"]["scope"]["configuration"],
+                          crossing["transition"]["to"]["scope"]["configuration"]), ("target", "exec"))
+        self.assertEqual(by_rule["target-only"]["disposition"], "clear_within_reported_scope")
+        host = by_rule["crosses-to-host"]
+        self.assertEqual((host["after"]["reason"], host["disposition"]), ("transition_scope_missing", "unresolved"))
+        self.assertNotIn("transitions_only_before", comparison)
+        self.assertEqual([item["to"]["scope"]["configuration"] for item in comparison["transitions_only_after"]],
+                         ["exec", "host"])
+        direct = self.fixture.tree({".haydn.toml": 'schema_version = 1\n' + GRAPH_POLICY
+                                    + rule("direct", "target", "direct", transitions='["exec"]')})
+        refused = self.fixture.cli("discover", "--policy-ref", direct, check=False)
+        self.assertIn("transition configurations", refused.stdout + refused.stderr)
 
 
 def graph_proposal():
