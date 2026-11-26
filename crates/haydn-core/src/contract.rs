@@ -8,14 +8,14 @@ use schemars::{JsonSchema, Schema, generate::SchemaSettings};
 use serde::Serialize;
 
 use crate::catalog::report;
-use crate::{Result, coordinator, generated, repository, review};
+use crate::{Result, coordinator, generated, receipts, repository, review};
 
 /// Raised when a command, its JSON input, or its JSON output changes
 /// incompatibly.
 pub const CONTRACT_VERSION: u32 = 1;
 
 /// Structured inputs with a published JSON Schema.
-pub const SCHEMAS: [(&str, &str); 3] = [
+pub const SCHEMAS: [(&str, &str); 4] = [
     (
         "review",
         "review draft read by validate-review and evaluate record",
@@ -25,10 +25,11 @@ pub const SCHEMAS: [(&str, &str); 3] = [
         "request read by coordinator on stdin",
     ),
     ("policy", "repository policy file .haydn.toml"),
+    ("receipt", "portable receipt read by receipt verify"),
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 64] = [
+pub const OUTPUTS: [(&str, &str); 66] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("review-output", "review"),
@@ -93,6 +94,8 @@ pub const OUTPUTS: [(&str, &str); 64] = [
     ("extension-show-output", "extension show"),
     ("extension-check-output", "extension check"),
     ("hook-output", "hook"),
+    ("receipt-export-output", "receipt export"),
+    ("receipt-verify-output", "receipt verify"),
 ];
 
 pub fn schema(name: &str) -> Result<Schema> {
@@ -100,6 +103,7 @@ pub fn schema(name: &str) -> Result<Schema> {
         "review" => review::schema(),
         "coordinator-request" => coordinator::request_schema(),
         "policy" => repository::policy_schema(),
+        "receipt" => schemars::schema_for!(receipts::Document),
         "version-output" => output::<Version>(),
         "discover-output" => output::<repository::Discovery>(),
         "review-output" => output::<repository::TreeDiff>(),
@@ -164,6 +168,8 @@ pub fn schema(name: &str) -> Result<Schema> {
         "extension-show-output" => output::<report::ExtensionShow>(),
         "extension-check-output" => output::<report::ExtensionCheck>(),
         "hook-output" => output::<crate::hooks::HookOutput>(),
+        "receipt-export-output" => output::<receipts::Document>(),
+        "receipt-verify-output" => output::<receipts::VerifyReport>(),
         _ => return Err(format!("unknown schema {name}; see haydn version").into()),
     })
 }

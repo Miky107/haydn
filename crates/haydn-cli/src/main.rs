@@ -11,6 +11,7 @@ use haydn_adapters_system::{
     artifacts::FsArtifactStore,
     catalogs, grouping,
     host::{ProcessBackend, ProcessRunnerOptions},
+    signing::FakeSigner,
     staging::TempDirStager,
     supervisor::ProcessSupervisor,
     system,
@@ -28,6 +29,7 @@ use haydn_core::coordinator::{
 };
 use serde::Serialize;
 
+use haydn_core::receipts::{self, Signer};
 use haydn_core::repository::{self, RepositoryView};
 use haydn_core::subject::Selection;
 use haydn_core::{Result, checkpoint, commands, contract, coordinator, isolation, review};
@@ -456,6 +458,11 @@ enum Command {
         #[command(subcommand)]
         action: ArtifactAction,
     },
+    /// Export a portable receipt, or verify one against a clone.
+    Receipt {
+        #[command(subcommand)]
+        action: ReceiptAction,
+    },
     /// Move a run's ownership to another store.
     Transfer {
         #[command(subcommand)]
@@ -836,6 +843,36 @@ enum RequestAction {
         store: Option<PathBuf>,
         #[arg(long)]
         request_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ReceiptAction {
+    /// Print the canonical receipt of a settled attempt or of a delivery.
+    Export {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        /// The attempt id, or its 1-based position in the run; the latest
+        /// settled attempt by default.
+        #[arg(long, conflicts_with = "delivery")]
+        attempt: Option<String>,
+        /// Export the latest recorded delivery and the attempts it cites.
+        #[arg(long)]
+        delivery: bool,
+        /// Sign with the fake test signer under this key.
+        #[arg(long)]
+        fake_signing_key: Option<String>,
+    },
+    /// Check a receipt file against a repository, without any run store.
+    Verify {
+        file: PathBuf,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Check the signature with the fake test signer under this key.
+        #[arg(long)]
+        fake_signing_key: Option<String>,
     },
 }
 
@@ -1777,6 +1814,7 @@ fn run(cli: Cli) -> Result<()> {
             })?)
         }
         Command::Performance { action } => performance(action),
+        Command::Receipt { action } => receipt(action),
         Command::Transfer { action } => transfer(action),
         Command::Store { action } => match action {
             StoreAction::Status { store } => emit(&sqlite::status(run_store(store)?.path())?),
@@ -2040,6 +2078,56 @@ fn run(cli: Cli) -> Result<()> {
                 criterion,
                 disposition,
             )?)
+        }
+    }
+}
+
+fn receipt(action: ReceiptAction) -> Result<()> {
+    match action {
+        ReceiptAction::Export {
+            store,
+            run,
+            attempt,
+            delivery,
+            fake_signing_key,
+        } => {
+            let selection = match (attempt, delivery) {
+                (_, true) => coordinator::Selection::Delivery,
+                (Some(attempt), false) => coordinator::Selection::Attempt(attempt),
+                (None, false) => coordinator::Selection::Latest,
+            };
+            let signer = fake_signing_key.map(FakeSigner::new);
+            let document = coordinator::export_receipt(
+                &run_store(store)?,
+                &run,
+                &selection,
+                signer.as_ref().map(|signer| signer as &dyn Signer),
+            )?;
+            let mut stdout = io::stdout().lock();
+            stdout.write_all(&document.to_canonical()?)?;
+            writeln!(stdout)?;
+            Ok(())
+        }
+        ReceiptAction::Verify {
+            file,
+            repo,
+            fake_signing_key,
+        } => {
+            const LIMIT: u64 = 64 * 1024 * 1024;
+            let mut bytes = Vec::new();
+            std::fs::File::open(&file)?
+                .take(LIMIT + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > LIMIT {
+                return Err("receipt exceeds 64 MiB".into());
+            }
+            let signer = fake_signing_key.map(FakeSigner::new);
+            emit(&receipts::verify(
+                &bytes,
+                &git::GitRepositories,
+                &repo,
+                signer.as_ref().map(|signer| signer as &dyn Signer),
+            ))
         }
     }
 }

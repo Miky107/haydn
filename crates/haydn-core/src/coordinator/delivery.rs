@@ -10,8 +10,8 @@ use scope::{AttributedChange, ChangeOwner};
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct Delivery {
-    id: String,
-    evidence: DeliveryEvidence,
+    pub(super) id: String,
+    pub(super) evidence: DeliveryEvidence,
 }
 
 impl Delivery {
@@ -27,20 +27,20 @@ impl Delivery {
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 pub(super) struct DeliveryEvidence {
-    subject: String,
-    baseline: String,
-    policy_tree: String,
+    pub(super) subject: String,
+    pub(super) baseline: String,
+    pub(super) policy_tree: String,
     #[serde(default)]
     scope: Vec<String>,
     /// The task revision the delivery answers; 0 before any revision.
     #[serde(default, skip_serializing_if = "super::is_zero")]
-    task_revision: u32,
-    target_ref: Option<String>,
-    observed_target_tree: Option<String>,
-    policy_ref: Option<String>,
-    observed_policy_tree: Option<String>,
-    verifier_attempts: Vec<(String, String)>,
-    independent_evaluation_id: Option<String>,
+    pub(super) task_revision: u32,
+    pub(super) target_ref: Option<String>,
+    pub(super) observed_target_tree: Option<String>,
+    pub(super) policy_ref: Option<String>,
+    pub(super) observed_policy_tree: Option<String>,
+    pub(super) verifier_attempts: Vec<(String, String)>,
+    pub(super) independent_evaluation_id: Option<String>,
     /// Changed paths outside the scope, by owner; existing work does not block.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     out_of_scope: Vec<AttributedChange>,

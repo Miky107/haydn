@@ -891,7 +891,7 @@ exit "$failed"
                 self.assertIn(command, report["commands"])
             self.assertNotIn("supervise", report["commands"])
             names = [entry["name"] for entry in report["schemas"]]
-            self.assertEqual(names, ["review", "coordinator-request", "policy"])
+            self.assertEqual(names, ["review", "coordinator-request", "policy", "receipt"])
             for name in names:
                 schema = json.loads(fixture.cli("schema", name).stdout)
                 self.assertIn("$schema", schema)
