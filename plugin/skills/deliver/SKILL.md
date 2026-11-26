@@ -13,6 +13,7 @@ Run `scripts/haydn status --run RUN_UUID` and follow its `next_action` ([the run
 
 - **Scope:** record `reconcile_scope` for the candidate, then read `scripts/haydn scope-review --run RUN_UUID --subject TREE_ID`. Revert the run's own out-of-scope changes, or show the operator the `revise-scope` command it names. Never revert the user's existing work.
 - **Findings:** list them with `scripts/haydn findings --run RUN_UUID`, and record each as corrected or unresolved with `dispose_finding` ([settle scope and review findings](references/coordinator.md#settle-scope-and-review-findings)). Only the operator refutes or defers one.
+- **Worktree:** `default_branch` or `branch_changed` under `worktree` is yours to clear, not the operator's to waive: switch the checkout back to the run's branch, or to a branch of its own if the run opened on the default branch, then read `status` again.
 - **Missing evidence:** route to the `verify` or `review` skill.
 - **Refs:** `target_changed` or `policy_changed` after you committed the candidate on the target or policy ref: move your commit to its own branch and restore the ref to the run's baseline commit. If someone else moved it, stop and report.
 

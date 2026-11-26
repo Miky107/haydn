@@ -165,17 +165,19 @@ fn worktree_block(
         .filter_map(|place| checkout_of(repositories, place))
         .filter(|now| now.common_dir == bound.common_dir)
         .flat_map(|now| crate::worktree::assess(bound, Some(&now)))
-        .map(|issue| issue.detail)
         .collect();
-    if issues.is_empty() {
-        return None;
-    }
+    let first = issues.first()?;
     let branch = bound.branch.as_deref().unwrap_or("a detached head");
     Some(format!(
-        "haydn run {} is bound to {} on {branch}: {}. Work there, or ask the operator to set `[gates] worktree` to `warning`.",
+        "haydn run {} is bound to {} on {branch}: {}. {} Or ask the operator to set `[gates] worktree` to `warning`.",
         run.id,
         bound.path.display(),
-        issues.join("; ")
+        issues
+            .iter()
+            .map(|issue| issue.detail.as_str())
+            .collect::<Vec<_>>()
+            .join("; "),
+        crate::gates::hint(first.reason.as_str()),
     ))
 }
 

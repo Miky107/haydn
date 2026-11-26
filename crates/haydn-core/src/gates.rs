@@ -337,9 +337,11 @@ pub fn hint(reason: &str) -> &'static str {
         "policy_unavailable" | "policy_changed" => {
             "The policy ref is missing or moved since the run opened; the operator decides how to go on."
         }
-        "default_branch" => "The work is on the default branch; move it to a branch of its own.",
+        "default_branch" => {
+            "The work is on the default branch; switch this checkout to a branch of its own, for example `git switch -c task/NAME`, and keep it until delivery."
+        }
         "branch_changed" => {
-            "The bound checkout has another branch checked out; return to the run's branch."
+            "The checkout left the run's branch; switch back to it, or to a branch of its own if the run opened on the default branch."
         }
         "other_checkout" => "The work happens in another checkout; return to the run's checkout.",
         "checkout_unavailable" => {

@@ -31,8 +31,9 @@ The full catalog, identities, and error handling are in [the command reference](
 When the user asks you to make or check a change with Haydn and names no run, start one before you edit. Without a run, Haydn records nothing and the repository's `[hooks]` guards stay off.
 
 1. Run `scripts/haydn discover --repo . --policy-ref HEAD` and note the required verifiers.
-2. Open the run with an `open` request to `scripts/haydn coordinator` ([coordinator requests](references/coordinator.md)). Scope it to the paths the task needs. Keep the returned run ID.
-3. Make the change, then follow the `verify` skill and the run's `next_action` below. Report the change as verified only from a receipt, and commit only when the run allows it.
+2. When `git branch --show-current` names the repository's default branch, run `git switch -c task/NAME` before you edit, and stay on that branch until delivery. Do not do the work on the default branch.
+3. Open the run with an `open` request to `scripts/haydn coordinator` ([coordinator requests](references/coordinator.md)). Scope it to the paths the task needs. Keep the returned run ID.
+4. Make the change, then follow the `verify` skill and the run's `next_action` below. Report the change as verified only from a receipt, and commit only when the run allows it.
 
 ## Resume a run
 

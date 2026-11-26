@@ -34,7 +34,8 @@ impl Checkout {
 pub enum Drift {
     /// The work happens on the repository's default branch.
     DefaultBranch,
-    /// The bound checkout now has another branch, or none, checked out.
+    /// The bound checkout now has another branch, or none, checked out;
+    /// moving from the default branch to a branch of its own is not drift.
     BranchChanged,
     /// The work happens in another checkout of the repository.
     OtherCheckout,
@@ -70,6 +71,21 @@ pub fn assess(bound: &Checkout, now: Option<&Checkout>) -> Vec<WorktreeIssue> {
             format!("{} is no longer a readable checkout", bound.path.display()),
         )];
     };
+    let default = now
+        .default_branch
+        .as_ref()
+        .or(bound.default_branch.as_ref());
+    // A run opened on the default branch is told to leave it for a branch
+    // of its own in the same checkout, so that move is not drift.
+    let opened_on_default = bound
+        .branch
+        .as_ref()
+        .is_some_and(|name| Some(name) == default);
+    let moved_off_default = opened_on_default
+        && now
+            .branch
+            .as_ref()
+            .is_some_and(|name| Some(name) != default);
     let mut issues = Vec::new();
     if now.path != bound.path {
         issues.push(issue(
@@ -80,7 +96,7 @@ pub fn assess(bound: &Checkout, now: Option<&Checkout>) -> Vec<WorktreeIssue> {
                 now.path.display()
             ),
         ));
-    } else if now.branch != bound.branch {
+    } else if now.branch != bound.branch && !moved_off_default {
         issues.push(issue(
             Drift::BranchChanged,
             format!(
@@ -90,14 +106,10 @@ pub fn assess(bound: &Checkout, now: Option<&Checkout>) -> Vec<WorktreeIssue> {
             ),
         ));
     }
-    let default = now
-        .default_branch
-        .as_ref()
-        .or(bound.default_branch.as_ref());
     if let Some(current) = now.branch.as_ref().filter(|name| Some(*name) == default) {
         issues.push(issue(
             Drift::DefaultBranch,
-            format!("{current} is the repository's default branch; work on a topic branch"),
+            format!("{current} is the repository's default branch"),
         ));
     }
     issues
@@ -146,6 +158,21 @@ mod tests {
         assert_eq!(reasons(&bound, None), [Drift::CheckoutUnavailable]);
         let on_main = checkout("/r", Some("main"));
         assert_eq!(reasons(&on_main, Some(&on_main)), [Drift::DefaultBranch]);
+        assert!(reasons(&on_main, Some(&checkout("/r", Some("topic")))).is_empty());
+        assert_eq!(
+            reasons(&on_main, Some(&checkout("/r", None))),
+            [Drift::BranchChanged]
+        );
+        // Only the default branch is left freely; any other branch is held.
+        let on_task = checkout("/r", Some("task/a"));
+        assert_eq!(
+            reasons(&on_task, Some(&checkout("/r", Some("task/b")))),
+            [Drift::BranchChanged]
+        );
+        assert_eq!(
+            reasons(&on_main, Some(&checkout("/w", Some("task/a")))),
+            [Drift::OtherCheckout]
+        );
         assert!(checkout("/w", None).sibling_of(&bound));
         assert!(!bound.sibling_of(&bound));
     }
