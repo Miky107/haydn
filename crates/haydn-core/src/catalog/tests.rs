@@ -90,8 +90,10 @@ fn builtin_presets_resolve_and_validate() {
         names,
         [
             "rust-cli",
+            "rust-cli",
             "node-ts-lib",
             "python-uv",
+            "go-module",
             "go-module",
             "java-maven"
         ]
@@ -100,6 +102,43 @@ fn builtin_presets_resolve_and_validate() {
     assert_eq!(rust.preset.verifications.len(), 3);
     assert!(rust.preset.workflow.is_some());
     assert_eq!(rust.preset.gates[0].mode, GateMode::Warning);
+}
+
+#[test]
+fn new_builtin_versions_leave_old_pins_unchanged() {
+    let catalog = Catalog::builtin().unwrap();
+    for (name, digest) in [
+        (
+            "rust-cli",
+            "sha256:8d77f269b17f72fd6ded09f02fcdb17a84986c577b381d9e53f7cb4114bda77a",
+        ),
+        (
+            "go-module",
+            "sha256:dbe88b16f4d993e64e94bb5611e2a0bd22b5e8a7b177a925fd807d1ec062b979",
+        ),
+    ] {
+        let old = catalog.preset(name, Some("1.0.0"), None).unwrap();
+        assert_eq!(old.digest, digest);
+        assert!(
+            old.preset
+                .verifications
+                .iter()
+                .all(|v| v.resources.is_none())
+        );
+        let new = catalog.preset(name, Some("1.1.0"), None).unwrap();
+        assert_ne!(new.digest, old.digest);
+        for verifier in &new.preset.verifications {
+            let resources = verifier.resources.unwrap();
+            assert!(resources.memory_mib.unwrap() > 256);
+            assert!(resources.work_mib.is_some());
+        }
+        assert!(catalog.preset(name, None, None).is_err());
+    }
+    let rust = catalog.preset("rust-cli", Some("1.1.0"), None).unwrap();
+    assert_eq!(
+        rust.preset.runners[0].image,
+        "mcr.microsoft.com/devcontainers/rust:1"
+    );
 }
 
 #[test]

@@ -1,0 +1,42 @@
+schema_version = 1
+name = "go-module"
+version = "1.1.0"
+description = "A Go module built and tested with the go tool."
+
+[[verifications]]
+id = "vet"
+stage = "verify"
+argv = ["env", "GOTMPDIR=/work", "GOCACHE=/work/go-build", "go", "vet", "./..."]
+criterion = "go.mod"
+
+[verifications.resources]
+memory_mib = 512
+processes = 128
+work_mib = 512
+
+[[verifications]]
+id = "test"
+stage = "verify"
+argv = ["env", "GOTMPDIR=/work", "GOCACHE=/work/go-build", "go", "test", "./..."]
+criterion = "go.mod"
+
+[verifications.resources]
+memory_mib = 512
+processes = 128
+work_mib = 512
+
+[[workflow.stages]]
+stage = "verify"
+checks = ["vet", "test"]
+
+[[runners]]
+image = "docker.io/library/golang:1-alpine"
+purpose = "The go toolchain"
+
+[[gates]]
+verifier = "vet"
+mode = "error"
+
+[[gates]]
+verifier = "test"
+mode = "error"

@@ -98,9 +98,13 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(listed["origin"], {"kind": "builtin"})
         names = {preset["name"] for preset in listed["presets"]}
         self.assertLessEqual({"rust-cli", "node-ts-lib", "python-uv"}, names)
-        self.assertEqual(len(names), len(listed["presets"]))
+        pins = {(preset["name"], preset["version"]) for preset in listed["presets"]}
+        self.assertEqual(len(pins), len(listed["presets"]))
         self.assertTrue(all("problem" not in preset for preset in listed["presets"]))
-        rust = next(p for p in listed["presets"] if p["name"] == "rust-cli")
+        rust = next(
+            p for p in listed["presets"]
+            if p["name"] == "rust-cli" and p["version"] == "1.0.0"
+        )
         shown = self.report(
             "catalog-show-output", "catalog", "show", "rust-cli", "--digest", rust["digest"],
         )
@@ -109,6 +113,17 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(shown["manifest"]["name"], "rust-cli")
         wrong = self.fixture.cli("catalog", "show", "rust-cli", "--version", "9.9.9", check=False)
         self.assertNotEqual(wrong.returncode, 0)
+        newer = self.report(
+            "catalog-show-output", "catalog", "show", "rust-cli", "--version", "1.1.0",
+        )
+        self.assertNotEqual(newer["digest"], rust["digest"])
+        verifiers = newer["manifest"]["verifications"]
+        self.assertTrue(all(v["resources"]["work_mib"] >= 512 for v in verifiers))
+        old = self.report(
+            "catalog-show-output", "catalog", "show", "rust-cli", "--version", "1.0.0",
+        )
+        self.assertEqual(old["digest"], rust["digest"])
+        self.assertTrue(all("resources" not in v for v in old["manifest"]["verifications"]))
 
     def test_a_directory_catalog_is_identified_by_its_files(self):
         base = self.root / "team"

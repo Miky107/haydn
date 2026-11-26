@@ -9,6 +9,12 @@ path = "presets/rust-cli.toml"
 description = "A Rust crate built and tested with Cargo."
 
 [[presets]]
+name = "rust-cli"
+version = "1.1.0"
+path = "presets/rust-cli-1.1.0.toml"
+description = "A Rust crate built and tested with Cargo, with rustfmt and clippy in the runner."
+
+[[presets]]
 name = "node-ts-lib"
 version = "1.0.0"
 path = "presets/node-ts-lib.toml"
@@ -25,6 +31,12 @@ name = "go-module"
 version = "1.0.0"
 path = "presets/go-module.toml"
 description = "A Go module built and tested with the go tool."
+
+[[presets]]
+name = "go-module"
+version = "1.1.0"
+path = "presets/go-module-1.1.0.toml"
+description = "A Go module built and tested with the go tool, with build caches in /work."
 
 [[presets]]
 name = "java-maven"

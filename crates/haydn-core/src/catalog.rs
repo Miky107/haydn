@@ -304,6 +304,10 @@ const BUILTIN: &[(&str, &str)] = &[
         include_str!("catalog/builtin/presets/rust-cli.toml"),
     ),
     (
+        "presets/rust-cli-1.1.0.toml",
+        include_str!("catalog/builtin/presets/rust-cli-1.1.0.toml"),
+    ),
+    (
         "presets/node-ts-lib.toml",
         include_str!("catalog/builtin/presets/node-ts-lib.toml"),
     ),
@@ -314,6 +318,10 @@ const BUILTIN: &[(&str, &str)] = &[
     (
         "presets/go-module.toml",
         include_str!("catalog/builtin/presets/go-module.toml"),
+    ),
+    (
+        "presets/go-module-1.1.0.toml",
+        include_str!("catalog/builtin/presets/go-module-1.1.0.toml"),
     ),
     (
         "presets/java-maven.toml",
