@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::{Result, output::Output, repository::RepositoryProvider};
+use crate::{Result, output::Output, repository::RepositoryProvider, transfer::TransferRecord};
 
 #[derive(Clone, Copy)]
 pub struct RunContext<'a> {
@@ -39,6 +39,13 @@ pub trait RunStore {
 pub trait Records {
     fn run_state(&self, id: &str) -> Result<Option<String>>;
     fn request(&self, id: &str) -> Result<Option<(String, String)>>;
+    /// Every run as (id, state), ordered by identifier.
+    fn runs(&self) -> Result<Vec<(String, String)>>;
+    /// A run's recorded revisions in order as (revision, event, state).
+    fn events(&self, run: &str) -> Result<Vec<(i64, String, String)>>;
+    /// A run's ownership handoffs in order.
+    fn transfers(&self, run: &str) -> Result<Vec<TransferRecord>>;
+    fn store_id(&self) -> Result<Option<String>>;
 }
 
 pub trait Transaction: Records {

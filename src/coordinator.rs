@@ -7,6 +7,7 @@ mod receipt;
 mod reports;
 mod request;
 mod response;
+mod runs;
 mod scope;
 #[cfg(test)]
 mod tests;
@@ -45,6 +46,10 @@ pub use response::Response;
 use response::{
     AttemptDecision, CaseDisposition, CaseHandoff, Check, CheckpointDecision, Disposition, Handoff,
     Inspection, Next, PendingAttempt, Rejection, Verification, refuse, reject,
+};
+pub use runs::{
+    RequestRecord, RunFilter, RunHistory, RunList, RunStatus, history, list_runs, request_run_id,
+    show_request, transferable,
 };
 pub use scope::revise_scope;
 use scope::{ScopeRevision, apply_scope_change, in_scope, scope_exclusions};
@@ -135,6 +140,7 @@ pub fn respond(
     bytes: &[u8],
     executor: Option<Executor<'_>>,
 ) -> Result<Response> {
+    crate::strict_json::validate(bytes)?;
     dispatch(context, serde_json::from_slice(bytes)?, executor, false)
 }
 
@@ -371,17 +377,7 @@ fn inspect(
         if let Some((payload, result)) = conn.request(request_id)? {
             let decision: Response = serde_json::from_str(&result)?;
             let request = serde_json::from_str::<Request>(&payload)?;
-            let recorded_run = match &request {
-                Request::Submit { run_id, .. } => run_id.as_deref().or(decision.run_id()),
-                Request::Launch { run_id, .. }
-                | Request::Reconcile { run_id, .. }
-                | Request::Evaluate { run_id, .. }
-                | Request::PrepareReview { run_id, .. }
-                | Request::RecordReview { run_id, .. }
-                | Request::Deliver { run_id, .. } => Some(run_id.as_str()),
-                Request::Inspect { .. } => None,
-            };
-            if recorded_run == Some(run_id) {
+            if request_run(&request, &decision) == Some(run_id) {
                 return Ok(Disposition::Recorded {
                     run_id: run_id.to_owned(),
                     request_id: request_id.to_owned(),
@@ -395,24 +391,7 @@ fn inspect(
             "request is not recorded for this run",
         ));
     }
-    let next =
-        run.attempts
-            .last()
-            .map_or(Next::SelectVerifier, |attempt| match attempt.disposition {
-                AttemptState::Reserved => Next::AwaitApproval,
-                AttemptState::Approved
-                    if run
-                        .checkpoints
-                        .iter()
-                        .any(|hold| hold.blocks(&attempt.binding.id, &attempt.id)) =>
-                {
-                    Next::CheckpointHeld
-                }
-                AttemptState::Approved => Next::Launch,
-                AttemptState::Running | AttemptState::OutcomeUnknown => Next::ReconcileAttempt,
-                AttemptState::Finished => Next::InterpretReceipt,
-                AttemptState::Retired => Next::SelectVerifier,
-            });
+    let next = next_step(&run);
     Ok(Disposition::Inspected(Box::new(Inspection {
         run_id: run.id,
         revision: run.revision.to_string(),
@@ -1060,6 +1039,40 @@ fn repository_for_run(
     Ok(repository)
 }
 
+fn next_step(run: &Run) -> Next {
+    run.attempts
+        .last()
+        .map_or(Next::SelectVerifier, |attempt| match attempt.disposition {
+            AttemptState::Reserved => Next::AwaitApproval,
+            AttemptState::Approved
+                if run
+                    .checkpoints
+                    .iter()
+                    .any(|hold| hold.blocks(&attempt.binding.id, &attempt.id)) =>
+            {
+                Next::CheckpointHeld
+            }
+            AttemptState::Approved => Next::Launch,
+            AttemptState::Running | AttemptState::OutcomeUnknown => Next::ReconcileAttempt,
+            AttemptState::Finished => Next::InterpretReceipt,
+            AttemptState::Retired => Next::SelectVerifier,
+        })
+}
+
+/// The run a recorded request belongs to; an open names it only in its decision.
+fn request_run<'a>(request: &'a Request, decision: &'a Response) -> Option<&'a str> {
+    match request {
+        Request::Submit { run_id, .. } => run_id.as_deref().or(decision.run_id()),
+        Request::Launch { run_id, .. }
+        | Request::Reconcile { run_id, .. }
+        | Request::Evaluate { run_id, .. }
+        | Request::PrepareReview { run_id, .. }
+        | Request::RecordReview { run_id, .. }
+        | Request::Deliver { run_id, .. } => Some(run_id.as_str()),
+        Request::Inspect { .. } => None,
+    }
+}
+
 fn load_run(records: &dyn Records, id: &str) -> Result<Option<Run>> {
     validate_id(id)?;
     Ok(records
@@ -1093,7 +1106,7 @@ fn record_request(
     tx.save_request(request_id, payload, &serde_json::to_string(result)?)
 }
 
-fn validate_id(id: &str) -> Result<()> {
+pub(crate) fn validate_id(id: &str) -> Result<()> {
     if id.is_empty()
         || id.len() > 128
         || !id

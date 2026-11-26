@@ -25,6 +25,7 @@ pub mod source;
 pub mod store;
 pub mod strict_json;
 pub mod syntax_protocol;
+pub mod transfer;
 pub mod unit_protocol;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

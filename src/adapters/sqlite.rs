@@ -14,10 +14,11 @@ use crate::{
         Compatibility, Maintenance, Migration, Position, Snapshot, StoreBackup, StoreStatus,
         StoreUpgrade, VERSION,
     },
+    transfer::{Direction, Ownership, TransferRecord},
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -30,11 +31,18 @@ pub struct Step {
     pub apply: fn(&rusqlite::Transaction) -> rusqlite::Result<()>,
 }
 
-pub const MIGRATIONS: &[Step] = &[Step {
-    from: 1,
-    to: 2,
-    apply: format_2,
-}];
+pub const MIGRATIONS: &[Step] = &[
+    Step {
+        from: 1,
+        to: 2,
+        apply: format_2,
+    },
+    Step {
+        from: 2,
+        to: 3,
+        apply: format_3,
+    },
+];
 
 const FORMAT_1: &str = "
     CREATE TABLE runs(id TEXT PRIMARY KEY, state TEXT NOT NULL);
@@ -52,6 +60,17 @@ fn format_2(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
              operation TEXT NOT NULL, owner TEXT NOT NULL);",
     )
 }
+
+/// Ownership handoffs: the last row for a run decides which store owns it.
+fn format_3(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE transfers(run_id TEXT NOT NULL, sequence INTEGER NOT NULL,
+             direction TEXT NOT NULL CHECK(direction IN ('out', 'in')),
+             peer_store TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL,
+             PRIMARY KEY(run_id, sequence));",
+    )
+}
+
 
 pub struct SqliteRunStore(PathBuf);
 
@@ -108,11 +127,86 @@ impl Records for Session {
             )
             .optional()?)
     }
+
+    fn runs(&self) -> Result<Vec<(String, String)>> {
+        let mut statement = self.0.prepare("SELECT id, state FROM runs ORDER BY id")?;
+        Ok(statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn events(&self, run: &str) -> Result<Vec<(i64, String, String)>> {
+        let mut statement = self.0.prepare(
+            "SELECT revision, kind, state FROM events WHERE run_id=?1 ORDER BY revision",
+        )?;
+        Ok(statement
+            .query_map([run], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn transfers(&self, run: &str) -> Result<Vec<TransferRecord>> {
+        transfers(&self.0, run)
+    }
+
+    fn store_id(&self) -> Result<Option<String>> {
+        store_id(&self.0)
+    }
+}
+
+fn transfers(connection: &Connection, run: &str) -> Result<Vec<TransferRecord>> {
+    if !table(connection, "transfers")? {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection.prepare(
+        "SELECT sequence, direction, peer_store, revision, digest FROM transfers
+         WHERE run_id=?1 ORDER BY sequence",
+    )?;
+    let rows = statement
+        .query_map([run], |row| {
+            Ok((
+                row.get::<_, u32>(0)?,
+                row.get::<_, String>(1)?,
+                row.get(2)?,
+                row.get::<_, i64>(3)?,
+                row.get(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(sequence, direction, peer_store, revision, digest)| {
+            Ok(TransferRecord {
+                sequence,
+                direction: match direction.as_str() {
+                    "out" => Direction::Out,
+                    "in" => Direction::In,
+                    _ => return Err(format!("unknown transfer direction {direction}").into()),
+                },
+                peer_store,
+                revision: u64::try_from(revision)?,
+                digest,
+            })
+        })
+        .collect()
+}
+
+/// Refuse a state change for a run this store handed to another store.
+fn require_owned(connection: &Connection, run: &str) -> Result<()> {
+    if let Ownership::Transferred { store_id, revision } =
+        Ownership::from_records(&transfers(connection, run)?)
+    {
+        return Err(format!(
+            "run {run} was transferred to store {store_id} at revision {revision}; \
+             continue it in that store"
+        )
+        .into());
+    }
+    Ok(())
 }
 
 impl Transaction for Session {
     fn save_run(&self, id: &str, revision: i64, event: &str, state: &str) -> Result<()> {
         let connection = &self.0;
+        require_owned(connection, id)?;
         connection.execute(
             "INSERT INTO runs(id, state) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET state=excluded.state",
             params![id, state],
@@ -125,6 +219,13 @@ impl Transaction for Session {
     }
 
     fn save_request(&self, id: &str, payload: &str, result: &str) -> Result<()> {
+        // A record that is not a coordinator request names no run to fence.
+        if let Some(run) = crate::coordinator::request_run_id(payload, result)
+            .ok()
+            .flatten()
+        {
+            require_owned(&self.0, &run)?;
+        }
         self.0.execute(
             "INSERT INTO requests(id, payload, result) VALUES (?1, ?2, ?3)",
             params![id, payload, result],
@@ -721,7 +822,7 @@ mod tests {
 
         let upgraded = upgrade(&path)?;
         assert_eq!((upgraded.from_format, upgraded.to_format), (1, FORMAT));
-        assert_eq!(upgraded.applied.len(), 1);
+        assert_eq!(upgraded.applied.len(), MIGRATIONS.len());
         assert_eq!(upgraded.records, before.position());
         assert_eq!(
             upgraded.records,

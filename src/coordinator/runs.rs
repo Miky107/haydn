@@ -1,0 +1,305 @@
+//! Read-only discovery over a store: the runs it holds, a recorded request
+//! and its disposition, and a run's history rebuilt from its events.
+
+use super::*;
+use crate::transfer::{Ownership, TransferRecord};
+
+const VERSION: u32 = 1;
+
+/// Where a run stands: the next step its records call for, or that another
+/// store owns it now.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    SelectVerifier,
+    AwaitApproval,
+    CheckpointHeld,
+    Launch,
+    ReconcileAttempt,
+    InterpretReceipt,
+    Transferred,
+}
+
+impl RunStatus {
+    fn of(run: &Run, ownership: &Ownership) -> Self {
+        if matches!(ownership, Ownership::Transferred { .. }) {
+            return Self::Transferred;
+        }
+        match next_step(run) {
+            Next::SelectVerifier => Self::SelectVerifier,
+            Next::AwaitApproval => Self::AwaitApproval,
+            Next::CheckpointHeld => Self::CheckpointHeld,
+            Next::Launch => Self::Launch,
+            Next::ReconcileAttempt => Self::ReconcileAttempt,
+            Next::InterpretReceipt => Self::InterpretReceipt,
+        }
+    }
+}
+
+/// Narrow `runs list`; every given filter must match.
+#[derive(Default)]
+pub struct RunFilter {
+    pub repository: Option<PathBuf>,
+    pub status: Option<RunStatus>,
+    pub subject: Option<String>,
+}
+
+/// What `runs list` reports.
+#[derive(Serialize, JsonSchema)]
+pub struct RunList {
+    schema_version: u32,
+    /// The identity of the store read; absent before the store exists.
+    store_id: Option<String>,
+    runs: Vec<RunSummary>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct RunSummary {
+    run_id: String,
+    revision: String,
+    status: RunStatus,
+    ownership: Ownership,
+    repository: PathBuf,
+    baseline: String,
+    scope: Vec<String>,
+    /// The subject of the latest attempt or evaluation.
+    subject: Option<String>,
+    attempts: u32,
+    /// The last recorded event; the store keeps no clock time.
+    last_activity: Option<Activity>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Activity {
+    revision: String,
+    event: String,
+}
+
+pub fn list_runs(store: &dyn RunStore, filter: &RunFilter) -> Result<RunList> {
+    if !store.exists() {
+        return Ok(RunList {
+            schema_version: VERSION,
+            store_id: None,
+            runs: Vec::new(),
+        });
+    }
+    let records = store.read()?;
+    let mut runs = Vec::new();
+    for (id, state) in records.runs()? {
+        let run: Run = serde_json::from_str(&state)
+            .map_err(|error| format!("run {id} has an unreadable record: {error}"))?;
+        let ownership = Ownership::from_records(&records.transfers(&id)?);
+        let status = RunStatus::of(&run, &ownership);
+        let subjects = || {
+            run.attempts
+                .iter()
+                .map(|attempt| attempt.subject.as_str())
+                .chain(run.evaluations.iter().map(|item| item.subject.as_str()))
+        };
+        if filter
+            .repository
+            .as_ref()
+            .is_some_and(|repository| *repository != run.repository)
+            || filter.status.is_some_and(|wanted| wanted != status)
+            || filter
+                .subject
+                .as_ref()
+                .is_some_and(|wanted| !subjects().any(|subject| subject == wanted))
+        {
+            continue;
+        }
+        let last_activity = records
+            .events(&id)?
+            .pop()
+            .map(|(revision, event, _)| Activity {
+                revision: revision.to_string(),
+                event,
+            });
+        runs.push(RunSummary {
+            subject: run
+                .attempts
+                .last()
+                .map(|attempt| attempt.subject.clone())
+                .or_else(|| run.evaluations.last().map(|item| item.subject.clone())),
+            attempts: u32::try_from(run.attempts.len()).unwrap_or(u32::MAX),
+            run_id: run.id,
+            revision: run.revision.to_string(),
+            status,
+            ownership,
+            repository: run.repository,
+            baseline: run.baseline,
+            scope: run.scope,
+            last_activity,
+        });
+    }
+    Ok(RunList {
+        schema_version: VERSION,
+        store_id: records.store_id()?,
+        runs,
+    })
+}
+
+/// What `request show` reports: a recorded request, the run it belongs to
+/// and the disposition first recorded for it.
+#[derive(Serialize, JsonSchema)]
+pub struct RequestRecord {
+    schema_version: u32,
+    request_id: String,
+    /// The run the request opened or addressed; an open's run appears only
+    /// in its decision.
+    run_id: Option<String>,
+    request: Request,
+    decision: Response,
+}
+
+pub fn show_request(store: &dyn RunStore, request_id: &str) -> Result<RequestRecord> {
+    validate_id(request_id)?;
+    let missing = || format!("request {request_id} is not recorded in this store");
+    if !store.exists() {
+        return Err(missing().into());
+    }
+    let (payload, result) = store.read()?.request(request_id)?.ok_or_else(missing)?;
+    let request: Request = serde_json::from_str(&payload)?;
+    let decision: Response = serde_json::from_str(&result)?;
+    Ok(RequestRecord {
+        schema_version: VERSION,
+        request_id: request_id.to_owned(),
+        run_id: request_run(&request, &decision).map(str::to_owned),
+        request,
+        decision,
+    })
+}
+
+/// The run a stored request and its decision belong to.
+pub fn request_run_id(payload: &str, result: &str) -> Result<Option<String>> {
+    let request: Request = serde_json::from_str(payload)?;
+    let decision: Response = serde_json::from_str(result)?;
+    Ok(request_run(&request, &decision).map(str::to_owned))
+}
+
+/// What `history` reports: each recorded revision of a run in order and
+/// the ownership handoffs.
+#[derive(Serialize, JsonSchema)]
+pub struct RunHistory {
+    schema_version: u32,
+    run_id: String,
+    store_id: Option<String>,
+    ownership: Ownership,
+    /// The last event's state equals the current record, and revisions run
+    /// from 1 without gaps.
+    consistent: bool,
+    revisions: Vec<Revision>,
+    transfers: Vec<TransferRecord>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Revision {
+    revision: String,
+    event: String,
+    /// The next step this revision called for.
+    next: Next,
+    attempts: Vec<AttemptStep>,
+    checkpoints: u32,
+    evaluations: u32,
+    deliveries: u32,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct AttemptStep {
+    attempt_id: String,
+    verifier: String,
+    subject: String,
+    disposition: AttemptState,
+}
+
+impl RunHistory {
+    pub fn store_id(&self) -> Option<&str> {
+        self.store_id.as_deref()
+    }
+
+    pub fn ownership(&self) -> &Ownership {
+        &self.ownership
+    }
+}
+
+pub fn history(store: &dyn RunStore, run_id: &str) -> Result<RunHistory> {
+    validate_id(run_id)?;
+    let missing = || format!("run {run_id} is not recorded in this store");
+    if !store.exists() {
+        return Err(missing().into());
+    }
+    let records = store.read()?;
+    let current = records.run_state(run_id)?.ok_or_else(missing)?;
+    let events = records.events(run_id)?;
+    let consistent = events.last().is_some_and(|(_, _, state)| *state == current)
+        && events
+            .iter()
+            .enumerate()
+            .all(|(index, (revision, _, _))| *revision == index as i64 + 1);
+    let mut revisions = Vec::with_capacity(events.len());
+    for (revision, event, state) in events {
+        let run: Run = serde_json::from_str(&state)
+            .map_err(|error| format!("revision {revision} is unreadable: {error}"))?;
+        revisions.push(Revision {
+            revision: revision.to_string(),
+            event,
+            next: next_step(&run),
+            attempts: run
+                .attempts
+                .into_iter()
+                .map(|attempt| AttemptStep {
+                    attempt_id: attempt.id,
+                    verifier: attempt.binding.id,
+                    subject: attempt.subject,
+                    disposition: attempt.disposition,
+                })
+                .collect(),
+            checkpoints: count(run.checkpoints.len()),
+            evaluations: count(run.evaluations.len()),
+            deliveries: count(run.deliveries.len()),
+        });
+    }
+    let transfers = records.transfers(run_id)?;
+    Ok(RunHistory {
+        schema_version: VERSION,
+        run_id: run_id.to_owned(),
+        store_id: records.store_id()?,
+        ownership: Ownership::from_records(&transfers),
+        consistent,
+        revisions,
+        transfers,
+    })
+}
+
+fn count(length: usize) -> u32 {
+    u32::try_from(length).unwrap_or(u32::MAX)
+}
+
+/// Whether a run's current state may move to another store.
+///
+/// An approved attempt holds launch permission on this store's backend and
+/// a running one has an effect in flight here; both settle locally first.
+/// Reserved and uncertain attempts travel as they are.
+pub fn transferable(run_id: &str, state: &str) -> Result<()> {
+    let run: Run = serde_json::from_str(state)?;
+    if run.id != run_id {
+        return Err(format!("the recorded state belongs to run {}, not {run_id}", run.id).into());
+    }
+    if let Some(attempt) = run.attempts.iter().find(|attempt| {
+        matches!(
+            attempt.disposition,
+            AttemptState::Approved | AttemptState::Running
+        )
+    }) {
+        return Err(format!(
+            "attempt {} is {}; launch and reconcile it, or let it settle, before transfer",
+            attempt.id,
+            match attempt.disposition {
+                AttemptState::Approved => "approved",
+                _ => "running",
+            }
+        )
+        .into());
+    }
+    Ok(())
+}

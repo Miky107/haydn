@@ -35,7 +35,7 @@ criterion = "CONTRIBUTING.md#tests"
 struct Tables {
     runs: BTreeMap<String, String>,
     requests: BTreeMap<String, (String, String)>,
-    events: Vec<String>,
+    events: Vec<(String, i64, String, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -74,13 +74,38 @@ impl Records for Session {
     fn request(&self, id: &str) -> Result<Option<(String, String)>> {
         Ok(self.tables.borrow().requests.get(id).cloned())
     }
+
+    fn runs(&self) -> Result<Vec<(String, String)>> {
+        Ok(self.tables.borrow().runs.clone().into_iter().collect())
+    }
+
+    fn events(&self, run: &str) -> Result<Vec<(i64, String, String)>> {
+        Ok(self
+            .tables
+            .borrow()
+            .events
+            .iter()
+            .filter(|event| event.0 == run)
+            .map(|(_, revision, kind, state)| (*revision, kind.clone(), state.clone()))
+            .collect())
+    }
+
+    fn transfers(&self, _: &str) -> Result<Vec<crate::transfer::TransferRecord>> {
+        Ok(Vec::new())
+    }
+
+    fn store_id(&self) -> Result<Option<String>> {
+        Ok(Some("memory".into()))
+    }
 }
 
 impl Transaction for Session {
-    fn save_run(&self, id: &str, _: i64, event: &str, state: &str) -> Result<()> {
+    fn save_run(&self, id: &str, revision: i64, event: &str, state: &str) -> Result<()> {
         let mut tables = self.tables.borrow_mut();
         tables.runs.insert(id.into(), state.into());
-        tables.events.push(event.into());
+        tables
+            .events
+            .push((id.into(), revision, event.into(), state.into()));
         Ok(())
     }
 
@@ -535,7 +560,7 @@ fn an_approved_attempt_runs_through_the_ports_to_a_receipt() {
             .borrow()
             .events
             .iter()
-            .any(|event| event == "execution_created")
+            .any(|event| event.2 == "execution_created")
     );
 
     let replayed = world.send(
