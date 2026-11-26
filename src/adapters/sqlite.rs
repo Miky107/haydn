@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -41,6 +41,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 2,
         to: 3,
         apply: format_3,
+    },
+    Step {
+        from: 3,
+        to: 4,
+        apply: format_4,
     },
 ];
 
@@ -69,6 +74,13 @@ fn format_3(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
              peer_store TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL,
              PRIMARY KEY(run_id, sequence));",
     )
+}
+
+/// Run pauses, delivery and integration holds and attempt cancellations live in the run state.
+/// Their tables are unchanged, but older releases would read those holds as verifier launch
+/// holds and drop cancellations, so the format marks stores that may contain them.
+fn format_4(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    Ok(())
 }
 
 mod transfer;

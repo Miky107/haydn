@@ -21,6 +21,10 @@ pub(super) enum Outcome {
     DeadlineExpiredBeforeStart,
     /// The clock could not establish deadline eligibility before the backend start.
     ClockUnresolvedBeforeStart,
+    /// A cancellation withdrew the launch before the backend start.
+    CancelledBeforeStart,
+    /// The execution exited unsuccessfully after a recorded cancellation request.
+    Cancelled,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]

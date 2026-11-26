@@ -1125,7 +1125,7 @@ exit "$failed"
             self.assertIn("store upgrade", refused.stderr)
 
             upgraded = json.loads(store("upgrade").stdout)
-            self.assertEqual((upgraded["from_format"], upgraded["to_format"]), (1, 3))
+            self.assertEqual((upgraded["from_format"], upgraded["to_format"]), (1, 4))
             self.assertEqual(upgraded["records"], {"runs": 2, "requests": 6, "events": 6})
             self.assertEqual(inspect(fixture.store), before)
             status = json.loads(store("status").stdout)
@@ -1148,7 +1148,7 @@ exit "$failed"
             self.assertNotEqual(fixture.cli("store", "upgrade", "--store", copy, check=False).returncode, 0)
 
             with sqlite3.connect(fixture.store) as connection:
-                connection.execute("PRAGMA user_version=4")
+                connection.execute("PRAGMA user_version=5")
             connection.close()
             newer = fixture.store.read_bytes()
             self.assertEqual(json.loads(store("status").stdout)["compatibility"], "newer")

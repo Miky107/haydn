@@ -34,10 +34,12 @@ pub struct StatusReport {
 #[derive(Serialize, JsonSchema)]
 struct Hold {
     checkpoint_id: String,
+    transition: crate::checkpoint::Transition,
     verifier: Option<String>,
     reason: Option<String>,
     state: State,
     reached_at_attempt: Option<String>,
+    reached_at_subject: Option<String>,
     /// The hold stops the current attempt's launch.
     blocks_current_attempt: bool,
 }
@@ -101,6 +103,11 @@ pub enum NextAction {
         attempt_id: String,
         command: Invocation,
     },
+    /// A run pause holds new work; only the operator continues each hold.
+    Paused {
+        hold_ids: Vec<String>,
+        commands: Vec<Invocation>,
+    },
     /// Another store owns the run; this store takes no further step.
     Transferred { store_id: String, revision: String },
 }
@@ -126,10 +133,12 @@ pub fn status(
         .filter(|hold| matches!(hold.state, State::Armed | State::Held))
         .map(|hold| Hold {
             checkpoint_id: hold.id.clone(),
+            transition: hold.transition,
             verifier: hold.verifier.clone(),
             reason: hold.reason.clone(),
             state: hold.state,
             reached_at_attempt: hold.reached_at_attempt.clone(),
+            reached_at_subject: hold.reached_at_subject.clone(),
             blocks_current_attempt: attempt
                 .is_some_and(|attempt| hold.blocks(&attempt.binding.id, &attempt.id)),
         })
@@ -169,6 +178,10 @@ fn next_action(
         };
     }
     let line = Line { store, run };
+    let pauses = crate::checkpoint::pauses(&run.checkpoints);
+    if !pauses.is_empty() {
+        return line.paused(pauses);
+    }
     let Some(attempt) = run.attempts.last() else {
         return line.select_verifier();
     };
@@ -225,6 +238,7 @@ fn next_action(
                 commands,
             }
         }
+        Next::Paused => line.paused(crate::checkpoint::pauses(&run.checkpoints)),
         Next::Launch => NextAction::Launch {
             command: line.coordinator(
                 runner_flags(runner, attempt),
@@ -319,6 +333,28 @@ impl Line<'_> {
             argv,
             stdin: Some(request),
         }
+    }
+
+    fn paused(&self, hold_ids: Vec<String>) -> NextAction {
+        let revision = self.run.revision.to_string();
+        let commands = hold_ids
+            .iter()
+            .map(|hold| {
+                self.operator(
+                    "checkpoint",
+                    &[
+                        "--hold",
+                        hold,
+                        "--revision",
+                        &revision,
+                        "--request-id",
+                        FRESH_REQUEST_ID,
+                        "continue",
+                    ],
+                )
+            })
+            .collect();
+        NextAction::Paused { hold_ids, commands }
     }
 
     fn select_verifier(&self) -> NextAction {

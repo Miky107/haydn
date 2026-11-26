@@ -249,6 +249,33 @@ pub fn deliver(
     if !preview.blockers.is_empty() {
         return Ok(preview.preview(&run));
     }
+    if run.checkpoints.iter().any(|hold| {
+        hold.covers(Transition::Delivery) && matches!(hold.state, State::Armed | State::Held)
+    }) {
+        drop(conn);
+        let tx = store.begin()?;
+        if let Some(result) = replay(tx.as_ref(), request_id, &payload)? {
+            return Ok(result);
+        }
+        let mut current =
+            load_run(tx.as_ref(), run_id)?.ok_or("run disappeared before delivery")?;
+        let Some(result) = control::transition_hold(
+            tx.as_ref(),
+            context.clock,
+            &mut current,
+            Transition::Delivery,
+            &preview.subject,
+        )?
+        else {
+            return Ok(refuse(
+                Disposition::Stale,
+                "run changed before delivery confirmation",
+            ));
+        };
+        record_request(tx.as_ref(), request_id, &payload, &result)?;
+        tx.commit()?;
+        return Ok(result);
+    }
     operator.require_available()?;
     let presentation = format!(
         "Confirm the local delivery record after comparing the applicable evidence.\nRepository: {:?}\nEvidence: {}",

@@ -71,6 +71,10 @@ pub trait ExecutionBackend {
     /// Wait up to the backend deadline. `true` means the deadline passed before the command exited.
     fn wait_for_deadline(&self, execution_id: &str) -> Result<bool>;
     fn stop_after_timeout(&self, execution_id: &str) -> Result<()>;
+    /// Ask the provider to stop a cancelled execution. `Ok` is its acknowledgment, not an exit.
+    fn request_stop(&self, execution_id: &str) -> Result<()> {
+        self.stop_after_timeout(execution_id)
+    }
     fn observe(&self, execution_id: &str, attempt: &str) -> Result<Observation>;
     fn remove(&self, execution_id: &str) -> Result<()>;
 }

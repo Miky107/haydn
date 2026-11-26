@@ -318,6 +318,31 @@ enum Command {
         #[command(flatten)]
         runner: RunnerOptions,
     },
+    /// Pause a run before its next admission, launch or delivery. Only the local operator
+    /// continues it, with `checkpoint continue --hold <pause id>`.
+    Pause {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        request_id: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Cancel an attempt: retire it before launch or request a stop from its runner.
+    Cancel {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        attempt: String,
+        #[arg(long)]
+        request_id: String,
+        #[command(flatten)]
+        runner: RunnerOptions,
+    },
     /// Continue a held scope, step an approved launch, or withdraw an armed checkpoint.
     Checkpoint {
         #[arg(long)]
@@ -978,6 +1003,37 @@ fn run(cli: Cli) -> Result<()> {
                 &run,
                 &attempt,
                 &backend,
+            )?)
+        }
+        Command::Pause {
+            store,
+            run,
+            request_id,
+            reason,
+        } => {
+            let store = run_store(store)?;
+            emit(&coordinator::pause(
+                run_context(&store)?,
+                run,
+                request_id,
+                reason,
+            )?)
+        }
+        Command::Cancel {
+            store,
+            run,
+            attempt,
+            request_id,
+            runner,
+        } => {
+            let store = run_store(store)?;
+            let execution = runner.resolve(&store)?;
+            emit(&coordinator::cancel(
+                run_context(&store)?,
+                run,
+                attempt,
+                request_id,
+                execution.as_ref().map(LocalExecution::executor),
             )?)
         }
         Command::Checkpoint {

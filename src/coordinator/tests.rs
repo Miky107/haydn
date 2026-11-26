@@ -1233,3 +1233,117 @@ fn status_refuses_a_run_the_store_does_not_hold() {
     );
     assert!(missing.is_err());
 }
+
+fn pause(world: &World, run: &str, request_id: &str) -> Response {
+    super::pause(world.context(), run.into(), request_id.into(), None).unwrap()
+}
+
+fn cancel(world: &World, run: &str, attempt: &str, request_id: &str) -> Response {
+    super::cancel(
+        world.context(),
+        run.into(),
+        attempt.into(),
+        request_id.into(),
+        Some(world.executor()),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_pause_holds_admission_and_launch_and_replays() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+
+    let paused = pause(&world, &run, "pause");
+    let Disposition::Paused {
+        ref held_attempt_ids,
+        ..
+    } = paused.disposition
+    else {
+        panic!("{}", shown(&paused));
+    };
+    assert_eq!(*held_attempt_ids, std::slice::from_ref(&attempt));
+    assert_eq!(shown(&pause(&world, &run, "pause")), shown(&paused));
+
+    let reserved = world.reserve(&run, "after-pause", "unit");
+    assert!(
+        matches!(reserved.disposition, Disposition::TransitionHeld { .. }),
+        "{}",
+        shown(&reserved)
+    );
+    let launched = world.launch(&run, &attempt, Some(world.executor()));
+    assert!(
+        !matches!(launched.disposition, Disposition::LaunchClaimed(_)),
+        "{}",
+        shown(&launched)
+    );
+    assert!(world.supervisor.0.borrow().is_empty());
+}
+
+#[test]
+fn cancelling_a_reservation_retires_it() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+
+    let cancelled = cancel(&world, &run, &attempt, "cancel");
+    assert!(
+        matches!(
+            cancelled.disposition,
+            Disposition::CancellationRecorded {
+                state: AttemptState::Retired,
+                ..
+            }
+        ),
+        "{}",
+        shown(&cancelled)
+    );
+    let launched = world.launch(&run, &attempt, Some(world.executor()));
+    assert!(!matches!(
+        launched.disposition,
+        Disposition::LaunchClaimed(_)
+    ));
+    let again = cancel(&world, &run, &attempt, "cancel-again");
+    assert!(matches!(
+        again.disposition,
+        Disposition::AttemptAlreadyDisposed { .. }
+    ));
+}
+
+#[test]
+fn cancelling_a_launch_stops_it_and_withdraws_an_unstarted_execution() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    world.launch(&run, &attempt, Some(world.executor()));
+    let handoff = world.supervisor.0.borrow()[0].2.clone();
+
+    let cancelled = cancel(&world, &run, &attempt, "cancel");
+    let Disposition::CancellationRecorded { ref stop, .. } = cancelled.disposition else {
+        panic!("{}", shown(&cancelled));
+    };
+    assert!(matches!(stop, super::control::Stop::Acknowledged { .. }));
+    assert!(
+        world
+            .backend
+            .calls
+            .borrow()
+            .contains(&"stop execution-1".to_owned())
+    );
+
+    supervise(
+        world.context(),
+        &run,
+        &attempt,
+        &handoff,
+        42,
+        world.executor(),
+    )
+    .unwrap();
+    assert_eq!(world.receipt(&run).outcome, Outcome::CancelledBeforeStart);
+    assert!(
+        !world
+            .backend
+            .calls
+            .borrow()
+            .contains(&"start execution-1".to_owned())
+    );
+}

@@ -1,3 +1,4 @@
+mod control;
 mod delivery;
 mod evaluation;
 mod execution;
@@ -24,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::cases::ReportState;
-use crate::checkpoint::{Checkpoint, Control, State, Step};
+use crate::checkpoint::{self, Checkpoint, Control, State, Step, Transition};
 use crate::dependencies;
 use crate::repository::{
     Binding, Change, DeliveryPolicy, RepositoryProvider, RepositoryView, policy_on_tree,
@@ -124,6 +125,8 @@ struct Attempt {
     scope_start_revoked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     execution: Option<Execution>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cancellation: Option<control::Cancellation>,
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -163,6 +166,39 @@ pub fn respond(
     dispatch(context, serde_json::from_slice(bytes)?, executor, false)
 }
 
+/// Pause a run. Agents may pause; only the local operator continues the pause.
+pub fn pause(
+    context: RunContext<'_>,
+    run_id: String,
+    request_id: String,
+    reason: Option<String>,
+) -> Result<Response> {
+    let request = Request::Pause {
+        schema_version: 1,
+        run_id,
+        request_id,
+        reason,
+    };
+    dispatch(context, request, None, false)
+}
+
+/// Cancel an attempt, requesting a stop from its runner when it has launched.
+pub fn cancel(
+    context: RunContext<'_>,
+    run_id: String,
+    attempt_id: String,
+    request_id: String,
+    executor: Option<Executor<'_>>,
+) -> Result<Response> {
+    let request = Request::Cancel {
+        schema_version: 1,
+        run_id,
+        request_id,
+        attempt_id,
+    };
+    dispatch(context, request, executor, false)
+}
+
 fn dispatch(
     context: RunContext<'_>,
     request: Request,
@@ -178,7 +214,9 @@ fn dispatch(
         | Request::Evaluate { schema_version, .. }
         | Request::PrepareReview { schema_version, .. }
         | Request::RecordReview { schema_version, .. }
-        | Request::Deliver { schema_version, .. } => *schema_version,
+        | Request::Deliver { schema_version, .. }
+        | Request::Pause { schema_version, .. }
+        | Request::Cancel { schema_version, .. } => *schema_version,
     };
     if version != 1 {
         return Ok(refuse(
@@ -251,6 +289,25 @@ fn dispatch(
             Ok(reject("evaluation requires local operator confirmation"))
         }
         Request::Deliver { .. } => Ok(reject("delivery requires local operator confirmation")),
+        Request::Pause {
+            run_id,
+            request_id,
+            reason,
+            ..
+        } => control::pause(context, &request_id, &payload, &run_id, reason),
+        Request::Cancel {
+            run_id,
+            request_id,
+            attempt_id,
+            ..
+        } => control::cancel(
+            context,
+            &request_id,
+            &payload,
+            &run_id,
+            &attempt_id,
+            executor,
+        ),
     }
 }
 
@@ -343,10 +400,11 @@ pub fn control_checkpoint(
         .find(|hold| hold.id == hold_id)
         .ok_or("unknown checkpoint")?;
     let presentation = format!(
-        "Repository: {:?}\nRun: {}\nCheckpoint: {}\nVerifier: {:?}\nReason: {:?}\nControl: {}",
+        "Repository: {:?}\nRun: {}\nCheckpoint: {}\nTransition: {:?}\nVerifier: {:?}\nReason: {:?}\nControl: {}",
         run.repository,
         run.id,
         hold.id,
+        hold.transition,
         hold.verifier,
         hold.reason,
         serde_json::to_string(&control)?
@@ -763,16 +821,29 @@ fn submit(
                 )
             } else {
                 match input {
-                    Input::ArmCheckpoint { verifier, reason } => {
+                    Input::ArmCheckpoint {
+                        transition,
+                        verifier,
+                        reason,
+                    } => {
                         if let Some(verifier) = &verifier {
                             validate_id(verifier)?;
+                        }
+                        if transition == Transition::Pause {
+                            return Ok(reject("pause the run with the pause operation"));
+                        }
+                        if verifier.is_some() && !transition.is_verifier_launch() {
+                            return Ok(reject(
+                                "only a verifier launch checkpoint selects a verifier",
+                            ));
                         }
                         if reason.as_ref().is_some_and(|reason| {
                             reason.trim().is_empty() || reason.chars().count() > 500
                         }) {
                             return Err("checkpoint reason must contain 1 to 500 characters".into());
                         }
-                        let checkpoint = Checkpoint::armed(context.ids.new_id(), verifier, reason);
+                        let checkpoint =
+                            Checkpoint::armed(context.ids.new_id(), transition, verifier, reason);
                         let claimed: Vec<_> = run
                             .attempts
                             .iter()
@@ -809,7 +880,10 @@ fn submit(
                         reason,
                     )?,
                     selection @ (Input::Reserve { .. } | Input::Propose { .. }) => {
-                        reserve(context, tx.as_ref(), &mut run, selection)?
+                        match control::admission_hold(&run) {
+                            Some(held) => held,
+                            None => reserve(context, tx.as_ref(), &mut run, selection)?,
+                        }
                     }
                     experiment @ (Input::OpenExperiment { .. }
                     | Input::AdmitExperimentAttempt { .. }
@@ -877,6 +951,12 @@ fn change_checkpoint(
                 retire_unused_step(run, &attempt_id)?;
             }
             (Disposition::Continued, "checkpoint_released")
+        }
+        Control::Step { .. } if !hold.transition.is_verifier_launch() => {
+            return Ok(refuse(
+                Disposition::Conflict,
+                "only a verifier launch hold admits a step",
+            ));
         }
         Control::Step { attempt_id } => {
             if hold.step.as_ref().is_some_and(|step| !step.consumed) {
@@ -1070,6 +1150,7 @@ fn reserve(
         scope_at_reservation: Some(run.scope.clone()),
         scope_start_revoked: false,
         execution: None,
+        cancellation: None,
     });
     record_run(tx, context.clock, run, "reserved")?;
     Ok(Disposition::Reserved(AttemptDecision {
@@ -1092,6 +1173,15 @@ fn repository_for_run(
 }
 
 fn next_step(run: &Run) -> Next {
+    let active = run.attempts.last().is_some_and(|attempt| {
+        matches!(
+            attempt.disposition,
+            AttemptState::Running | AttemptState::OutcomeUnknown
+        )
+    });
+    if !active && !checkpoint::pauses(&run.checkpoints).is_empty() {
+        return Next::Paused;
+    }
     run.attempts
         .last()
         .map_or(Next::SelectVerifier, |attempt| match attempt.disposition {
@@ -1120,7 +1210,9 @@ fn request_run<'a>(request: &'a Request, decision: &'a Response) -> Option<&'a s
         | Request::Evaluate { run_id, .. }
         | Request::PrepareReview { run_id, .. }
         | Request::RecordReview { run_id, .. }
-        | Request::Deliver { run_id, .. } => Some(run_id.as_str()),
+        | Request::Deliver { run_id, .. }
+        | Request::Pause { run_id, .. }
+        | Request::Cancel { run_id, .. } => Some(run_id.as_str()),
         Request::Inspect { .. } => None,
     }
 }

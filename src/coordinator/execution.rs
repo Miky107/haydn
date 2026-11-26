@@ -222,7 +222,9 @@ pub fn supervise(
             &run.bindings,
             &run.scope,
         )?;
-    let withdrawal = if scope_changed {
+    let withdrawal = if attempt.cancellation.is_some() {
+        Some((Outcome::CancelledBeforeStart, "start_withdrawn_for_cancel"))
+    } else if scope_changed {
         Some((
             Outcome::ScopeChangedBeforeStart,
             "start_withdrawn_for_scope",
@@ -566,6 +568,8 @@ fn exit_receipt(
         Outcome::DeadlineExceeded
     } else if exit_code == 0 {
         Outcome::CommandSucceeded
+    } else if attempt.cancellation.is_some() {
+        Outcome::Cancelled
     } else {
         Outcome::CommandFailed
     };

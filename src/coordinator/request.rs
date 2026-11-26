@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::checkpoint::{Control, Transition};
 use crate::limits::{Budget, Deadline};
-use crate::{checkpoint::Control, repository::Binding};
+use crate::repository::Binding;
 
 use super::evaluation::ReviewerAttestation;
 use super::experiments::{
@@ -71,6 +72,22 @@ pub(super) enum Request {
         request_id: String,
         subject: String,
     },
+    /// Hold new admissions, launches, integrations and deliveries of the run (ADR 0042).
+    /// Only the local operator releases the hold.
+    Pause {
+        schema_version: u32,
+        run_id: String,
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Retire an unlaunched attempt or request stopping its execution (ADR 0042).
+    Cancel {
+        schema_version: u32,
+        run_id: String,
+        request_id: String,
+        attempt_id: String,
+    },
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -100,6 +117,9 @@ pub(super) enum Input {
         subject: String,
     },
     ArmCheckpoint {
+        /// Defaults to `verifier_launch`; a run pause is requested with `pause`.
+        #[serde(default, skip_serializing_if = "Transition::is_verifier_launch")]
+        transition: Transition,
         verifier: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<String>,

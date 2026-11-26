@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
+use super::control::Stop;
 use super::delivery::{Delivery, DeliveryEvidence};
 use super::evaluation::{Evaluation, Independence};
 use super::experiments::{
@@ -68,6 +69,32 @@ pub(super) enum Disposition {
         attempt_id: String,
         checkpoint_ids: Vec<String>,
         decided_revision: String,
+    },
+    /// A held checkpoint or run pause stops this transition before it crosses.
+    TransitionHeld {
+        run_id: String,
+        boundary: HeldBoundary,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject: Option<String>,
+        checkpoint_ids: Vec<String>,
+        decided_revision: String,
+    },
+    /// The run is paused; only the local operator can continue the hold.
+    Paused {
+        run_id: String,
+        hold_id: String,
+        decided_revision: String,
+        /// Reserved or approved attempts whose launch the pause now holds.
+        held_attempt_ids: Vec<String>,
+        /// Attempts already launched; the pause does not stop them.
+        active_attempt_ids: Vec<String>,
+    },
+    CancellationRecorded {
+        run_id: String,
+        attempt_id: String,
+        decided_revision: String,
+        state: AttemptState,
+        stop: Stop,
     },
     /// A run budget ceiling refuses the admission (ADR 0030).
     BudgetExhausted {
@@ -158,6 +185,15 @@ pub(super) struct Rejection {
     pub paths: Option<Vec<String>>,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum HeldBoundary {
+    /// Reserving or proposing a new attempt.
+    Admission,
+    Delivery,
+    Integration,
+}
+
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct CheckpointDecision {
     pub run_id: String,
@@ -194,6 +230,8 @@ pub(super) enum Next {
     SelectVerifier,
     AwaitApproval,
     CheckpointHeld,
+    /// A run pause holds new work until the local operator continues it.
+    Paused,
     Launch,
     ReconcileAttempt,
     InterpretReceipt,
@@ -297,6 +335,9 @@ impl Response {
             | Armed { run_id, .. }
             | ScopeRevised { run_id, .. }
             | CheckpointHeld { run_id, .. }
+            | TransitionHeld { run_id, .. }
+            | Paused { run_id, .. }
+            | CancellationRecorded { run_id, .. }
             | BudgetExhausted { run_id, .. }
             | DeadlineExpired { run_id, .. }
             | Observed { run_id, .. }
