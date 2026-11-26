@@ -15,13 +15,21 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::Result;
-use crate::repository::{Binding, Change, POLICY, validate_path, validate_verifier_id};
+use crate::repository::{
+    Binding, Change, POLICY, RepositoryView, validate_path, validate_verifier_id,
+};
 
 /// Prefix of the verifier id synthesized for each declaration.
 pub const VERIFIER_PREFIX: &str = "generated.";
 pub const MAX_DECLARATIONS: usize = 64;
 const MAX_PATHS: usize = 128;
 const MAX_MANIFEST_ENTRIES: usize = 4096;
+const MAX_MARKER: usize = 256;
+/// Owned files above this size are compared as unavailable.
+pub const OUTPUT_FILE_LIMIT: usize = 16 * 1024 * 1024;
+/// Separates an owned path from a region number in manifest and comparison
+/// paths: `client/api.py#region-2` is the second generated region.
+pub const REGION_SEPARATOR: &str = "#region-";
 
 /// One `[[generated]]` entry of the repository policy: the outputs a generator
 /// owns, the sources it reads, and the command that regenerates them.
@@ -38,6 +46,112 @@ pub struct Declaration {
     /// a `sha256sum` manifest of the regenerated outputs, with paths relative
     /// to the repository root.
     pub argv: Vec<String>,
+    /// Owned files mix maintained text with generated regions between these
+    /// marker lines. Only the regions belong to the generator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regions: Option<Markers>,
+}
+
+/// A line containing `begin` opens a generated region and the next line
+/// containing `end` closes it; the marker lines themselves are maintained.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Markers {
+    pub begin: String,
+    pub end: String,
+}
+
+/// An owned file split at its markers.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Regions {
+    /// Bodies of the generated regions, in order.
+    pub generated: Vec<String>,
+    /// Everything else, marker lines included.
+    pub maintained: String,
+}
+
+impl Markers {
+    /// Split TEXT at the markers; `None` when they do not pair up.
+    pub fn split(&self, text: &str) -> Option<Regions> {
+        let mut regions = Regions {
+            generated: Vec::new(),
+            maintained: String::new(),
+        };
+        let mut open: Option<String> = None;
+        for line in text.split_inclusive('\n') {
+            match open.as_mut() {
+                None if line.contains(&self.end) => return None,
+                None => {
+                    if line.contains(&self.begin) {
+                        open = Some(String::new());
+                    }
+                    regions.maintained.push_str(line);
+                }
+                Some(_) if line.contains(&self.begin) => return None,
+                Some(body) if !line.contains(&self.end) => body.push_str(line),
+                Some(_) => {
+                    regions.generated.extend(open.take());
+                    regions.maintained.push_str(line);
+                }
+            }
+        }
+        open.is_none().then_some(regions)
+    }
+
+    fn validate(&self) -> Result<()> {
+        for marker in [&self.begin, &self.end] {
+            if marker.trim().is_empty() || marker.len() > MAX_MARKER || marker.contains('\n') {
+                return Err("generated region markers must be short single lines".into());
+            }
+        }
+        if self.begin.contains(&self.end) || self.end.contains(&self.begin) {
+            return Err("generated region markers must not contain each other".into());
+        }
+        Ok(())
+    }
+
+    /// Digests of each generated region of BYTES, keyed `path#region-N` from
+    /// one; a single `None` entry when the file does not split.
+    pub fn digests(&self, path: &str, bytes: &[u8]) -> BTreeMap<String, Option<String>> {
+        match std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| self.split(text))
+        {
+            Some(regions) => regions
+                .generated
+                .iter()
+                .enumerate()
+                .map(|(index, body)| {
+                    (
+                        format!("{path}{REGION_SEPARATOR}{}", index + 1),
+                        Some(sha256_hex(body.as_bytes())),
+                    )
+                })
+                .collect(),
+            None => BTreeMap::from([(format!("{path}{REGION_SEPARATOR}1"), None)]),
+        }
+    }
+
+    /// Which part of an owned file a change touched.
+    fn scope(&self, base: Option<&[u8]>, candidate: Option<&[u8]>) -> RegionScope {
+        let split = |bytes: Option<&[u8]>| {
+            bytes
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .and_then(|text| self.split(text))
+        };
+        match (split(base), split(candidate)) {
+            (Some(base), Some(candidate)) => match (
+                base.generated == candidate.generated,
+                base.maintained == candidate.maintained,
+            ) {
+                (true, false) => RegionScope::Maintained,
+                (false, true) => RegionScope::Generated,
+                (false, false) => RegionScope::Both,
+                (true, true) => RegionScope::Unresolved,
+            },
+            _ => RegionScope::Unresolved,
+        }
+    }
 }
 
 /// The regeneration contract a synthesized verifier carries.
@@ -46,6 +160,10 @@ pub struct Declaration {
 pub struct Regeneration {
     pub format: ManifestFormat,
     pub outputs: Vec<String>,
+    /// Owned files carry generated regions, and the manifest reports each
+    /// region's digest as well as the whole file's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regions: Option<Markers>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -80,6 +198,7 @@ impl Declaration {
             regeneration: Some(Box::new(Regeneration {
                 format: ManifestFormat::Sha256sum,
                 outputs: self.outputs.clone(),
+                regions: self.regions.clone(),
             })),
         }
     }
@@ -116,6 +235,9 @@ pub fn validate(declarations: &[Declaration]) -> Result<()> {
         }
         for path in declaration.outputs.iter().chain(&declaration.sources) {
             validate_path(path)?;
+        }
+        if let Some(markers) = &declaration.regions {
+            markers.validate()?;
         }
         if declaration.outputs.iter().any(|path| path == POLICY) {
             return Err("the repository policy cannot be a generated output".into());
@@ -159,6 +281,21 @@ pub struct ClassifiedChange {
     pub status: String,
     pub declaration: String,
     pub role: Role,
+    /// For a modified output of a declaration with regions: which part the
+    /// change touched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<RegionScope>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RegionScope {
+    /// Only maintained text changed; every generated region is identical.
+    Maintained,
+    Generated,
+    Both,
+    /// Either side is unreadable or its markers do not pair up.
+    Unresolved,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -168,6 +305,8 @@ pub enum Role {
     GenerationSource,
     /// An output the generator also reads.
     PreimageOutput,
+    /// An owned file whose change stays inside maintained text.
+    MaintainedRegion,
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -191,7 +330,13 @@ pub enum FindingKind {
 /// Classify CHANGES against DECLARATIONS read from the base policy. The policy
 /// file itself counts as a source of every declaration, since it holds the
 /// generator command.
-pub fn classify(declarations: &[Declaration], changes: &[Change]) -> Classification {
+/// SCOPE tells which region a modified owned file's change touched, for
+/// declarations with regions.
+pub fn classify(
+    declarations: &[Declaration],
+    changes: &[Change],
+    scope: &dyn Fn(&Markers, &Change) -> RegionScope,
+) -> Classification {
     let mut classification = Classification::default();
     for declaration in declarations {
         let mut edited = Vec::new();
@@ -199,15 +344,21 @@ pub fn classify(declarations: &[Declaration], changes: &[Change]) -> Classificat
         for change in changes {
             let owned = declaration.owns(&change.path);
             let read = declaration.reads(&change.path);
+            let region = declaration
+                .regions
+                .as_ref()
+                .filter(|_| owned && change.status == "M")
+                .map(|markers| scope(markers, change));
             let role = match (owned, read) {
                 (true, true) => Role::PreimageOutput,
+                (true, false) if region == Some(RegionScope::Maintained) => Role::MaintainedRegion,
                 (true, false) => Role::GeneratedOutput,
                 (false, true) => Role::GenerationSource,
                 (false, false) => continue,
             };
             if read {
                 inputs.push(change.path.clone());
-            } else {
+            } else if role == Role::GeneratedOutput {
                 edited.push(change.path.clone());
             }
             classification.changes.push(ClassifiedChange {
@@ -215,6 +366,7 @@ pub fn classify(declarations: &[Declaration], changes: &[Change]) -> Classificat
                 status: change.status.clone(),
                 declaration: declaration.id.clone(),
                 role,
+                region,
             });
         }
         let finding = |kind, paths| Finding {
@@ -233,6 +385,43 @@ pub fn classify(declarations: &[Declaration], changes: &[Change]) -> Classificat
         }
     }
     classification
+}
+
+/// Classify the changes between two trees, reading owned files with regions
+/// to tell maintained edits from generated ones.
+pub fn classify_trees(
+    repository: &dyn RepositoryView,
+    declarations: &[Declaration],
+    base: &str,
+    candidate: &str,
+    changes: &[Change],
+) -> Result<Classification> {
+    let objects = |tree: &str| -> Result<BTreeMap<String, String>> {
+        if declarations
+            .iter()
+            .all(|declaration| declaration.regions.is_none())
+        {
+            return Ok(BTreeMap::new());
+        }
+        Ok(repository
+            .entries(tree)?
+            .into_iter()
+            .filter(|entry| entry.is_regular())
+            .map(|entry| (entry.path, entry.object))
+            .collect())
+    };
+    let (before, after) = (objects(base)?, objects(candidate)?);
+    let read = |objects: &BTreeMap<String, String>, path: &str| {
+        objects
+            .get(path)
+            .and_then(|object| repository.blob(object, OUTPUT_FILE_LIMIT).ok())
+    };
+    Ok(classify(declarations, changes, &|markers, change| {
+        markers.scope(
+            read(&before, &change.path).as_deref(),
+            read(&after, &change.path).as_deref(),
+        )
+    }))
 }
 
 /// Whether a regeneration reproduces the candidate's generated outputs.
@@ -295,6 +484,9 @@ pub enum OutputState {
     OutsideOwnership,
     /// The candidate file could not be read within the hashing limit.
     CandidateUnavailable,
+    /// The candidate file has generated regions the manifest reports no
+    /// digest for, so a stale region could pass unnoticed.
+    RegionsNotReported,
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -314,13 +506,20 @@ pub fn parse_manifest(text: &str) -> Result<BTreeMap<String, String>> {
             .or_else(|| rest.strip_prefix(" *"))
             .ok_or("manifest line needs two separators")?;
         let path = path.strip_prefix("./").unwrap_or(path);
+        if let Some((file, region)) = path.split_once(REGION_SEPARATOR) {
+            validate_path(file)?;
+            if !region.parse::<usize>().is_ok_and(|number| number > 0) {
+                return Err(format!("manifest region {path} needs a positive number").into());
+            }
+        } else {
+            validate_path(path)?;
+        }
         if !digest
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         {
             return Err("manifest digest is not lowercase SHA-256 hex".into());
         }
-        validate_path(path)?;
         if entries.insert(path.to_owned(), digest.to_owned()).is_some() {
             return Err(format!("manifest lists {path} twice").into());
         }
@@ -335,7 +534,8 @@ pub fn parse_manifest(text: &str) -> Result<BTreeMap<String, String>> {
 }
 
 /// Compare a regeneration manifest with the candidate's owned files, given as
-/// path and digest (`None` when unreadable).
+/// path and digest (`None` when unreadable). With regions, the candidate also
+/// lists each region as `path#region-N`.
 pub fn compare(
     regeneration: &Regeneration,
     manifest: &BTreeMap<String, String>,
@@ -347,8 +547,18 @@ pub fn compare(
         .map(|path| {
             let regenerated = manifest.get(path).cloned();
             let present = candidate.get(path).cloned();
+            let file = path
+                .split_once(REGION_SEPARATOR)
+                .map_or(path.as_str(), |split| split.0);
+            let reported = || {
+                let prefix = format!("{file}{REGION_SEPARATOR}");
+                manifest.keys().any(|key| key.starts_with(&prefix))
+            };
             let state = match (&regenerated, &present) {
-                _ if !under(path, &regeneration.outputs) => OutputState::OutsideOwnership,
+                _ if !under(file, &regeneration.outputs) => OutputState::OutsideOwnership,
+                (None, Some(_)) if file != path.as_str() && !reported() => {
+                    OutputState::RegionsNotReported
+                }
                 (Some(_), None) => OutputState::MissingInCandidate,
                 (None, _) => OutputState::NotRegenerated,
                 (Some(_), Some(None)) => OutputState::CandidateUnavailable,
@@ -408,7 +618,12 @@ mod tests {
                 "schema/client.json".to_owned(),
             ],
             argv: vec!["sh".to_owned(), "tools/gen.sh".to_owned()],
+            regions: None,
         }
+    }
+
+    fn classify(declarations: &[Declaration], changes: &[Change]) -> Classification {
+        super::classify(declarations, changes, &|_, _| RegionScope::Unresolved)
     }
 
     fn change(path: &str) -> Change {
@@ -514,6 +729,104 @@ mod tests {
             &format!("{a}  ../x"),
         ] {
             assert!(parse_manifest(malformed).is_err(), "{malformed}");
+        }
+    }
+
+    #[test]
+    fn regions_separate_maintained_edits_from_stale_generated_text() {
+        let markers = Markers {
+            begin: "BEGIN GENERATED".to_owned(),
+            end: "END GENERATED".to_owned(),
+        };
+        let file = |manual: &str, columns: &str| {
+            format!("{manual}\n# BEGIN GENERATED\n{columns}\n# END GENERATED\n")
+        };
+        let base = file("def total(): ...", "COLUMNS = ['id']");
+        let split = markers.split(&base).unwrap();
+        assert_eq!(split.generated, ["COLUMNS = ['id']\n"]);
+        assert!(split.maintained.contains("def total()"));
+        for unbalanced in [
+            "# END GENERATED\n",
+            "# BEGIN GENERATED\n",
+            "# BEGIN GENERATED\n# BEGIN GENERATED\n",
+        ] {
+            assert!(markers.split(unbalanced).is_none(), "{unbalanced}");
+        }
+        let manual = file("def total(): return 0", "COLUMNS = ['id']");
+        let stale = file("def total(): ...", "COLUMNS = ['id', 'note']");
+        let scope = |after: &str| markers.scope(Some(base.as_bytes()), Some(after.as_bytes()));
+        assert_eq!(scope(&manual), RegionScope::Maintained);
+        assert_eq!(scope(&stale), RegionScope::Generated);
+        assert_eq!(scope(&file("x", "y")), RegionScope::Both);
+        assert_eq!(scope("# BEGIN GENERATED\n"), RegionScope::Unresolved);
+
+        let mut declaration = declaration();
+        declaration.regions = Some(markers.clone());
+        validate(std::slice::from_ref(&declaration)).unwrap();
+        let classified = super::classify(
+            std::slice::from_ref(&declaration),
+            &[change("gen/client.py")],
+            &|_, _| RegionScope::Maintained,
+        );
+        assert_eq!(classified.changes[0].role, Role::MaintainedRegion);
+        assert_eq!(classified.changes[0].region, Some(RegionScope::Maintained));
+        assert!(classified.findings.is_empty());
+        let mut nested = declaration.clone();
+        nested.regions = Some(Markers {
+            begin: "GENERATED".to_owned(),
+            end: "END GENERATED".to_owned(),
+        });
+        assert!(validate(&[nested]).is_err());
+
+        // The regenerated file kept the manual edit and refreshed the region.
+        let fresh = file("def total(): return 0", "COLUMNS = ['id', 'note']");
+        let regeneration = declaration.binding().regeneration.unwrap();
+        let candidate_of = |text: &str| {
+            let mut candidate = markers.digests("gen/client.py", text.as_bytes());
+            candidate.insert(
+                "gen/client.py".to_owned(),
+                Some(sha256_hex(text.as_bytes())),
+            );
+            candidate
+        };
+        let manifest = parse_manifest(
+            &candidate_of(&fresh)
+                .into_iter()
+                .map(|(path, digest)| format!("{}  {path}\n", digest.unwrap()))
+                .collect::<String>(),
+        )
+        .unwrap();
+        assert!(manifest.contains_key("gen/client.py#region-1"));
+        let states = |candidate: &BTreeMap<String, Option<String>>, manifest| {
+            let (status, outputs) = compare(&regeneration, manifest, candidate);
+            let states: Vec<_> = outputs
+                .into_iter()
+                .map(|output| (output.path, output.state))
+                .collect();
+            (status, states)
+        };
+        let (status, _) = states(&candidate_of(&fresh), &manifest);
+        assert_eq!(status, Status::RegeneratedOutputsMatch);
+        // A candidate that carries the manual edit forward with a stale region.
+        let carried = file("def total(): return 0", "COLUMNS = ['id']");
+        let (status, outputs) = states(&candidate_of(&carried), &manifest);
+        assert_eq!(status, Status::RegeneratedOutputsDiffer);
+        assert_eq!(
+            outputs,
+            [
+                ("gen/client.py".to_owned(), OutputState::Differs),
+                ("gen/client.py#region-1".to_owned(), OutputState::Differs),
+            ]
+        );
+        // An observer reporting whole files only cannot vouch for the region.
+        let mut whole = manifest.clone();
+        whole.retain(|path, _| !path.contains(REGION_SEPARATOR));
+        let (status, outputs) = states(&candidate_of(&fresh), &whole);
+        assert_eq!(status, Status::RegeneratedOutputsDiffer);
+        assert_eq!(outputs[1].1, OutputState::RegionsNotReported);
+        for malformed in ["gen/a.py#region-0", "gen/a.py#region-x", "../a#region-1"] {
+            let line = format!("{}  {malformed}", sha256_hex(b""));
+            assert!(parse_manifest(&line).is_err(), "{malformed}");
         }
     }
 }

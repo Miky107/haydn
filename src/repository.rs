@@ -275,7 +275,16 @@ impl TreeDiff {
             schema_version: 1,
             repository: repository.root().to_path_buf(),
             generated: (!declarations.is_empty())
-                .then(|| generated::classify(&declarations, &changes)),
+                .then(|| {
+                    generated::classify_trees(
+                        repository,
+                        &declarations,
+                        &base,
+                        &candidate,
+                        &changes,
+                    )
+                })
+                .transpose()?,
             changes,
             base,
             candidate,

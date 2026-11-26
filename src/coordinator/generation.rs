@@ -5,16 +5,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::Result;
-use crate::generated::{self, Check, Status};
+use crate::generated::{self, Check, OUTPUT_FILE_LIMIT, Status};
 use crate::repository::{Binding, RepositoryProvider, RepositoryView, policy_on_tree};
 
 use super::ports::RunStore;
 use super::receipt::Outcome;
 use super::reports::{comparison_run, report_stdout};
 use super::{Attempt, AttemptState, Run, approved_attempt};
-
-/// Owned files above this size are compared as unavailable.
-const OUTPUT_FILE_LIMIT: usize = 16 * 1024 * 1024;
 
 /// The regeneration check of a synthesized verifier; `None` for any other
 /// verifier.
@@ -64,11 +61,14 @@ pub(super) fn regeneration_check(
                 .iter()
                 .any(|output| Path::new(&entry.path).starts_with(output))
         {
-            let digest = repository
-                .blob(&entry.object, OUTPUT_FILE_LIMIT)
-                .ok()
-                .map(|bytes| generated::sha256_hex(&bytes));
-            candidate.insert(entry.path, digest);
+            let bytes = repository.blob(&entry.object, OUTPUT_FILE_LIMIT).ok();
+            if let Some(markers) = &regeneration.regions {
+                candidate.extend(match &bytes {
+                    Some(bytes) => markers.digests(&entry.path, bytes),
+                    None => BTreeMap::new(),
+                });
+            }
+            candidate.insert(entry.path, bytes.map(|bytes| generated::sha256_hex(&bytes)));
         }
     }
     (check.status, check.outputs) = generated::compare(regeneration, &manifest, &candidate);
@@ -117,10 +117,17 @@ pub fn generated_evidence(
             )?);
         }
     }
+    let classification = generated::classify_trees(
+        repository.as_ref(),
+        &policy.generated,
+        &base,
+        &candidate,
+        &changes,
+    )?;
     Ok(generated::Report {
         schema_version: 1,
         repository: repository.root().to_path_buf(),
-        classification: generated::classify(&policy.generated, &changes),
+        classification,
         base,
         candidate,
         policy_tree,

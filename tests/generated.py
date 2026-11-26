@@ -127,6 +127,41 @@ class Generated(unittest.TestCase):
         ).stdout)
         self.assertEqual(review["generated"], {"changes": [], "findings": []})
 
+    def test_regions_separate_maintained_edits_from_generated_ones(self):
+        policy = POLICY + '[generated.regions]\nbegin = "BEGIN GENERATED"\nend = "END GENERATED"\n'
+
+        def mixed(manual, columns):
+            return f"{manual}\n# BEGIN GENERATED\nCOLUMNS = {columns!r}\n# END GENERATED\n"
+
+        base = self.fixture.tree({
+            ".haydn.toml": policy,
+            "api/columns.csv": "id,total\n",
+            "client/generated/columns.py": mixed("def total(): ...", ["id", "total"]),
+        })
+        discover = json.loads(self.fixture.cli("discover", "--policy-ref", base).stdout)
+        self.assertEqual(discover["verifications"][0]["regeneration"]["regions"], {
+            "begin": "BEGIN GENERATED", "end": "END GENERATED",
+        })
+        cases = {
+            "manual": (mixed("def total(): return 0", ["id", "total"]), "maintained_region", "maintained", []),
+            "stale": (mixed("def total(): ...", ["id"]), "generated_output", "generated", ["hand_edited_output"]),
+            "unbalanced": ("# BEGIN GENERATED\n", "generated_output", "unresolved", ["hand_edited_output"]),
+        }
+        for name, (text, role, region, findings) in cases.items():
+            with self.subTest(name=name):
+                candidate = self.fixture.tree({"client/generated/columns.py": text})
+                result = self.report(
+                    "generated", "--base", base, "--candidate", candidate, schema="generated-output",
+                )
+                change, = result["changes"]
+                self.assertEqual((change["role"], change["region"]), (role, region))
+                self.assertEqual([finding["kind"] for finding in result["findings"]], findings)
+        broken = policy.replace('end = "END GENERATED"', 'end = "GENERATED"')
+        rejected = json.loads(self.fixture.cli(
+            "discover", "--policy-ref", self.fixture.tree({".haydn.toml": broken}),
+        ).stdout)
+        self.assertIn("must not contain each other", rejected["diagnostics"][0])
+
     @unittest.skipUnless(os.environ.get("HAYDN_TEST_RUNNER"), "requires a local Docker runner")
     def test_regeneration_on_the_exact_candidate_decides_the_required_check(self):
         runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
