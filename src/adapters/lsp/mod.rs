@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 
 use crate::analysis::{
     definitions::{
-        DefinitionIdentity, DefinitionInput, DefinitionLocation, DefinitionObservation, Encoding,
-        Occurrence, Position, Range, position_at,
+        ConfigurationProfile, DefinitionIdentity, DefinitionInput, DefinitionLocation,
+        DefinitionObservation, Encoding, Occurrence, Position, Range, ServerConfiguration,
+        position_at,
     },
     ports::DefinitionProvider,
 };
@@ -149,29 +150,11 @@ pub struct ServerBinding<'a> {
 pub enum ConfigurationBinding<'a> {
     Configured {
         configuration_source: Option<&'a str>,
-        configuration: Configuration<'a>,
+        configuration: ServerConfiguration,
     },
     Unavailable {
         unavailable: &'a str,
     },
-}
-
-#[derive(Serialize)]
-pub struct Configuration<'a> {
-    profile: ProfileMethod,
-    executable: &'a str,
-    language: &'static str,
-    compiler_driver: &'static str,
-    compile_directory: String,
-    compile_flags: &'a [String],
-    server_args: [&'static str; 6],
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-enum ProfileMethod {
-    CompilationDatabaseV1,
-    IsolatedTranslationUnitV1,
 }
 
 impl ConfiguredClangd<'_> {
@@ -185,19 +168,19 @@ impl ConfiguredClangd<'_> {
         }
     }
 
-    fn configuration<'a>(&'a self, profile: &'a Profile) -> Configuration<'a> {
-        Configuration {
+    fn configuration(&self, profile: &Profile) -> ServerConfiguration {
+        ServerConfiguration {
             profile: if profile.database.is_some() {
-                ProfileMethod::CompilationDatabaseV1
+                ConfigurationProfile::CompilationDatabaseV1
             } else {
-                ProfileMethod::IsolatedTranslationUnitV1
+                ConfigurationProfile::IsolatedTranslationUnitV1
             },
-            executable: &self.server.executable,
-            language: self.server.language.id(),
-            compiler_driver: profile.driver,
+            executable: self.server.executable.clone(),
+            language: self.server.language.id().into(),
+            compiler_driver: profile.driver.into(),
             compile_directory: projected(&profile.directory),
-            compile_flags: &profile.flags,
-            server_args: SERVER_ARGS,
+            compile_flags: profile.flags.clone(),
+            server_args: SERVER_ARGS.map(str::to_owned).into(),
         }
     }
 }
@@ -249,8 +232,7 @@ impl DefinitionProvider for ConfiguredClangd<'_> {
         argv.extend(SERVER_ARGS.map(str::to_owned));
         let text = input.sources[input.occurrence.path].clone();
         let byte = input.occurrence.byte;
-        // `DefinitionIdentity` in analysis stores the configuration as JSON.
-        let configuration = serde_json::to_value(self.configuration(profile))?;
+        let configuration = self.configuration(profile);
         let identity = self.server.runtime.image().to_owned();
         let mut observation = self
             .server
@@ -423,7 +405,7 @@ fn run_definition(
     text: String,
     byte: usize,
     artifact: String,
-    configuration: serde_json::Value,
+    configuration: ServerConfiguration,
 ) -> Result<DefinitionObservation> {
     wire.send(
         "initialize",
@@ -518,7 +500,7 @@ fn run_definition(
             server: name,
             version,
             artifact,
-            configuration,
+            configuration: Box::new(configuration),
             configuration_source: None,
         },
         encoding,

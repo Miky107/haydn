@@ -350,9 +350,12 @@ mod tests {
             false,
             None,
         )?;
-        let report = serde_json::to_value(report)?;
-        assert_eq!(report["structural"]["provider"]["id"], "fixture");
-        assert_eq!(report["structural"]["files"][0]["after"], "parsed");
+        let Report::Structural(report) = report else {
+            panic!("complexity was not requested");
+        };
+        let structural = report.structural.expect("the provider responded");
+        assert_eq!(structural.provider.id, "fixture");
+        assert!(structural.files[0].after == Coverage::Parsed);
         Ok(())
     }
 }

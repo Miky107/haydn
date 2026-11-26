@@ -5,7 +5,6 @@ use std::{
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::Result;
 
@@ -36,11 +35,29 @@ pub struct DefinitionIdentity {
     pub server: String,
     pub version: String,
     pub artifact: String,
-    /// The server's own configuration, opaque to Haydn: reports compare it
-    /// only for equality.
-    pub configuration: Value,
+    /// Reports compare the configuration only for equality.
+    pub configuration: Box<ServerConfiguration>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub configuration_source: Option<String>,
+}
+
+/// How the language server was configured for one side of a comparison.
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ServerConfiguration {
+    pub profile: ConfigurationProfile,
+    pub executable: String,
+    pub language: String,
+    pub compiler_driver: String,
+    pub compile_directory: String,
+    pub compile_flags: Vec<String>,
+    pub server_args: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigurationProfile {
+    CompilationDatabaseV1,
+    IsolatedTranslationUnitV1,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -381,7 +398,6 @@ fn offset_at(text: &str, position: Position, encoding: Encoding) -> Option<usize
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn maps_only_exact_positions_across_unicode_and_crlf() {
@@ -463,7 +479,15 @@ mod tests {
                         server: "test".into(),
                         version: "1".into(),
                         artifact: "fixture".into(),
-                        configuration: json!({}),
+                        configuration: Box::new(ServerConfiguration {
+                            profile: ConfigurationProfile::IsolatedTranslationUnitV1,
+                            executable: "test".into(),
+                            language: "c".into(),
+                            compiler_driver: "cc".into(),
+                            compile_directory: "/repo".into(),
+                            compile_flags: Vec::new(),
+                            server_args: Vec::new(),
+                        }),
                         configuration_source: None,
                     },
                     encoding: Encoding::Utf16,
@@ -485,19 +509,40 @@ mod tests {
             occurrence,
             provider: &Provider,
         };
-        let report =
-            serde_json::to_value(compare(&Snapshot, Path::new("/repo"), side(), side(), &[])?)?;
-        assert_eq!(report["comparison"], "coverage_incomplete");
+        let DefinitionReport::Compared {
+            baseline,
+            comparison,
+            ..
+        } = compare(&Snapshot, Path::new("/repo"), side(), side(), &[])?
+        else {
+            panic!("the comparison ran");
+        };
+        assert!(matches!(comparison, Outcome::CoverageIncomplete));
+        let SideObservation::Observed {
+            locations,
+            coverage_gaps,
+            ..
+        } = *baseline
+        else {
+            panic!("the baseline was observed");
+        };
         assert_eq!(
-            report["baseline"]["locations"],
-            json!([{"path": "selected", "start_byte": 4, "end_byte": 8}])
+            locations
+                .iter()
+                .map(|location| (
+                    location.path.as_str(),
+                    location.start_byte,
+                    location.end_byte
+                ))
+                .collect::<Vec<_>>(),
+            [("selected", 4, 8)]
         );
         assert_eq!(
-            report["baseline"]["coverage_gaps"],
-            json!([
+            coverage_gaps.into_iter().collect::<Vec<_>>(),
+            [
                 "definition_target_outside_snapshot",
                 "invalid_definition_range"
-            ])
+            ]
         );
         Ok(())
     }
