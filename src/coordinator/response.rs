@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 
 use super::delivery::{Delivery, DeliveryEvidence};
 use super::evaluation::{Evaluation, Independence};
+use super::experiments::{
+    AttemptAdmission, AttemptRecord, EffectReconciliation, ExperimentDecision, ExperimentRefusal,
+    ExperimentStop,
+};
 use super::receipt::Receipt;
 use super::scope::ScopeRevision;
 use super::{Attempt, AttemptState};
@@ -84,6 +88,16 @@ pub(super) enum Disposition {
         observed_at_ms: u64,
         decided_revision: String,
     },
+    /// A design experiment is open for attempts (ADR 0049).
+    ExperimentOpened(ExperimentDecision),
+    /// The experiment is recorded, but no attempt can be admitted.
+    ExperimentNotAdmitted(ExperimentRefusal),
+    ExperimentAttemptAdmitted(AttemptAdmission),
+    ExperimentAttemptRecorded(Box<AttemptRecord>),
+    ExperimentEffectReconciled(EffectReconciliation),
+    /// A limit, the grant or the stop condition ended admission.
+    ExperimentStopped(ExperimentStop),
+    ExperimentConcluded(ExperimentDecision),
     Observed {
         run_id: String,
         attempt_id: String,
@@ -302,6 +316,12 @@ impl Response {
             Inspected(inspection) => Some(&inspection.run_id),
             VerificationInspected(verification) => Some(&verification.run_id),
             HandoffInspected(handoff) => Some(&handoff.run_id),
+            ExperimentOpened(decision) | ExperimentConcluded(decision) => Some(&decision.run_id),
+            ExperimentNotAdmitted(refusal) => Some(&refusal.run_id),
+            ExperimentAttemptAdmitted(admission) => Some(&admission.run_id),
+            ExperimentAttemptRecorded(record) => Some(&record.run_id),
+            ExperimentEffectReconciled(effect) => Some(&effect.run_id),
+            ExperimentStopped(stop) => Some(&stop.run_id),
             Unsupported(_)
             | Rejected(_)
             | Cancelled(_)

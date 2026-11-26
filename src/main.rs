@@ -248,6 +248,13 @@ enum Command {
         #[arg(long)]
         run: String,
     },
+    /// Report the design experiments of one run and how their arms compare.
+    Experiments {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+    },
     /// Read a versioned JSON request from stdin.
     Coordinator {
         #[arg(long)]
@@ -881,6 +888,10 @@ fn run(cli: Cli) -> Result<()> {
         Command::Budget { store, run } => {
             let store = run_store(store)?;
             emit(&coordinator::budget_report(run_context(&store)?, &run)?)
+        }
+        Command::Experiments { store, run } => {
+            let store = run_store(store)?;
+            emit(&coordinator::experiment_report(run_context(&store)?, &run)?)
         }
         Command::Coordinator { store, runner } => {
             let store = run_store(store)?;

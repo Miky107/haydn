@@ -1,6 +1,7 @@
 mod delivery;
 mod evaluation;
 mod execution;
+mod experiments;
 mod generation;
 mod lease;
 mod limits;
@@ -43,6 +44,7 @@ use evaluation::{Evaluation, review_for_delivery};
 pub use evaluation::{ReviewerAttestation, prepare_review, record_review};
 pub use execution::supervise;
 use execution::{launch, observe_execution};
+pub use experiments::ExperimentReport;
 pub use generation::generated_evidence;
 use generation::regeneration_check;
 pub use limits::BudgetReport;
@@ -103,6 +105,8 @@ struct Run {
     limits: RunLimits,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lease: Option<Lease>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    experiments: Vec<experiments::Experiment>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -595,6 +599,17 @@ pub fn budget_report(context: RunContext<'_>, run_id: &str) -> Result<BudgetRepo
         .report(&run.id, run.revision, &run.attempts, context.clock))
 }
 
+/// Report the design experiments of one run and how their arms compare.
+pub fn experiment_report(context: RunContext<'_>, run_id: &str) -> Result<ExperimentReport> {
+    let store = context.store;
+    if !store.exists() {
+        return Err("run store does not exist".into());
+    }
+    let records = store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("run does not exist")?;
+    Ok(experiments::report(&run, context.clock))
+}
+
 pub fn handoff(
     context: RunContext<'_>,
     repository: &Path,
@@ -725,6 +740,7 @@ fn submit(
                 deliveries: Vec::new(),
                 limits,
                 lease: None,
+                experiments: Vec::new(),
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {
@@ -794,6 +810,13 @@ fn submit(
                     )?,
                     selection @ (Input::Reserve { .. } | Input::Propose { .. }) => {
                         reserve(context, tx.as_ref(), &mut run, selection)?
+                    }
+                    experiment @ (Input::OpenExperiment { .. }
+                    | Input::AdmitExperimentAttempt { .. }
+                    | Input::RecordExperimentAttempt { .. }
+                    | Input::ReconcileExperimentEffect { .. }
+                    | Input::ConcludeExperiment { .. }) => {
+                        experiments::submit(context, tx.as_ref(), &mut run, experiment)?
                     }
                     Input::Open { .. } => unreachable!(),
                 }

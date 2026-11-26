@@ -153,7 +153,7 @@ pub(super) fn record(
         experiment.state = ExperimentState::Stopped;
         experiment.stop = Some(reason.clone());
     }
-    record_run(tx, run, "experiment_attempt_recorded")?;
+    record_run(tx, clock, run, "experiment_attempt_recorded")?;
     Ok(
         Disposition::ExperimentAttemptRecorded(Box::new(AttemptRecord {
             run_id: run.id.clone(),
@@ -171,6 +171,7 @@ pub(super) fn record(
 }
 
 pub(super) fn reconcile(
+    clock: &dyn Clock,
     tx: &dyn Transaction,
     run: &mut Run,
     experiment_id: &str,
@@ -206,7 +207,7 @@ pub(super) fn reconcile(
         return Ok(reject(error.to_string()));
     }
     effect.state = state.clone();
-    record_run(tx, run, "experiment_effect_reconciled")?;
+    record_run(tx, clock, run, "experiment_effect_reconciled")?;
     Ok(
         Disposition::ExperimentEffectReconciled(EffectReconciliation {
             run_id: run.id.clone(),
@@ -220,6 +221,7 @@ pub(super) fn reconcile(
 }
 
 pub(super) fn conclude(
+    clock: &dyn Clock,
     tx: &dyn Transaction,
     run: &mut Run,
     experiment_id: &str,
@@ -262,7 +264,7 @@ pub(super) fn conclude(
     }
     experiment.state = ExperimentState::Concluded;
     experiment.conclusion = Some(conclusion);
-    record_run(tx, run, "experiment_concluded")?;
+    record_run(tx, clock, run, "experiment_concluded")?;
     Ok(Disposition::ExperimentConcluded(ExperimentDecision {
         run_id: run.id.clone(),
         experiment_id: experiment_id.to_owned(),

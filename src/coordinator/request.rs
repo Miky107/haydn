@@ -7,6 +7,9 @@ use crate::limits::{Budget, Deadline};
 use crate::{checkpoint::Control, repository::Binding};
 
 use super::evaluation::ReviewerAttestation;
+use super::experiments::{
+    EffectOutcome, ExperimentConclusion, ExperimentObservation, ExperimentProtocol,
+};
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -108,6 +111,27 @@ pub(super) enum Input {
     ReviseScope {
         scope: Vec<String>,
         reason: String,
+    },
+    OpenExperiment {
+        protocol: Box<ExperimentProtocol>,
+    },
+    AdmitExperimentAttempt {
+        experiment_id: String,
+        arm: String,
+    },
+    RecordExperimentAttempt {
+        experiment_id: String,
+        attempt_id: String,
+        observation: ExperimentObservation,
+    },
+    ReconcileExperimentEffect {
+        experiment_id: String,
+        effect_id: String,
+        outcome: EffectOutcome,
+    },
+    ConcludeExperiment {
+        experiment_id: String,
+        conclusion: ExperimentConclusion,
     },
 }
 

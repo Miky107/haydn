@@ -77,6 +77,8 @@ pub enum Boundary {
     Start,
     Reconcile,
     CheckpointHeld,
+    /// Opening a design experiment or admitting one of its attempts.
+    Experiment,
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
