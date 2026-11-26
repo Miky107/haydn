@@ -1,6 +1,7 @@
 mod complexity;
 pub mod definitions;
 pub mod ports;
+pub mod reconcile;
 pub mod units;
 
 use std::collections::BTreeMap;
@@ -37,6 +38,8 @@ pub struct StructuralReport {
     pub git_changes: Vec<Change>,
     pub structural: Option<Response>,
     pub diagnostic: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_syntax: Option<crate::repository_syntax::Evidence>,
 }
 
 /// The `complexity` report: the structural report plus metric evidence.
@@ -90,6 +93,7 @@ pub fn compare(
         git_changes: changes.to_vec(),
         structural: report,
         diagnostic,
+        repository_syntax: None,
     };
     if !measure_complexity {
         return Ok(Report::Structural(Box::new(structural)));

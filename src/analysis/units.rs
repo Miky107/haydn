@@ -27,7 +27,7 @@ pub const DEFAULT_MAX_FILES: usize = 1000;
 pub const MAX_MATCHES: usize = 10;
 const SCORE: &str = "jaccard: shared shingles divided by the union of both units' shingles";
 
-type Extracted = BTreeMap<String, FileUnits>;
+pub(crate) type Extracted = BTreeMap<String, FileUnits>;
 
 /// The `surface` report: exported declarations the change adds, removes or alters.
 #[derive(Serialize, JsonSchema)]
@@ -610,7 +610,7 @@ fn placement(subject: &str, other: &str) -> Placement {
     }
 }
 
-fn extract(
+pub(crate) fn extract(
     provider: &dyn UnitProvider,
     snapshots: &dyn SnapshotReader,
     tree: &str,

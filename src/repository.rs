@@ -538,6 +538,8 @@ pub struct Binding {
     /// Set only on the verifier synthesized from a `[[generated]]` declaration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regeneration: Option<Box<generated::Regeneration>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub syntax_report: Option<Box<provider_report::Binding>>,
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -596,6 +598,7 @@ impl Binding {
             self.metric_report.is_some(),
             self.dependency_report.is_some(),
             self.regeneration.is_some(),
+            self.syntax_report.is_some(),
         ]
         .into_iter()
         .filter(|present| *present)
@@ -607,11 +610,19 @@ impl Binding {
         for report in [
             self.metric_report.as_deref(),
             self.dependency_report.as_deref(),
+            self.syntax_report.as_deref(),
         ]
         .into_iter()
         .flatten()
         {
             report.validate()?;
+        }
+        if self
+            .syntax_report
+            .as_ref()
+            .is_some_and(|report| report.schema_version != crate::syntax_protocol::VERSION)
+        {
+            return Err("unsupported syntax report protocol version".into());
         }
         if let Some(report) = &self.case_report {
             report.validate()?;

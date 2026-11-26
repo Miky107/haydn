@@ -121,7 +121,7 @@ pub struct Grammar {
     pub abi_version: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Coverage {
     Parsed,
@@ -202,7 +202,9 @@ pub struct Context {
     pub condition: Option<String>,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct Span {
     pub start_byte: usize,

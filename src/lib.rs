@@ -21,6 +21,7 @@ pub mod packages;
 pub mod provider_report;
 pub mod repository;
 pub mod repository_metrics;
+pub mod repository_syntax;
 pub mod review;
 pub mod source;
 pub mod store;
