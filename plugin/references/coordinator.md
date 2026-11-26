@@ -108,6 +108,19 @@ scripts/haydn decide --run RUN_UUID --decision DECISION_UUID --digest DIGEST --o
 
 The digest binds the answer to the presentation the operator saw. A stale digest or a superseded decision is refused. When the decision's basis changed after it was presented, the answer is recorded against it and the decision is presented again. Option 1 keeps the held attempts under the current revision; option 2 retires them.
 
+## Revise the selected run's policy
+
+Use the same run when the operator adopts another policy tree. Present the policy ref and reason. The operator confirms the revision at a local interactive terminal.
+
+```sh
+scripts/haydn revise-policy --run RUN_UUID --revision REVISION --request-id REQUEST_UUID \
+  --policy-ref POLICY_REF --reason "OPERATOR_REASON"
+```
+
+The result lists added, removed and changed verifiers. Unstarted attempts of verifiers the new policy no longer binds are retired; launched ones are reconciled. Reserve again under the new policy.
+
+A `.haydn.toml` in a subdirectory declares verifiers and a `[workflow]` for that directory. It replaces an outer verifier of the same id only when it governs the whole scope; otherwise the verifier is listed in `policy_conflicts` and reserving it stays `pending` until the operator revises the policy or the scope. When the policy declares `[workflow]` stages, `status` adds a `workflow_step` to `select_verifier`: the next declared check without a successful receipt. Reserve it yourself; the workflow launches nothing.
+
 ## Inspect configured case coverage
 
 For an approved repository binding that already emits flat TAP 13, an optional `[verifications.case_report]` table in `.haydn.toml` can declare case names and verifier input paths.

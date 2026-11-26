@@ -9,6 +9,7 @@ mod findings;
 mod generation;
 mod lease;
 mod limits;
+mod policy;
 pub mod ports;
 mod receipt;
 mod reports;
@@ -32,8 +33,8 @@ use crate::cases::ReportState;
 use crate::checkpoint::{self, Checkpoint, Control, State, Step, Transition};
 use crate::dependencies;
 use crate::repository::{
-    Binding, Change, DeliveryPolicy, RepositoryProvider, RepositoryView, policy_on_tree,
-    validate_proposal, verifiers_outside_scope,
+    Binding, BoundWorkflow, Change, DeliveryPolicy, PolicyConflict, RepositoryProvider,
+    RepositoryView, policy_on_tree, validate_proposal, verifiers_outside_scope,
 };
 use lease::Lease;
 pub use lease::LeaseStatus;
@@ -57,6 +58,8 @@ pub use generation::generated_evidence;
 use generation::regeneration_check;
 pub use limits::BudgetReport;
 use limits::{Assessment, Boundary, RunLimits};
+use policy::{PolicyRevision, apply_policy_change, workflow_step};
+pub use policy::{WorkflowStep, revise_policy};
 use receipt::{Outcome, Receipt};
 pub use reports::{
     Metrics, compare_references, dependency_evidence, repository_metrics, repository_syntax,
@@ -129,6 +132,14 @@ struct Run {
     finding_dispositions: Vec<findings::RecordedDisposition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     scope_reconciliations: Vec<scope::ScopeReconciliation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    policy_revisions: Vec<PolicyRevision>,
+    /// The check order of the policy file that governs the whole scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workflow: Option<BoundWorkflow>,
+    /// Verifier ids that several policy files govern; reserving one waits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    policy_conflicts: Vec<PolicyConflict>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -530,6 +541,9 @@ fn inspect(
         deliveries: run.deliveries,
         task_revisions: run.task_revisions,
         decisions: run.decisions,
+        policy_revisions: run.policy_revisions,
+        workflow: run.workflow,
+        policy_conflicts: run.policy_conflicts,
     }))
     .into())
 }
@@ -782,6 +796,11 @@ fn submit(
             "scope revision requires local operator confirmation",
         ));
     }
+    if matches!(input, Input::RevisePolicy { .. }) && !operator_confirmed {
+        return Ok(reject(
+            "policy revision requires local operator confirmation",
+        ));
+    }
     if matches!(input, Input::ReviseTask { .. }) && !operator_confirmed {
         return Ok(reject("task revision requires local operator confirmation"));
     }
@@ -869,6 +888,9 @@ fn submit(
                 existing_work,
                 finding_dispositions: Vec::new(),
                 scope_reconciliations: Vec::new(),
+                policy_revisions: Vec::new(),
+                workflow: discovery.workflow,
+                policy_conflicts: discovery.conflicts,
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {
@@ -964,6 +986,18 @@ fn submit(
                         &mut run,
                         request_id,
                         scope,
+                        reason,
+                    )?,
+                    Input::RevisePolicy {
+                        policy_tree,
+                        reason,
+                    } => apply_policy_change(
+                        context.repositories,
+                        tx.as_ref(),
+                        context.clock,
+                        &mut run,
+                        request_id,
+                        policy_tree,
                         reason,
                     )?,
                     Input::ReviseTask {
@@ -1152,6 +1186,21 @@ fn reserve(
         return Ok(refuse(
             Disposition::Pending,
             "settle the existing attempt before reserving another",
+        ));
+    }
+    let requested = match &selection {
+        Input::Reserve { verifier, .. } => verifier,
+        Input::Propose { binding, .. } => &binding.id,
+        _ => unreachable!(),
+    };
+    if run
+        .policy_conflicts
+        .iter()
+        .any(|conflict| &conflict.verifier == requested)
+    {
+        return Ok(refuse(
+            Disposition::Pending,
+            "requested verifier is declared by several policy files for this scope; revise the policy or the scope",
         ));
     }
     let repo = repository_for_run(context.repositories, run)?;

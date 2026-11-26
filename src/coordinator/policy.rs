@@ -1,0 +1,270 @@
+//! `revise-policy`: the operator moves a run to another policy tree, and
+//! the workflow order that advises which declared check the agent runs next.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::scope::attempt_eligible;
+use super::{
+    AttemptState, Disposition, Input, Outcome, Request, Response, Run, clear_unused_steps,
+    dispatch, load_run, record_run, refuse, replay, repository_for_run, validate_id,
+};
+use crate::{
+    Result,
+    coordinator::ports::{Clock, Operator, RunContext, Transaction},
+    repository::{RepositoryPolicy, RepositoryProvider, policy_on_tree},
+};
+
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+pub(super) struct PolicyRevision {
+    request_id: String,
+    predecessor: String,
+    source: String,
+    reason: String,
+    previous_policy_tree: String,
+    policy_tree: String,
+    added_verifiers: Vec<String>,
+    removed_verifiers: Vec<String>,
+    /// Verifiers whose binding changed; their earlier receipts no longer count.
+    changed_verifiers: Vec<String>,
+    retired_attempts: Vec<String>,
+    reconciling_attempts: Vec<String>,
+}
+
+/// The next check of the run's workflow, in declared order, that has no
+/// successful receipt. The agent still reserves it explicitly.
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+pub struct WorkflowStep {
+    pub stage: String,
+    pub verifier: String,
+    /// The policy file that declares the workflow.
+    pub source: String,
+}
+
+struct PolicyChange {
+    discovery: RepositoryPolicy,
+    added_verifiers: Vec<String>,
+    removed_verifiers: Vec<String>,
+    changed_verifiers: Vec<String>,
+    retired_attempts: Vec<String>,
+    reconciling_attempts: Vec<String>,
+}
+
+pub fn revise_policy(
+    context: RunContext<'_>,
+    operator: &dyn Operator,
+    run_id: String,
+    revision: String,
+    request_id: String,
+    policy_ref: String,
+    reason: String,
+) -> Result<Response> {
+    validate_id(&request_id)?;
+    if reason.trim().is_empty()
+        || reason.chars().count() > 500
+        || reason.chars().any(char::is_control)
+    {
+        return Err("policy revision reason must contain 1 to 500 printable characters".into());
+    }
+    let conn = context.store.read()?;
+    let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
+    let policy_tree = repository_for_run(context.repositories, &run)?.tree(&policy_ref)?;
+    let request = Request::Submit {
+        schema_version: 1,
+        run_id: Some(run_id),
+        request_id: request_id.clone(),
+        expected_revision: Some(revision.clone()),
+        input: Input::RevisePolicy {
+            policy_tree: policy_tree.clone(),
+            reason: reason.clone(),
+        },
+    };
+    if let Some(result) = replay(
+        conn.as_ref(),
+        &request_id,
+        &serde_json::to_string(&request)?,
+    )? {
+        return Ok(result);
+    }
+    if revision != run.revision.to_string() {
+        return Ok(refuse(
+            Disposition::Stale,
+            "policy revision requires the current run revision",
+        ));
+    }
+    if policy_tree == run.policy_tree {
+        return Ok(refuse(
+            Disposition::Unchanged,
+            "the requested policy tree is the current policy tree",
+        ));
+    }
+    operator.require_available()?;
+    let change = plan_policy_change(context.repositories, &run, &policy_tree)?;
+    let conflicts: Vec<_> = change
+        .discovery
+        .conflicts
+        .iter()
+        .map(|conflict| &conflict.verifier)
+        .collect();
+    let presentation = format!(
+        "Confirm policy revision for the selected run.\nRepository: {:?}\nRun: {}\nRevision: {}\nScope: {:?}\nCurrent policy tree: {}\nRequested policy tree: {} ({:?})\nReason: {:?}\nAdded verifiers: {:?}\nRemoved verifiers: {:?}\nChanged verifiers: {:?}\nVerifiers pending a policy conflict: {:?}\nRetiring attempts: {:?}\nAttempts to reconcile: {:?}",
+        run.repository,
+        run.id,
+        revision,
+        run.scope,
+        run.policy_tree,
+        policy_tree,
+        policy_ref,
+        reason,
+        change.added_verifiers,
+        change.removed_verifiers,
+        change.changed_verifiers,
+        conflicts,
+        change.retired_attempts,
+        change.reconciling_attempts,
+    );
+    if !operator.confirm(&presentation, "revise")? {
+        return Ok(refuse(Disposition::Cancelled, "policy revision declined"));
+    }
+    drop(conn);
+    dispatch(context, request, None, true)
+}
+
+fn plan_policy_change(
+    repositories: &dyn RepositoryProvider,
+    run: &Run,
+    policy_tree: &str,
+) -> Result<PolicyChange> {
+    let repo = repository_for_run(repositories, run)?;
+    let discovery = policy_on_tree(
+        repo.as_ref(),
+        policy_tree,
+        &run.scope,
+        &run.instruction_files,
+    )?;
+    let mut change = PolicyChange {
+        added_verifiers: discovery
+            .verifications
+            .iter()
+            .filter(|binding| run.bindings.iter().all(|old| old.id != binding.id))
+            .map(|binding| binding.id.clone())
+            .collect(),
+        removed_verifiers: Vec::new(),
+        changed_verifiers: Vec::new(),
+        retired_attempts: Vec::new(),
+        reconciling_attempts: Vec::new(),
+        discovery,
+    };
+    for old in &run.bindings {
+        let declared = change
+            .discovery
+            .verifications
+            .iter()
+            .find(|b| b.id == old.id);
+        match declared {
+            None => change.removed_verifiers.push(old.id.clone()),
+            Some(new) if new != old => change.changed_verifiers.push(old.id.clone()),
+            Some(_) => {}
+        }
+    }
+    for attempt in run
+        .attempts
+        .iter()
+        .filter(|attempt| !attempt.disposition.settled() && attempt.source == ".haydn.toml")
+    {
+        if attempt_eligible(
+            repo.as_ref(),
+            run,
+            attempt,
+            &change.discovery.verifications,
+            &run.scope,
+        )? {
+            continue;
+        }
+        match attempt.disposition {
+            AttemptState::Reserved | AttemptState::Approved => {
+                change.retired_attempts.push(attempt.id.clone())
+            }
+            AttemptState::Running | AttemptState::OutcomeUnknown => {
+                change.reconciling_attempts.push(attempt.id.clone())
+            }
+            AttemptState::Finished | AttemptState::Retired => unreachable!(),
+        }
+    }
+    Ok(change)
+}
+
+pub(super) fn apply_policy_change(
+    repositories: &dyn RepositoryProvider,
+    tx: &dyn Transaction,
+    clock: &dyn Clock,
+    run: &mut Run,
+    request_id: &str,
+    policy_tree: String,
+    reason: String,
+) -> Result<Response> {
+    let change = plan_policy_change(repositories, run, &policy_tree)?;
+    for evaluation in &mut run.evaluations {
+        evaluation.retire_pending("policy changed before review admission");
+    }
+    for attempt in &mut run.attempts {
+        if change.retired_attempts.contains(&attempt.id) {
+            attempt.disposition = AttemptState::Retired;
+            clear_unused_steps(&mut run.checkpoints, &attempt.id);
+        }
+        if change.reconciling_attempts.contains(&attempt.id) {
+            attempt.scope_start_revoked = true;
+        }
+    }
+    let discovery = change.discovery;
+    let previous_policy_tree = std::mem::replace(&mut run.policy_tree, policy_tree);
+    run.bindings = discovery.verifications;
+    run.dependency_rules = discovery.dependency_rules;
+    run.policy_sources = discovery.policy_sources;
+    run.command_sources = discovery.command_sources;
+    run.diagnostics = discovery.diagnostics;
+    run.delivery_policy = discovery.delivery;
+    run.workflow = discovery.workflow;
+    run.policy_conflicts = discovery.conflicts;
+    let policy_revision = PolicyRevision {
+        request_id: request_id.to_owned(),
+        predecessor: run.revision.to_string(),
+        source: "local_operator".to_owned(),
+        reason,
+        previous_policy_tree,
+        policy_tree: run.policy_tree.clone(),
+        added_verifiers: change.added_verifiers,
+        removed_verifiers: change.removed_verifiers,
+        changed_verifiers: change.changed_verifiers,
+        retired_attempts: change.retired_attempts,
+        reconciling_attempts: change.reconciling_attempts,
+    };
+    run.policy_revisions.push(policy_revision.clone());
+    record_run(tx, clock, run, "policy_revised")?;
+    Ok(Disposition::PolicyRevised {
+        run_id: run.id.clone(),
+        decided_revision: run.revision.to_string(),
+        policy_revision: Box::new(policy_revision),
+    }
+    .into())
+}
+
+pub(super) fn workflow_step(run: &Run) -> Option<WorkflowStep> {
+    let workflow = run.workflow.as_ref()?;
+    workflow.checks().find_map(|(stage, check)| {
+        let binding = run.bindings.iter().find(|binding| binding.id == check)?;
+        let passed = run.attempts.iter().any(|attempt| {
+            attempt.binding == *binding
+                && attempt.disposition == AttemptState::Finished
+                && attempt
+                    .receipt
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.outcome == Outcome::CommandSucceeded)
+        });
+        (!passed).then(|| WorkflowStep {
+            stage: stage.to_owned(),
+            verifier: check.to_owned(),
+            source: workflow.source.clone(),
+        })
+    })
+}

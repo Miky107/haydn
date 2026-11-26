@@ -70,6 +70,7 @@ These ask for confirmation at an interactive terminal. A model must not run them
 | Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID --docker-bin PATH --docker-socket PATH --runner-image sha256:ID` |
 | Change the run's allowed paths | `revise-scope --run RUN_UUID --revision REV --request-id UUID (--scope PATH... \| --all) --reason TEXT` |
 | Change the requested outcome and criteria | `revise-task --run RUN_UUID --revision REV --request-id UUID --outcome TEXT [--criterion TEXT...] --reason TEXT` |
+| Move the run to another policy tree | `revise-policy --run RUN_UUID --revision REV --request-id UUID --policy-ref REF --reason TEXT` |
 | Answer a decision on held work | `decide --run RUN_UUID --decision DECISION_UUID --digest SHA256 --option N --request-id UUID` |
 | Continue a pause or control a held checkpoint | `checkpoint --run RUN_UUID --hold HOLD_UUID --revision REV --request-id UUID (continue \| withdraw \| step --attempt ATTEMPT_UUID)` |
 | Refute or defer a review finding | `dispose-finding --run RUN_UUID --finding FINDING_ID --criterion PATH --revision REV --request-id UUID (refute --reason TEXT (--attempt ATTEMPT_UUID \| --evaluation EVALUATION_UUID) \| defer --reason TEXT --scope TEXT --revisit TEXT)` |

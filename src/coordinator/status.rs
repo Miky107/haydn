@@ -91,6 +91,9 @@ pub enum NextAction {
     /// proposed binding.
     SelectVerifier {
         verifiers: Vec<String>,
+        /// The policy workflow's next unpassed check; advisory only.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workflow_step: Option<WorkflowStep>,
         command: Invocation,
     },
     AwaitApproval {
@@ -611,6 +614,7 @@ impl Line<'_> {
                 .iter()
                 .map(|binding| binding.id.clone())
                 .collect(),
+            workflow_step: workflow_step(self.run),
             command: self.submit(
                 records,
                 "reserve",

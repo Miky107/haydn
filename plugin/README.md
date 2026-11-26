@@ -27,6 +27,6 @@ Skills call Haydn through `scripts/haydn`, which also passes the coding-agent in
 
 ## Operator commands
 
-`approve`, `revise-scope`, `revise-task`, `decide`, `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, and `deliver` ask for confirmation at an interactive terminal. The skills show you the exact command and wait; run it yourself.
+`approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`, `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, and `deliver` ask for confirmation at an interactive terminal. The skills show you the exact command and wait; run it yourself.
 
 Verification needs a local Docker daemon and an approved runner image that already contains the repository's toolchain. Run state lives in `~/.local/state/haydn` unless you pass `--store`.

@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 6;
+pub const FORMAT: u32 = 7;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -57,6 +57,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 5,
         to: 6,
         apply: format_6,
+    },
+    Step {
+        from: 6,
+        to: 7,
+        apply: format_7,
     },
 ];
 
@@ -118,6 +123,13 @@ fn format_6(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
          CREATE TABLE archives(run_id TEXT PRIMARY KEY, revision INTEGER NOT NULL,
              archived_ms INTEGER NOT NULL);",
     )
+}
+
+/// Policy revisions, nested policy conflicts and the bound workflow live in the run state.
+/// Older releases would drop them, and a scope revision there would read only the root
+/// policy and admit verifiers that a nested policy withholds.
+fn format_7(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    Ok(())
 }
 
 mod archive;

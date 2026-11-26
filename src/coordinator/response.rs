@@ -15,12 +15,13 @@ use super::experiments::{
     ExperimentStop,
 };
 use super::findings::RecordedDisposition;
+use super::policy::PolicyRevision;
 use super::receipt::Receipt;
 use super::scope::{ScopeReconciliation, ScopeRevision};
 use super::task::{Choice, Decision, TaskRevision};
 use super::{Attempt, AttemptState};
 use crate::checkpoint::Checkpoint;
-use crate::repository::{Binding, DeliveryPolicy};
+use crate::repository::{Binding, BoundWorkflow, DeliveryPolicy, PolicyConflict};
 use crate::review::Packet;
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -60,6 +61,11 @@ pub(super) enum Disposition {
         scope_revision: Option<ScopeRevision>,
     },
     /// The operator replaced the task; held work waits on `decision`, if any.
+    PolicyRevised {
+        run_id: String,
+        decided_revision: String,
+        policy_revision: Box<PolicyRevision>,
+    },
     TaskRevised {
         run_id: String,
         decided_revision: String,
@@ -307,6 +313,12 @@ pub(super) struct Inspection {
     pub task_revisions: Vec<TaskRevision>,
     #[serde(default)]
     pub decisions: Vec<Decision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policy_revisions: Vec<PolicyRevision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<BoundWorkflow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policy_conflicts: Vec<PolicyConflict>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -386,6 +398,7 @@ impl Response {
             | Armed { run_id, .. }
             | ScopeRevised { run_id, .. }
             | TaskRevised { run_id, .. }
+            | PolicyRevised { run_id, .. }
             | DecisionSettled { run_id, .. }
             | DecisionRepresented { run_id, .. }
             | RevisionHeld { run_id, .. }

@@ -405,6 +405,22 @@ enum Command {
         #[arg(long)]
         reason: String,
     },
+    /// Confirm and record the policy tree a run uses from now on; work the
+    /// new policy no longer binds is retired or reconciled.
+    RevisePolicy {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        request_id: String,
+        #[arg(long)]
+        policy_ref: String,
+        #[arg(long)]
+        reason: String,
+    },
     /// Confirm and record a new requested outcome and acceptance criteria;
     /// work reserved under the earlier task waits on an operator decision.
     ReviseTask {
@@ -1291,6 +1307,25 @@ fn run(cli: Cli) -> Result<()> {
                 revision,
                 request_id,
                 scope,
+                reason,
+            )?)
+        }
+        Command::RevisePolicy {
+            store,
+            run,
+            revision,
+            request_id,
+            policy_ref,
+            reason,
+        } => {
+            let store = run_store(store)?;
+            emit(&coordinator::revise_policy(
+                run_context(&store)?,
+                &TerminalOperator,
+                run,
+                revision,
+                request_id,
+                policy_ref,
                 reason,
             )?)
         }

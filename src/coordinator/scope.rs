@@ -306,6 +306,8 @@ pub(super) fn apply_scope_change(
     run.policy_sources = change.discovery.policy_sources;
     run.command_sources = change.discovery.command_sources;
     run.diagnostics = change.discovery.diagnostics;
+    run.workflow = change.discovery.workflow;
+    run.policy_conflicts = change.discovery.conflicts;
     run.scope_revisions.push(ScopeRevision {
         request_id: request_id.to_owned(),
         predecessor: run.revision.to_string(),

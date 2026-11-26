@@ -51,7 +51,7 @@ When you would wait for a run to move on, never sleep, sleep in a loop, or poll 
 
 ## Operator decisions stay with the operator
 
-`approve`, `revise-scope`, `revise-task`, `decide`, `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, `transfer export` or `transfer import`, and `run archive` ask for confirmation at an interactive terminal. Do not run them yourself, answer their prompts, or pipe input into them. Show the exact command and wait for the operator to report the result.
+`approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`, `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, `transfer export` or `transfer import`, and `run archive` ask for confirmation at an interactive terminal. Do not run them yourself, answer their prompts, or pipe input into them. Show the exact command and wait for the operator to report the result.
 
 ## When Haydn cannot answer
 

@@ -137,6 +137,11 @@ pub(super) enum Input {
         scope: Vec<String>,
         reason: String,
     },
+    /// The policy tree that replaces the run's policy.
+    RevisePolicy {
+        policy_tree: String,
+        reason: String,
+    },
     /// The requested outcome and acceptance criteria that replace the current task.
     ReviseTask {
         outcome: String,
