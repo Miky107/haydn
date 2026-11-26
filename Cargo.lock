@@ -355,11 +355,11 @@ name = "haydn"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "haydn-adapters-sqlite",
  "haydn-adapters-system",
  "haydn-analysis",
  "haydn-core",
  "percent-encoding",
- "rusqlite",
  "serde",
  "serde_json",
  "sha1",
@@ -373,6 +373,17 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+ "uuid",
+]
+
+[[package]]
+name = "haydn-adapters-sqlite"
+version = "0.1.0"
+dependencies = [
+ "haydn-core",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
  "uuid",
 ]
 

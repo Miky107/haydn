@@ -12,6 +12,7 @@ publish = false
 haydn-analysis = { path = "crates/haydn-analysis" }
 haydn-core = { path = "crates/haydn-core" }
 haydn-adapters-system = { path = "crates/haydn-adapters-system" }
+haydn-adapters-sqlite = { path = "crates/haydn-adapters-sqlite" }
 clap = { version = "4.6", features = ["derive"] }
 marked-yaml = { version = "=0.8.0", features = ["serde"] }
 percent-encoding = "=2.3.2"
@@ -49,9 +50,9 @@ default-run = "haydn"
 haydn-analysis.workspace = true
 haydn-core.workspace = true
 haydn-adapters-system.workspace = true
+haydn-adapters-sqlite.workspace = true
 clap.workspace = true
 percent-encoding.workspace = true
-rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true

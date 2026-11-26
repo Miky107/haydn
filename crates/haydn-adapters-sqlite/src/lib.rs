@@ -1,3 +1,5 @@
+//! The SQLite run store: the only crate that links rusqlite.
+
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io;
@@ -957,7 +959,7 @@ impl History {
 mod tests {
     use super::*;
 
-    const FORMAT_1_STORE: &str = include_str!("../../tests/fixtures/store-format-1.sql");
+    const FORMAT_1_STORE: &str = include_str!("../../../tests/fixtures/store-format-1.sql");
     const RUN: &str = "9746617b-e80f-4c14-9cc5-5f646985707e";
 
     fn private(directory: &Path) -> PathBuf {
