@@ -912,7 +912,7 @@ exit "$failed"
                 "validate-review": report(
                     "validate-review", "--repo", ".", *trees, payload=json.dumps(draft),
                 ),
-                "dependencies": fixture.cli(
+                "dependencies": report(
                     "dependencies", "--repo", ".", *trees, "--store", fixture.store,
                     "--run", fixture.request(opening(baseline))["run_id"],
                 ),
