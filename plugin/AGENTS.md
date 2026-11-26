@@ -17,7 +17,7 @@ inferring the answer. `haydn` must be on `PATH`; see the Haydn README.
   `--base TREE_ID --candidate TREE_ID`.
 - Exact source on a tree: `haydn read-source --repo . --tree TREE_ID
   --path PATH`. Cite only lines read this way.
-- To wait for a run, never sleep or poll: run `haydn continue --run
+- To wait for a run, never sleep, poll or `watch`: run `haydn continue --run
   RUN_UUID --request-id NEW_UUID --max-transitions N` or `haydn status
   --run RUN_UUID`, and
   follow its `next_action`.
@@ -28,6 +28,11 @@ inferring the answer. `haydn` must be on `PATH`; see the Haydn README.
 - A recurring error: propose a restriction with `haydn propose-restriction`
   and list proposals with `haydn restrictions`. A proposal is advisory;
   only the operator adopts it with `revise-policy`.
+
+Report a status to a person as one line (state, what is missing, who
+acts) and at most five bullets, without run, attempt or evidence IDs.
+Never call a change green or passing without naming the tree and the
+command that ran on it, or its receipt.
 
 Every command prints one JSON document. A refusal is evidence: report it
 with its message, and do not retry with different inputs to get past it.

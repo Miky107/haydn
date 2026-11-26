@@ -42,11 +42,17 @@ Follow [the run playbook](references/playbook.md) from start to delivery.
 2. Run `scripts/haydn status --run RUN_UUID`, or `scripts/haydn continue --run RUN_UUID --request-id NEW_UUID --max-transitions N` to take the run's own launch and reconcile steps first. Follow its `next_action` as described below.
 3. For one exact candidate tree, `scripts/haydn handoff --repo . --run RUN_UUID --subject TREE_ID` adds context: recorded verifications, evaluations, delivery status, scope revision, and outstanding attempts. Each receipt names the tree it applies to. A receipt for another tree is not evidence for this one. `scripts/haydn preview --run RUN_UUID --request-id UUID --working-tree` (or `--staged`, `--subject TREE_ID`, `--patch FILE --base TREE_ID`) shows which checks an uncommitted candidate would still need, without running them.
 4. `scripts/haydn request show --request-id UUID` recovers a lost response; `scripts/haydn artifact show --digest sha256:HEX` reads an archived artifact.
-5. Report the run ID, candidate tree, the evidence IDs you relied on, and what is still pending.
+5. Report what is still pending as described in [Report status to people](#report-status-to-people). Keep the run ID, candidate tree and evidence IDs for the next agent or a handoff.
+
+## Report status to people
+
+Write a status for a person as one line that says the state, what is missing, and who acts next, followed by at most five bullets. Leave out internal identifiers such as run, attempt, request and evidence UUIDs and raw shas; name the candidate by its branch or change instead. Give the identifiers only to another agent, or when the person asks for them.
+
+Never call a candidate green, passing or verified without naming the exact tree and the command that ran on it, or the receipt that records it. A run on another tree, a local run, or an earlier answer is not that evidence; say that the check is pending instead.
 
 ## Never wait by sleeping
 
-When you would wait for a run to move on, never sleep, sleep in a loop, or poll on a timer. Run `scripts/haydn continue --run RUN_UUID --request-id NEW_UUID --max-transitions N` or `scripts/haydn status --run RUN_UUID`, and follow the `next_action`:
+When you would wait for a run to move on, never sleep, sleep in a loop, poll on a timer, or use `watch`. Run `scripts/haydn continue --run RUN_UUID --request-id NEW_UUID --max-transitions N` or `scripts/haydn status --run RUN_UUID`, and follow the `next_action`:
 
 - `actor: agent`: run `argv` with `stdin` as the request, exactly as written. Its request ID is already filled in; replace only an upper-case placeholder such as `VERIFIER_ID` with the value it names.
 - `actor: operator`: show the command and wait for the operator to report the result. Then run `status` again.

@@ -36,4 +36,4 @@ This is [operator-only](references/cli.md#operator-only-commands). Haydn recheck
 
 ## 4. Report
 
-Report the delivered tree, the verifier attempts, and the review assignment from the receipt. Recover a lost delivery response with `scripts/haydn request show --request-id REQUEST_UUID`. A claim about current readiness needs a fresh `status` and `handoff`.
+Report the delivered tree, the verifier attempts, and the review assignment from the receipt. Recover a lost delivery response with `scripts/haydn request show --request-id REQUEST_UUID`. A claim about current readiness needs a fresh `status` and `handoff`. Never call the candidate green or passing without naming the tree and the command, or the receipt.

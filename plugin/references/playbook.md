@@ -1,6 +1,6 @@
 # Run playbook
 
-One run, from a request to a delivered tree. Every step is a Haydn command; its JSON answer decides the next step. Never sleep or poll.
+One run, from a request to a delivered tree. Every step is a Haydn command; its JSON answer decides the next step. Never sleep, poll or `watch`; run `status` or `continue` instead.
 
 ## Start or resume
 
@@ -25,7 +25,7 @@ After each step, run `continue` again with a fresh request ID, or `status`.
 
 ## Stop and report
 
-Stop, report the run ID, the candidate tree and the reason, and do nothing further when:
+Stop and do nothing further when the following happens. Tell the person in one line the state, what is missing and who acts, with at most five bullets and no internal IDs; keep the run ID and candidate tree for the next agent:
 
 - the next action is the operator's (`actor: operator`), including approve, resuming a pause, lifting a checkpoint, revising scope, task or policy, refuting or deferring a finding, and delivery. Show the exact command and wait for the operator to report the result ([operator-only commands](cli.md#operator-only-commands));
 - a budget or deadline is exhausted: `budget_held`, `budget_exhausted` or `deadline_expired`. Raising it is the operator's decision;
