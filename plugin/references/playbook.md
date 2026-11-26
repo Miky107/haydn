@@ -25,6 +25,14 @@ Run `scripts/haydn continue --run RUN_UUID --request-id NEW_UUID --max-transitio
 
 After each step, run `continue` again with a fresh request ID, or `status`.
 
+## Read the output
+
+These fields answer most questions; run `scripts/haydn schema NAME` only for a field not named here.
+
+- `status` and `continue`: `next_action.action` is the step; its `command` or `commands` give `actor`, `argv` and `stdin`. `holds` lists checkpoints and pauses, `open_findings` the findings that hold delivery, `gate_warnings` the unmet `warning` requirements that do not hold, `worktree` how the work drifted from the run's checkout, and `handoff` a limit that asks for a fresh session.
+- A receipt (`receipt` in an attempt's `inspect` and in each `handoff` check): `outcome`, `isolation`, and `evidence` with `exit_code`, `stdout`, `stderr` and, for configured cases, `case_report`. A command that never ran has `evidence.detail` instead.
+- `handoff`, `preview` and `deliver`: each check has a `disposition`; only `configured_cases_reported_pass` meets delivery. `delivery_ready` or `delivery_pending` carries `evidence`, and a recorded delivery answers `local_delivery_recorded` with its `delivery_id`. In `evidence`, `blockers` hold and `warnings` do not; each names its `requirement`, its `reason` and a one-line `hint` on what the reason means and who acts. `verifier_attempts` lists the attempts delivery relies on.
+
 ## Stop and report
 
 Stop and do nothing further when the following happens. Tell the person in one line the state, what is missing and who acts, with at most five bullets and no internal IDs; keep the run ID and candidate tree for the next agent:
