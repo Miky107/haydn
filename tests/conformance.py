@@ -989,6 +989,9 @@ exit "$failed"
             )
             outputs["history"] = report("history", "--store", fixture.store, "--run", run)
             outputs["status"] = report("status", "--store", fixture.store, "--run", run)
+            outputs["continue"] = report(
+                "continue", "--store", fixture.store, "--run", run, "--max-transitions", "1",
+            )
             other = Path(directory) / "other" / "runs.sqlite3"
             outputs["transfer identity"] = report("transfer", "identity", "--store", other)
             bundle = Path(directory) / "run.bundle"
