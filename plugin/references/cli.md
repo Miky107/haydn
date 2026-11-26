@@ -42,11 +42,14 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Stop one attempt: retire a reservation or stop its execution | `cancel [--store PATH] --run RUN_UUID --attempt ATTEMPT_UUID --request-id UUID [runner options]` |
 | How did a run reach its current state? | `history [--store PATH] --run RUN_UUID` |
 | Where does a run stand, and what runs next? | `status [--store PATH] --run RUN_UUID` |
+| Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] --run RUN_UUID --max-transitions N` |
 | Which identity must a transfer bundle name to enter this store? | `transfer identity [--store PATH]` |
 
 A refusal naming `store upgrade` means the store predates this build: report it and upgrade only when the operator asks. A store under maintenance keeps state changes pending; retry after it ends. A backup passed as `--store` answers reads but never admits or launches work.
 
-`status` reports a run's holds, current attempt, lease and `next_action`. The next action comes from the stored run alone, so the same records give the same action. It names who runs it (`agent` or `operator`), the exact `argv`, and the request for standard input. Replace `REQUEST_UUID` with a fresh UUID. Run `status` instead of sleeping or polling. The lease is renewed by every recorded change and reads `expired` after 30 minutes without one. It is advisory and never moves ownership.
+`status` reports a run's holds, current attempt, lease and `next_action`. The next action comes from the stored run alone, so the same records give the same action. It names who runs it (`agent` or `operator`), the exact `argv`, and the request for standard input. Its request ID derives from the run, its revision and the step, so run the command exactly as written; running it again replays the recorded response. Run `status` or `continue` instead of sleeping or polling. The lease is renewed by every recorded change and reads `expired` after 30 minutes without one. It is advisory and never moves ownership.
+
+`continue` takes the steps the coordinator owns, launch and reconcile, with the request each `next_action` offers, and stops at the first action for the agent or the operator, at a transferred run, or after `--max-transitions` steps. It reports each transition with its request and response, the `stop` reason, and the final `next_action`. It stops with `repeated` when a step leaves the run and its next action as they were, such as a reconcile still pending, rather than retrying. It never waits, approves, resumes, or lifts a checkpoint. Approved runner options come from the run unless you pass them.
 
 `runs list` reports the next step for each run, or `transferred` when another store owns it. Use it to find a run the user names, not to choose one for them. `request show` recovers a lost response by its request ID. Every request input must be strict JSON: no duplicate or unknown members, no trailing data, valid UTF-8, and integers only up to 9007199254740991.
 

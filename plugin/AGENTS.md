@@ -17,8 +17,9 @@ inferring the answer. `haydn` must be on `PATH`; see the Haydn README.
   `--base TREE_ID --candidate TREE_ID`.
 - Exact source on a tree: `haydn read-source --repo . --tree TREE_ID
   --path PATH`. Cite only lines read this way.
-- To wait for a run, never sleep or poll: run `haydn status --run
-  RUN_UUID` and follow its `next_action`.
+- To wait for a run, never sleep or poll: run `haydn continue --run
+  RUN_UUID --max-transitions N` or `haydn status --run RUN_UUID`, and
+  follow its `next_action`.
 - Before reporting review findings, check every cited location with
   `haydn validate-review --repo . --base TREE_ID --candidate TREE_ID`,
   passing the draft on standard input.
