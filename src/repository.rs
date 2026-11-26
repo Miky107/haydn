@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::ports::SnapshotReader;
-use crate::{Result, cases, commands, dependencies, limits, provider_report};
+use crate::{Result, cases, commands, dependencies, generated, limits, provider_report};
 
 /// The repository policy file, read from the approved policy tree.
 pub const POLICY: &str = ".haydn.toml";
@@ -147,6 +147,9 @@ struct Bindings {
     /// Budgets every run opened on this policy applies.
     #[serde(default)]
     budgets: Vec<limits::Budget>,
+    /// Generated outputs; each declaration also runs as verifier `generated.ID`.
+    #[serde(default)]
+    generated: Vec<generated::Declaration>,
 }
 
 /// What `discover` reports.
@@ -193,16 +196,23 @@ pub struct TreeDiff {
     pub candidate: String,
     pub changes: Vec<Change>,
     pub method: String,
+    /// How the changes touch generated outputs the base policy declares.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generated: Option<generated::Classification>,
 }
 
 impl TreeDiff {
     pub fn compute(repository: &dyn RepositoryView, base: &str, candidate: &str) -> Result<Self> {
         let base = repository.tree(base)?;
         let candidate = repository.tree(candidate)?;
+        let changes = repository.changes(&base, &candidate)?;
+        let declarations = policy_on_tree(repository, &base, &[], &[])?.generated;
         Ok(Self {
             schema_version: 1,
             repository: repository.root().to_path_buf(),
-            changes: repository.changes(&base, &candidate)?,
+            generated: (!declarations.is_empty())
+                .then(|| generated::classify(&declarations, &changes)),
+            changes,
             base,
             candidate,
             method: "git-tree-diff".to_owned(),
@@ -259,6 +269,7 @@ fn discover_tree(
         dependency_rules: Vec::new(),
         delivery: None,
         budgets: Vec::new(),
+        generated: Vec::new(),
         diagnostics: Vec::new(),
     };
     for entry in &entries {
@@ -292,6 +303,7 @@ fn discover_tree(
                     discovery.verifications = bindings.verifications;
                     discovery.dependency_rules = bindings.dependency_rules;
                     discovery.budgets = bindings.budgets;
+                    discovery.generated = bindings.generated;
                     if let Some(delivery) = bindings.delivery {
                         match validate_delivery(repository, &delivery) {
                             Ok(()) => discovery.delivery = Some(delivery),
@@ -410,6 +422,17 @@ fn read_bindings(
     if config.schema_version != 1 {
         return Err("unsupported binding schema version".into());
     }
+    if config
+        .verifications
+        .iter()
+        .any(|binding| binding.regeneration.is_some())
+    {
+        return Err("regeneration belongs to [[generated]] declarations".into());
+    }
+    generated::validate(&config.generated)?;
+    config
+        .verifications
+        .extend(config.generated.iter().map(generated::Declaration::binding));
     let mut ids = BTreeSet::new();
     for binding in &config.verifications {
         binding.validate()?;
@@ -483,6 +506,9 @@ pub fn validate_proposal(
     binding: &Binding,
 ) -> Result<()> {
     binding.validate()?;
+    if binding.regeneration.is_some() {
+        return Err("regeneration verifiers come only from the repository policy".into());
+    }
     if !binding.applies_to(scope) {
         return Err("proposed verifier does not intersect the run scope".into());
     }
@@ -509,6 +535,9 @@ pub struct Binding {
     pub metric_report: Option<Box<provider_report::Binding>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency_report: Option<Box<provider_report::Binding>>,
+    /// Set only on the verifier synthesized from a `[[generated]]` declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regeneration: Option<Box<generated::Regeneration>>,
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -535,6 +564,8 @@ pub struct RepositoryPolicy {
     pub delivery: Option<DeliveryPolicy>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub budgets: Vec<limits::Budget>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub generated: Vec<generated::Declaration>,
     pub diagnostics: Vec<String>,
 }
 
@@ -564,6 +595,7 @@ impl Binding {
             self.case_report.is_some(),
             self.metric_report.is_some(),
             self.dependency_report.is_some(),
+            self.regeneration.is_some(),
         ]
         .into_iter()
         .filter(|present| *present)
