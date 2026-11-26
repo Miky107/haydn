@@ -1,7 +1,7 @@
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use haydn::adapters::{analysis, git, lsp, system, terminal::TerminalOperator};
 use haydn::adapters::{
     oci::{OciBackend, OciCli},
@@ -17,7 +17,7 @@ use haydn::coordinator::{
 use serde_json::{Value, json};
 
 use haydn::repository::{self, RepositoryView};
-use haydn::{Result, checkpoint, commands, coordinator, review};
+use haydn::{Result, checkpoint, commands, contract, coordinator, review};
 
 #[derive(Parser)]
 #[command(version, about = "Repository engineering workflows")]
@@ -140,7 +140,15 @@ enum Command {
         #[arg(long)]
         path: String,
     },
-    /// Print the JSON Schema for a review draft.
+    /// Report this build's version, contract version, commands, and schemas.
+    Version {
+        /// Accepted for compatibility; the report is always JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the JSON Schema of a structured input listed by `haydn version`.
+    Schema { name: String },
+    /// Print the JSON Schema for a review draft (same as `schema review`).
     ReviewSchema,
     /// Validate a review from stdin against exact source locations in two Git trees.
     ValidateReview {
@@ -523,6 +531,8 @@ fn run(cli: Cli) -> Result<()> {
                 "path": path,
             })
         }
+        Command::Version { json: _ } => contract::version(&command_paths()),
+        Command::Schema { name } => contract::schema(&name)?,
         Command::ReviewSchema => review::schema()?,
         Command::ValidateReview {
             repo,
@@ -697,6 +707,23 @@ fn run(cli: Cli) -> Result<()> {
     serde_json::to_writer(&mut stdout, &result)?;
     writeln!(stdout)?;
     Ok(())
+}
+
+/// Every visible command path, such as `evaluate prepare`.
+fn command_paths() -> Vec<String> {
+    fn walk(command: &clap::Command, prefix: &str, paths: &mut Vec<String>) {
+        for sub in command.get_subcommands().filter(|sub| !sub.is_hide_set()) {
+            let path = format!("{prefix}{}", sub.get_name());
+            if sub.has_subcommands() {
+                walk(sub, &format!("{path} "), paths);
+            } else {
+                paths.push(path);
+            }
+        }
+    }
+    let mut paths = Vec::new();
+    walk(&Cli::command(), "", &mut paths);
+    paths
 }
 
 fn read_input() -> Result<Vec<u8>> {

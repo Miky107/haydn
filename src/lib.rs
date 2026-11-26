@@ -11,6 +11,7 @@ pub mod cases;
 pub mod checkpoint;
 pub mod commands;
 pub mod complexity_protocol;
+pub mod contract;
 pub mod coordinator;
 pub mod dependencies;
 pub mod output;

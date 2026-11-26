@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use schemars::JsonSchema;
 
 #[derive(Deserialize, Serialize)]
 pub struct Checkpoint {
@@ -25,7 +26,7 @@ pub struct Step {
     pub consumed: bool,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Control {
     Step { attempt_id: String },

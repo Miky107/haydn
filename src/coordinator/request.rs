@@ -1,12 +1,13 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use schemars::JsonSchema;
 
 use crate::{checkpoint::Control, repository::Binding};
 
 use super::evaluation::ReviewerAttestation;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
     Inspect {
@@ -67,7 +68,7 @@ pub(super) enum Request {
     },
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Input {
     Open {
@@ -101,4 +102,9 @@ pub(super) enum Input {
         scope: Vec<String>,
         reason: String,
     },
+}
+
+/// The JSON Schema of one `haydn coordinator` request.
+pub fn schema() -> crate::Result<serde_json::Value> {
+    Ok(serde_json::to_value(schemars::schema_for!(Request))?)
 }

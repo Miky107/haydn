@@ -813,6 +813,28 @@ exit "$failed"
                 self.assertIn(expected, rejected.stderr)
                 location.update(original)
 
+    def test_version_reports_the_contract_and_its_input_schemas(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory)
+            report = json.loads(fixture.cli("version", "--json").stdout)
+            self.assertEqual(report["name"], "haydn")
+            self.assertIsInstance(report["contract_version"], int)
+            for command in ("discover", "coordinator", "evaluate prepare", "schema"):
+                self.assertIn(command, report["commands"])
+            self.assertNotIn("supervise", report["commands"])
+            names = [entry["name"] for entry in report["schemas"]]
+            self.assertEqual(names, ["review", "coordinator-request", "policy"])
+            for name in names:
+                schema = json.loads(fixture.cli("schema", name).stdout)
+                self.assertIn("$schema", schema)
+            self.assertEqual(
+                json.loads(fixture.cli("schema", "review").stdout),
+                json.loads(fixture.cli("review-schema").stdout),
+            )
+            unknown = fixture.cli("schema", "nope", check=False)
+            self.assertNotEqual(unknown.returncode, 0)
+            self.assertIn("unknown schema", unknown.stderr)
+
     def test_policy_proposal_scope_and_request_replay(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = Fixture(directory)

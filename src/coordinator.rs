@@ -36,6 +36,7 @@ use execution::{launch, observe_execution};
 use receipt::{Outcome, Receipt};
 pub use reports::{Metrics, compare_references, dependency_evidence, repository_metrics};
 use request::{Input, Request};
+pub use request::schema as request_schema;
 pub use scope::revise_scope;
 use scope::{ScopeRevision, apply_scope_change, in_scope, scope_exclusions};
 

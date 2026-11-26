@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use schemars::JsonSchema;
 
 use crate::analysis::ports::SnapshotReader;
 use crate::{Result, cases, commands, dependencies, provider_report};
@@ -133,7 +134,8 @@ pub fn text_sources(
     Ok(files)
 }
 
-#[derive(Deserialize)]
+/// The repository policy file, `.haydn.toml`.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Bindings {
     schema_version: u32,
@@ -150,6 +152,11 @@ pub struct Discovery {
     pub policy: RepositoryPolicy,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_discovery: Option<commands::Report>,
+}
+
+/// The JSON Schema of the repository policy file, `.haydn.toml`.
+pub fn policy_schema() -> Result<serde_json::Value> {
+    Ok(serde_json::to_value(schemars::schema_for!(Bindings))?)
 }
 
 /// Discover the policy and command sources for a reference, including command discovery.
@@ -433,7 +440,7 @@ pub fn validate_proposal(
     Ok(())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub id: String,
@@ -450,7 +457,7 @@ pub struct Binding {
     pub dependency_report: Option<Box<provider_report::Binding>>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeliveryPolicy {
     pub target_ref: String,

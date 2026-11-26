@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
+use schemars::JsonSchema;
 use serde_json::{Value, json, value::RawValue};
 
 use crate::{
@@ -54,7 +55,7 @@ pub struct ReviewSubmission {
     review: Box<RawValue>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewerAttestation {
     /// Opaque identifier of the session that produced the review, recorded as given.
