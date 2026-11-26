@@ -1669,9 +1669,33 @@ fn next_step(run: &Run) -> Next {
             }
             AttemptState::Approved => Next::Launch,
             AttemptState::Running | AttemptState::OutcomeUnknown => Next::ReconcileAttempt,
+            AttemptState::Finished if passed(attempt) => after_pass(run),
             AttemptState::Finished => Next::InterpretReceipt,
             AttemptState::Retired => Next::SelectVerifier,
         })
+}
+
+fn passed(attempt: &Attempt) -> bool {
+    attempt
+        .receipt
+        .as_ref()
+        .is_some_and(|receipt| receipt.outcome == Outcome::CommandSucceeded)
+}
+
+/// After a passing receipt the run moves on: to a required check still
+/// missing, to delivery, or, once delivered, nowhere.
+fn after_pass(run: &Run) -> Next {
+    if unmet::delivered(run) {
+        return Next::Delivered;
+    }
+    let checks_missing = unmet::holding(run)
+        .iter()
+        .any(|unmet| matches!(unmet.gate, GateClass::Verification | GateClass::Generated));
+    if checks_missing {
+        Next::SelectVerifier
+    } else {
+        Next::Deliver
+    }
 }
 
 /// The run a recorded request belongs to; an open names it only in its decision.

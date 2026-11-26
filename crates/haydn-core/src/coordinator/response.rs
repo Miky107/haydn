@@ -363,6 +363,10 @@ pub(super) enum Next {
     Launch,
     ReconcileAttempt,
     InterpretReceipt,
+    /// The latest candidate passed every required check; delivery is next.
+    Deliver,
+    /// A local delivery is recorded for the latest candidate.
+    Delivered,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

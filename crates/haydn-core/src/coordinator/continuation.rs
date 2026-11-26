@@ -64,6 +64,8 @@ enum Stop {
     NeedsAgent,
     /// The next action is the operator's, at an interactive terminal.
     NeedsOperator,
+    /// The latest candidate is delivered; no step remains.
+    Delivered,
     /// Another store owns the run.
     Transferred,
     /// The run was archived and is read-only.
@@ -169,6 +171,7 @@ pub fn continue_run(
             }
             NextAction::SelectVerifier { .. }
             | NextAction::InterpretReceipt { .. }
+            | NextAction::Deliver { .. }
             | NextAction::ResolveScope { .. }
             | NextAction::DisposeFindings { .. }
             | NextAction::AssignmentHeld { .. } => {
@@ -181,6 +184,9 @@ pub fn continue_run(
             | NextAction::IntegrationHeld { .. }
             | NextAction::BudgetHeld { .. } => {
                 return stop(Stop::NeedsOperator, transitions, action);
+            }
+            NextAction::Delivered { .. } => {
+                return stop(Stop::Delivered, transitions, action);
             }
             NextAction::Archived { .. } => {
                 return stop(Stop::Archived, transitions, action);

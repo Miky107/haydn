@@ -147,8 +147,9 @@ impl NextAction {
             | Self::DisposeFindings { commands, .. }
             | Self::IntegrationHeld { commands, .. }
             | Self::AssignmentHeld { commands, .. }
-            | Self::BudgetHeld { commands, .. } => commands.iter().collect(),
-            Self::Transferred { .. } | Self::Archived { .. } => Vec::new(),
+            | Self::BudgetHeld { commands, .. }
+            | Self::Deliver { commands, .. } => commands.iter().collect(),
+            Self::Delivered { .. } | Self::Transferred { .. } | Self::Archived { .. } => Vec::new(),
         }
     }
 }
@@ -203,9 +204,22 @@ pub enum NextAction {
         attempt_id: String,
         command: Invocation,
     },
+    /// The latest attempt did not pass: read its receipt and logs, fix
+    /// the candidate and reserve the verifier again.
     InterpretReceipt {
         attempt_id: String,
         command: Invocation,
+    },
+    /// Every required check passed for `subject`. The agent compares the
+    /// evidence with `handoff`; the operator records the delivery.
+    Deliver {
+        subject: String,
+        commands: Vec<Invocation>,
+    },
+    /// A local delivery is recorded for the latest candidate; no step remains.
+    Delivered {
+        subject: String,
+        delivery_id: String,
     },
     /// A run pause holds new work; only the operator continues each hold.
     Paused {
@@ -449,7 +463,10 @@ pub(super) fn next_action(
         return line.paused(records, pauses);
     }
     let step = next_step(run);
-    if matches!(step, Next::SelectVerifier | Next::InterpretReceipt) {
+    if matches!(
+        step,
+        Next::SelectVerifier | Next::InterpretReceipt | Next::Deliver
+    ) {
         if run.gates.enforced(GateClass::Scope)
             && let Some(action) = line.resolve_scope(records)?
         {
@@ -590,6 +607,17 @@ pub(super) fn next_action(
             ),
             attempt_id,
         },
+        Next::Deliver => line.deliver(records, &attempt.subject)?,
+        Next::Delivered => NextAction::Delivered {
+            subject: attempt.subject.clone(),
+            delivery_id: run
+                .deliveries
+                .iter()
+                .rev()
+                .find(|delivery| delivery.subject() == attempt.subject)
+                .map(|delivery| delivery.id.clone())
+                .unwrap_or_default(),
+        },
     })
 }
 
@@ -660,6 +688,10 @@ pub(super) fn handoff_advice(
         limit,
         argv,
     }))
+}
+
+fn argv_extend(argv: &mut Vec<String>, arguments: &[&str]) {
+    argv.extend(arguments.iter().map(|argument| (*argument).to_owned()));
 }
 
 struct Line<'a> {
@@ -890,6 +922,28 @@ impl Line<'_> {
             conflicts,
             commands: vec![self.submit(records, &step, retire)?],
         }))
+    }
+
+    fn deliver(&self, records: &dyn Records, subject: &str) -> Result<NextAction> {
+        let mut handoff = self.base("handoff");
+        let repository = self.run.repository.display().to_string();
+        argv_extend(
+            &mut handoff,
+            &["--repo", &repository, "--run", &self.run.id],
+        );
+        argv_extend(&mut handoff, &["--subject", subject]);
+        let id = request_id(records, self.run, &format!("deliver {subject}"))?;
+        Ok(NextAction::Deliver {
+            subject: subject.to_owned(),
+            commands: vec![
+                Invocation {
+                    actor: Actor::Agent,
+                    argv: handoff,
+                    stdin: None,
+                },
+                self.operator("deliver", &["--subject", subject, "--request-id", &id]),
+            ],
+        })
     }
 
     fn select_verifier(&self, records: &dyn Records) -> Result<NextAction> {

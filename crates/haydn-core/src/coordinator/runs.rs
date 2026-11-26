@@ -19,6 +19,8 @@ pub enum RunStatus {
     Launch,
     ReconcileAttempt,
     InterpretReceipt,
+    Deliver,
+    Delivered,
     Transferred,
     Archived,
 }
@@ -40,6 +42,8 @@ impl RunStatus {
             Next::Launch => Self::Launch,
             Next::ReconcileAttempt => Self::ReconcileAttempt,
             Next::InterpretReceipt => Self::InterpretReceipt,
+            Next::Deliver => Self::Deliver,
+            Next::Delivered => Self::Delivered,
         }
     }
 }

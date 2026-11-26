@@ -1449,8 +1449,40 @@ fn status_names_the_next_action_from_the_records_alone() {
     )
     .unwrap();
     let finished = status_of(&world, &run);
-    assert_eq!(finished["next_action"]["action"], "interpret_receipt");
+    assert_eq!(
+        finished["next_action"]["action"], "deliver",
+        "a read passing receipt moves the run on"
+    );
     assert_eq!(finished["current_attempt"]["outcome"], "command_succeeded");
+    let commands = &finished["next_action"]["commands"];
+    assert_eq!(commands[0]["actor"], "agent");
+    assert!(
+        commands[0]["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "handoff")
+    );
+    assert_eq!(commands[1]["actor"], "operator");
+    assert!(
+        commands[1]["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "deliver")
+    );
+}
+
+#[test]
+fn a_failed_receipt_stays_for_interpretation() {
+    let world = World::new(Backend {
+        exit: RefCell::new(Some((1, String::new()))),
+        ..Backend::default()
+    });
+    let (run, _) = world.approved_attempt();
+    let report = continued(&world, &run, 8, Some(world.executor()));
+    assert_eq!(report["next_action"]["action"], "interpret_receipt");
+    assert_eq!(report["stop"]["reason"], "needs_agent");
 }
 
 #[test]
@@ -1649,7 +1681,7 @@ fn steps(report: &serde_json::Value) -> Vec<String> {
 }
 
 #[test]
-fn continue_launches_and_reconciles_then_hands_back_for_interpretation() {
+fn continue_launches_and_reconciles_then_hands_back_for_delivery() {
     let world = World::new(Backend::default());
     let (run, attempt) = world.approved_attempt();
     let offered = status_of(&world, &run)["next_action"]["command"]["stdin"]["request_id"].clone();
@@ -1664,7 +1696,7 @@ fn continue_launches_and_reconciles_then_hands_back_for_interpretation() {
     assert_eq!(launch["attempt_id"], attempt.as_str());
     assert_eq!(launch["response"]["disposition"], "launch_claimed");
     assert_eq!(report["stop"]["reason"], "needs_agent");
-    assert_eq!(report["next_action"]["action"], "interpret_receipt");
+    assert_eq!(report["next_action"]["action"], "deliver");
     assert_eq!(report["revision"], world.revision(&run));
     assert_eq!(world.receipt(&run).outcome, Outcome::CommandSucceeded);
 }

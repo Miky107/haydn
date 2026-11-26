@@ -15,9 +15,9 @@ Run `scripts/haydn continue --run RUN_UUID --request-id NEW_UUID --max-transitio
 
 - `actor: agent`: run its `argv` with its `stdin`, exactly as written, replacing only an upper-case placeholder.
 - A verifier to select or a check still missing: follow the `verify` skill.
-- `interpret_receipt`: run its `inspect` once and read the receipt. The action stays the same until another attempt or delivery, so do not run it again; go on to the next item that applies.
-- `interpret_receipt`: run its `inspect` and read the latest attempt's `receipt.outcome`. `command_succeeded`: go on to the next missing check or to delivery. `command_failed` or `deadline_exceeded`: read the logs, fix the candidate and reserve the verifier again on the new tree. `launch_unavailable` or an outcome ending in `_before_start`: the command never ran; see the runner case below.
-- `interpret_receipt`: run its `inspect` and read the latest attempt's `receipt.outcome`. `command_succeeded`: go on to the next missing check or to delivery; `handoff` gives each check's `disposition`, and only `configured_cases_reported_pass` satisfies delivery. `command_failed` or `deadline_exceeded`: read the logs, fix the candidate and reserve the verifier again on the new tree. `launch_unavailable` or an outcome ending in `_before_start`: the command never ran; see the runner case below.
+- `interpret_receipt`: the latest attempt did not pass. Run its `inspect` once and read `receipt.outcome`. `command_failed` or `deadline_exceeded`: read the logs, fix the candidate and reserve the verifier again on the new tree. `launch_unavailable` or an outcome ending in `_before_start`: the command never ran; see the runner case below.
+- `deliver`: the latest candidate passed every required check. Run the agent `handoff` command; it gives each check's `disposition`, and only `configured_cases_reported_pass` satisfies delivery. Then follow the `deliver` skill.
+- `delivered`: the candidate is delivered; report it and stop.
 - A review missing, unverified or with findings: follow the `review` skill. Settle each `finding:` hold with `scripts/haydn findings --run RUN_UUID` and a `dispose_finding` request.
 - A `scope` hold: record `reconcile_scope` for the candidate, read `scripts/haydn scope-review --run RUN_UUID --subject TREE_ID`, and revert the run's own out-of-scope changes ([settle scope and review findings](coordinator.md#settle-scope-and-review-findings)).
 - `assignment_held`: retire the assignment with its reason and replan ([parallel assignments](coordinator.md#parallel-assignments)).

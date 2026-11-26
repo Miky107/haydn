@@ -137,7 +137,7 @@ class ContinueTests(unittest.TestCase):
         self.assertEqual(self.run_as_written(1_000, selecting), reserved, "a repeat replays")
 
     @unittest.skipUnless(os.environ.get("HAYDN_TEST_RUNNER"), "requires a local Docker runner")
-    def test_it_launches_and_reconciles_until_the_receipt_needs_interpretation(self):
+    def test_it_launches_and_reconciles_until_the_candidate_can_be_delivered(self):
         runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
         run = self.send(1_000, opening(self.tree))["run_id"]
         attempt = self.reserve(1_000, run)
@@ -151,7 +151,7 @@ class ContinueTests(unittest.TestCase):
         # The launch may already have recorded the receipt.
         report = bounded
         self.assertEqual(report["stop"]["reason"], {
-            "reconcile_attempt": "transition_limit", "interpret_receipt": "needs_agent",
+            "reconcile_attempt": "transition_limit", "deliver": "needs_agent",
         }[report["next_action"]["action"]])
 
         deadline = time.monotonic() + 60
@@ -166,7 +166,7 @@ class ContinueTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, report)
             time.sleep(0.2)
         self.assertEqual(report["stop"], {"reason": "needs_agent"})
-        self.assertEqual(report["next_action"]["action"], "interpret_receipt")
+        self.assertEqual(report["next_action"]["action"], "deliver")
         self.assertEqual(self.proceed(1_000, run)["transitions"], [])
 
     def test_a_transferred_run_takes_no_step(self):
