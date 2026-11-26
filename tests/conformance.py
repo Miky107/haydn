@@ -893,6 +893,7 @@ exit "$failed"
             }
             trees = ("--base", baseline, "--candidate", candidate)
             outputs = {
+                "version": fixture.cli("version", "--json"),
                 "discover": fixture.cli(
                     "discover", "--repo", ".", "--policy-ref", baseline,
                     "--instruction-file", "CONTRIBUTING.md",

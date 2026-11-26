@@ -5,7 +5,8 @@
 //! of each structured input and of each typed command output.
 
 use schemars::{JsonSchema, generate::SchemaSettings};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::{Result, coordinator, repository, review};
 
@@ -27,7 +28,8 @@ pub const SCHEMAS: [(&str, &str); 3] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 5] = [
+pub const OUTPUTS: [(&str, &str); 6] = [
+    ("version-output", "version"),
     ("discover-output", "discover"),
     ("review-output", "review"),
     ("read-source-output", "read-source"),
@@ -40,6 +42,7 @@ pub fn schema(name: &str) -> Result<Value> {
         "review" => review::schema(),
         "coordinator-request" => coordinator::request_schema(),
         "policy" => repository::policy_schema(),
+        "version-output" => output::<Version>(),
         "discover-output" => output::<repository::Discovery>(),
         "review-output" => output::<repository::TreeDiff>(),
         "read-source-output" => output::<repository::SourceText>(),
@@ -59,23 +62,50 @@ fn output<T: JsonSchema>() -> Result<Value> {
     Ok(serde_json::to_value(schema)?)
 }
 
+/// What `haydn version` reports.
+#[derive(Serialize, JsonSchema)]
+pub struct Version {
+    schema_version: u32,
+    name: &'static str,
+    version: &'static str,
+    contract_version: u32,
+    /// Command paths this build accepts.
+    commands: Vec<String>,
+    schemas: Vec<InputSchema>,
+    outputs: Vec<OutputSchema>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct InputSchema {
+    name: &'static str,
+    /// What reads the input.
+    input: &'static str,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct OutputSchema {
+    name: &'static str,
+    /// The command path that prints the output.
+    command: &'static str,
+}
+
 /// Describe this build. `commands` lists the command paths the caller may run.
-pub fn version(commands: &[String]) -> Value {
-    json!({
-        "schema_version": 1,
-        "name": "haydn",
-        "version": env!("CARGO_PKG_VERSION"),
-        "contract_version": CONTRACT_VERSION,
-        "commands": commands,
-        "schemas": SCHEMAS
+pub fn version(commands: &[String]) -> Result<Value> {
+    Ok(serde_json::to_value(Version {
+        schema_version: 1,
+        name: "haydn",
+        version: env!("CARGO_PKG_VERSION"),
+        contract_version: CONTRACT_VERSION,
+        commands: commands.to_vec(),
+        schemas: SCHEMAS
             .iter()
-            .map(|(name, input)| json!({"name": name, "input": input}))
-            .collect::<Vec<_>>(),
-        "outputs": OUTPUTS
+            .map(|&(name, input)| InputSchema { name, input })
+            .collect(),
+        outputs: OUTPUTS
             .iter()
-            .map(|(name, command)| json!({"name": name, "command": command}))
-            .collect::<Vec<_>>(),
-    })
+            .map(|&(name, command)| OutputSchema { name, command })
+            .collect(),
+    })?)
 }
 
 #[cfg(test)]

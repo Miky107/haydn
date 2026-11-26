@@ -516,7 +516,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::ReadSource { repo, tree, path } => serde_json::to_value(
             repository::SourceText::read(&git::Repository::open(&repo)?, &tree, &path)?,
         )?,
-        Command::Version { json: _ } => contract::version(&command_paths()),
+        Command::Version { json: _ } => contract::version(&command_paths())?,
         Command::Schema { name } => contract::schema(&name)?,
         Command::ReviewSchema => review::schema()?,
         Command::ValidateReview {
