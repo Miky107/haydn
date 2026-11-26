@@ -246,6 +246,7 @@ fn parse_draft(input: &[u8]) -> Result<ReviewDraft> {
         .strip_prefix("```json\n")
         .and_then(|body| body.strip_suffix("\n```"))
         .unwrap_or(input);
+    crate::strict_json::validate(input.as_bytes())?;
     let mut parser = serde_json::Deserializer::from_str(input);
     let draft: ReviewDraft = serde_path_to_error::deserialize(&mut parser)?;
     parser.end()?;
