@@ -116,6 +116,15 @@ enum Command {
         #[arg(long, requires = "run")]
         store: Option<PathBuf>,
     },
+    /// Compare package selections recorded by lockfiles in two exact Git trees.
+    Packages {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        candidate: String,
+    },
     /// Compare repository dependency graphs recorded for two exact Git trees.
     Dependencies {
         #[arg(long, default_value = ".")]
@@ -531,6 +540,15 @@ fn run(cli: Cli) -> Result<()> {
                 metrics,
             )?)
         }
+        Command::Packages {
+            repo,
+            base,
+            candidate,
+        } => emit(&haydn::packages::compare(
+            &git::Repository::open(&repo)?,
+            &base,
+            &candidate,
+        )?),
         Command::Dependencies {
             repo,
             base,
