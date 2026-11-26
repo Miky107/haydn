@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::ports::SnapshotReader;
-use crate::{Result, cases, commands, dependencies, provider_report};
+use crate::{Result, cases, commands, dependencies, limits, provider_report};
 
 /// The repository policy file, read from the approved policy tree.
 pub const POLICY: &str = ".haydn.toml";
@@ -144,6 +144,9 @@ struct Bindings {
     #[serde(default)]
     dependency_rules: Vec<dependencies::Rule>,
     delivery: Option<DeliveryPolicy>,
+    /// Budgets every run opened on this policy applies.
+    #[serde(default)]
+    budgets: Vec<limits::Budget>,
 }
 
 /// What `discover` reports.
@@ -255,6 +258,7 @@ fn discover_tree(
         verifications: Vec::new(),
         dependency_rules: Vec::new(),
         delivery: None,
+        budgets: Vec::new(),
         diagnostics: Vec::new(),
     };
     for entry in &entries {
@@ -287,6 +291,7 @@ fn discover_tree(
                 Ok(bindings) => {
                     discovery.verifications = bindings.verifications;
                     discovery.dependency_rules = bindings.dependency_rules;
+                    discovery.budgets = bindings.budgets;
                     if let Some(delivery) = bindings.delivery {
                         match validate_delivery(repository, &delivery) {
                             Ok(()) => discovery.delivery = Some(delivery),
@@ -412,6 +417,7 @@ fn read_bindings(
             return Err(format!("duplicate verifier id {}", binding.id).into());
         }
     }
+    limits::validate_budgets(&config.budgets)?;
     let mut rule_ids = BTreeSet::new();
     if config.dependency_rules.len() > dependencies::MAX_RULES {
         return Err("dependency rule count exceeds the policy limit".into());
@@ -527,6 +533,8 @@ pub struct RepositoryPolicy {
     pub dependency_rules: Vec<dependencies::Rule>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery: Option<DeliveryPolicy>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub budgets: Vec<limits::Budget>,
     pub diagnostics: Vec<String>,
 }
 

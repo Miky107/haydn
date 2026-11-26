@@ -14,6 +14,7 @@ pub mod complexity_protocol;
 pub mod contract;
 pub mod coordinator;
 pub mod dependencies;
+pub mod limits;
 pub mod output;
 pub mod packages;
 pub mod provider_report;
