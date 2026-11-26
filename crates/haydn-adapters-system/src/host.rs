@@ -21,7 +21,8 @@ use haydn_core::output::Output;
 
 /// The runner identity an approval records for a host process.
 pub const IDENTITY: &str = "process:host";
-const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+/// System tools win; Homebrew on Apple silicon holds node, python and go.
+const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin";
 const LOG_LIMIT: u64 = 256 * 1024;
 /// Records the command's exit status once it ends, atomically.
 const WRAPPER: &str = "d=$1; shift; \"$@\"; s=$?; printf %s \"$s\" > \"$d/exit.tmp\" && mv \"$d/exit.tmp\" \"$d/exit\"";
@@ -247,7 +248,7 @@ mod tests {
         let id = run(
             &backend,
             snapshot.path(),
-            "pwd; env | cut -d= -f1 | sort; exit 3",
+            "pwd; printenv PATH; env | cut -d= -f1 | sort; exit 3",
         )?;
         assert!(!backend.wait_for_deadline(&id)?);
         assert!(backend.observe(&id, "another").is_err());
@@ -263,6 +264,7 @@ mod tests {
         let text = stdout.text();
         let mut lines = text.lines();
         assert_eq!(lines.next().map(PathBuf::from), Some(checkout));
+        assert_eq!(lines.next(), Some(PATH));
         // The shell itself sets these.
         let names: Vec<&str> = lines
             .filter(|name| !["PWD", "OLDPWD", "SHLVL", "_"].contains(name))
