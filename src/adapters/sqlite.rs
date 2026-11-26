@@ -1,4 +1,5 @@
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::ffi::OsString;
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -9,10 +10,48 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use crate::{
     Result,
     coordinator::ports::{Records, RunStore, Transaction},
+    store::{
+        Compatibility, Maintenance, Migration, Position, Snapshot, StoreBackup, StoreStatus,
+        StoreUpgrade, VERSION,
+    },
 };
 
-const FORMAT: i32 = 1;
+/// The format this release writes.
+pub const FORMAT: u32 = 2;
 const APP_ID: i32 = 0x4841_5944;
+/// Inspection-only snapshots carry their own marker so no release writes them.
+const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
+const RELEASE: &str = env!("CARGO_PKG_VERSION");
+
+/// One versioned schema change, applied inside the upgrade transaction.
+pub struct Step {
+    pub from: u32,
+    pub to: u32,
+    pub apply: fn(&rusqlite::Transaction) -> rusqlite::Result<()>,
+}
+
+pub const MIGRATIONS: &[Step] = &[Step {
+    from: 1,
+    to: 2,
+    apply: format_2,
+}];
+
+const FORMAT_1: &str = "
+    CREATE TABLE runs(id TEXT PRIMARY KEY, state TEXT NOT NULL);
+    CREATE TABLE requests(id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL);
+    CREATE TABLE events(run_id TEXT NOT NULL, revision INTEGER NOT NULL, kind TEXT NOT NULL,
+        state TEXT NOT NULL, PRIMARY KEY(run_id, revision));";
+
+fn format_2(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE store(singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);
+         INSERT INTO store(singleton, id) VALUES (1, lower(hex(randomblob(16))));
+         CREATE TABLE migrations(from_format INTEGER PRIMARY KEY, to_format INTEGER NOT NULL,
+             release TEXT NOT NULL);
+         CREATE TABLE maintenance(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+             operation TEXT NOT NULL, owner TEXT NOT NULL);",
+    )
+}
 
 pub struct SqliteRunStore(PathBuf);
 
@@ -32,12 +71,19 @@ impl RunStore for SqliteRunStore {
     }
 
     fn read(&self) -> Result<Box<dyn Records>> {
-        Ok(Box::new(Session(connect(&self.0, false)?)))
+        let connection = open(&self.0, Mode::Read)?;
+        let (app, format) = markers(&connection)?;
+        if !matches!(app, APP_ID | SNAPSHOT_APP_ID) || !(1..=FORMAT).contains(&format) {
+            return Err(refusal(&classify(&connection, app, format)?, format).into());
+        }
+        Ok(Box::new(Session(connection)))
     }
 
     fn begin(&self) -> Result<Box<dyn Transaction>> {
-        let connection = connect(&self.0, true)?;
+        let mut connection = open(&self.0, Mode::Create)?;
+        initialize(&mut connection)?;
         connection.execute_batch("BEGIN IMMEDIATE")?;
+        admit(&connection, &self.0)?;
         Ok(Box::new(Session(connection)))
     }
 }
@@ -103,22 +149,216 @@ pub fn default_path() -> Result<PathBuf> {
     Ok(state.join("haydn").join("runs.sqlite3"))
 }
 
-fn connect(path: &Path, write: bool) -> Result<Connection> {
+/// Report how this release can use the store, without changing it.
+pub fn status(path: &Path) -> Result<StoreStatus> {
+    let mut status = StoreStatus {
+        schema_version: VERSION,
+        path: path.display().to_string(),
+        compatibility: Compatibility::Missing,
+        format: None,
+        current_format: FORMAT,
+        store_id: None,
+        journal_mode: None,
+        records: None,
+        maintenance: None,
+        snapshot: None,
+        migrations: Vec::new(),
+    };
+    if !path.exists() {
+        return Ok(status);
+    }
+    let connection = open(path, Mode::Read)?;
+    let (app, format) = markers(&connection)?;
+    status.compatibility = classify(&connection, app, format)?;
+    if !matches!(app, APP_ID | SNAPSHOT_APP_ID) {
+        return Ok(status);
+    }
+    status.format = Some(format);
+    status.journal_mode =
+        Some(connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?);
+    if status.compatibility == Compatibility::Newer {
+        return Ok(status);
+    }
+    status.records = Some(position(&connection)?);
+    status.store_id = store_id(&connection)?;
+    status.maintenance = maintenance(&connection, path)?;
+    status.snapshot = snapshot(&connection)?;
+    if table(&connection, "migrations")? {
+        let mut statement = connection.prepare(
+            "SELECT from_format, to_format, release FROM migrations ORDER BY from_format",
+        )?;
+        status.migrations = statement
+            .query_map([], |row| {
+                Ok(Migration {
+                    from_format: row.get(0)?,
+                    to_format: row.get(1)?,
+                    release: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    Ok(status)
+}
+
+/// Migrate the store to this release's format in one transaction.
+pub fn upgrade(path: &Path) -> Result<StoreUpgrade> {
+    upgrade_with(path, MIGRATIONS)
+}
+
+fn upgrade_with(path: &Path, steps: &[Step]) -> Result<StoreUpgrade> {
+    let target = steps.last().map_or(1, |step| step.to);
+    let mut connection = open(path, Mode::Write)?;
+    // Holding the maintenance lock makes any recorded intent stale.
+    let _owner = maintenance_lock(path)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (app, from) = markers(&tx)?;
+    if app != APP_ID || !(1..=target).contains(&from) {
+        return Err(refusal(&classify(&tx, app, from)?, from).into());
+    }
+    let before = History::read(&tx)?;
+    let mut applied = Vec::new();
+    let mut format = from;
+    while format < target {
+        let step = steps
+            .iter()
+            .find(|step| step.from == format)
+            .ok_or_else(|| format!("no supported upgrade from store format {format}"))?;
+        (step.apply)(&tx)?;
+        tx.execute(
+            "INSERT INTO migrations(from_format, to_format, release) VALUES (?1, ?2, ?3)",
+            params![step.from, step.to, RELEASE],
+        )?;
+        applied.push(Migration {
+            from_format: step.from,
+            to_format: step.to,
+            release: RELEASE.into(),
+        });
+        format = step.to;
+    }
+    if History::read(&tx)? != before {
+        return Err("upgrade would change recorded runs, requests, or events".into());
+    }
+    let store_id = store_id(&tx)?.ok_or("upgraded store has no identity")?;
+    tx.execute("DELETE FROM maintenance", [])?;
+    tx.pragma_update(None, "user_version", format)?;
+    tx.commit()?;
+    wal(&connection)?;
+    Ok(StoreUpgrade {
+        schema_version: VERSION,
+        path: path.display().to_string(),
+        store_id,
+        from_format: from,
+        to_format: format,
+        applied,
+        records: before.position(),
+    })
+}
+
+/// Copy the store into an inspection-only snapshot at a new path.
+///
+/// State changes are fenced while the copy is taken, so it reflects one
+/// committed position.
+pub fn backup(source: &Path, destination: &Path) -> Result<StoreBackup> {
+    let parent = destination
+        .parent()
+        .ok_or("backup path requires a containing directory")?;
+    private_directory(parent, true)?;
+    if fs::symlink_metadata(destination).is_ok() {
+        return Err("backup path already exists".into());
+    }
+    let mut connection = open(source, Mode::Write)?;
+    let _owner = maintenance_lock(source)?;
+    let (app, format) = markers(&connection)?;
+    if app != APP_ID || !(1..=FORMAT).contains(&format) {
+        return Err(refusal(&classify(&connection, app, format)?, format).into());
+    }
+    let copy = tempfile::Builder::new()
+        .prefix(".haydn-backup")
+        .tempfile_in(parent)?;
+    let target = copy.path().to_str().ok_or("backup path must be UTF-8")?;
+    if format == FORMAT {
+        let owner = uuid::Uuid::new_v4().to_string();
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO maintenance(singleton, operation, owner) VALUES (1, 'backup', ?1)",
+            [&owner],
+        )?;
+        tx.commit()?;
+        let copied = connection.execute("VACUUM INTO ?1", [target]);
+        connection.execute("DELETE FROM maintenance WHERE owner=?1", [&owner])?;
+        copied?;
+    } else {
+        // A format 1 store has no maintenance intent; hold its writer lock.
+        let mut fence = open(source, Mode::Write)?;
+        let held = fence.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        connection.execute("VACUUM INTO ?1", [target])?;
+        drop(held);
+    }
+    let snapshot = seal(copy.path(), source)?;
+    copy.persist_noclobber(destination)
+        .map_err(|error| error.error)?;
+    File::open(parent)?.sync_all()?;
+    Ok(StoreBackup {
+        schema_version: VERSION,
+        backup: destination.display().to_string(),
+        snapshot,
+    })
+}
+
+/// Mark a fresh copy inspection-only and record where it came from.
+fn seal(path: &Path, source: &Path) -> Result<Snapshot> {
+    let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (_, format) = markers(&tx)?;
+    let snapshot = Snapshot {
+        source: source.display().to_string(),
+        source_store: store_id(&tx)?,
+        source_format: format,
+        position: position(&tx)?,
+        release: RELEASE.into(),
+    };
+    if table(&tx, "maintenance")? {
+        tx.execute("DELETE FROM maintenance", [])?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE snapshot(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+             source TEXT NOT NULL, source_store TEXT, source_format INTEGER NOT NULL,
+             release TEXT NOT NULL, runs INTEGER NOT NULL, requests INTEGER NOT NULL,
+             events INTEGER NOT NULL);",
+    )?;
+    tx.execute(
+        "INSERT INTO snapshot VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            snapshot.source,
+            snapshot.source_store,
+            snapshot.source_format,
+            snapshot.release,
+            snapshot.position.runs,
+            snapshot.position.requests,
+            snapshot.position.events
+        ],
+    )?;
+    tx.pragma_update(None, "application_id", SNAPSHOT_APP_ID)?;
+    tx.commit()?;
+    connection.pragma_update_and_check(None, "journal_mode", "DELETE", |row| {
+        row.get::<_, String>(0)
+    })?;
+    Ok(snapshot)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Read,
+    Write,
+    Create,
+}
+
+fn open(path: &Path, mode: Mode) -> Result<Connection> {
     let parent = path
         .parent()
         .ok_or("store path requires a containing directory")?;
-    if write && !parent.exists() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)?;
-    }
-    if !fs::symlink_metadata(parent)?.is_dir()
-        || fs::metadata(parent)?.permissions().mode() & 0o077 != 0
-    {
-        return Err("store requires a private containing directory".into());
-    }
-    if write && !path.exists() {
+    private_directory(parent, mode == Mode::Create)?;
+    if mode == Mode::Create && !path.exists() {
         match OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -134,48 +374,294 @@ fn connect(path: &Path, write: bool) -> Result<Connection> {
     if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
         return Err("store requires a private regular file".into());
     }
-    let flags = if write {
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-    } else {
+    let flags = if mode == Mode::Read {
         OpenFlags::SQLITE_OPEN_READ_ONLY
-    };
-    let mut conn = Connection::open_with_flags(path, flags)?;
-    conn.busy_timeout(Duration::from_secs(5))?;
-    if write {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let app: i32 = tx.pragma_query_value(None, "application_id", |row| row.get(0))?;
-        let format: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if app == 0 && format == 0 {
-            let tables: i64 =
-                tx.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
-            if tables != 0 {
-                return Err("existing unrecognized SQLite store".into());
-            }
-            tx.execute_batch(
-                "CREATE TABLE runs(id TEXT PRIMARY KEY, state TEXT NOT NULL);
-                 CREATE TABLE requests(id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL);
-                 CREATE TABLE events(run_id TEXT NOT NULL, revision INTEGER NOT NULL, kind TEXT NOT NULL,
-                     state TEXT NOT NULL, PRIMARY KEY(run_id, revision));"
-            )?;
-            tx.pragma_update(None, "application_id", APP_ID)?;
-            tx.pragma_update(None, "user_version", FORMAT)?;
-        } else if app != APP_ID || format != FORMAT {
-            return Err("unsupported Haydn store format".into());
-        }
-        tx.commit()?;
     } else {
-        let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
-        let format: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if app != APP_ID || format != FORMAT {
-            return Err("unsupported Haydn store format".into());
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    let connection = Connection::open_with_flags(path, flags)?;
+    connection.busy_timeout(Duration::from_secs(5))?;
+    if mode != Mode::Read {
+        connection.pragma_update(None, "synchronous", "FULL")?;
+    }
+    Ok(connection)
+}
+
+fn private_directory(path: &Path, create: bool) -> Result<()> {
+    if create && !path.exists() {
+        DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    }
+    if !fs::symlink_metadata(path)?.is_dir()
+        || fs::metadata(path)?.permissions().mode() & 0o077 != 0
+    {
+        return Err("store requires a private containing directory".into());
+    }
+    Ok(())
+}
+
+/// Create an empty store in the current format, or move a current one to WAL.
+fn initialize(connection: &mut Connection) -> Result<()> {
+    let (app, format) = markers(connection)?;
+    if app == APP_ID && format == FORMAT {
+        return wal(connection);
+    }
+    if app != 0 || format != 0 {
+        return Ok(());
+    }
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (app, format) = markers(&tx)?;
+    if app != 0 || format != 0 || tables(&tx)? != 0 {
+        return Ok(());
+    }
+    tx.execute_batch(FORMAT_1)?;
+    for step in MIGRATIONS {
+        (step.apply)(&tx)?;
+    }
+    tx.pragma_update(None, "application_id", APP_ID)?;
+    tx.pragma_update(None, "user_version", FORMAT)?;
+    tx.commit()?;
+    wal(connection)
+}
+
+fn wal(connection: &Connection) -> Result<()> {
+    let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if mode != "wal" {
+        connection
+            .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
+    }
+    Ok(())
+}
+
+/// Check, inside the writer transaction, that this release may change the
+/// store now.
+fn admit(connection: &Connection, path: &Path) -> Result<()> {
+    let (app, format) = markers(connection)?;
+    if app != APP_ID || format != FORMAT {
+        return Err(refusal(&classify(connection, app, format)?, format).into());
+    }
+    if maintenance(connection, path)?.is_some_and(|intent| intent.active) {
+        return Err("run store is under maintenance; state-changing work stays pending".into());
+    }
+    Ok(())
+}
+
+fn refusal(compatibility: &Compatibility, format: u32) -> String {
+    match compatibility {
+        Compatibility::UpgradeAvailable => {
+            format!("run store format {format} needs `haydn store upgrade` before it accepts work")
+        }
+        Compatibility::Newer => {
+            format!("run store format {format} is newer than this release supports ({FORMAT})")
+        }
+        Compatibility::Snapshot => {
+            "run store is an inspection-only snapshot; it cannot admit or launch work".into()
+        }
+        Compatibility::Missing => "no run store exists at this path".into(),
+        Compatibility::Foreign | Compatibility::Current => {
+            "existing file is not a supported Haydn run store".into()
         }
     }
-    Ok(conn)
+}
+
+fn classify(connection: &Connection, app: i32, format: u32) -> Result<Compatibility> {
+    Ok(match app {
+        SNAPSHOT_APP_ID => Compatibility::Snapshot,
+        APP_ID if format == FORMAT => Compatibility::Current,
+        APP_ID if format > FORMAT => Compatibility::Newer,
+        APP_ID if format >= 1 => Compatibility::UpgradeAvailable,
+        0 if format == 0 && tables(connection)? == 0 => Compatibility::Missing,
+        _ => Compatibility::Foreign,
+    })
+}
+
+fn markers(connection: &Connection) -> Result<(i32, u32)> {
+    let app = connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let format: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    Ok((app, u32::try_from(format).unwrap_or(u32::MAX)))
+}
+
+fn tables(connection: &Connection) -> Result<i64> {
+    Ok(connection.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?)
+}
+
+fn table(connection: &Connection, name: &str) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=?1",
+        [name],
+        |row| row.get::<_, i64>(0),
+    )? != 0)
+}
+
+fn store_id(connection: &Connection) -> Result<Option<String>> {
+    if !table(connection, "store")? {
+        return Ok(None);
+    }
+    Ok(connection
+        .query_row("SELECT id FROM store", [], |row| row.get(0))
+        .optional()?)
+}
+
+fn position(connection: &Connection) -> Result<Position> {
+    let count = |table: &str| -> Result<u32> {
+        let rows: i64 =
+            connection.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })?;
+        Ok(u32::try_from(rows)?)
+    };
+    Ok(Position {
+        runs: count("runs")?,
+        requests: count("requests")?,
+        events: count("events")?,
+    })
+}
+
+fn snapshot(connection: &Connection) -> Result<Option<Snapshot>> {
+    if !table(connection, "snapshot")? {
+        return Ok(None);
+    }
+    Ok(connection
+        .query_row(
+            "SELECT source, source_store, source_format, release, runs, requests, events
+             FROM snapshot",
+            [],
+            |row| {
+                Ok(Snapshot {
+                    source: row.get(0)?,
+                    source_store: row.get(1)?,
+                    source_format: row.get(2)?,
+                    release: row.get(3)?,
+                    position: Position {
+                        runs: row.get(4)?,
+                        requests: row.get(5)?,
+                        events: row.get(6)?,
+                    },
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn maintenance(connection: &Connection, path: &Path) -> Result<Option<Maintenance>> {
+    if !table(connection, "maintenance")? {
+        return Ok(None);
+    }
+    let Some((operation, owner)) = connection
+        .query_row("SELECT operation, owner FROM maintenance", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Maintenance {
+        operation,
+        owner,
+        active: maintenance_held(path)?,
+    }))
+}
+
+fn lock_path(path: &Path) -> PathBuf {
+    let mut name = OsString::from(path.as_os_str());
+    name.push(".maintenance");
+    PathBuf::from(name)
+}
+
+/// Take the maintenance lock, waiting for another maintenance owner. The
+/// operating system releases it when the owner exits.
+fn maintenance_lock(path: &Path) -> Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(lock_path(path))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Whether a live maintenance owner holds the lock.
+fn maintenance_held(path: &Path) -> Result<bool> {
+    let file = match File::open(lock_path(path)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+/// Every recorded row in key order, compared across an upgrade.
+#[derive(PartialEq)]
+struct History {
+    runs: Vec<(String, String)>,
+    requests: Vec<(String, String, String)>,
+    events: Vec<(String, i64, String, String)>,
+}
+
+impl History {
+    fn read(connection: &Connection) -> Result<Self> {
+        let mut runs = connection.prepare("SELECT id, state FROM runs ORDER BY id")?;
+        let mut requests =
+            connection.prepare("SELECT id, payload, result FROM requests ORDER BY id")?;
+        let mut events = connection.prepare(
+            "SELECT run_id, revision, kind, state FROM events ORDER BY run_id, revision",
+        )?;
+        Ok(Self {
+            runs: runs
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?,
+            requests: requests
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?,
+            events: events
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?,
+        })
+    }
+
+    fn position(&self) -> Position {
+        Position {
+            runs: u32::try_from(self.runs.len()).unwrap_or(u32::MAX),
+            requests: u32::try_from(self.requests.len()).unwrap_or(u32::MAX),
+            events: u32::try_from(self.events.len()).unwrap_or(u32::MAX),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FORMAT_1_STORE: &str = include_str!("../../tests/fixtures/store-format-1.sql");
+    const RUN: &str = "9746617b-e80f-4c14-9cc5-5f646985707e";
+
+    fn private(directory: &Path) -> PathBuf {
+        let state = directory.join("state");
+        DirBuilder::new().mode(0o700).create(&state).unwrap();
+        state.join("runs.sqlite3")
+    }
+
+    /// A store written by the release before format 2.
+    fn format_1(directory: &Path) -> Result<PathBuf> {
+        let path = private(directory);
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)?;
+        Connection::open(&path)?.execute_batch(FORMAT_1_STORE)?;
+        Ok(path)
+    }
+
+    fn history(path: &Path) -> Result<History> {
+        History::read(&open(path, Mode::Read)?)
+    }
 
     #[test]
     fn run_event_and_request_share_the_commit_boundary() -> Result<()> {
@@ -196,10 +682,183 @@ mod tests {
                 commit.then_some("state")
             );
             assert_eq!(records.request("request")?.is_some(), commit);
-            let connection = connect(store.path(), false)?;
-            let events: i64 =
-                connection.query_row("SELECT count(*) FROM events", [], |row| row.get(0))?;
-            assert_eq!(events, i64::from(commit));
+            assert_eq!(history(store.path())?.events.len(), usize::from(commit));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_store_is_current_durable_and_in_wal() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
+        store.begin()?.commit()?;
+        let status = status(store.path())?;
+        assert_eq!(status.compatibility, Compatibility::Current);
+        assert_eq!(status.format, Some(FORMAT));
+        assert_eq!(status.journal_mode.as_deref(), Some("wal"));
+        assert!(status.store_id.is_some_and(|id| id.len() == 32));
+        let connection = open(store.path(), Mode::Write)?;
+        let synchronous: i64 =
+            connection.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+        assert_eq!(synchronous, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn upgrade_carries_a_format_1_store_forward() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = format_1(directory.path())?;
+        let store = SqliteRunStore::new(path.clone());
+        let before = history(&path)?;
+        let state = store.read()?.run_state(RUN)?;
+        assert!(state.is_some());
+        assert_eq!(
+            status(&path)?.compatibility,
+            Compatibility::UpgradeAvailable
+        );
+        let refused = store.begin().err().unwrap().to_string();
+        assert!(refused.contains("store upgrade"), "{refused}");
+
+        let upgraded = upgrade(&path)?;
+        assert_eq!((upgraded.from_format, upgraded.to_format), (1, FORMAT));
+        assert_eq!(upgraded.applied.len(), 1);
+        assert_eq!(upgraded.records, before.position());
+        assert_eq!(
+            upgraded.records,
+            Position {
+                runs: 2,
+                requests: 6,
+                events: 6
+            }
+        );
+        assert!(history(&path)? == before);
+        assert_eq!(store.read()?.run_state(RUN)?, state);
+        let status = status(&path)?;
+        assert_eq!(status.compatibility, Compatibility::Current);
+        assert_eq!(status.store_id.as_deref(), Some(upgraded.store_id.as_str()));
+        assert_eq!(status.journal_mode.as_deref(), Some("wal"));
+        assert_eq!(status.migrations, upgraded.applied);
+
+        let again = upgrade(&path)?;
+        assert!(again.applied.is_empty());
+        assert_eq!(again.store_id, upgraded.store_id);
+        let tx = store.begin()?;
+        tx.save_run(RUN, 6, "opened", "next")?;
+        tx.commit()?;
+        assert_eq!(store.read()?.run_state(RUN)?.as_deref(), Some("next"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_migration_leaves_format_1_intact() -> Result<()> {
+        fn drops_history(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+            format_2(tx)?;
+            tx.execute("DELETE FROM events WHERE revision=1", [])?;
+            Ok(())
+        }
+        fn fails(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+            format_2(tx)?;
+            tx.execute_batch("SELECT * FROM missing")
+        }
+        let directory = tempfile::tempdir()?;
+        let path = format_1(directory.path())?;
+        let before = history(&path)?;
+        for apply in [drops_history, fails] {
+            let steps = [Step {
+                from: 1,
+                to: 2,
+                apply,
+            }];
+            assert!(upgrade_with(&path, &steps).is_err());
+            let status = status(&path)?;
+            assert_eq!(status.format, Some(1));
+            assert_eq!(status.store_id, None);
+            assert!(status.migrations.is_empty());
+            assert!(history(&path)? == before);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn newer_and_foreign_stores_are_refused_and_left_intact() -> Result<()> {
+        for (app, format, compatibility) in [
+            (APP_ID, FORMAT + 1, Compatibility::Newer),
+            (0x1234, 1, Compatibility::Foreign),
+        ] {
+            let directory = tempfile::tempdir()?;
+            let path = format_1(directory.path())?;
+            let connection = Connection::open(&path)?;
+            connection.pragma_update(None, "application_id", app)?;
+            connection.pragma_update(None, "user_version", format)?;
+            drop(connection);
+            let bytes = fs::read(&path)?;
+            let store = SqliteRunStore::new(path.clone());
+            assert_eq!(status(&path)?.compatibility, compatibility);
+            assert!(upgrade(&path).is_err());
+            assert!(store.begin().is_err());
+            assert!(store.read().is_err());
+            assert!(backup(&path, &directory.path().join("state/copy")).is_err());
+            assert_eq!(fs::read(&path)?, bytes);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn maintenance_fences_state_changes_while_its_owner_lives() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
+        store.begin()?.commit()?;
+        open(store.path(), Mode::Write)?
+            .execute("INSERT INTO maintenance VALUES (1, 'backup', 'owner')", [])?;
+        let owner = maintenance_lock(store.path())?;
+        let refused = store.begin().err().unwrap().to_string();
+        assert!(refused.contains("under maintenance"), "{refused}");
+        assert!(status(store.path())?.maintenance.unwrap().active);
+        drop(owner);
+        let stale = status(store.path())?.maintenance.unwrap();
+        assert!(!stale.active);
+        store.begin()?.commit()?;
+        upgrade(store.path())?;
+        assert_eq!(status(store.path())?.maintenance, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_backup_is_an_inspection_only_snapshot() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = format_1(directory.path())?;
+        let old = backup(&path, &directory.path().join("state/format-1.sqlite3"))?;
+        assert_eq!(old.snapshot.source_format, 1);
+        assert_eq!(old.snapshot.source_store, None);
+        let upgraded = upgrade(&path)?;
+        let destination = directory.path().join("backups/runs.sqlite3");
+        let taken = backup(&path, &destination)?;
+        assert_eq!(taken.snapshot.source_store, Some(upgraded.store_id));
+        assert_eq!(taken.snapshot.position, upgraded.records);
+        assert_eq!(
+            fs::metadata(&destination)?.permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(backup(&path, &destination).is_err());
+        assert_eq!(status(&path)?.maintenance, None);
+        let left: Vec<_> = fs::read_dir(directory.path().join("backups"))?.collect();
+        assert_eq!(left.len(), 1);
+
+        for (copy, format) in [
+            (destination, FORMAT),
+            (directory.path().join("state/format-1.sqlite3"), 1),
+        ] {
+            let restored = SqliteRunStore::new(copy.clone());
+            assert!(history(&copy)? == history(&path)?);
+            assert!(restored.read()?.run_state(RUN)?.is_some());
+            let refused = restored.begin().err().unwrap().to_string();
+            assert!(refused.contains("inspection-only"), "{refused}");
+            assert!(upgrade(&copy).is_err());
+            let status = status(&copy)?;
+            assert_eq!(status.compatibility, Compatibility::Snapshot);
+            assert_eq!(status.format, Some(format));
+            assert_eq!(status.maintenance, None);
+            assert_eq!(status.snapshot.unwrap().position, upgraded.records);
         }
         Ok(())
     }

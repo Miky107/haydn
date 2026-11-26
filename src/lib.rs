@@ -20,6 +20,7 @@ pub mod repository;
 pub mod repository_metrics;
 pub mod review;
 pub mod source;
+pub mod store;
 pub mod syntax_protocol;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
