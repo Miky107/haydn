@@ -391,6 +391,7 @@ fn validate_conclusion(
                     .find(|attempt| &attempt.id == attempt_id)
                     .filter(|attempt| {
                         attempt.disposition == AttemptState::Finished
+                            && attempt.input.is_none()
                             && experiment
                                 .protocol
                                 .reused_checks

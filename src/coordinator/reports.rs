@@ -42,6 +42,7 @@ fn report_proposals<'a>(
     let mut selected = BTreeMap::<&str, (Option<&Attempt>, Option<&Attempt>)>::new();
     for attempt in run.attempts.iter().rev().filter(|attempt| {
         attempt.disposition != AttemptState::Retired
+            && attempt.input.is_none()
             && !declared.contains(attempt.binding.id.as_str())
             && (attempt.subject == baseline || attempt.subject == candidate)
     }) {

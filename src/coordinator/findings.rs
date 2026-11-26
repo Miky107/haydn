@@ -171,6 +171,7 @@ fn supports(run: &Run, evidence: &Evidence, subject: &str, finding: &Finding) ->
         Evidence::Attempt { attempt_id } => run.attempts.iter().any(|attempt| {
             attempt.id == *attempt_id
                 && attempt.subject == subject
+                && attempt.input.is_none()
                 && attempt.disposition == AttemptState::Finished
                 && attempt
                     .receipt

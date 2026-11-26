@@ -187,6 +187,10 @@ struct Attempt {
     /// The task revision the attempt was reserved or last kept under.
     #[serde(default, skip_serializing_if = "is_zero")]
     task_revision: u32,
+    /// The kept input a replay runs against. A replay is evidence about
+    /// that input only, never about the subject.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input: Option<String>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -414,6 +418,9 @@ pub fn approve(
         attempt.binding.argv,
         approved_runner
     );
+    if let Some(input) = &attempt.input {
+        write!(presentation, "\nInput: {input} at $HAYDN_INPUT")?;
+    }
     if let Some(report) = &attempt.binding.metric_report {
         write!(
             presentation,
@@ -671,6 +678,7 @@ fn reuse_scoped_cases(
         attempt.binding == *binding
             && attempt.source == ".haydn.toml"
             && attempt.disposition == AttemptState::Finished
+            && attempt.input.is_none()
     }) {
         if pending.is_empty() {
             break;
@@ -1282,8 +1290,25 @@ fn reserve(
         ));
     }
     let repo = repository_for_run(context.repositories, run)?;
+    let mut replay = None;
     let (binding, subject, source) = match selection {
-        Input::Reserve { verifier, subject } => {
+        Input::Reserve {
+            verifier,
+            subject,
+            input,
+        } => {
+            if let Some(digest) = &input
+                && !run
+                    .kept_inputs
+                    .iter()
+                    .any(|kept| kept.verifier == verifier && kept.digest == *digest)
+            {
+                return Ok(refuse(
+                    Disposition::Pending,
+                    "a replay needs an input kept for the requested verifier",
+                ));
+            }
+            replay = input;
             let Some(binding) = run.bindings.iter().find(|binding| binding.id == verifier) else {
                 if verifiers_outside_scope(repo.as_ref(), &run.policy_tree, &run.scope)?
                     .iter()
@@ -1395,6 +1420,7 @@ fn reserve(
         execution: None,
         cancellation: None,
         task_revision: task::current(run),
+        input: replay,
     });
     record_run(tx, context.clock, run, "reserved")?;
     Ok(Disposition::Reserved(AttemptDecision {

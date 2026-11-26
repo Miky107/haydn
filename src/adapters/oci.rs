@@ -112,8 +112,13 @@ impl OciCli {
         observe: impl FnOnce(Command) -> Result<T>,
     ) -> Result<T> {
         let attempt = uuid::Uuid::new_v4().to_string();
-        let command =
-            self.isolated_command(&["run", "--rm", "--interactive"], &attempt, snapshot, argv)?;
+        let command = self.isolated_command(
+            &["run", "--rm", "--interactive"],
+            &attempt,
+            snapshot,
+            None,
+            argv,
+        )?;
         observe(command).or_else(|error| {
             self.remove_session(&attempt).map_err(|cleanup| {
                 format!(
@@ -167,6 +172,7 @@ impl OciCli {
         operation: &[&str],
         attempt: &str,
         snapshot: &Path,
+        input: Option<&Path>,
         argv: &[String],
     ) -> Result<Command> {
         let metadata = self.control(&[
@@ -183,53 +189,69 @@ impl OciCli {
         if volumes.is_some_and(|volumes| !volumes.is_empty()) {
             return Err("runner images with declared writable volumes are unavailable".into());
         }
-        let mount_path = snapshot.to_str().ok_or("snapshot path is not UTF-8")?;
-        if mount_path
-            .chars()
-            .any(|character| character.is_control() || character == ',')
-        {
-            return Err("invalid snapshot path for container mount".into());
-        }
+        let mount_path = mount_source(snapshot, "snapshot")?;
+        let input = input
+            .map(|input| mount_source(input, "input"))
+            .transpose()?;
         let (program, arguments) = argv.split_first().ok_or("empty verifier command")?;
         fs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))?;
         let name = format!("haydn-{attempt}");
         let label = format!("org.haydn.attempt={attempt}");
         let mut command = self.command();
-        command
-            .arg("container")
-            .args(operation)
-            .args([
-                "--pull=never",
-                "--restart=no",
-                "--network=none",
-                "--read-only",
-                "--no-healthcheck",
-                "--ipc=none",
-                "--cap-drop=ALL",
-                "--security-opt=no-new-privileges",
-                "--pids-limit=64",
-                "--memory=256m",
-                "--cpus=1",
-                "--user=65534:65534",
-                "--log-driver=local",
-                "--log-opt=max-size=1m",
-                "--log-opt=max-file=2",
-                "--workdir=/repo",
-                "--env=HOME=/tmp",
-                "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m",
-                "--name",
-                &name,
-                "--label",
-                &label,
+        command.arg("container").args(operation).args([
+            "--pull=never",
+            "--restart=no",
+            "--network=none",
+            "--read-only",
+            "--no-healthcheck",
+            "--ipc=none",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--pids-limit=64",
+            "--memory=256m",
+            "--cpus=1",
+            "--user=65534:65534",
+            "--log-driver=local",
+            "--log-opt=max-size=1m",
+            "--log-opt=max-file=2",
+            "--workdir=/repo",
+            "--env=HOME=/tmp",
+            "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m",
+            "--name",
+            &name,
+            "--label",
+            &label,
+            "--mount",
+            &format!("type=bind,source={mount_path},target=/repo,readonly"),
+        ]);
+        if let Some(input) = input {
+            command.args([
                 "--mount",
-                &format!("type=bind,source={mount_path},target=/repo,readonly"),
-                "--entrypoint",
-                program,
-                &self.image,
-            ])
+                &format!("type=bind,source={input},target={INPUT},readonly"),
+                &format!("--env=HAYDN_INPUT={INPUT}"),
+            ]);
+        }
+        command
+            .args(["--entrypoint", program, &self.image])
             .args(arguments);
         Ok(command)
     }
+}
+
+/// Where a replay's kept input appears inside the container.
+const INPUT: &str = "/haydn/input";
+
+fn mount_source<'a>(path: &'a Path, what: &str) -> Result<&'a str> {
+    let source = path
+        .to_str()
+        .ok_or_else(|| format!("{what} path is not UTF-8"))?;
+    if source
+        .chars()
+        .any(|character| character.is_control() || character == ',')
+    {
+        return Err(format!("invalid {what} path for container mount").into());
+    }
+    Ok(source)
 }
 
 /// Runs each approved attempt as one hardened, network-less container.
@@ -258,10 +280,16 @@ impl ExecutionBackend for OciBackend {
         )
     }
 
-    fn create(&self, attempt: &str, snapshot: &Path, argv: &[String]) -> Result<String> {
+    fn create(
+        &self,
+        attempt: &str,
+        snapshot: &Path,
+        input: Option<&Path>,
+        argv: &[String],
+    ) -> Result<String> {
         let command = self
             .cli
-            .isolated_command(&["create"], attempt, snapshot, argv)?;
+            .isolated_command(&["create"], attempt, snapshot, input, argv)?;
         let created = capture(command, Duration::from_secs(15), 4096, 8192)?;
         check(&created, "create")?;
         let id = created.stdout.text().trim().to_owned();

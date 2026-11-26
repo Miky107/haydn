@@ -20,6 +20,8 @@ Provide the authorized repository-relative paths in `scope`. Use an empty array 
 {"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"propose","source":"SOURCE_PATH","subject":"SUBJECT_REF","binding":{"id":"VERIFIER_ID","stage":"verify","argv":["PROGRAM","ARGUMENT"],"criterion":"CRITERION_SOURCE"}}}
 ```
 
+To replay a kept input, add `"input":"sha256:HEX"` to a reserve with the verifier it was kept for. The attempt runs with that input read-only at `$HAYDN_INPUT` and judges only the input: it is not evidence about the subject.
+
 Use `scripts/haydn approve --run RUN_UUID --attempt ATTEMPT_UUID` in a local interactive terminal. Supply `--docker-bin`, `--docker-socket`, and `--runner-image` to approval and launch. The image is an already installed SHA-256 image ID and must include the repository command's runtime. The snapshot is read-only, the network is disabled, and only container scratch space is writable.
 
 ```json

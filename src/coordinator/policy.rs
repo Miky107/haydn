@@ -262,6 +262,7 @@ pub(super) fn workflow_step(run: &Run) -> Option<WorkflowStep> {
         let binding = run.bindings.iter().find(|binding| binding.id == check)?;
         let passed = run.attempts.iter().any(|attempt| {
             attempt.binding == *binding
+                && attempt.input.is_none()
                 && attempt.disposition == AttemptState::Finished
                 && attempt
                     .receipt

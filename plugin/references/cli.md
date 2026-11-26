@@ -69,7 +69,7 @@ A run has one owning store. After `transfer export` the source keeps a read-only
 
 `run archive` makes a settled run read-only: `runs list` then reports it as `archived`. The archive catalogues the run record and each attempt's output as artifacts and removes only the containers that carry the attempt's ownership label. `artifact show` reports a payload as `available`, `missing`, or `corrupt`; never repair a missing or corrupt payload yourself.
 
-`attribute` compares a case's baseline and candidate observations under the same binding, runner and declared inputs. One divergent pair is not a regression: follow `needed`, which asks for repeats of both, a missing observation, or a control. `keep-input` keeps only an input from an attempt that reported the case failed. A seed or replay token stays `replay_qualified` only while the verifier runs under the conditions it failed under.
+`attribute` compares a case's baseline and candidate observations under the same binding, runner and declared inputs. One divergent pair is not a regression: follow `needed`, which asks for repeats of both, a missing observation, or a control. `keep-input` keeps only an input from an attempt that reported the case failed. A seed or replay token stays `replay_qualified` only while the verifier runs under the conditions it failed under. A kept input's `reproduction` stays `unverified` until a replay of it (see [coordinator requests](coordinator.md)) finishes under the subject, runner and binding it was kept from; then it is `reproduced` if the case still fails, else `not_reproduced`.
 
 ## Performance comparisons
 

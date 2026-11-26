@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::kept::{KeptView, replay_qualified};
+use super::kept::{KeptView, replay_qualified, reproduction};
 use super::*;
 use crate::artifacts::digest;
 use crate::cases::CaseState;
@@ -251,9 +251,28 @@ pub fn case_history(
             .kept_inputs
             .iter()
             .filter(|input| input.verifier == verifier && input.case == name)
-            .map(|input| KeptView {
-                replay_qualified: replay_qualified(input, latest.map(current_conditions)),
-                input: input.clone(),
+            .map(|input| {
+                let replays: Vec<&Attempt> = run
+                    .attempts
+                    .iter()
+                    .filter(|attempt| {
+                        attempt.binding.id == verifier
+                            && attempt.input.as_ref() == Some(&input.digest)
+                    })
+                    .collect();
+                let results = replays.iter().map(|attempt| {
+                    let result = classify(attempt, name);
+                    let decided = (attempt.disposition == AttemptState::Finished
+                        && result.usable())
+                    .then_some(result == CaseResult::Failed);
+                    (*attempt, decided)
+                });
+                KeptView {
+                    replay_qualified: replay_qualified(input, latest.map(current_conditions)),
+                    reproduction: reproduction(input, results),
+                    replays: replays.iter().map(|attempt| attempt.id.clone()).collect(),
+                    input: input.clone(),
+                }
             })
             .collect();
         cases.push(CaseRecord {
@@ -489,7 +508,7 @@ fn observe<'a>(
 ) -> Result<Vec<Seen<'a>>> {
     let mut seen = Vec::new();
     for (index, attempt) in run.attempts.iter().enumerate() {
-        if attempt.binding.id != verifier {
+        if attempt.binding.id != verifier || attempt.input.is_some() {
             continue;
         }
         let inputs = trees.inputs(&attempt.subject, &attempt.binding, case)?;

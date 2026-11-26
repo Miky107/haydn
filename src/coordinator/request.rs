@@ -124,6 +124,10 @@ pub(super) enum Input {
     Reserve {
         verifier: String,
         subject: String,
+        /// Digest of a kept failing input to replay; the command reads it
+        /// at `$HAYDN_INPUT`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
     },
     Propose {
         binding: Binding,

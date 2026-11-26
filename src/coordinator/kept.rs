@@ -42,7 +42,7 @@ pub(super) struct KeptInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inputs: Option<String>,
     kind: InputKind,
-    digest: String,
+    pub(super) digest: String,
     size: u64,
     generator: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,6 +59,47 @@ pub(super) struct KeptView {
     /// while the verifier's latest attempt runs under the same binding,
     /// runner and declared inputs.
     pub(super) replay_qualified: bool,
+    /// Attempts that ran the verifier against this input, in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) replays: Vec<String>,
+    pub(super) reproduction: Reproduction,
+}
+
+/// Whether a replay showed the input still fails for the reason it was kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Reproduction {
+    /// No replay ran under the kept conditions and reported the case.
+    Unverified,
+    /// The latest such replay reported the same case failed.
+    Reproduced,
+    /// The latest such replay reported the case passed.
+    NotReproduced,
+}
+
+/// Judge a kept input from the case results of its replays, in order. Only a
+/// replay of the same subject, binding and runner counts; `None` marks a
+/// result that neither passed nor failed.
+pub(super) fn reproduction<'a>(
+    input: &KeptInput,
+    replays: impl IntoIterator<Item = (&'a Attempt, Option<bool>)>,
+) -> Reproduction {
+    replays
+        .into_iter()
+        .filter(|(attempt, _)| {
+            attempt.subject == input.subject
+                && attempt.runner == input.runner
+                && binding_digest(&attempt.binding).is_ok_and(|binding| binding == input.binding)
+        })
+        .filter_map(|(_, failed)| failed)
+        .last()
+        .map_or(Reproduction::Unverified, |failed| {
+            if failed {
+                Reproduction::Reproduced
+            } else {
+                Reproduction::NotReproduced
+            }
+        })
 }
 
 pub(super) fn replay_qualified(

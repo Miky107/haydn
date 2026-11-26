@@ -783,6 +783,7 @@ struct LocalExecution {
     backend: OciBackend,
     stager: TempDirStager,
     supervisor: ProcessSupervisor,
+    inputs: FsArtifactStore,
 }
 
 impl LocalExecution {
@@ -793,6 +794,7 @@ impl LocalExecution {
             stager: TempDirStager::beside(store.path())?,
             backend: OciBackend::new(cli),
             supervisor,
+            inputs: FsArtifactStore::beside(store.path())?,
         })
     }
 
@@ -801,6 +803,7 @@ impl LocalExecution {
             backend: &self.backend,
             stager: &self.stager,
             supervisor: &self.supervisor,
+            inputs: &self.inputs,
         }
     }
 }

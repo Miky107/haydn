@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{FactCase, TrialGrade};
 use crate::artifacts::{ArchiveRecord, ArtifactRecord, ArtifactReference, CleanupRecord};
@@ -132,7 +132,14 @@ pub struct Container {
 pub trait ExecutionBackend {
     /// Stable identity recorded at approval. A different identity cannot launch the attempt.
     fn identity(&self) -> String;
-    fn create(&self, attempt: &str, snapshot: &Path, argv: &[String]) -> Result<String>;
+    /// `input`, when given, is a kept failing input the command reads at `$HAYDN_INPUT`.
+    fn create(
+        &self,
+        attempt: &str,
+        snapshot: &Path,
+        input: Option<&Path>,
+        argv: &[String],
+    ) -> Result<String>;
     /// Return after the bounded start call. Waiting for completion takes place separately.
     fn start(&self, execution_id: &str) -> Result<()>;
     /// Wait up to the backend deadline. `true` means the deadline passed before the command exited.
@@ -168,6 +175,8 @@ pub struct Executor<'a> {
     pub backend: &'a dyn ExecutionBackend,
     pub stager: &'a dyn SnapshotStager,
     pub supervisor: &'a dyn Supervisor,
+    /// Where a replay reads the kept input it runs against.
+    pub inputs: &'a dyn ArtifactStore,
 }
 
 impl Executor<'_> {
@@ -185,6 +194,8 @@ impl Executor<'_> {
 
 pub trait Snapshot {
     fn path(&self) -> &Path;
+    /// Write a replay's input beside the tree, removed with it.
+    fn stage_input(&mut self, bytes: &[u8]) -> Result<PathBuf>;
     fn retain(self: Box<Self>);
 }
 

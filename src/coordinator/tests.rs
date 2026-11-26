@@ -3,6 +3,7 @@
 
 mod assignments;
 mod integration;
+mod replay;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -29,6 +30,7 @@ use crate::artifacts::{
     CleanupRecord, Role,
 };
 use crate::limits::{Budget, Deadline, Governs, Kind, Limit, Unit};
+use crate::output::Output;
 use crate::repository::{Change, EntryKind, POLICY, RepositoryProvider, RepositoryView, TreeEntry};
 
 const ROOT: &str = "/repository";
@@ -318,17 +320,27 @@ struct Backend {
     /// Observation reports the execution as still running.
     running: Cell<bool>,
     calls: RefCell<Vec<String>>,
+    /// The exit code and stdout an exited execution reports.
+    exit: RefCell<Option<(i32, String)>>,
 }
 
 impl ExecutionBackend for Backend {
     fn identity(&self) -> String {
         "memory".into()
     }
-    fn create(&self, attempt: &str, snapshot: &Path, argv: &[String]) -> Result<String> {
+    fn create(
+        &self,
+        attempt: &str,
+        snapshot: &Path,
+        input: Option<&Path>,
+        argv: &[String],
+    ) -> Result<String> {
+        let input = input.map(|input| format!(" <{}", input.display()));
         self.calls.borrow_mut().push(format!(
-            "create {attempt} {} {}",
+            "create {attempt} {} {}{}",
             snapshot.display(),
-            argv.join(" ")
+            argv.join(" "),
+            input.unwrap_or_default()
         ));
         Ok("execution-1".into())
     }
@@ -349,6 +361,18 @@ impl ExecutionBackend for Backend {
             .push(format!("observe {id} {attempt}"));
         if self.running.get() {
             return Ok(Observation::Pending("running".into()));
+        }
+        if let Some((exit_code, stdout)) = self.exit.borrow().clone() {
+            let output = |bytes: Vec<u8>| Output {
+                bytes,
+                truncated: false,
+            };
+            let logs = Some((output(stdout.into_bytes()), output(Vec::new())));
+            return Ok(Observation::Exited {
+                source: "memory",
+                exit_code,
+                logs,
+            });
         }
         Ok(Observation::Exited {
             source: "memory",
@@ -372,6 +396,9 @@ struct Staged;
 impl Snapshot for Staged {
     fn path(&self) -> &Path {
         Path::new("/snapshot")
+    }
+    fn stage_input(&mut self, _: &[u8]) -> Result<PathBuf> {
+        Ok("/snapshot.input".into())
     }
     fn retain(self: Box<Self>) {}
 }
@@ -410,6 +437,7 @@ struct World {
     stager: Stager,
     supervisor: Handoffs,
     clock: FakeClock,
+    inputs: Payloads,
 }
 
 /// A clock the test sets and moves, in either direction.
@@ -439,6 +467,7 @@ impl World {
             stager: Stager::default(),
             supervisor: Handoffs::default(),
             clock: FakeClock(Cell::new(1_000)),
+            inputs: Payloads::default(),
         }
     }
 
@@ -460,6 +489,7 @@ impl World {
             backend: &self.backend,
             stager: &self.stager,
             supervisor: &self.supervisor,
+            inputs: &self.inputs,
         }
     }
 
@@ -509,6 +539,7 @@ impl World {
                 input: Input::Reserve {
                     verifier: verifier.into(),
                     subject: "main".into(),
+                    input: None,
                 },
             },
             None,
@@ -741,8 +772,8 @@ fn a_launch_without_the_approved_backend_stays_pending() {
         fn identity(&self) -> String {
             "another".into()
         }
-        fn create(&self, a: &str, s: &Path, v: &[String]) -> Result<String> {
-            self.0.create(a, s, v)
+        fn create(&self, a: &str, s: &Path, i: Option<&Path>, v: &[String]) -> Result<String> {
+            self.0.create(a, s, i, v)
         }
         fn start(&self, id: &str) -> Result<()> {
             self.0.start(id)
@@ -899,6 +930,7 @@ fn a_replayed_reservation_charges_once() {
         input: Input::Reserve {
             verifier: "unit".into(),
             subject: "main".into(),
+            input: None,
         },
     };
     let bytes = serde_json::to_vec(&request).unwrap();
@@ -1929,6 +1961,7 @@ fn archive_removes_the_owned_container_and_preserves_a_replacement() {
         input: Input::Reserve {
             verifier: "unit".into(),
             subject: "main".into(),
+            input: None,
         },
     })
     .unwrap();

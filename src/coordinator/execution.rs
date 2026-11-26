@@ -1,3 +1,4 @@
+use crate::artifacts::{LIMIT, digest};
 use crate::limits::{Governs, Start};
 use crate::{Result, checkpoint, output::Output};
 
@@ -117,6 +118,7 @@ pub(super) fn launch(
     let repository = run.repository.clone();
     let subject = attempt.subject.clone();
     let argv = attempt.binding.argv.clone();
+    let input = attempt.input.clone();
     attempt.disposition = AttemptState::Running;
     run.limits
         .mark_start(context.clock, Start::AttemptLaunched, attempt_id);
@@ -131,14 +133,19 @@ pub(super) fn launch(
 
     let handoff = context.ids.new_id();
     let prepare = || -> Result<Execution> {
-        let snapshot = executor.stager.allocate()?;
+        let mut snapshot = executor.stager.allocate()?;
         context
             .repositories
             .open(&repository)?
             .materialize(&subject, snapshot.path())?;
-        let execution_id = executor
-            .backend
-            .create(attempt_id, snapshot.path(), &argv)?;
+        let staged = match &input {
+            Some(input) => Some(snapshot.stage_input(&kept_bytes(executor, input)?)?),
+            None => None,
+        };
+        let execution_id =
+            executor
+                .backend
+                .create(attempt_id, snapshot.path(), staged.as_deref(), &argv)?;
         let execution = Execution {
             execution_id,
             snapshot: snapshot.path().to_owned(),
@@ -306,6 +313,18 @@ pub fn supervise(
 }
 
 /// Refuse a launch a new-launch deadline no longer admits. The reservation is retained.
+/// The kept input's bytes, checked against the digest the replay was approved with.
+fn kept_bytes(executor: Executor<'_>, input: &str) -> Result<Vec<u8>> {
+    let bytes = executor
+        .inputs
+        .get(input, LIMIT)?
+        .ok_or("the kept input is missing from the artifact store")?;
+    if bytes.len() > LIMIT || digest(&bytes) != input {
+        return Err("the stored input does not match its kept digest".into());
+    }
+    Ok(bytes)
+}
+
 fn deadline_refusal(
     tx: &dyn super::ports::Transaction,
     clock: &dyn Clock,

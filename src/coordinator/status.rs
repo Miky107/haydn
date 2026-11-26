@@ -673,6 +673,7 @@ impl Line<'_> {
                 Input::Reserve {
                     verifier: "VERIFIER_ID".to_owned(),
                     subject: "SUBJECT_TREE".to_owned(),
+                    input: None,
                 },
             )?,
         })

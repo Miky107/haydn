@@ -91,6 +91,7 @@ pub(super) fn approved_attempt<'a>(
             && attempt.subject == subject
             && attempt.source == ".haydn.toml"
             && attempt.disposition != AttemptState::Retired
+            && attempt.input.is_none()
     })
 }
 

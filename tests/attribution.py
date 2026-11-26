@@ -9,7 +9,7 @@ from conformance import Fixture, opening, request, schema_errors
 
 VERIFIER = """set -eu
 printf 'TAP version 13\\n1..2\\n'
-if test "$(head -n 1 src/data.csv)" = 'id,total'; then
+if test "$(head -n 1 "${HAYDN_INPUT:-src/data.csv}")" = 'id,total'; then
     printf 'ok 1 - header\\n'
 else
     printf 'not ok 1 - header\\n'
@@ -78,10 +78,12 @@ class AttributionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(text, result.stderr)
 
-    def verify(self, runner, tree):
+    def verify(self, runner, tree, replay=None):
+        selection = {"kind": "reserve", "verifier": "export", "subject": tree}
+        if replay:
+            selection["input"] = replay
         reserved = self.fixture.request(request(
-            "submit", run_id=self.run, expected_revision=self.revision(),
-            input={"kind": "reserve", "verifier": "export", "subject": tree},
+            "submit", run_id=self.run, expected_revision=self.revision(), input=selection,
         ))
         attempt = reserved["attempt_id"]
         self.assertEqual(self.fixture.approve(self.run, attempt, runner)["disposition"], "approved")
@@ -172,6 +174,18 @@ class AttributionTests(unittest.TestCase):
         qualified = {kept["digest"]: kept["replay_qualified"] for kept in header["kept_inputs"]}
         self.assertFalse(qualified[seed["digest"]])
         self.assertTrue(qualified[digest])
+
+        reduced = minimized["input"]["digest"]
+        replay = self.verify(runner, candidate, reduced)
+        widened = self.keep(failed, b"id,total\n", "--minimized-from", digest)["input"]["digest"]
+        self.verify(runner, candidate, widened)
+        [header] = self.cases("--case", "header")["cases"]
+        views = {kept["digest"]: kept for kept in header["kept_inputs"]}
+        self.assertEqual((views[reduced]["reproduction"], views[reduced]["replays"]),
+                         ("reproduced", [replay]))
+        self.assertEqual(views[widened]["reproduction"], "not_reproduced")
+        self.assertEqual(views[digest]["reproduction"], "unverified")
+        self.assertEqual(len(header["observations"]), 5)
 
 
 if __name__ == "__main__":
