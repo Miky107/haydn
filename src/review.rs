@@ -2,24 +2,24 @@ use std::collections::{HashMap, HashSet};
 
 use schemars::{JsonSchema, generate::SchemaSettings, schema_for};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{Result, repository::RepositoryView};
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ReviewDraft {
+pub struct ReviewDraft {
     /// Actionable findings supported by a source location.
     #[schemars(length(max = 32))]
-    findings: Vec<Finding>,
+    pub findings: Vec<Finding>,
     /// Checks or evidence needed to establish claims that remain open.
     #[schemars(length(max = 32))]
-    coverage_gaps: Vec<String>,
+    pub coverage_gaps: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Finding {
+pub struct Finding {
     #[schemars(length(min = 1, max = 160))]
     title: String,
     /// The affected behavior and the conditions under which it matters.
@@ -30,14 +30,14 @@ struct Finding {
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum Side {
+pub enum Side {
     Baseline,
     Candidate,
 }
 
 #[derive(Eq, PartialEq, Hash, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Location {
+pub struct Location {
     side: Side,
     /// Repository-relative path in the selected tree.
     #[schemars(length(min = 1, max = 1024))]
@@ -50,7 +50,7 @@ struct Location {
     end_line: u32,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Packet {
     baseline: String,
     candidate: String,
@@ -61,7 +61,7 @@ pub struct Packet {
     sources: Vec<Source>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct Source {
     side: Side,
     path: String,
@@ -117,18 +117,33 @@ impl Packet {
         })
     }
 
-    pub fn manifest(&self) -> Value {
-        json!({
-            "baseline": self.baseline, "candidate": self.candidate, "policy_tree": self.policy_tree,
-            "scope": self.scope,
-            "criteria": self.criteria.iter().map(|(path, text)| json!({"path": path, "available": text.is_some()})).collect::<Vec<_>>(),
-            "sources": self.sources.iter().map(|source| json!({
-                "path": source.path, "side": source.side, "available": source.text.is_some()
-            })).collect::<Vec<_>>()
-        })
+    pub fn manifest(&self) -> Manifest {
+        Manifest {
+            baseline: self.baseline.clone(),
+            candidate: self.candidate.clone(),
+            policy_tree: self.policy_tree.clone(),
+            scope: self.scope.clone(),
+            criteria: self
+                .criteria
+                .iter()
+                .map(|(path, text)| Criterion {
+                    path: path.clone(),
+                    available: text.is_some(),
+                })
+                .collect(),
+            sources: self
+                .sources
+                .iter()
+                .map(|source| SourceEntry {
+                    path: source.path.clone(),
+                    side: source.side,
+                    available: source.text.is_some(),
+                })
+                .collect(),
+        }
     }
 
-    pub fn validate(&self, input: &[u8]) -> Result<Value> {
+    pub fn validate(&self, input: &[u8]) -> Result<ReviewDraft> {
         let sources: HashMap<_, _> = self
             .sources
             .iter()
@@ -146,8 +161,32 @@ impl Packet {
                 .copied()
                 .ok_or_else(|| "source was not included in the review packet".into())
         })?;
-        Ok(json!(draft))
+        Ok(draft)
     }
+}
+
+/// A packet without its texts: what a recorded evaluation keeps.
+#[derive(PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Manifest {
+    pub baseline: String,
+    pub candidate: String,
+    pub policy_tree: String,
+    pub scope: Vec<String>,
+    pub criteria: Vec<Criterion>,
+    pub sources: Vec<SourceEntry>,
+}
+
+#[derive(PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Criterion {
+    pub path: String,
+    pub available: bool,
+}
+
+#[derive(PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct SourceEntry {
+    pub path: String,
+    pub side: Side,
+    pub available: bool,
 }
 
 pub fn schema() -> Result<Value> {

@@ -6,7 +6,7 @@ use serde_json::{Value, json, value::RawValue};
 
 use crate::{
     Result,
-    review::{self, Packet},
+    review::{self, Manifest, Packet, ReviewDraft},
 };
 
 use super::ports::{Operator, RunContext};
@@ -15,22 +15,40 @@ use super::{
     Run, disposition, load_run, record_request, record_run, replay, repository_for_run, validate_id,
 };
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct Evaluation {
     id: String,
     pub(super) subject: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    evaluator: Option<Value>,
-    packet: Value,
+    packet: Manifest,
     /// The packet was released for an independent review through `evaluate prepare`.
     /// Older stores name this field `native`; an obsolete `role_prompt_version` field is ignored.
     #[serde(default, alias = "native", skip_serializing_if = "std::ops::Not::not")]
     assigned: bool,
     state: EvaluationState,
-    observation: Option<Value>,
+    observation: Option<Observation>,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+enum Observation {
+    Reviewed {
+        review: ReviewDraft,
+        independence: Independence,
+    },
+    Unavailable {
+        reason: String,
+    },
+}
+
+/// Whether the operator attested that the review was independent.
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(super) enum Independence {
+    OperatorAttested { attestation: ReviewerAttestation },
+    Unverified,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum EvaluationState {
     Claimed,
@@ -42,7 +60,9 @@ impl Evaluation {
     pub(super) fn retire_pending(&mut self) {
         if self.state == EvaluationState::Claimed {
             self.state = EvaluationState::Unavailable;
-            self.observation = Some(json!({"reason": "scope changed before review admission"}));
+            self.observation = Some(Observation::Unavailable {
+                reason: "scope changed before review admission".to_owned(),
+            });
         }
     }
 }
@@ -95,7 +115,8 @@ pub fn prepare_review(
     let schema = review::draft07_schema()?;
     let presentation = format!(
         "Release this packet for independent review?\nRepository: {:?}\nPacket: {}",
-        run.repository, manifest
+        run.repository,
+        serde_json::to_value(&manifest)?
     );
     if !operator.confirm(&presentation, "review")? {
         return Ok(disposition("cancelled", "review packet release declined"));
@@ -113,7 +134,6 @@ pub fn prepare_review(
     current.evaluations.push(Evaluation {
         id: id.clone(),
         subject,
-        evaluator: None,
         packet: manifest,
         assigned: true,
         state: EvaluationState::Claimed,
@@ -191,7 +211,7 @@ pub fn record_review(
             attestation.session,
             attestation.evidence,
             attestation.reference.as_deref().unwrap_or("none"),
-            review
+            serde_json::to_value(&review)?
         );
         if !operator.confirm(&presentation, "attest")? {
             return Ok(disposition(
@@ -199,9 +219,9 @@ pub fn record_review(
                 "independence attestation declined",
             ));
         }
-        json!({"status": "operator_attested", "attestation": attestation})
+        Independence::OperatorAttested { attestation }
     } else {
-        json!({"status": "unverified"})
+        Independence::Unverified
     };
     drop(conn);
     let tx = context.store.begin()?;
@@ -214,7 +234,10 @@ pub fn record_review(
     }
     let assigned = &mut current.evaluations[index];
     assigned.state = EvaluationState::Observed;
-    assigned.observation = Some(json!({"review": review, "independence": independence}));
+    assigned.observation = Some(Observation::Reviewed {
+        review,
+        independence: independence.clone(),
+    });
     record_run(tx.as_ref(), &mut current, "evaluation_observation_recorded")?;
     let result = json!({"schema_version": 1, "disposition": "evaluation_recorded", "run_id": run_id,
         "evaluation_id": submission.assignment_id, "decided_revision": current.revision.to_string(), "independence": independence});
@@ -267,56 +290,52 @@ pub(super) fn review_for_delivery<'a>(
         EvaluationState::Unavailable => return Err("review_unavailable"),
         EvaluationState::Observed => {}
     }
-    let observation = evaluation
-        .observation
-        .as_ref()
-        .ok_or("review_unavailable")?;
-    if evaluation.assigned && observation["independence"]["status"] != "operator_attested" {
+    let Some(Observation::Reviewed {
+        review,
+        independence,
+    }) = &evaluation.observation
+    else {
+        return Err("review_unavailable");
+    };
+    if evaluation.assigned && !matches!(independence, Independence::OperatorAttested { .. }) {
         return Err("review_independence_unverified");
     }
-    if evaluation.packet["baseline"] != run.baseline
-        || evaluation.packet["candidate"] != subject
-        || evaluation.packet["policy_tree"] != run.policy_tree
+    let packet = &evaluation.packet;
+    if packet.baseline != run.baseline
+        || packet.candidate != subject
+        || packet.policy_tree != run.policy_tree
     {
         return Err("review_subject_unavailable");
     }
-    if !["criteria", "sources"].iter().all(|field| {
-        evaluation.packet[*field].as_array().is_some_and(|entries| {
-            !entries.is_empty() && entries.iter().all(|entry| entry["available"] == true)
-        })
-    }) {
+    if packet.criteria.is_empty()
+        || packet.sources.is_empty()
+        || !packet.criteria.iter().all(|entry| entry.available)
+        || !packet.sources.iter().all(|entry| entry.available)
+    {
         return Err("review_packet_incomplete");
     }
-    let packet_criteria: BTreeSet<_> = evaluation.packet["criteria"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry["path"].as_str())
+    let packet_criteria: BTreeSet<_> = packet
+        .criteria
+        .iter()
+        .map(|entry| entry.path.as_str())
         .collect();
     if packet_criteria != review_criteria_paths(run) {
         return Err("review_criteria_changed");
     }
-    if !observation["review"]["findings"]
-        .as_array()
-        .is_some_and(Vec::is_empty)
-    {
+    if !review.findings.is_empty() {
         return Err("review_findings_open");
     }
     if run.evaluations.iter().any(|previous| {
         previous.subject == subject
             && matches!(previous.state, EvaluationState::Observed)
-            && previous.observation.as_ref().is_some_and(|observation| {
-                observation["review"]["findings"]
-                    .as_array()
-                    .is_some_and(|findings| !findings.is_empty())
-            })
+            && matches!(
+                &previous.observation,
+                Some(Observation::Reviewed { review, .. }) if !review.findings.is_empty()
+            )
     }) {
         return Err("review_findings_open");
     }
-    if !observation["review"]["coverage_gaps"]
-        .as_array()
-        .is_some_and(Vec::is_empty)
-    {
+    if !review.coverage_gaps.is_empty() {
         return Err("review_coverage_pending");
     }
     Ok(&evaluation.id)
