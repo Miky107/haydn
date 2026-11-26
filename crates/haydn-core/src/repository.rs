@@ -779,6 +779,13 @@ fn read_bindings(
                 )
                 .into());
             }
+            if binding.resources.is_some() {
+                return Err(format!(
+                    "verifier {} declares resources, which belong to the root policy or a preset",
+                    binding.id
+                )
+                .into());
+            }
         }
     }
     if directory.is_empty() && (config.preset.is_some() || !config.extensions.is_empty()) {
@@ -930,6 +937,9 @@ pub struct Binding {
     /// Policy requires a new execution even when a receipt's inputs match.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh_execution: bool,
+    /// Container limits beyond the defaults; a preset or the root policy sets them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<crate::isolation::Resources>,
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -1154,6 +1164,9 @@ impl Binding {
         }
         let path = self.criterion.split('#').next().unwrap_or("");
         validate_path(path)?;
+        if let Some(resources) = &self.resources {
+            resources.validate()?;
+        }
         Ok(())
     }
 }
@@ -1365,6 +1378,46 @@ independent_review = false
         let policy = policy_on_tree(&nested, "tree", &[], &[]).unwrap();
         assert!(policy.verification.is_none());
         assert!(policy.diagnostics[0].contains("verification"));
+    }
+
+    #[test]
+    fn resources_belong_to_the_root_policy_within_the_maxima() {
+        let root = |memory: u32| {
+            let mut tree = tree();
+            let text = format!(
+                "schema_version = 1\n[[verifications]]\nid = \"unit\"\nstage = \"verify\"\n\
+                 argv = [\"make\"]\ncriterion = \"CONTRIBUTING.md\"\n\
+                 [verifications.resources]\nmemory_mib = {memory}\n"
+            );
+            tree.0
+                .insert(POLICY, (EntryKind::File, Box::leak(text.into_boxed_str())));
+            policy_on_tree(&tree, "tree", &[], &[]).unwrap()
+        };
+        let policy = root(2048);
+        assert_eq!(
+            policy.verifications[0].resources.unwrap().memory_mib,
+            Some(2048)
+        );
+        let policy = root(999_999);
+        assert!(policy.verifications.is_empty());
+        assert!(
+            policy.diagnostics.iter().any(|d| d.contains("memory_mib")),
+            "{:?}",
+            policy.diagnostics
+        );
+        let nested = nested(&[(
+            "a/.haydn.toml",
+            "schema_version = 1\n[[verifications]]\nid = \"deep\"\nstage = \"verify\"\n\
+             argv = [\"make\"]\ncriterion = \"CONTRIBUTING.md\"\n\
+             [verifications.resources]\nprocesses = 512\n",
+        )]);
+        let policy = policy_on_tree(&nested, "tree", &[], &[]).unwrap();
+        assert!(policy.verifications.iter().all(|b| b.id != "deep"));
+        assert!(
+            policy.diagnostics.iter().any(|d| d.contains("resources")),
+            "{:?}",
+            policy.diagnostics
+        );
     }
 
     #[test]

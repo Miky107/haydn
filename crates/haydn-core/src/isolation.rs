@@ -145,6 +145,97 @@ pub fn shortfall(required: Isolation, observed: Option<Isolation>) -> Option<Iso
     (observed < Some(required)).then_some(IsolationShortfall { required, observed })
 }
 
+/// `[verifications.resources]`: container limits a verifier needs beyond
+/// [`Limits::DEFAULT`]. A preset or the root policy declares them, the
+/// operator approves them, and the receipt records them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Resources {
+    /// Memory in MiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mib: Option<u32>,
+    /// The most processes the container may run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processes: Option<u32>,
+    /// Size of `/tmp` in MiB. It still cannot hold executables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmp_mib: Option<u32>,
+    /// Size in MiB of a writable `/work` that can hold executables, such
+    /// as build output. Without it the container has no `/work`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_mib: Option<u32>,
+}
+
+impl Resources {
+    pub fn validate(&self) -> crate::Result<()> {
+        let max = Limits::MAX;
+        for (value, bound, name) in [
+            (self.memory_mib, max.memory_mib, "memory_mib"),
+            (self.processes, max.processes, "processes"),
+            (self.tmp_mib, max.tmp_mib, "tmp_mib"),
+            (self.work_mib, max.work_mib.unwrap_or(0), "work_mib"),
+        ] {
+            if let Some(value) = value
+                && !(1..=bound).contains(&value)
+            {
+                return Err(format!("resources.{name} must lie between 1 and {bound}").into());
+            }
+        }
+        Ok(())
+    }
+
+    /// The limits a container runs under, defaults filling what is undeclared.
+    pub fn limits(&self) -> Limits {
+        let default = Limits::DEFAULT;
+        Limits {
+            memory_mib: self.memory_mib.unwrap_or(default.memory_mib),
+            processes: self.processes.unwrap_or(default.processes),
+            tmp_mib: self.tmp_mib.unwrap_or(default.tmp_mib),
+            work_mib: self.work_mib,
+        }
+    }
+}
+
+/// The resource limits one container runs under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub memory_mib: u32,
+    pub processes: u32,
+    pub tmp_mib: u32,
+    /// The executable `/work` directory, when one is mounted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_mib: Option<u32>,
+}
+
+impl Limits {
+    /// What a verifier gets without `[verifications.resources]`.
+    pub const DEFAULT: Self = Self {
+        memory_mib: 256,
+        processes: 64,
+        tmp_mib: 64,
+        work_mib: None,
+    };
+    /// The most any declaration can ask for.
+    pub const MAX: Self = Self {
+        memory_mib: 8192,
+        processes: 4096,
+        tmp_mib: 4096,
+        work_mib: Some(16384),
+    };
+
+    pub fn describe(&self) -> String {
+        let mut text = format!(
+            "{} MiB of memory, {} processes, a {} MiB /tmp",
+            self.memory_mib, self.processes, self.tmp_mib
+        );
+        if let Some(work) = self.work_mib {
+            text.push_str(&format!(", a {work} MiB executable /work"));
+        }
+        text
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -259,5 +350,37 @@ mod tests {
         let policy: VerificationPolicy = toml::from_str("isolation = \"container\"").unwrap();
         assert_eq!(policy.isolation, Isolation::Container);
         assert!(toml::from_str::<VerificationPolicy>("isolation = \"vm\"").is_err());
+    }
+
+    #[test]
+    fn resources_fill_defaults_and_stay_within_the_maxima() {
+        assert_eq!(Resources::default().limits(), Limits::DEFAULT);
+        let declared = Resources {
+            memory_mib: Some(2048),
+            work_mib: Some(1024),
+            ..Resources::default()
+        };
+        declared.validate().unwrap();
+        let limits = declared.limits();
+        assert_eq!(limits.memory_mib, 2048);
+        assert_eq!(limits.processes, Limits::DEFAULT.processes);
+        assert_eq!(limits.work_mib, Some(1024));
+        assert!(limits.describe().ends_with("a 1024 MiB executable /work"));
+        for resources in [
+            Resources {
+                memory_mib: Some(Limits::MAX.memory_mib + 1),
+                ..Resources::default()
+            },
+            Resources {
+                processes: Some(0),
+                ..Resources::default()
+            },
+            Resources {
+                work_mib: Some(Limits::MAX.work_mib.unwrap() + 1),
+                ..Resources::default()
+            },
+        ] {
+            assert!(resources.validate().is_err());
+        }
     }
 }

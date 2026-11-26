@@ -18,7 +18,7 @@ use haydn_core::Result;
 use haydn_core::coordinator::ports::{
     Container as Named, ContainerRuntime, ExecutionBackend, Observation, RunnerOptions,
 };
-use haydn_core::isolation::{ContainerProbe, Isolation};
+use haydn_core::isolation::{ContainerProbe, Isolation, Limits};
 
 #[derive(Debug)]
 pub struct OciCli {
@@ -119,6 +119,7 @@ impl OciCli {
             snapshot,
             None,
             argv,
+            &Limits::DEFAULT,
         )?;
         observe(command).or_else(|error| {
             self.remove_session(&attempt).map_err(|cleanup| {
@@ -175,6 +176,7 @@ impl OciCli {
         snapshot: &Path,
         input: Option<&Path>,
         argv: &[String],
+        limits: &Limits,
     ) -> Result<Command> {
         let metadata = self.control(&[
             "image",
@@ -213,7 +215,7 @@ impl OciCli {
             "--log-opt=max-file=2",
             "--workdir=/repo",
         ]);
-        command.args(LIMITS).args([
+        command.args(limit_flags(limits)).args([
             "--name",
             &name,
             "--label",
@@ -287,10 +289,11 @@ impl ExecutionBackend for OciBackend {
         snapshot: &Path,
         input: Option<&Path>,
         argv: &[String],
+        limits: &Limits,
     ) -> Result<String> {
-        let command = self
-            .cli
-            .isolated_command(&["create"], attempt, snapshot, input, argv)?;
+        let command =
+            self.cli
+                .isolated_command(&["create"], attempt, snapshot, input, argv, limits)?;
         let created = capture(command, Duration::from_secs(15), 4096, 8192)?;
         check(&created, "create")?;
         let id = created.stdout.text().trim().to_owned();
@@ -553,15 +556,26 @@ impl ContainerProbe for PathProbe {
     }
 }
 
-// plugin/references/coordinator.md states these to agents.
-const LIMITS: [&str; 6] = [
-    "--user=65534:65534",
-    "--env=HOME=/tmp",
-    "--memory=256m",
-    "--pids-limit=64",
-    "--cpus=1",
-    "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m",
-];
+// plugin/references/coordinator.md states the defaults to agents.
+fn limit_flags(limits: &Limits) -> Vec<String> {
+    let mut flags = vec![
+        "--user=65534:65534".to_owned(),
+        "--env=HOME=/tmp".to_owned(),
+        format!("--memory={}m", limits.memory_mib),
+        format!("--pids-limit={}", limits.processes),
+        "--cpus=1".to_owned(),
+        format!(
+            "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size={}m",
+            limits.tmp_mib
+        ),
+    ];
+    if let Some(work) = limits.work_mib {
+        flags.push(format!(
+            "--tmpfs=/work:rw,nosuid,nodev,exec,size={work}m,mode=1777"
+        ));
+    }
+    flags
+}
 
 fn is_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -585,7 +599,7 @@ mod tests {
     #[test]
     fn the_coordinator_reference_states_the_container_limits() {
         let reference = include_str!("../../../plugin/references/coordinator.md");
-        for (limit, stated) in LIMITS.iter().zip([
+        for (limit, stated) in limit_flags(&Limits::DEFAULT).iter().zip([
             "user 65534",
             "`HOME=/tmp`",
             "256 MiB of memory",
@@ -600,6 +614,30 @@ mod tests {
         }
         let playbook = include_str!("../../../plugin/references/playbook.md");
         assert!(playbook.contains("the command hit the [container limits]"));
+    }
+
+    #[test]
+    fn declared_resources_raise_the_limits_and_mount_an_executable_work_directory() {
+        assert!(
+            !limit_flags(&Limits::DEFAULT)
+                .iter()
+                .any(|flag| flag.contains("/work"))
+        );
+        let limits = Limits {
+            memory_mib: 2048,
+            processes: 512,
+            tmp_mib: 256,
+            work_mib: Some(1024),
+        };
+        let flags = limit_flags(&limits);
+        for expected in [
+            "--memory=2048m",
+            "--pids-limit=512",
+            "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=256m",
+            "--tmpfs=/work:rw,nosuid,nodev,exec,size=1024m,mode=1777",
+        ] {
+            assert!(flags.iter().any(|flag| flag == expected), "{expected}");
+        }
     }
 
     #[test]

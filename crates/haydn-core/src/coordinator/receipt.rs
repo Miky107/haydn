@@ -63,6 +63,10 @@ pub(super) struct Exit {
     pub coverage: Coverage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_report: Option<cases::Report>,
+    /// The container limits the verifier declared beyond the defaults.
+    /// Absent when the defaults applied or no container ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<crate::isolation::Limits>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]

@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::Result;
 use crate::artifacts::digest;
 use crate::coordinator::Outcome;
-use crate::isolation::Isolation;
+use crate::isolation::{Isolation, Limits};
 
 pub use verify::{Reason, Verdict, VerifyReport, verify};
 
@@ -97,6 +97,10 @@ pub struct AttemptSection {
     /// receipts exported before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<Isolation>,
+    /// The container limits the verifier declared beyond the defaults;
+    /// absent when the defaults applied or in older receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limits>,
     pub outcome: Outcome,
     pub exit_code: Option<i32>,
     /// How the exit status was observed.
@@ -332,6 +336,7 @@ pub(crate) mod tests {
                 executed: None,
             },
             isolation: Some(Isolation::Container),
+            limits: None,
             outcome: Outcome::CommandSucceeded,
             exit_code: Some(0),
             exit_source: Some("docker_inspect".into()),

@@ -286,6 +286,7 @@ fn attempt_section(run: &Run, history: &History, attempt: &Attempt) -> Result<At
             executed: exit.and_then(|exit| exit.runner.clone()),
         },
         isolation: attempt.isolation(),
+        limits: exit.and_then(|exit| exit.limits),
         outcome: receipt.outcome,
         exit_code: exit.map(|exit| exit.exit_code),
         exit_source: exit.map(|exit| exit.source.clone()),

@@ -104,6 +104,7 @@ impl ExecutionBackend for ProcessBackend {
         snapshot: &Path,
         input: Option<&Path>,
         argv: &[String],
+        _limits: &haydn_core::isolation::Limits,
     ) -> Result<String> {
         if argv.is_empty() || argv.iter().any(|argument| argument.contains('\0')) {
             return Err("invalid verifier command".into());
@@ -235,7 +236,13 @@ mod tests {
 
     fn run(backend: &ProcessBackend, snapshot: &Path, script: &str) -> Result<String> {
         let argv = ["/bin/sh", "-c", script].map(str::to_owned);
-        let id = backend.create("attempt-1", snapshot, None, &argv)?;
+        let id = backend.create(
+            "attempt-1",
+            snapshot,
+            None,
+            &argv,
+            &haydn_core::isolation::Limits::DEFAULT,
+        )?;
         backend.start(&id)?;
         Ok(id)
     }

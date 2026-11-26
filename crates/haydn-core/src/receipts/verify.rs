@@ -170,6 +170,26 @@ fn isolation(document: &Document, report: &mut VerifyReport) -> Option<Isolation
             ),
             Some(_) => {}
         }
+        if let Some(limits) = &attempt.limits {
+            let within = crate::isolation::Resources {
+                memory_mib: Some(limits.memory_mib),
+                processes: Some(limits.processes),
+                tmp_mib: Some(limits.tmp_mib),
+                work_mib: limits.work_mib,
+            }
+            .validate()
+            .is_ok();
+            if attempt.isolation != Some(Isolation::Container) || !within {
+                note(
+                    report,
+                    Verdict::Tampered,
+                    format!(
+                        "attempt {} records container limits no container could apply",
+                        attempt.attempt_id
+                    ),
+                );
+            }
+        }
         weakest = weakest.min(attempt.isolation);
     }
     weakest.filter(|_| !document.body.attempts().is_empty())
@@ -374,6 +394,7 @@ mod tests {
     use super::super::{CitedAttempt, DeliverySection, Signature};
     use super::*;
     use crate::Result;
+    use crate::isolation::Limits;
     use crate::repository::{Change, EntryKind, Listing};
 
     const CANDIDATE: &str = "cccccccccccccccccccccccccccccccccccccccc";
@@ -581,6 +602,50 @@ mod tests {
             None,
         );
         assert_eq!(forged.verdict, Verdict::Tampered);
+    }
+
+    #[test]
+    fn receipts_verify_with_and_without_declared_limits() {
+        let seal = |isolation, limits| {
+            let mut section = attempt("a1", CANDIDATE);
+            section.isolation = Some(isolation);
+            section.limits = limits;
+            bytes(
+                &Document::seal(
+                    Body::Verification {
+                        run: run(),
+                        attempt: Box::new(section),
+                    },
+                    None,
+                )
+                .unwrap(),
+            )
+        };
+        let without = seal(Isolation::Container, None);
+        assert!(!String::from_utf8_lossy(&without).contains("limits"));
+        assert_eq!(check(&without, current(), None).verdict, Verdict::Valid);
+        let raised = Limits {
+            memory_mib: 2048,
+            processes: 512,
+            tmp_mib: 256,
+            work_mib: Some(2048),
+        };
+        let with = seal(Isolation::Container, Some(raised));
+        assert!(String::from_utf8_lossy(&with).contains(r#""work_mib":2048"#));
+        let report = check(&with, current(), None);
+        assert_eq!(report.verdict, Verdict::Valid, "{:?}", report.reasons);
+        for forged in [
+            seal(Isolation::Process, Some(raised)),
+            seal(
+                Isolation::Container,
+                Some(Limits {
+                    memory_mib: Limits::MAX.memory_mib + 1,
+                    ..raised
+                }),
+            ),
+        ] {
+            assert_eq!(check(&forged, current(), None).verdict, Verdict::Tampered);
+        }
     }
 
     #[test]

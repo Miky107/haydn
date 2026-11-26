@@ -200,12 +200,14 @@ pub trait ExecutionBackend {
         None
     }
     /// `input`, when given, is a kept failing input the command reads at `$HAYDN_INPUT`.
+    /// A container applies `limits`; a host process cannot.
     fn create(
         &self,
         attempt: &str,
         snapshot: &Path,
         input: Option<&Path>,
         argv: &[String],
+        limits: &crate::isolation::Limits,
     ) -> Result<String>;
     /// Return after the bounded start call. Waiting for completion takes place separately.
     fn start(&self, execution_id: &str) -> Result<()>;

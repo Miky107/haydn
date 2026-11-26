@@ -447,16 +447,20 @@ impl ExecutionBackend for Backend {
         snapshot: &Path,
         input: Option<&Path>,
         argv: &[String],
+        limits: &crate::isolation::Limits,
     ) -> Result<String> {
         if self.refuses_create {
             return Err("create refused".into());
         }
         let input = input.map(|input| format!(" <{}", input.display()));
+        let limits = (*limits != crate::isolation::Limits::DEFAULT)
+            .then(|| format!(" [{}]", limits.describe()));
         self.calls.borrow_mut().push(format!(
-            "create {attempt} {} {}{}",
+            "create {attempt} {} {}{}{}",
             snapshot.display(),
             argv.join(" "),
-            input.unwrap_or_default()
+            input.unwrap_or_default(),
+            limits.unwrap_or_default()
         ));
         Ok("execution-1".into())
     }
@@ -926,6 +930,83 @@ fn a_host_process_approval_shows_the_path_the_command_sees() {
 }
 
 #[test]
+fn declared_resources_are_approved_applied_and_recorded() {
+    struct Shown(RefCell<String>);
+    impl Operator for Shown {
+        fn require_available(&self) -> Result<()> {
+            Ok(())
+        }
+        fn confirm(&self, presentation: &str, _: &str) -> Result<bool> {
+            self.0.replace(presentation.to_owned());
+            Ok(true)
+        }
+    }
+    let policy = format!(
+        "{POLICY_TEXT}\n[verifications.resources]\nmemory_mib = 1024\nprocesses = 256\nwork_mib = 512\n"
+    );
+    let world = World::with_policy(Backend::default(), &policy);
+    let run = world.opened(Vec::new(), Vec::new());
+    let reserved = world.reserve(&run, "reserve", "unit");
+    let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
+        panic!("{}", shown(&reserved));
+    };
+    let operator = Shown(RefCell::default());
+    approve(
+        &world.store,
+        &world.clock,
+        &operator,
+        &run,
+        &attempt_id,
+        &world.backend,
+        None,
+    )
+    .unwrap();
+    let limits = "1024 MiB of memory, 256 processes, a 64 MiB /tmp, a 512 MiB executable /work";
+    let presentation = operator.0.into_inner();
+    assert!(
+        presentation.contains(&format!("\nLimits: {limits}")),
+        "{presentation}"
+    );
+    world.launch(&run, &attempt_id, Some(world.executor()));
+    let (_, _, handoff) = world.supervisor.0.borrow()[0].clone();
+    supervise(
+        world.context(),
+        &run,
+        &attempt_id,
+        &handoff,
+        42,
+        world.executor(),
+    )
+    .unwrap();
+    assert_eq!(
+        world.backend.calls.borrow()[0],
+        format!("create {attempt_id} /snapshot make test [{limits}]")
+    );
+    let recorded = world.receipt(&run).exit().unwrap().limits.unwrap();
+    assert_eq!(recorded.work_mib, Some(512));
+    assert_eq!(recorded.tmp_mib, 64);
+}
+
+#[test]
+fn default_limits_leave_the_receipt_unchanged() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    world.launch(&run, &attempt, Some(world.executor()));
+    let (_, _, handoff) = world.supervisor.0.borrow()[0].clone();
+    supervise(
+        world.context(),
+        &run,
+        &attempt,
+        &handoff,
+        42,
+        world.executor(),
+    )
+    .unwrap();
+    let receipt = serde_json::to_string(&world.receipt(&run)).unwrap();
+    assert!(!receipt.contains("limits"), "{receipt}");
+}
+
+#[test]
 fn a_declined_approval_says_declined_and_names_the_container() {
     let world = World::new(Backend::default());
     let run = world.opened(Vec::new(), Vec::new());
@@ -980,8 +1061,15 @@ fn a_launch_without_the_approved_backend_stays_pending() {
         fn isolation(&self) -> crate::isolation::Isolation {
             self.0.isolation()
         }
-        fn create(&self, a: &str, s: &Path, i: Option<&Path>, v: &[String]) -> Result<String> {
-            self.0.create(a, s, i, v)
+        fn create(
+            &self,
+            a: &str,
+            s: &Path,
+            i: Option<&Path>,
+            v: &[String],
+            l: &crate::isolation::Limits,
+        ) -> Result<String> {
+            self.0.create(a, s, i, v, l)
         }
         fn start(&self, id: &str) -> Result<()> {
             self.0.start(id)

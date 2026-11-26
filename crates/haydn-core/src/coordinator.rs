@@ -487,6 +487,16 @@ pub fn approve(
         approved_runner,
         isolation.as_str()
     );
+    let limits = attempt.binding.resources.unwrap_or_default().limits();
+    if isolation == crate::isolation::Isolation::Container {
+        write!(presentation, "\nLimits: {}", limits.describe())?;
+    } else if attempt.binding.resources.is_some() {
+        write!(
+            presentation,
+            "\nLimits: a host process cannot apply the declared {}",
+            limits.describe()
+        )?;
+    }
     if isolation < crate::isolation::Isolation::Container {
         write!(
             presentation,

@@ -137,6 +137,7 @@ pub(super) fn launch(
     let repository = run.repository.clone();
     let subject = attempt.subject.clone();
     let argv = attempt.binding.argv.clone();
+    let limits = attempt.binding.resources.unwrap_or_default().limits();
     let input = attempt.input.clone();
     attempt.disposition = AttemptState::Running;
     run.limits
@@ -174,10 +175,13 @@ pub(super) fn launch(
             Some(input) => Some(snapshot.stage_input(&kept_bytes(executor, input)?)?),
             None => None,
         };
-        let execution_id =
-            executor
-                .backend
-                .create(attempt_id, snapshot.path(), staged.as_deref(), &argv)?;
+        let execution_id = executor.backend.create(
+            attempt_id,
+            snapshot.path(),
+            staged.as_deref(),
+            &argv,
+            &limits,
+        )?;
         let execution = Execution {
             execution_id,
             snapshot: snapshot.path().to_owned(),
@@ -728,6 +732,11 @@ fn exit_receipt(
             },
             coverage: Coverage::CommandExecution,
             case_report,
+            limits: attempt
+                .binding
+                .resources
+                .filter(|_| attempt.isolation() == Some(crate::isolation::Isolation::Container))
+                .map(|resources| resources.limits()),
         })),
     }
 }
