@@ -3,10 +3,12 @@ pub mod definitions;
 pub mod ports;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use schemars::JsonSchema;
+use serde::Serialize;
 
+use crate::repository_metrics::{FileEvidence, Selection};
 use crate::{
     Result,
     source::{Change, SourceLines},
@@ -14,7 +16,7 @@ use crate::{
         Call, Coverage, Fact, FilePair, Operation, Request, Response, Source, Span, VERSION,
     },
 };
-pub use complexity::delta;
+pub use complexity::{Delta, Inspected, delta};
 use ports::{Providers, SnapshotReader, SyntaxProvider};
 
 pub struct Comparison<'a> {
@@ -24,13 +26,43 @@ pub struct Comparison<'a> {
     pub changes: &'a [Change],
 }
 
+/// The `structural` report: Git changes and the syntax provider's facts.
+#[derive(Serialize, JsonSchema)]
+pub struct StructuralReport {
+    pub schema_version: u32,
+    pub repository: PathBuf,
+    pub baseline: String,
+    pub candidate: String,
+    pub git_changes: Vec<Change>,
+    pub structural: Option<Response>,
+    pub diagnostic: Option<String>,
+}
+
+/// The `complexity` report: the structural report plus metric evidence.
+#[derive(Serialize, JsonSchema)]
+pub struct ComplexityReport {
+    #[serde(flatten)]
+    pub structural: StructuralReport,
+    pub complexity: Option<complexity::Report>,
+    pub complexity_diagnostic: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_metric_selection: Option<Selection>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Report {
+    Structural(Box<StructuralReport>),
+    Complexity(Box<ComplexityReport>),
+}
+
 pub fn compare(
     providers: Providers<'_>,
     snapshots: &dyn SnapshotReader,
     subject: Comparison<'_>,
     measure_complexity: bool,
-    repository_metrics: Option<&BTreeMap<String, Value>>,
-) -> Result<Value> {
+    repository_metrics: Option<&BTreeMap<String, FileEvidence>>,
+) -> Result<Report> {
     let Comparison {
         repository,
         baseline,
@@ -49,33 +81,41 @@ pub fn compare(
         Ok((report, scores)) => (Some(report), scores, None),
         Err(error) => (None, None, Some(error.to_string())),
     };
-    let mut output = json!({
-        "schema_version": VERSION, "repository": repository, "baseline": baseline,
-        "candidate": candidate, "git_changes": changes, "structural": report,
-        "diagnostic": diagnostic,
-    });
-    if measure_complexity {
-        let (scores, diagnostic) = match scores {
-            Some(Ok(scores)) => (Some(scores), None),
-            Some(Err(error)) => (None, Some(error.to_string())),
-            None if repository_metrics.is_some_and(|files| !files.is_empty()) => (
-                Some(complexity::repository_only(
-                    baseline,
-                    candidate,
-                    changes,
-                    repository_metrics.ok_or("missing repository metric evidence")?,
-                )),
-                None,
-            ),
-            None => (
-                None,
-                Some("syntax evidence for metric attribution is unavailable".to_owned()),
-            ),
-        };
-        output["complexity"] = json!(scores);
-        output["complexity_diagnostic"] = json!(diagnostic);
+    let structural = StructuralReport {
+        schema_version: VERSION,
+        repository: repository.to_owned(),
+        baseline: baseline.to_owned(),
+        candidate: candidate.to_owned(),
+        git_changes: changes.to_vec(),
+        structural: report,
+        diagnostic,
+    };
+    if !measure_complexity {
+        return Ok(Report::Structural(Box::new(structural)));
     }
-    Ok(output)
+    let (scores, diagnostic) = match scores {
+        Some(Ok(scores)) => (Some(scores), None),
+        Some(Err(error)) => (None, Some(error.to_string())),
+        None if repository_metrics.is_some_and(|files| !files.is_empty()) => (
+            Some(complexity::repository_only(
+                baseline,
+                candidate,
+                changes,
+                repository_metrics.ok_or("missing repository metric evidence")?,
+            )),
+            None,
+        ),
+        None => (
+            None,
+            Some("syntax evidence for metric attribution is unavailable".to_owned()),
+        ),
+    };
+    Ok(Report::Complexity(Box::new(ComplexityReport {
+        structural,
+        complexity: scores,
+        complexity_diagnostic: diagnostic,
+        repository_metric_selection: None,
+    })))
 }
 
 fn source_request(
@@ -310,6 +350,7 @@ mod tests {
             false,
             None,
         )?;
+        let report = serde_json::to_value(report)?;
         assert_eq!(report["structural"]["provider"]["id"], "fixture");
         assert_eq!(report["structural"]["files"][0]["after"], "parsed");
         Ok(())

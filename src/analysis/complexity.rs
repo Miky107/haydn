@@ -4,31 +4,184 @@ use crate::{
     complexity_protocol::{
         Contribution, FileInput, FileOutput, Observation, Request, Response, Scores, Unit, VERSION,
     },
+    repository_metrics::{FileEvidence, MetricProvider as RepositoryProvider},
     syntax_protocol::{
-        Dialect, Fact, FileReport, Function, Request as SyntaxRequest, Response as SyntaxResponse,
-        Source, Span,
+        Coverage, Dialect, Fact, FileReport, Function, Request as SyntaxRequest,
+        Response as SyntaxResponse, Source, Span,
     },
 };
+use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::{Value, json};
 
-use super::ports::{MetricLocation, MetricProvider};
+use super::ports::{MetricIdentity, MetricLocation, MetricProvider};
 use crate::{
     Result,
     source::{Change, SourceLines},
 };
 
+/// The complexity section of a `complexity` report.
+#[derive(Serialize, JsonSchema)]
+pub struct Report {
+    pub schema_version: u32,
+    pub baseline: String,
+    pub candidate: String,
+    /// The provider identity when exactly one provider reported, else null.
+    pub provider: Option<String>,
+    pub provider_version: Option<String>,
+    pub method: Option<String>,
+    pub parser: Option<String>,
+    pub providers: Vec<ProviderIdentity>,
+    pub files: Vec<FileMetrics>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ProviderIdentity {
+    Bundled(MetricIdentity),
+    Repository(RepositoryProvider),
+}
+
+/// One changed file's metric evidence, in the order of the syntax report.
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum FileMetrics {
+    Inspected(InspectedFile),
+    Repository(FileEvidence),
+    Failed(FailedFile),
+    Skipped(SkippedFile),
+    Uncovered(UncoveredFile),
+}
+
+/// Always empty: no unit was measured.
+type NoUnits = [(); 0];
+
+/// A file a bundled provider measured.
+#[derive(Serialize, JsonSchema)]
+pub struct InspectedFile {
+    pub path: String,
+    pub dialect: Dialect,
+    pub grammar: String,
+    pub metric_provider: MetricIdentity,
+    pub status: Inspected,
+    pub before_metric: MetricCoverage,
+    pub after_metric: MetricCoverage,
+    pub units: Vec<UnitComparison>,
+}
+
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Inspected {
+    Inspected,
+}
+
+/// A file whose provider failed; other providers' files remain.
+#[derive(Serialize, JsonSchema)]
+pub struct FailedFile {
+    pub path: String,
+    pub dialect: Dialect,
+    pub status: ProviderFailed,
+    pub metric_provider: MetricIdentity,
+    pub diagnostic: String,
+    pub units: NoUnits,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderFailed {
+    MetricProviderFailed,
+}
+
+/// A file no provider was asked to measure.
+#[derive(Serialize, JsonSchema)]
+pub struct SkippedFile {
+    pub path: String,
+    pub dialect: Option<Dialect>,
+    pub status: SkipReason,
+    pub before_syntax: Coverage,
+    pub after_syntax: Coverage,
+    pub units: NoUnits,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    UnsupportedDialect,
+    StructuralCoverageGap,
+    NoChangedFunctions,
+    MetricProviderUnavailable,
+}
+
+/// A changed file with neither syntax evidence nor repository metrics.
+#[derive(Serialize, JsonSchema)]
+pub struct UncoveredFile {
+    pub path: String,
+    pub status: CoverageGap,
+    pub units: NoUnits,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageGap {
+    StructuralCoverageGap,
+}
+
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MetricCoverage {
+    Absent,
+    MetricSyntaxError,
+    Parsed,
+}
+
+/// One changed function and its measurement on each side; `null` marks a
+/// side or delta that does not exist.
+#[derive(Serialize, JsonSchema)]
+#[serde(tag = "change", rename_all = "snake_case")]
+pub enum UnitComparison {
+    Added {
+        symbol: Vec<String>,
+        before: (),
+        after: MeasurementView,
+        delta: (),
+    },
+    Removed {
+        symbol: Vec<String>,
+        before: MeasurementView,
+        after: (),
+        delta: (),
+    },
+    SyntaxChanged {
+        symbol: Vec<String>,
+        before: MeasurementView,
+        after: MeasurementView,
+        delta: Option<Delta>,
+    },
+    UnresolvedCorrespondence {
+        symbol: Vec<String>,
+        before_spans: Vec<Span>,
+        after_spans: Vec<Span>,
+        delta: (),
+    },
+}
+
+/// Candidate scores minus baseline scores.
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+pub struct Delta {
+    pub cyclomatic: i64,
+    pub cognitive: i64,
+}
+
 pub fn measure(
     meters: &[&dyn MetricProvider],
     source: SyntaxRequest,
     syntax: &SyntaxResponse,
-    repository: Option<&BTreeMap<String, Value>>,
-) -> Result<Value> {
+    repository: Option<&BTreeMap<String, FileEvidence>>,
+) -> Result<Report> {
     let mut requests: BTreeMap<usize, Vec<FileInput>> = BTreeMap::new();
     let mut files = BTreeMap::new();
     for (pair, report) in source.files.into_iter().zip(&syntax.files) {
         if let Some(observed) = repository.and_then(|files| files.get(&pair.path)) {
-            files.insert(pair.path, observed.clone());
+            files.insert(pair.path, FileMetrics::Repository(observed.clone()));
             continue;
         }
         let selected = eligible_dialect(report).and_then(|dialect| {
@@ -36,7 +189,7 @@ pub fn measure(
                 .iter()
                 .position(|meter| meter.grammar(dialect).is_some())
                 .map(|index| (index, dialect))
-                .ok_or("metric_provider_unavailable")
+                .ok_or(SkipReason::MetricProviderUnavailable)
         });
         match selected {
             Ok((index, dialect)) => {
@@ -50,9 +203,13 @@ pub fn measure(
             Err(reason) => {
                 files.insert(
                     pair.path,
-                    json!({
-                        "path": report.path, "dialect": report.dialect, "status": reason,
-                        "before_syntax": report.before, "after_syntax": report.after, "units": [],
+                    FileMetrics::Skipped(SkippedFile {
+                        path: report.path.clone(),
+                        dialect: report.dialect,
+                        status: reason,
+                        before_syntax: report.before,
+                        after_syntax: report.after,
+                        units: [],
                     }),
                 );
             }
@@ -62,7 +219,7 @@ pub fn measure(
     providers.extend(
         requests
             .keys()
-            .map(|index| json!(meters[*index].identity())),
+            .map(|index| ProviderIdentity::Bundled(meters[*index].identity())),
     );
     let indexed_reports: BTreeMap<_, _> = syntax
         .files
@@ -85,16 +242,23 @@ pub fn measure(
                 for file in response.files {
                     let report = indexed_reports[file.path.as_str()];
                     let view = compare_units(meter, report, &file);
-                    files.insert(file.path, view);
+                    files.insert(file.path, FileMetrics::Inspected(view));
                 }
             }
             Err(error) => {
                 let diagnostic = error.to_string();
                 for file in request.files {
-                    files.insert(file.path.clone(), json!({
-                        "path": file.path, "dialect": file.dialect, "status": "metric_provider_failed",
-                        "metric_provider": meter.identity(), "diagnostic": diagnostic, "units": [],
-                    }));
+                    files.insert(
+                        file.path.clone(),
+                        FileMetrics::Failed(FailedFile {
+                            path: file.path,
+                            dialect: file.dialect,
+                            status: ProviderFailed::MetricProviderFailed,
+                            metric_provider: meter.identity(),
+                            diagnostic: diagnostic.clone(),
+                            units: [],
+                        }),
+                    );
                 }
                 failure = Some(error);
             }
@@ -123,12 +287,14 @@ pub fn measure(
     ))
 }
 
-fn repository_providers(repository: Option<&BTreeMap<String, Value>>) -> Vec<Value> {
+fn repository_providers(
+    repository: Option<&BTreeMap<String, FileEvidence>>,
+) -> Vec<ProviderIdentity> {
     let mut providers = Vec::new();
     for file in repository.into_iter().flat_map(BTreeMap::values) {
-        let provider = &file["metric_provider"];
-        if !providers.contains(provider) {
-            providers.push(provider.clone());
+        let provider = ProviderIdentity::Repository(file.metric_provider.clone());
+        if !providers.contains(&provider) {
+            providers.push(provider);
         }
     }
     providers
@@ -138,16 +304,17 @@ pub fn repository_only(
     baseline: &str,
     candidate: &str,
     changes: &[Change],
-    repository: &BTreeMap<String, Value>,
-) -> Value {
+    repository: &BTreeMap<String, FileEvidence>,
+) -> Report {
     let files = changes
         .iter()
-        .map(|change| {
-            repository.get(&change.path).cloned().unwrap_or_else(|| {
-                json!({
-                    "path": change.path, "status": "structural_coverage_gap", "units": [],
-                })
-            })
+        .map(|change| match repository.get(&change.path) {
+            Some(observed) => FileMetrics::Repository(observed.clone()),
+            None => FileMetrics::Uncovered(UncoveredFile {
+                path: change.path.clone(),
+                status: CoverageGap::StructuralCoverageGap,
+                units: [],
+            }),
         })
         .collect();
     report(
@@ -158,33 +325,54 @@ pub fn repository_only(
     )
 }
 
-fn report(baseline: &str, candidate: &str, providers: Vec<Value>, files: Vec<Value>) -> Value {
-    let single = (providers.len() == 1).then(|| &providers[0]);
-    json!({
-        "schema_version": VERSION,
-        "baseline": baseline, "candidate": candidate,
-        "provider": single.map(|identity| &identity["provider"]),
-        "provider_version": single.map(|identity| &identity["provider_version"]),
-        "method": single.map(|identity| &identity["method"]),
-        "parser": single.map(|identity| &identity["parser"]),
-        "providers": providers, "files": files,
-    })
+fn report(
+    baseline: &str,
+    candidate: &str,
+    providers: Vec<ProviderIdentity>,
+    files: Vec<FileMetrics>,
+) -> Report {
+    let (provider, provider_version, method, parser) = match providers.as_slice() {
+        [ProviderIdentity::Bundled(identity)] => (
+            Some(identity.provider),
+            Some(identity.provider_version),
+            Some(identity.method),
+            Some(identity.parser),
+        ),
+        [ProviderIdentity::Repository(identity)] => (
+            Some(identity.provider.as_str()),
+            Some(identity.provider_version.as_str()),
+            Some(identity.method.as_str()),
+            None,
+        ),
+        _ => (None, None, None, None),
+    };
+    Report {
+        schema_version: VERSION,
+        baseline: baseline.to_owned(),
+        candidate: candidate.to_owned(),
+        provider: provider.map(str::to_owned),
+        provider_version: provider_version.map(str::to_owned),
+        method: method.map(str::to_owned),
+        parser: parser.map(str::to_owned),
+        providers,
+        files,
+    }
 }
 
-pub fn delta(previous: Scores, current: Scores) -> Value {
-    json!({
-        "cyclomatic": i64::from(current.cyclomatic) - i64::from(previous.cyclomatic),
-        "cognitive": i64::from(current.cognitive) - i64::from(previous.cognitive),
-    })
+pub fn delta(previous: Scores, current: Scores) -> Delta {
+    Delta {
+        cyclomatic: i64::from(current.cyclomatic) - i64::from(previous.cyclomatic),
+        cognitive: i64::from(current.cognitive) - i64::from(previous.cognitive),
+    }
 }
 
-fn eligible_dialect(report: &FileReport) -> std::result::Result<Dialect, &'static str> {
-    let dialect = report.dialect.ok_or("unsupported_dialect")?;
+fn eligible_dialect(report: &FileReport) -> std::result::Result<Dialect, SkipReason> {
+    let dialect = report.dialect.ok_or(SkipReason::UnsupportedDialect)?;
     if !report.before.comparable() || !report.after.comparable() {
-        return Err("structural_coverage_gap");
+        return Err(SkipReason::StructuralCoverageGap);
     }
     if report.facts.is_empty() {
-        return Err("no_changed_functions");
+        return Err(SkipReason::NoChangedFunctions);
     }
     Ok(dialect)
 }
@@ -305,15 +493,15 @@ impl<'a> Measurement<'a> {
         }
     }
 
-    fn status(&self) -> &'static str {
+    fn status(&self) -> MetricCoverage {
         match self {
-            Self::Absent => "absent",
-            Self::SyntaxError => "metric_syntax_error",
-            Self::Indexed(_) => "parsed",
+            Self::Absent => MetricCoverage::Absent,
+            Self::SyntaxError => MetricCoverage::MetricSyntaxError,
+            Self::Indexed(_) => MetricCoverage::Parsed,
         }
     }
 
-    fn score(&self, location: MetricLocation, function: &Function) -> MeasurementView<'a> {
+    fn score(&self, location: MetricLocation, function: &Function) -> MeasurementView {
         let measurement = match self {
             Self::Indexed(index) => {
                 let name = function.symbol.last().map_or("", String::as_str);
@@ -323,31 +511,48 @@ impl<'a> Measurement<'a> {
                 };
                 match index.get(&(name, start, end)) {
                     Some(Some(unit)) => Ok(*unit),
-                    Some(None) => Err("ambiguous_metric_unit"),
-                    None => Err("unmatched_metric_unit"),
+                    Some(None) => Err(MeasurementStatus::AmbiguousMetricUnit),
+                    None => Err(MeasurementStatus::UnmatchedMetricUnit),
                 }
             }
-            _ => Err(self.status()),
+            Self::Absent => Err(MeasurementStatus::Absent),
+            Self::SyntaxError => Err(MeasurementStatus::MetricSyntaxError),
         };
         MeasurementView {
             span: function.span,
-            status: measurement.as_ref().err().copied().unwrap_or("measured"),
+            status: measurement.err().unwrap_or(MeasurementStatus::Measured),
             scores: measurement.ok().map(|unit| unit.scores),
-            contributions: measurement.map_or(&[], |unit| &unit.contributions),
+            contributions: measurement
+                .map_or_else(|_| Vec::new(), |unit| unit.contributions.clone()),
         }
     }
 }
 
-#[derive(Serialize)]
-struct MeasurementView<'a> {
-    span: Span,
-    status: &'static str,
-    scores: Option<Scores>,
-    #[serde(skip_serializing_if = "<[Contribution]>::is_empty")]
-    contributions: &'a [Contribution],
+/// One side's measurement of a changed function.
+#[derive(Serialize, JsonSchema)]
+pub struct MeasurementView {
+    pub span: Span,
+    pub status: MeasurementStatus,
+    pub scores: Option<Scores>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contributions: Vec<Contribution>,
 }
 
-fn compare_units(meter: &dyn MetricProvider, report: &FileReport, file: &FileOutput) -> Value {
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasurementStatus {
+    Measured,
+    Absent,
+    MetricSyntaxError,
+    AmbiguousMetricUnit,
+    UnmatchedMetricUnit,
+}
+
+fn compare_units(
+    meter: &dyn MetricProvider,
+    report: &FileReport,
+    file: &FileOutput,
+) -> InspectedFile {
     let location = meter.location();
     let before = Measurement::new(file.before.as_ref());
     let after = Measurement::new(file.after.as_ref());
@@ -355,14 +560,18 @@ fn compare_units(meter: &dyn MetricProvider, report: &FileReport, file: &FileOut
         .facts
         .iter()
         .filter_map(|fact| match fact {
-            Fact::FunctionAdded { function } => Some(json!({
-                "symbol": function.symbol, "change": "added",
-                "before": null, "after": after.score(location, function), "delta": null,
-            })),
-            Fact::FunctionRemoved { function } => Some(json!({
-                "symbol": function.symbol, "change": "removed",
-                "before": before.score(location, function), "after": null, "delta": null,
-            })),
+            Fact::FunctionAdded { function } => Some(UnitComparison::Added {
+                symbol: function.symbol.clone(),
+                before: (),
+                after: after.score(location, function),
+                delta: (),
+            }),
+            Fact::FunctionRemoved { function } => Some(UnitComparison::Removed {
+                symbol: function.symbol.clone(),
+                before: before.score(location, function),
+                after: (),
+                delta: (),
+            }),
             Fact::FunctionSyntaxChanged {
                 before: old,
                 after: new,
@@ -373,26 +582,34 @@ fn compare_units(meter: &dyn MetricProvider, report: &FileReport, file: &FileOut
                     .scores
                     .zip(current.scores)
                     .map(|(previous, current)| delta(previous, current));
-                Some(json!({
-                    "symbol": new.symbol, "change": "syntax_changed",
-                    "before": previous, "after": current, "delta": delta,
-                }))
+                Some(UnitComparison::SyntaxChanged {
+                    symbol: new.symbol.clone(),
+                    before: previous,
+                    after: current,
+                    delta,
+                })
             }
             Fact::FunctionCorrespondenceUnresolved {
                 symbol,
                 before,
                 after,
-            } => Some(json!({
-                "symbol": symbol, "change": "unresolved_correspondence",
-                "before_spans": before, "after_spans": after, "delta": null,
-            })),
+            } => Some(UnitComparison::UnresolvedCorrespondence {
+                symbol: symbol.clone(),
+                before_spans: before.clone(),
+                after_spans: after.clone(),
+                delta: (),
+            }),
             _ => None,
         })
-        .collect::<Vec<_>>();
-    json!({
-        "path": file.path, "dialect": file.dialect, "grammar": file.grammar,
-        "metric_provider": meter.identity(),
-        "status": "inspected", "before_metric": before.status(), "after_metric": after.status(),
-        "units": units,
-    })
+        .collect();
+    InspectedFile {
+        path: file.path.clone(),
+        dialect: file.dialect,
+        grammar: file.grammar.clone(),
+        metric_provider: meter.identity(),
+        status: Inspected::Inspected,
+        before_metric: before.status(),
+        after_metric: after.status(),
+        units,
+    }
 }

@@ -396,13 +396,13 @@ fn run(cli: Cli) -> Result<()> {
             repo,
             base,
             candidate,
-        } => coordinator::compare_references(
+        } => serde_json::to_value(coordinator::compare_references(
             analysis::providers(),
             &git::Repository::open(&repo)?,
             &base,
             &candidate,
             coordinator::Metrics::None,
-        )?,
+        )?)?,
         Command::Definitions {
             repo,
             base,
@@ -490,13 +490,13 @@ fn run(cli: Cli) -> Result<()> {
                 (Some(store), Some(run)) => coordinator::Metrics::Run { store, run },
                 _ => coordinator::Metrics::Bundled,
             };
-            coordinator::compare_references(
+            serde_json::to_value(coordinator::compare_references(
                 analysis::providers(),
                 &repository,
                 &base,
                 &candidate,
                 metrics,
-            )?
+            )?)?
         }
         Command::Dependencies {
             repo,

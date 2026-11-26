@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    analysis::delta, complexity_protocol::Scores, source::SourceLines, syntax_protocol::Span,
+    analysis::{Delta, Inspected, delta},
+    complexity_protocol::Scores,
+    source::SourceLines,
+    syntax_protocol::Span,
 };
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use crate::{
     Result,
@@ -27,9 +30,9 @@ struct ObservedFile {
     units: Vec<ObservedUnit>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct ObservedUnit {
+pub struct ObservedUnit {
     symbol: Vec<String>,
     span: Span,
     scores: Scores,
@@ -61,8 +64,99 @@ impl Report {
 }
 
 pub struct Evidence {
-    pub files: BTreeMap<String, Value>,
-    pub selection: Value,
+    pub files: BTreeMap<String, FileEvidence>,
+    pub selection: Selection,
+}
+
+/// One changed file measured by a repository's own metric verifier.
+#[derive(Clone, Serialize, JsonSchema)]
+pub struct FileEvidence {
+    pub path: String,
+    pub source: ReceiptSource,
+    pub status: Inspected,
+    pub metric_provider: MetricProvider,
+    pub verifier: String,
+    pub before_attempt_id: String,
+    pub after_attempt_id: String,
+    pub units: Vec<RepositoryUnit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal_source: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceiptSource {
+    RepositoryReceipts,
+    ProposalReceipts,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct MetricProvider {
+    pub provider: String,
+    pub provider_version: String,
+    pub method: String,
+    pub configuration: String,
+}
+
+#[derive(Clone, Serialize, JsonSchema)]
+pub struct RepositoryUnit {
+    pub symbol: Vec<String>,
+    pub change: UnitChange,
+    pub before: Option<ObservedUnit>,
+    pub after: Option<ObservedUnit>,
+    pub delta: Option<Delta>,
+}
+
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitChange {
+    Paired,
+    Added,
+    Removed,
+    Unpaired,
+}
+
+/// How the run's metric receipts were chosen, and why some were not.
+#[derive(Serialize, JsonSchema)]
+pub struct Selection {
+    pub run_id: String,
+    pub revision: String,
+    pub policy_tree: String,
+    pub bindings: Vec<BindingDiagnostic>,
+    pub proposals: Vec<ProposalDiagnostic>,
+    pub supplemental_proposals: Vec<FileEvidence>,
+    pub competing_bindings: Vec<Conflict>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct BindingDiagnostic {
+    pub verifier: String,
+    #[serde(flatten)]
+    pub status: BindingStatus,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum BindingStatus {
+    Observed { paths: Vec<String> },
+    CoverageUnavailable,
+    ReceiptUnavailable { reason: String },
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ProposalDiagnostic {
+    #[serde(flatten)]
+    pub binding: BindingDiagnostic,
+    pub source: String,
+    pub before_attempt_id: Option<String>,
+    pub after_attempt_id: Option<String>,
+}
+
+/// A path more than one declared verifier measured.
+#[derive(Serialize, JsonSchema)]
+pub struct Conflict {
+    pub path: String,
+    pub observations: Vec<FileEvidence>,
 }
 
 pub fn compare(
@@ -72,7 +166,7 @@ pub fn compare(
     binding: &Verifier,
     before: &Observation<'_>,
     after: &Observation<'_>,
-) -> Result<BTreeMap<String, Value>> {
+) -> Result<BTreeMap<String, FileEvidence>> {
     let index = |report: &Report| {
         report
             .files
@@ -126,33 +220,58 @@ pub fn compare(
             continue;
         }
         let symbols: BTreeSet<_> = old.keys().chain(new.keys()).collect();
-        let units: Vec<_> = symbols.into_iter().filter_map(|symbol| {
-            let before = old.get(symbol).copied();
-            let after = new.get(symbol).copied();
-            let delta = before.zip(after).map(|(old, new)| delta(old.scores, new.scores));
-            if before.zip(after).is_some_and(|(old, new)| {
-                old.scores.cyclomatic == new.scores.cyclomatic
-                    && old.scores.cognitive == new.scores.cognitive
-                    && old_text.and_then(|text| text.get(old.span.start_byte..old.span.end_byte))
-                        == new_text.and_then(|text| text.get(new.span.start_byte..new.span.end_byte))
-            }) {
-                return None;
-            }
-            let change = match (before, after, change.status.as_str()) {
-                (Some(_), Some(_), _) => "paired",
-                (None, Some(_), "A") => "added",
-                (Some(_), None, "D") => "removed",
-                _ => "unpaired",
-            };
-            Some(json!({"symbol": symbol, "change": change, "before": before, "after": after, "delta": delta}))
-        }).collect();
-        result.insert(path.clone(), json!({
-            "path": path, "source": "repository_receipts", "status": "inspected",
-            "metric_provider": {"provider": provider.name, "provider_version": provider.version,
-                                "method": provider.method, "configuration": provider.configuration},
-            "verifier": binding.id, "before_attempt_id": before.attempt, "after_attempt_id": after.attempt,
-            "units": units,
-        }));
+        let units: Vec<_> = symbols
+            .into_iter()
+            .filter_map(|symbol| {
+                let before = old.get(symbol).copied();
+                let after = new.get(symbol).copied();
+                let delta = before
+                    .zip(after)
+                    .map(|(old, new)| delta(old.scores, new.scores));
+                if before.zip(after).is_some_and(|(old, new)| {
+                    old.scores.cyclomatic == new.scores.cyclomatic
+                        && old.scores.cognitive == new.scores.cognitive
+                        && old_text
+                            .and_then(|text| text.get(old.span.start_byte..old.span.end_byte))
+                            == new_text
+                                .and_then(|text| text.get(new.span.start_byte..new.span.end_byte))
+                }) {
+                    return None;
+                }
+                let change = match (before, after, change.status.as_str()) {
+                    (Some(_), Some(_), _) => UnitChange::Paired,
+                    (None, Some(_), "A") => UnitChange::Added,
+                    (Some(_), None, "D") => UnitChange::Removed,
+                    _ => UnitChange::Unpaired,
+                };
+                Some(RepositoryUnit {
+                    symbol: symbol.to_vec(),
+                    change,
+                    before: before.cloned(),
+                    after: after.cloned(),
+                    delta,
+                })
+            })
+            .collect();
+        result.insert(
+            path.clone(),
+            FileEvidence {
+                path: path.clone(),
+                source: ReceiptSource::RepositoryReceipts,
+                status: Inspected::Inspected,
+                metric_provider: MetricProvider {
+                    provider: provider.name.clone(),
+                    provider_version: provider.version.clone(),
+                    method: provider.method.clone(),
+                    configuration: provider.configuration.clone(),
+                },
+                verifier: binding.id.clone(),
+                before_attempt_id: before.attempt.to_owned(),
+                after_attempt_id: after.attempt.to_owned(),
+                units,
+                proposal_source: None,
+            },
+        );
     }
     Ok(result)
 }

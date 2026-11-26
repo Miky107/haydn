@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use serde_json::{Value, json};
-
 use crate::{
     Result,
     analysis::{self, Comparison, ports::Providers},
@@ -101,7 +99,7 @@ pub fn repository_metrics(
     let mut diagnostics = Vec::new();
     let mut proposals = Vec::new();
     let mut supplemental = Vec::new();
-    let mut candidates = BTreeMap::<String, Vec<Value>>::new();
+    let mut candidates = BTreeMap::<String, Vec<metrics::FileEvidence>>::new();
     let declared: Vec<_> = run
         .bindings
         .iter()
@@ -155,13 +153,15 @@ pub fn repository_metrics(
                     &new,
                 )
             })();
-            let mut diagnostic = match result {
+            let status = match result {
                 Ok(files) if !files.is_empty() => {
-                    let diagnostic = json!({"verifier": binding.id, "status": "observed", "paths": files.keys().collect::<Vec<_>>() });
+                    let status = metrics::BindingStatus::Observed {
+                        paths: files.keys().cloned().collect(),
+                    };
                     for (path, mut report) in files {
                         if let Some(source) = pair.proposal_source {
-                            report["source"] = json!("proposal_receipts");
-                            report["proposal_source"] = json!(source);
+                            report.source = metrics::ReceiptSource::ProposalReceipts;
+                            report.proposal_source = Some(source.to_owned());
                             if declared.iter().any(|binding| binding.covers_path(&path)) {
                                 supplemental.push(report);
                                 continue;
@@ -169,18 +169,24 @@ pub fn repository_metrics(
                         }
                         candidates.entry(path).or_default().push(report);
                     }
-                    diagnostic
+                    status
                 }
-                Ok(_) => json!({"verifier": binding.id, "status": "coverage_unavailable"}),
-                Err(error) => {
-                    json!({"verifier": binding.id, "status": "receipt_unavailable", "reason": error.to_string()})
-                }
+                Ok(_) => metrics::BindingStatus::CoverageUnavailable,
+                Err(error) => metrics::BindingStatus::ReceiptUnavailable {
+                    reason: error.to_string(),
+                },
+            };
+            let diagnostic = metrics::BindingDiagnostic {
+                verifier: binding.id.clone(),
+                status,
             };
             if let Some(source) = pair.proposal_source {
-                diagnostic["source"] = json!(source);
-                diagnostic["before_attempt_id"] = json!(pair.before.map(|attempt| &attempt.id));
-                diagnostic["after_attempt_id"] = json!(pair.after.map(|attempt| &attempt.id));
-                proposals.push(diagnostic);
+                proposals.push(metrics::ProposalDiagnostic {
+                    binding: diagnostic,
+                    source: source.to_owned(),
+                    before_attempt_id: pair.before.map(|attempt| attempt.id.clone()),
+                    after_attempt_id: pair.after.map(|attempt| attempt.id.clone()),
+                });
             } else {
                 diagnostics.push(diagnostic);
             }
@@ -192,14 +198,20 @@ pub fn repository_metrics(
         if observations.len() == 1 {
             files.insert(path, observations.remove(0));
         } else {
-            conflicts.push(json!({"path": path, "observations": observations}));
+            conflicts.push(metrics::Conflict { path, observations });
         }
     }
     Ok(metrics::Evidence {
         files,
-        selection: json!({"run_id": run.id, "revision": run.revision.to_string(), "policy_tree": run.policy_tree,
-                          "bindings": diagnostics, "proposals": proposals,
-                          "supplemental_proposals": supplemental, "competing_bindings": conflicts}),
+        selection: metrics::Selection {
+            run_id: run.id,
+            revision: run.revision.to_string(),
+            policy_tree: run.policy_tree,
+            bindings: diagnostics,
+            proposals,
+            supplemental_proposals: supplemental,
+            competing_bindings: conflicts,
+        },
     })
 }
 
@@ -279,7 +291,7 @@ pub fn compare_references(
     baseline: &str,
     candidate: &str,
     metrics: Metrics<'_>,
-) -> Result<Value> {
+) -> Result<analysis::Report> {
     let baseline = repository.tree(baseline)?;
     let candidate = repository.tree(candidate)?;
     let changes = repository.changes(&baseline, &candidate)?;
@@ -302,8 +314,8 @@ pub fn compare_references(
         !matches!(metrics, Metrics::None),
         evidence.as_ref().map(|evidence| &evidence.files),
     )?;
-    if let Some(evidence) = evidence {
-        result["repository_metric_selection"] = evidence.selection;
+    if let (Some(evidence), analysis::Report::Complexity(report)) = (evidence, &mut result) {
+        report.repository_metric_selection = Some(evidence.selection);
     }
     Ok(result)
 }
