@@ -1,3 +1,4 @@
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{Result, complexity_protocol as metrics, syntax_protocol as syntax};
@@ -26,7 +27,8 @@ pub trait MetricProvider {
     fn measure(&self, request: &metrics::Request) -> Result<metrics::Response>;
 }
 
-#[derive(Serialize)]
+/// A bundled metric provider, as reports name it.
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct MetricIdentity {
     pub provider: &'static str,
     pub provider_version: &'static str,

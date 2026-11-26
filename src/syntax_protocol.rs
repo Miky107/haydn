@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub const VERSION: u32 = 1;
@@ -10,7 +11,7 @@ pub const METHOD: &str = "tree-sitter-named-functions-v1";
 pub const PARSER: &str = "tree-sitter 0.27.2";
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub schema_version: u32,
@@ -20,13 +21,13 @@ pub struct Request {
     pub files: Vec<FilePair>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Operation {
     CompareSyntax,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FilePair {
     pub path: String,
@@ -34,7 +35,7 @@ pub struct FilePair {
     pub after: Source,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
     Text { text: String },
@@ -42,7 +43,7 @@ pub enum Source {
     Unavailable,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Dialect {
     Go,
@@ -82,7 +83,7 @@ impl Dialect {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Response {
     pub schema_version: u32,
@@ -92,7 +93,7 @@ pub struct Response {
     pub files: Vec<FileReport>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
     pub id: String,
@@ -101,7 +102,7 @@ pub struct Provider {
     pub parser: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FileReport {
     pub path: String,
@@ -112,7 +113,7 @@ pub struct FileReport {
     pub facts: Vec<Fact>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Grammar {
     pub package: String,
@@ -120,7 +121,7 @@ pub struct Grammar {
     pub abi_version: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Coverage {
     Parsed,
@@ -138,7 +139,7 @@ impl Coverage {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Fact {
     FunctionAdded {
@@ -176,7 +177,7 @@ pub enum Fact {
     },
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Function {
     pub symbol: Vec<String>,
@@ -185,7 +186,7 @@ pub struct Function {
     pub control_constructs: usize,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
     pub expression: String,
@@ -193,7 +194,7 @@ pub struct Call {
     pub context: Vec<Context>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Context {
     pub kind: String,
@@ -201,7 +202,7 @@ pub struct Context {
     pub condition: Option<String>,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Span {
     pub start_byte: usize,

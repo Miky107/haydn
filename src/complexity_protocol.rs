@@ -1,3 +1,4 @@
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::syntax_protocol::{Dialect, Span};
@@ -24,7 +25,7 @@ pub fn grammar_version(dialect: Dialect) -> Option<&'static str> {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub schema_version: u32,
@@ -33,7 +34,7 @@ pub struct Request {
     pub files: Vec<FileInput>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FileInput {
     pub path: String,
@@ -42,7 +43,7 @@ pub struct FileInput {
     pub after: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Response {
     pub schema_version: u32,
@@ -55,7 +56,7 @@ pub struct Response {
     pub files: Vec<FileOutput>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FileOutput {
     pub path: String,
@@ -65,14 +66,14 @@ pub struct FileOutput {
     pub after: Option<Observation>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Observation {
     Measured { units: Vec<Unit> },
     SyntaxError,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Unit {
     pub name: String,
@@ -85,7 +86,7 @@ pub struct Unit {
     pub contributions: Vec<Contribution>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Contribution {
     pub construct: String,
@@ -95,7 +96,7 @@ pub struct Contribution {
     pub line: usize,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Scores {
     pub cyclomatic: u32,

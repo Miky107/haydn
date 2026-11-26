@@ -3,7 +3,7 @@ use serde::Serialize;
 
 use crate::syntax_protocol::{Source, Span};
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Clone, Serialize, JsonSchema)]
 pub struct Change {
     pub status: String,
     pub path: String,
