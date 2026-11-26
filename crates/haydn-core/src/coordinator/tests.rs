@@ -58,6 +58,7 @@ struct Tables {
     obligations: Vec<crate::artifacts::CleanupObligation>,
     expirations: BTreeMap<String, crate::artifacts::Expiration>,
     retired: BTreeMap<String, crate::artifacts::RetiredRequest>,
+    compactions: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -193,6 +194,11 @@ impl Records for Session {
     fn retired(&self, id: &str) -> Result<Option<crate::artifacts::RetiredRequest>> {
         Ok(self.tables.borrow().retired.get(id).cloned())
     }
+
+    fn compactions(&self, run: &str) -> Result<u32> {
+        let tables = self.tables.borrow();
+        Ok(tables.compactions.iter().filter(|id| *id == run).count() as u32)
+    }
 }
 
 impl Transaction for Session {
@@ -253,6 +259,11 @@ impl Transaction for Session {
             .expirations
             .entry(expiration.digest.clone())
             .or_insert_with(|| expiration.clone());
+        Ok(())
+    }
+
+    fn save_compaction(&self, run: &str, _recorded_ms: u64) -> Result<()> {
+        self.tables.borrow_mut().compactions.push(run.to_owned());
         Ok(())
     }
 

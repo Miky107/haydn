@@ -243,6 +243,8 @@ struct Bindings {
     hooks: Option<HookPolicy>,
     /// What `haydn text check` holds back from text meant for third parties.
     outbound: Option<crate::outbound::OutboundPolicy>,
+    /// When a session should hand its run to a fresh one.
+    handoff: Option<crate::relay::HandoffPolicy>,
 }
 
 /// What `discover` reports.
@@ -401,6 +403,7 @@ fn discover_tree(
         gates: GateModes::default(),
         hooks: HookPolicy::default(),
         outbound: None,
+        handoff: crate::relay::HandoffPolicy::default(),
         diagnostics: Vec::new(),
     };
     let files = policy_files(&entries, scope, &mut discovery.diagnostics);
@@ -651,6 +654,7 @@ fn merge_policies(
             discovery.verification = bindings.verification;
             discovery.hooks = bindings.hooks.unwrap_or_default();
             discovery.outbound = bindings.outbound;
+            discovery.handoff = bindings.handoff.unwrap_or_default();
             if let Some(delivery) = bindings.delivery {
                 match validate_delivery(repository, &delivery) {
                     Ok(()) => discovery.delivery = Some(delivery),
@@ -742,6 +746,7 @@ fn read_bindings(
             || config.verification.is_some()
             || config.hooks.is_some()
             || config.outbound.is_some()
+            || config.handoff.is_some()
             || !config.budgets.is_empty()
             || !config.generated.is_empty()
             || !config.dependency_rules.is_empty()
@@ -752,7 +757,7 @@ fn read_bindings(
             return Err(
                 "a nested policy declares only verifications, a workflow and \
                  tighter gates; delivery, retention, verification, hooks, outbound, \
-                 budgets, generated outputs, owners, dependency rules, presets and extensions \
+                 handoff, budgets, generated outputs, owners, dependency rules, presets and extensions \
                  belong to the root policy"
                     .into(),
             );
@@ -988,6 +993,8 @@ pub struct RepositoryPolicy {
     pub hooks: HookPolicy,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outbound: Option<crate::outbound::OutboundPolicy>,
+    #[serde(skip_serializing_if = "crate::relay::HandoffPolicy::is_default")]
+    pub handoff: crate::relay::HandoffPolicy,
     pub diagnostics: Vec<String>,
 }
 

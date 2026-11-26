@@ -48,6 +48,10 @@ pub struct StatusReport {
     /// The `warning` requirements the latest delivery was recorded without.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     delivery_waivers: Vec<crate::gates::GateWarning>,
+    /// A limit of the root `[handoff]` table the run has reached: hand
+    /// it to a fresh session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handoff: Option<crate::relay::HandoffAdvice>,
     /// The latest recorded `continue` and why it stopped.
     last_continuation: Option<super::continuation::ContinuationSummary>,
     next_action: NextAction,
@@ -341,6 +345,7 @@ pub fn status(
             .last()
             .map(|delivery| delivery.waivers().to_vec())
             .unwrap_or_default(),
+        handoff: handoff_advice(records.as_ref(), &run, store)?,
         last_continuation: super::continuation::continuations(records.as_ref(), run_id)?.pop(),
         next_action: next_action(records.as_ref(), &run, &ownership, runner, store)?,
         ownership,
@@ -627,6 +632,34 @@ fn runner_flags(runner: &dyn RunnerOptions, attempt: &Attempt) -> Vec<String> {
             .map(str::to_owned)
             .to_vec()
         })
+}
+
+/// The `[handoff]` limit the run has reached, with the command that
+/// writes its handoff for the latest candidate.
+pub(super) fn handoff_advice(
+    records: &dyn Records,
+    run: &Run,
+    store: Option<&Path>,
+) -> Result<Option<crate::relay::HandoffAdvice>> {
+    if run.handoff.is_default() {
+        return Ok(None);
+    }
+    let attempts = u32::try_from(run.attempts.len()).unwrap_or(u32::MAX);
+    let Some((reason, count, limit)) = run.handoff.reached(records.compactions(&run.id)?, attempts)
+    else {
+        return Ok(None);
+    };
+    let argv = run.attempts.last().map(|attempt| {
+        let mut argv = Line { store, run }.base("handoff");
+        argv.extend(["--run", &run.id, "--subject", &attempt.subject].map(str::to_owned));
+        argv
+    });
+    Ok(Some(crate::relay::HandoffAdvice {
+        reason,
+        count,
+        limit,
+        argv,
+    }))
 }
 
 struct Line<'a> {

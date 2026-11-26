@@ -116,6 +116,8 @@ pub trait Records {
     fn artifacts(&self) -> Result<Vec<ArtifactRecord>>;
     fn expiration(&self, digest: &str) -> Result<Option<Expiration>>;
     fn retired(&self, id: &str) -> Result<Option<RetiredRequest>>;
+    /// How many context compactions host hooks recorded for a run.
+    fn compactions(&self, run: &str) -> Result<u32>;
 }
 
 pub trait Transaction: Records {
@@ -132,6 +134,8 @@ pub trait Transaction: Records {
     fn retire_request(&self, retired: &RetiredRequest) -> Result<()>;
     /// From the commit on, the store refuses every state change for the run.
     fn save_archive(&self, record: &ArchiveRecord) -> Result<()>;
+    /// Record that the host compacted a session working on the run.
+    fn save_compaction(&self, run: &str, recorded_ms: u64) -> Result<()>;
     fn commit(self: Box<Self>) -> Result<()>;
 }
 

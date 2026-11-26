@@ -1861,6 +1861,7 @@ fn run(cli: Cli) -> Result<()> {
                 &records,
                 &git::GitRepositories,
                 &OciRunnerOptions,
+                clock()?,
                 store.as_deref(),
                 &resolved(&input.cwd),
                 &decision,

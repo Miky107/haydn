@@ -144,7 +144,9 @@ The root `.haydn.toml` sets each delivery gate under `[gates]` (`verification`, 
 
 A run is bound to the checkout and branch it opened in. The `worktree` gate (default `warning`) covers work on another branch, in another checkout of the repository, or on its default branch; `status` lists it under `worktree`. At `error` it holds delivery, and the pre-tool-use hook denies edits and commits made outside the bound checkout and branch.
 
-The plugin installs host hooks that run `hook stop` and `hook pre-tool-use` with the host's hook JSON on standard input. A stop is held while an `error` gate you can act on is unmet, and the reason names the next action: take it rather than stopping. When the root `[hooks]` table sets `scope_edits` or `undelivered_commits`, an edit outside the run's scope or a `git commit`/`git push` of an undelivered candidate is denied. Without a store, an active run or `[hooks] enabled`, every hook allows. Never work around a denial; report it.
+The plugin installs host hooks that run `hook stop`, `hook pre-tool-use` and, where the host has it, `hook session-start` with the host's hook JSON on standard input. A stop is held while an `error` gate you can act on is unmet, and the reason names the next action: take it rather than stopping. When the root `[hooks]` table sets `scope_edits` or `undelivered_commits`, an edit outside the run's scope or a `git commit`/`git push` of an undelivered candidate is denied. Without a store, an active run or `[hooks] enabled`, every hook allows. Never work around a denial; report it.
+
+The root `[handoff]` table sets `after_compactions` and `after_attempts`. The session-start hook records each context compaction against the active run. Once either count reaches its limit, `status` reports `handoff` (`reason`, `count`, `limit`, and the `haydn handoff` `argv` once the run has an attempt) and the session-start hook adds the same advice to the session's context: run the handoff and continue in a fresh session from its packet.
 
 ## Identities
 

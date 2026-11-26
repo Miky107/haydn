@@ -336,7 +336,8 @@ def check_package(host, package, version, role, identities):
 
 
 def check_hooks(host, package, path):
-    """The hook wiring runs the entry skill's wrapper for both hook events."""
+    """The hook wiring runs the entry skill's wrapper for the stop and tool
+    hook events, and for session start where the host has it."""
     require(path.is_file(), f"{host}: missing {path.relative_to(package)}")
     text = path.read_text()
     if path.suffix == ".json":
@@ -349,7 +350,8 @@ def check_hooks(host, package, path):
         wrappers = {str((path.parent / target).resolve())
                     for target in re.findall(r'new URL\("([^"]+)", import\.meta\.url\)', text)}
         events = set(re.findall(r'decide\("([a-z-]+)"', text))
-    require(events == {"stop", "pre-tool-use"}, f"{host}: hooks cover {sorted(events)}")
+    require({"stop", "pre-tool-use"} <= events <= {"stop", "pre-tool-use", "session-start"},
+            f"{host}: hooks cover {sorted(events)}")
     require(wrappers == {str((package / "skills/haydn/scripts/haydn").resolve())},
             f"{host}: hooks must run skills/haydn/scripts/haydn, not {sorted(wrappers)}")
 

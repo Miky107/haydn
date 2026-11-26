@@ -28,6 +28,7 @@ pub mod performance;
 pub mod provider_report;
 pub mod receipts;
 pub mod redact;
+pub mod relay;
 pub mod repository;
 pub mod repository_metrics;
 pub mod repository_syntax;

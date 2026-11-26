@@ -18,6 +18,8 @@ pub enum HookPoint {
     Stop,
     /// A tool call is about to run.
     PreToolUse,
+    /// A session starts, resumes, or continues after a compaction.
+    SessionStart,
 }
 
 impl FromStr for HookPoint {
@@ -27,8 +29,9 @@ impl FromStr for HookPoint {
         match name {
             "stop" => Ok(Self::Stop),
             "pre-tool-use" => Ok(Self::PreToolUse),
+            "session-start" => Ok(Self::SessionStart),
             _ => Err(format!(
-                "unknown hook event `{name}`; use stop or pre-tool-use"
+                "unknown hook event `{name}`; use stop, pre-tool-use or session-start"
             )),
         }
     }
@@ -44,6 +47,9 @@ pub struct HookInput {
     pub tool_name: Option<String>,
     #[serde(default)]
     pub tool_input: Option<ToolInput>,
+    /// Why a session starts: `compact` after a context compaction.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -76,10 +82,18 @@ impl HookInput {
     /// The event this payload reports at `point`, or `None` for a tool
     /// call no policy looks at. Relative paths are joined to `cwd`.
     pub fn event(&self, point: HookPoint) -> Option<HookEvent> {
-        if point == HookPoint::Stop {
-            return Some(HookEvent::Stop {
-                active: self.stop_hook_active,
-            });
+        match point {
+            HookPoint::Stop => {
+                return Some(HookEvent::Stop {
+                    active: self.stop_hook_active,
+                });
+            }
+            HookPoint::SessionStart => {
+                return Some(HookEvent::SessionStart {
+                    compacted: self.source.as_deref() == Some("compact"),
+                });
+            }
+            HookPoint::PreToolUse => {}
         }
         let input = self.tool_input.as_ref()?;
         let command = input.command.as_ref().map(CommandLine::text);
@@ -129,6 +143,8 @@ pub enum HookOutput {
     Deny(Deny),
     /// Let a stop through.
     Proceed(Proceed),
+    /// Add context to a starting session.
+    Advise(Advise),
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -176,6 +192,24 @@ pub struct Proceed {
     pub proceed: bool,
 }
 
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Advise {
+    pub hook_specific_output: SessionContext,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionContext {
+    pub hook_event_name: SessionHook,
+    pub additional_context: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+pub enum SessionHook {
+    SessionStart,
+}
+
 /// The reply for a verdict at `point`; `None` prints nothing.
 pub fn reply(point: HookPoint, verdict: HookVerdict) -> Option<HookOutput> {
     match (point, verdict) {
@@ -193,7 +227,18 @@ pub fn reply(point: HookPoint, verdict: HookVerdict) -> Option<HookOutput> {
                 permission_decision_reason: reason,
             },
         })),
-        (HookPoint::PreToolUse, HookVerdict::Allow) => None,
+        (HookPoint::SessionStart, HookVerdict::Advise(context)) => {
+            Some(HookOutput::Advise(Advise {
+                hook_specific_output: SessionContext {
+                    hook_event_name: SessionHook::SessionStart,
+                    additional_context: context,
+                },
+            }))
+        }
+        (HookPoint::Stop, HookVerdict::Advise(_)) => {
+            Some(HookOutput::Proceed(Proceed { proceed: true }))
+        }
+        (HookPoint::PreToolUse | HookPoint::SessionStart, _) => None,
     }
 }
 
@@ -258,6 +303,11 @@ mod tests {
             r#"{"continue":true}"#
         );
         assert_eq!(reply(HookPoint::PreToolUse, HookVerdict::Allow), None);
+        assert_eq!(
+            text(HookPoint::SessionStart, HookVerdict::Advise("a".into())),
+            r#"{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"a"}}"#
+        );
+        assert_eq!(reply(HookPoint::SessionStart, HookVerdict::Allow), None);
         assert!(serde_json::from_str::<HookOutput>("{}").is_err());
     }
 }

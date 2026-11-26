@@ -24,7 +24,7 @@ use haydn_core::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 11;
+pub const FORMAT: u32 = 12;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -87,6 +87,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 10,
         to: 11,
         apply: format_11,
+    },
+    Step {
+        from: 11,
+        to: 12,
+        apply: format_12,
     },
 ];
 
@@ -208,6 +213,15 @@ fn format_11(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
              expired_ms INTEGER NOT NULL, retention_ms INTEGER NOT NULL);
          CREATE TABLE retired_requests(id TEXT PRIMARY KEY, run_id TEXT NOT NULL,
              retired_ms INTEGER NOT NULL);",
+    )
+}
+
+/// Events host hooks report about a session, such as a context compaction.
+fn format_12(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE host_events(run_id TEXT NOT NULL,
+             kind TEXT NOT NULL CHECK(kind IN ('compaction')), recorded_ms INTEGER NOT NULL);
+         CREATE INDEX host_events_run ON host_events(run_id);",
     )
 }
 
@@ -339,6 +353,18 @@ impl Records for Session {
     fn retired(&self, id: &str) -> Result<Option<RetiredRequest>> {
         archive::retired(&self.0, id)
     }
+
+    fn compactions(&self, run: &str) -> Result<u32> {
+        if !table(&self.0, "host_events")? {
+            return Ok(0);
+        }
+        let count: i64 = self.0.query_row(
+            "SELECT count(*) FROM host_events WHERE run_id=?1 AND kind='compaction'",
+            [run],
+            |row| row.get(0),
+        )?;
+        Ok(u32::try_from(count)?)
+    }
 }
 
 fn transfers(connection: &Connection, run: &str) -> Result<Vec<TransferRecord>> {
@@ -451,6 +477,15 @@ impl Transaction for Session {
 
     fn save_archive(&self, record: &ArchiveRecord) -> Result<()> {
         archive::save_archive(&self.0, record)
+    }
+
+    fn save_compaction(&self, run: &str, recorded_ms: u64) -> Result<()> {
+        require_owned(&self.0, run)?;
+        self.0.execute(
+            "INSERT INTO host_events(run_id, kind, recorded_ms) VALUES (?1, 'compaction', ?2)",
+            params![run, i64::try_from(recorded_ms)?],
+        )?;
+        Ok(())
     }
 
     fn commit(self: Box<Self>) -> Result<()> {
@@ -1300,7 +1335,7 @@ mod tests {
         assert_eq!(records.retired("request")?, None);
         drop(records);
 
-        assert_eq!(upgrade(&path)?.to_format, 11);
+        assert_eq!(upgrade(&path)?.to_format, FORMAT);
         let mut obligation = CleanupObligation {
             run_id: RUN.into(),
             attempt_id: "next".into(),

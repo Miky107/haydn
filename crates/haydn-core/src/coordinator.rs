@@ -207,6 +207,12 @@ struct Run {
     /// The checkout and branch the run opened in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checkout: Option<crate::worktree::Checkout>,
+    /// When a session should hand the run to a fresh one.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::relay::HandoffPolicy::is_default"
+    )]
+    handoff: crate::relay::HandoffPolicy,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -1067,6 +1073,7 @@ fn submit(
                 external_drafts: Vec::new(),
                 provider_approvals: Vec::new(),
                 checkout: repo.checkout().ok().flatten(),
+                handoff: discovery.handoff,
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {

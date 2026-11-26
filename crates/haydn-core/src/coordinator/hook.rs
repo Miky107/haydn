@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
-use super::ports::RunnerOptions;
-use super::status::{Actor, next_action};
+use super::ports::{Clock, RunnerOptions};
+use super::status::{Actor, handoff_advice, next_action};
 use super::*;
 use crate::gates::{GateClass, GateMode};
 use crate::transfer::Ownership;
@@ -19,6 +19,9 @@ pub enum HookEvent {
     Edit { paths: Vec<PathBuf> },
     /// A tool is about to run this shell command.
     Shell { command: String },
+    /// A session starts or resumes; `compacted` when the host has just
+    /// compacted its context.
+    SessionStart { compacted: bool },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,12 +29,15 @@ pub enum HookVerdict {
     Allow,
     /// Hold the stop or deny the tool call, for this reason.
     Block(String),
+    /// Let the event through and tell the agent this.
+    Advise(String),
 }
 
 pub fn hook(
     store: &dyn RunStore,
     repositories: &dyn RepositoryProvider,
     runner: &dyn RunnerOptions,
+    clock: &dyn Clock,
     store_path: Option<&Path>,
     cwd: &Path,
     event: &HookEvent,
@@ -48,6 +54,19 @@ pub fn hook(
     };
     if !run.hooks.enabled {
         return Ok(HookVerdict::Allow);
+    }
+    if let HookEvent::SessionStart { compacted } = event {
+        drop(records);
+        if *compacted {
+            let tx = store.begin()?;
+            tx.save_compaction(&run.id, clock.now_ms())?;
+            tx.commit()?;
+        }
+        let records = store.read()?;
+        return Ok(handoff_advice(records.as_ref(), &run, store_path)?
+            .map_or(HookVerdict::Allow, |advice| {
+                HookVerdict::Advise(advice.message(&run.id))
+            }));
     }
     if let Some(reason) = worktree_block(repositories, &run, cwd, event) {
         return Ok(HookVerdict::Block(reason));
