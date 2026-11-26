@@ -15,6 +15,7 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Where does a C or C++ symbol resolve on each side? | `definitions --help`; needs an approved local clangd image |
 | What does a valid review look like? | `schema review` (also `review-schema`) |
 | Which contract, commands, and input schemas does this build support? | `version --json`, then `schema NAME` for `review`, `coordinator-request`, or `policy` |
+| What will a read command print? | `schema NAME` for `discover-output`, `review-output`, `read-source-output`, or `validate-review-output` |
 | Are a review's cited locations real? | `validate-review --repo . --base TREE_ID --candidate TREE_ID < review.json` |
 | What is the state of a run for a candidate? | `handoff --repo . --run RUN_UUID --subject TREE_ID [--store PATH]` |
 

@@ -1,8 +1,9 @@
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::syntax_protocol::{Source, Span};
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Change {
     pub status: String,
     pub path: String,

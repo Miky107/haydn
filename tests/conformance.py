@@ -19,6 +19,50 @@ from threading import Thread
 BINARY = Path(os.environ.get("HAYDN_TEST_BINARY", "target/debug/haydn")).resolve()
 
 
+JSON_TYPES = {
+    "object": dict, "array": list, "string": str, "boolean": bool, "null": type(None),
+    "integer": int, "number": (int, float),
+}
+
+
+def schema_errors(value, schema, root=None, at="$"):
+    """Check VALUE against the subset of JSON Schema that schemars emits."""
+    root = root or schema
+    if schema is True:
+        return []
+    if "$ref" in schema:
+        schema = root["$defs"][schema["$ref"].rsplit("/", 1)[1]]
+    errors = []
+    kinds = schema.get("type")
+    if kinds is not None:
+        kinds = [kinds] if isinstance(kinds, str) else kinds
+        if not any(isinstance(value, JSON_TYPES[kind]) and not (
+            kind in ("integer", "number") and isinstance(value, bool)
+        ) for kind in kinds):
+            return [f"{at}: {value!r} is not {kinds}"]
+    if "const" in schema and value != schema["const"]:
+        errors.append(f"{at}: {value!r} is not {schema['const']!r}")
+    if "enum" in schema and value not in schema["enum"]:
+        errors.append(f"{at}: {value!r} is not one of {schema['enum']}")
+    for key in ("anyOf", "oneOf"):
+        if key in schema and all(schema_errors(value, option, root, at) for option in schema[key]):
+            errors.append(f"{at}: matches no {key} branch")
+    for part in schema.get("allOf", []):
+        errors += schema_errors(value, part, root, at)
+    if isinstance(value, dict):
+        properties = schema.get("properties", {})
+        errors += [f"{at}: missing {name}" for name in schema.get("required", []) if name not in value]
+        for name, item in value.items():
+            if name in properties:
+                errors += schema_errors(item, properties[name], root, f"{at}.{name}")
+            elif schema.get("additionalProperties") is False:
+                errors.append(f"{at}: unexpected {name}")
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for index, item in enumerate(value):
+            errors += schema_errors(item, schema["items"], root, f"{at}[{index}]")
+    return errors
+
+
 class Fixture:
     def __init__(self, directory):
         self.repo = Path(directory) / "repo"
@@ -834,6 +878,40 @@ exit "$failed"
             unknown = fixture.cli("schema", "nope", check=False)
             self.assertNotEqual(unknown.returncode, 0)
             self.assertIn("unknown schema", unknown.stderr)
+
+    def test_command_outputs_match_their_published_schemas(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory)
+            baseline = fixture.tree({
+                "CONTRIBUTING.md": "Verify with `make test`.\n", "src/export": "id,total\n",
+            })
+            candidate = fixture.tree({"src/export": "total,id\n"})
+            location = {"side": "candidate", "path": "src/export", "start_line": 1, "end_line": 1}
+            draft = {
+                "findings": [{"title": "Order", "impact": "Columns swap.", "location": location}],
+                "coverage_gaps": [],
+            }
+            trees = ("--base", baseline, "--candidate", candidate)
+            outputs = {
+                "discover": fixture.cli(
+                    "discover", "--repo", ".", "--policy-ref", baseline,
+                    "--instruction-file", "CONTRIBUTING.md",
+                ),
+                "review": fixture.cli("review", "--repo", ".", *trees),
+                "read-source": fixture.cli(
+                    "read-source", "--repo", ".", "--tree", candidate, "--path", "src/export",
+                ),
+                "validate-review": fixture.cli(
+                    "validate-review", "--repo", ".", *trees, payload=json.dumps(draft),
+                ),
+            }
+            published = json.loads(fixture.cli("version", "--json").stdout)["outputs"]
+            self.assertEqual({entry["command"] for entry in published}, set(outputs))
+            for entry in published:
+                schema = json.loads(fixture.cli("schema", entry["name"]).stdout)
+                report = json.loads(outputs[entry["command"]].stdout)
+                self.assertEqual(schema_errors(report, schema), [], entry["name"])
+                self.assertNotEqual(schema_errors({}, schema), [], entry["name"])
 
     def test_policy_proposal_scope_and_request_replay(self):
         with tempfile.TemporaryDirectory() as directory:

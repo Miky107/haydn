@@ -184,14 +184,25 @@ pub fn validate(
             }
         }
     })?;
-    Ok(json!({
-        "schema_version": 1,
-        "baseline": base,
-        "candidate": candidate,
-        "validation": ["schema", "source_locations"],
-        "review": draft,
-    }))
+    Ok(serde_json::to_value(ValidatedReview {
+        schema_version: 1,
+        baseline: base,
+        candidate,
+        validation: vec!["schema", "source_locations"],
+        review: draft,
+    })?)
 }
+
+/// What `validate-review` reports: the draft, accepted against two trees.
+#[derive(Serialize, JsonSchema)]
+pub struct ValidatedReview {
+    schema_version: u32,
+    baseline: String,
+    candidate: String,
+    validation: Vec<&'static str>,
+    review: ReviewDraft,
+}
+
 
 fn parse_draft(input: &[u8]) -> Result<ReviewDraft> {
     let input = std::str::from_utf8(input)?.trim();

@@ -3,6 +3,7 @@ use std::path::{Component, Path};
 
 use marked_yaml::{LoaderOptions, Node, parse_yaml_with_options};
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::source::SourceLines;
@@ -132,7 +133,7 @@ impl SourceKind {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Report {
     pub intent: Option<String>,
     pub candidates: Vec<Candidate>,
@@ -142,13 +143,13 @@ pub struct Report {
     pub coverage_gaps: Vec<Gap>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Gap {
     path: String,
     reason: &'static str,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Candidate {
     #[serde(skip)]
     source_rank: usize,

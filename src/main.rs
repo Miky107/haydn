@@ -388,17 +388,11 @@ fn run(cli: Cli) -> Result<()> {
             base,
             candidate,
         } => {
-            let repo = git::Repository::open(&repo)?;
-            let base = repo.tree(&base)?;
-            let candidate = repo.tree(&candidate)?;
-            json!({
-                "schema_version": 1,
-                "repository": repo.root(),
-                "base": base,
-                "candidate": candidate,
-                "changes": repo.changes(&base, &candidate)?,
-                "method": "git-tree-diff",
-            })
+            serde_json::to_value(repository::TreeDiff::compute(
+                &git::Repository::open(&repo)?,
+                &base,
+                &candidate,
+            )?)?
         }
         Command::Structural {
             repo,
@@ -521,16 +515,9 @@ fn run(cli: Cli) -> Result<()> {
             &candidate,
             full,
         )?,
-        Command::ReadSource { repo, tree, path } => {
-            let repo = git::Repository::open(&repo)?;
-            let tree = repo.tree(&tree)?;
-            json!({
-                "schema_version": 1,
-                "content": repo.policy_file(&tree, &path)?,
-                "tree": tree,
-                "path": path,
-            })
-        }
+        Command::ReadSource { repo, tree, path } => serde_json::to_value(
+            repository::SourceText::read(&git::Repository::open(&repo)?, &tree, &path)?,
+        )?,
         Command::Version { json: _ } => contract::version(&command_paths()),
         Command::Schema { name } => contract::schema(&name)?,
         Command::ReviewSchema => review::schema()?,

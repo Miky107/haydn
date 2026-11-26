@@ -5,8 +5,9 @@ answer Haydn can compute, run the command and use its JSON instead of
 inferring the answer. `haydn` must be on `PATH`; see the Haydn README.
 
 - Start with `haydn version --json`. It lists every command this build
-  supports and the schemas of its structured inputs. `haydn COMMAND --help`
-  gives the arguments, and `haydn schema NAME` gives an input's schema.
+  supports, the schemas of its structured inputs, and the schemas of the
+  read commands' outputs. `haydn COMMAND --help` gives the arguments, and
+  `haydn schema NAME` gives one schema.
 - Rules, verifiers, and instruction sources that apply to a change:
   `haydn discover --repo . --policy-ref REF --instruction-file AGENTS.md`.
 - What changed, pinned to Git tree IDs: `haydn review --repo . --base REF

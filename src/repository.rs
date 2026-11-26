@@ -146,7 +146,8 @@ struct Bindings {
     delivery: Option<DeliveryPolicy>,
 }
 
-#[derive(Serialize)]
+/// What `discover` reports.
+#[derive(Serialize, JsonSchema)]
 pub struct Discovery {
     #[serde(flatten)]
     pub policy: RepositoryPolicy,
@@ -157,6 +158,53 @@ pub struct Discovery {
 /// The JSON Schema of the repository policy file, `.haydn.toml`.
 pub fn policy_schema() -> Result<serde_json::Value> {
     Ok(serde_json::to_value(schemars::schema_for!(Bindings))?)
+}
+
+/// What `read-source` reports: one file's text on one tree.
+#[derive(Serialize, JsonSchema)]
+pub struct SourceText {
+    pub schema_version: u32,
+    pub content: String,
+    pub tree: String,
+    pub path: String,
+}
+
+impl SourceText {
+    pub fn read(repository: &dyn RepositoryView, reference: &str, path: &str) -> Result<Self> {
+        let tree = repository.tree(reference)?;
+        Ok(Self {
+            schema_version: 1,
+            content: repository.policy_file(&tree, path)?,
+            tree,
+            path: path.to_owned(),
+        })
+    }
+}
+
+/// What `review` reports: the changes between two pinned trees.
+#[derive(Serialize, JsonSchema)]
+pub struct TreeDiff {
+    pub schema_version: u32,
+    pub repository: PathBuf,
+    pub base: String,
+    pub candidate: String,
+    pub changes: Vec<Change>,
+    pub method: String,
+}
+
+impl TreeDiff {
+    pub fn compute(repository: &dyn RepositoryView, base: &str, candidate: &str) -> Result<Self> {
+        let base = repository.tree(base)?;
+        let candidate = repository.tree(candidate)?;
+        Ok(Self {
+            schema_version: 1,
+            repository: repository.root().to_path_buf(),
+            changes: repository.changes(&base, &candidate)?,
+            base,
+            candidate,
+            method: "git-tree-diff".to_owned(),
+        })
+    }
 }
 
 /// Discover the policy and command sources for a reference, including command discovery.
@@ -467,7 +515,7 @@ pub struct DeliveryPolicy {
     pub independent_review: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct RepositoryPolicy {
     pub schema_version: u32,
     pub repository: PathBuf,
