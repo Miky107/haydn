@@ -5,7 +5,7 @@ description: Find the repository's own verifier for an exact Git tree, reserve i
 
 # Verify a Git tree
 
-A verification is evidence only when it names the command, the exact tree, and the observed result. Haydn runs the repository's own command in an isolated container and records that receipt. Do not report a check as passed from a local run.
+A verification is evidence only when it names the command, the exact tree, and the observed result. Haydn runs the repository's own command in an isolated container (recommended) or a host process in a scratch checkout, and records that receipt with its isolation level. Do not report a check as passed from a local run.
 
 Keep the same store for the whole run. Exact request shapes are in [coordinator requests](references/coordinator.md); flags are in [the command reference](references/cli.md).
 
@@ -27,7 +27,7 @@ Use the run the user named. Otherwise open one with an `open` request to `script
 
 1. Reserve the declared verifier by ID, or submit a `propose` request with the exact argument vector and criterion.
 2. Inspect the run and show the operator the subject tree, verifier, policy source, and command.
-3. The operator approves the attempt and runner in a terminal with `approve` ([operator-only](references/cli.md#operator-only-commands)). Wait for the operator to report it. If no runner image is available, stop and say so; keep the run ID for later.
+3. The operator approves the attempt and runner in a terminal with `approve` ([operator-only](references/cli.md#operator-only-commands)). Wait for the operator to report it. If no container runtime or runner image is available, the operator may approve with `--runtime process`; report the isolation warning to the user.
 
 Each reservation charges the run's `attempts` budgets. Report the tokens or cost you observed with a `report_usage` request, and read the state with `scripts/haydn budget --run RUN_UUID`. On `budget_exhausted`, `deadline_expired` or `budget_held`, stop and report it; raising a limit is the operator's decision ([budgets and deadlines](references/coordinator.md#budgets-and-deadlines)).
 

@@ -31,4 +31,4 @@ Skills call Haydn through `scripts/haydn`, which also passes the coding-agent in
 
 An agent may record a restriction proposal with `propose-restriction` when an error recurs. Proposals are advisory; `restrictions` lists them, and you adopt one by running `revise-policy` on its candidate policy.
 
-Verification needs a local Docker daemon and an approved runner image that already contains the repository's toolchain. Run state lives in `~/.local/state/haydn` unless you pass `--store`.
+Verification runs best in a local Docker or Podman container with an approved runner image that already contains the repository's toolchain. Docker is recommended, not required: `approve --runtime process` (or `auto` when no container client responds) runs the verifier as a host process in a scratch checkout, with a warning, and the receipt records that weaker isolation. A root policy can demand containers with `[verification] isolation = "container"`. Run state lives in `~/.local/state/haydn` unless you pass `--store`.

@@ -114,6 +114,24 @@ pub fn select(requested: Runtime, probe: &dyn ContainerProbe) -> Selection {
     }
 }
 
+/// Whether a container runtime responded on this host, as `discover` reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RuntimeReadiness {
+    pub container_runtime_responded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<IsolationWarning>,
+}
+
+impl RuntimeReadiness {
+    pub fn probe(probe: &dyn ContainerProbe) -> Self {
+        let selection = select(Runtime::Auto, probe);
+        Self {
+            container_runtime_responded: selection.isolation == Isolation::Container,
+            warning: selection.warning,
+        }
+    }
+}
+
 /// A required isolation level an attempt did not reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct IsolationShortfall {
@@ -176,6 +194,19 @@ mod tests {
                 detail: Some("docker: not found".into()),
             })
         );
+    }
+
+    #[test]
+    fn a_missing_container_runtime_is_only_a_warning() {
+        let missing = RuntimeReadiness::probe(&Probe::new(Err("no docker".into())));
+        assert!(!missing.container_runtime_responded);
+        assert_eq!(
+            missing.warning.map(|warning| warning.reason),
+            Some(WarningReason::ContainerRuntimeUnavailable)
+        );
+        let present = RuntimeReadiness::probe(&Probe::new(Ok(())));
+        assert!(present.container_runtime_responded);
+        assert_eq!(present.warning, None);
     }
 
     #[test]

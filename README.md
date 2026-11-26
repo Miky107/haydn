@@ -175,7 +175,7 @@ workflow publishes on the `marketplace` branch.
 
 ### Requirements at run time
 
-Verification needs a local Docker daemon and an approved runner image that already contains the repository's toolchain. Run state lives in `~/.local/state/haydn` unless you pass `--store`. After installing a release that changes the store format, run `haydn store upgrade`; `haydn store backup --to PATH` writes an inspection-only copy. The core calls no network service and needs no API key; only the plugin wrapper downloads the release, once per version.
+Verification runs best in a local Docker or Podman container with an approved runner image that already contains the repository's toolchain. Docker is recommended, not required: `approve --runtime process` (or `auto` when no container client responds) runs the verifier as a host process in a scratch checkout, with a warning, and the receipt records that weaker isolation. A root policy can demand containers with `[verification] isolation = "container"`. Run state lives in `~/.local/state/haydn` unless you pass `--store`. After installing a release that changes the store format, run `haydn store upgrade`; `haydn store backup --to PATH` writes an inspection-only copy. The core calls no network service and needs no API key; only the plugin wrapper downloads the release, once per version.
 
 ## What's inside
 
@@ -200,7 +200,7 @@ for suite in conformance discovery structural complexity dependencies scope_revi
 done
 ```
 
-The suites use the packaged binary because the complexity tests need the providers installed next to it. Tests that launch verifiers need Docker and a runner (`HAYDN_TEST_RUNNER`) and are skipped without one; `tests/host_handoff.py` drives installed hosts. See [validation](docs/validation.md).
+The suites use the packaged binary because the complexity tests need the providers installed next to it. Tests that launch container verifiers need Docker and a runner (`HAYDN_TEST_RUNNER`) and are skipped without one; `tests/process_runner.py` needs neither; `tests/host_handoff.py` drives installed hosts. See [validation](docs/validation.md).
 
 `validate-packages.py` fails if the core names a coding agent or model vendor, if `haydn-core` or `haydn-analysis` touches the filesystem, processes, or an adapter, or depends on an adapter crate, the CLI, SQLite, or temporary files, if a skill calls a command the CLI does not have, or if two host packages differ in anything but their layout. With Claude Code installed, also run `claude plugin validate dist/claude/haydn`.
 

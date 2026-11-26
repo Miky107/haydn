@@ -1169,12 +1169,17 @@ fn run(cli: Cli) -> Result<()> {
             intent,
             instruction_source,
             instruction_file,
-        } => emit(&repository::discover(
-            &git::Repository::open(&repo)?,
-            &policy_ref,
-            &scope,
-            commands::Query::new(intent, instruction_source, instruction_file)?,
-        )?),
+        } => {
+            let mut discovery = repository::discover(
+                &git::Repository::open(&repo)?,
+                &policy_ref,
+                &scope,
+                commands::Query::new(intent, instruction_source, instruction_file)?,
+            )?;
+            discovery.verification_runtime =
+                Some(isolation::RuntimeReadiness::probe(&PathProbe::from_env()));
+            emit(&discovery)
+        }
         Command::Review {
             repo,
             base,

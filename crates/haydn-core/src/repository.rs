@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::ownership;
 use crate::artifacts::RetentionPolicy;
-use crate::isolation::VerificationPolicy;
+use crate::isolation::{RuntimeReadiness, VerificationPolicy};
 use crate::{Result, cases, catalog, commands, dependencies, generated, limits, provider_report};
 use haydn_analysis::ports::SnapshotReader;
 
@@ -240,6 +240,9 @@ pub struct Discovery {
     pub policy: RepositoryPolicy,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_discovery: Option<commands::Report>,
+    /// Whether this host can isolate verification in a container. Its absence is a warning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_runtime: Option<RuntimeReadiness>,
 }
 
 /// The JSON Schema of the repository policy file, `.haydn.toml`.
@@ -464,6 +467,7 @@ fn discover_tree(
     Ok(Discovery {
         policy: discovery,
         command_discovery,
+        verification_runtime: None,
     })
 }
 

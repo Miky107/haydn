@@ -107,7 +107,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 
 | Decision | Command |
 | --- | --- |
-| Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID --docker-bin PATH --docker-socket PATH --runner-image sha256:ID` |
+| Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID [--docker-bin PATH --docker-socket PATH --runner-image sha256:ID] [--runtime container\|process\|auto]` |
 | Change the run's allowed paths | `revise-scope --run RUN_UUID --revision REV --request-id UUID (--scope PATH... \| --all) --reason TEXT` |
 | Change the requested outcome and criteria | `revise-task --run RUN_UUID --revision REV --request-id UUID --outcome TEXT [--criterion TEXT...] --reason TEXT` |
 | Move the run to another policy tree | `revise-policy --run RUN_UUID --revision REV --request-id UUID --policy-ref REF --reason TEXT` |
