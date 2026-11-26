@@ -3,6 +3,7 @@ and the agent publishes it with its own tools and records where.
 
 Haydn never publishes. A publication must carry the approved body and is
 recorded once; `status` names the next command for each pending draft.
+A draft that carries a secret is refused, not redacted.
 
 Provider approvals come the other way: `external approvals` reads the change
 request's reviewers and approvals through a port, and only approvals on the
@@ -120,6 +121,21 @@ class ExternalWriteTests(unittest.TestCase):
         ))
         self.assertEqual(response["disposition"], "rejected", response)
         self.assertEqual(self.pending()[0]["state"], "drafted")
+
+    def test_a_draft_carrying_a_secret_is_refused_without_echoing_it(self):
+        token = "xoxb-1234567890-" + "abcdefghijklmnop"
+        revision = self.fixture.request(request("inspect", run_id=self.run))["revision"]
+        result = self.fixture.cli(
+            "external", "draft", *self.scope, "--revision", revision,
+            "--request-id", str(uuid.uuid4()), "--target", "pr_comment",
+            "--target-ref", "owner/repo#12",
+            "--body-file", self.body(f"Post with {token}.\n"), check=False,
+        )
+        refused = json.loads(result.stdout)
+        self.assertEqual(refused["disposition"], "rejected", refused)
+        self.assertIn("slack_token", result.stdout)
+        self.assertNotIn(token, result.stdout + result.stderr)
+        self.assertEqual(self.pending(), [])
 
 
 TARGET = "refs/haydn-test/target"

@@ -80,6 +80,21 @@ fn check_url(url: &str) -> std::result::Result<(), &'static str> {
     }
 }
 
+/// Why a draft must be refused for carrying a secret, if it does. A draft
+/// is refused, not redacted: what the operator approves is what is
+/// published. The secret itself is not repeated.
+pub(super) fn secret_refusal(target_ref: &str, body: &str) -> Option<String> {
+    let mut found = crate::redact::secrets(target_ref);
+    crate::redact::merge(&mut found, crate::redact::secrets(body));
+    (!found.is_empty()).then(|| {
+        let kinds: Vec<&str> = found.iter().map(|found| found.kind.as_str()).collect();
+        format!(
+            "the draft contains a secret ({}); remove it and draft again",
+            kinds.join(", ")
+        )
+    })
+}
+
 pub(super) fn draft(
     context: RunContext<'_>,
     tx: &dyn Transaction,

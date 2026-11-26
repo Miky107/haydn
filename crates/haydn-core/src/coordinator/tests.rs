@@ -2528,3 +2528,53 @@ fn only_the_provider_reports_approvals() {
     );
     assert_eq!(world.state(&run).provider_approvals[0].subject, "tree");
 }
+
+const TOKEN: &str = "ghp_0123456789abcdefABCDEF0123456789abcd";
+
+#[test]
+fn a_receipt_keeps_command_output_with_secrets_redacted() {
+    let world = World::new(Backend {
+        exit: RefCell::new(Some((0, format!("pushed with {TOKEN}\n")))),
+        ..Backend::default()
+    });
+    let (run, attempt) = world.approved_attempt();
+    finish(&world, &run, &attempt);
+    let receipt = world.receipt(&run);
+    let stdout = receipt.exit().unwrap().stdout.clone().unwrap();
+    assert_eq!(stdout.text, "pushed with [redacted:github_token]\n");
+    assert_eq!(
+        stdout.redactions,
+        [crate::redact::Redaction {
+            kind: crate::redact::SecretKind::GithubToken,
+            count: 1,
+        }]
+    );
+}
+
+#[test]
+fn a_draft_carrying_a_secret_is_refused_and_not_kept() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    let refused = super::draft_external(
+        world.context(),
+        run.clone(),
+        world.revision(&run),
+        "draft".into(),
+        super::TargetKind::PrComment,
+        "owner/repo#12".into(),
+        format!("Use {TOKEN} to push.\n"),
+    )
+    .unwrap();
+    let shown = shown(&refused);
+    assert!(
+        matches!(refused.disposition, Disposition::Rejected(_)),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("github_token") && !shown.contains(TOKEN),
+        "{shown}"
+    );
+    assert!(world.state(&run).external_drafts.is_empty());
+    // The refused request was not logged: its id is still free.
+    drafted(&world, &run);
+}

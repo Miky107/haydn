@@ -22,6 +22,8 @@ A verification receipt holds:
 - the result: outcome, exit code and source, and the stdout and stderr text, each with its own digest;
 - the clock readings at reservation, approval, launch and settlement.
 
+Haydn redacts secrets from stdout and stderr before it keeps them. GitHub, Slack and AWS access tokens, `Bearer` credentials, PEM private keys and high-entropy values assigned to keys named like a secret, token, password or API key become `[redacted:<kind>]`. The output's `redactions` list counts them by kind, and the digest covers the redacted text.
+
 A delivery receipt adds:
 - the delivery request id and the trees it delivered;
 - the target and policy refs with the trees observed on them;

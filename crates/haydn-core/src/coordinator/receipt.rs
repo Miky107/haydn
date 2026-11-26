@@ -79,6 +79,15 @@ pub(super) enum Coverage {
 }
 
 impl Receipt {
+    /// Redact secrets a receipt recorded before redaction existed.
+    pub fn redact(&mut self) {
+        if let Evidence::Exit(exit) = &mut self.evidence {
+            for output in [&mut exit.stdout, &mut exit.stderr].into_iter().flatten() {
+                output.redact();
+            }
+        }
+    }
+
     pub fn exit(&self) -> Option<&Exit> {
         match &self.evidence {
             Evidence::Exit(exit) => Some(exit),

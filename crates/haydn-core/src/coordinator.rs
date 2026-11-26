@@ -871,7 +871,17 @@ pub fn handoff(
         ));
     }
     let subject = repository.tree(subject)?;
-    let verification = inspect_verification(context.repositories, &run, &subject)?;
+    let mut verification = inspect_verification(context.repositories, &run, &subject)?;
+    // The handoff is read by whoever takes the run over: no secret leaves
+    // in it, whatever older receipts or checkpoint reasons recorded.
+    let checks = match &mut verification.disposition {
+        Disposition::VerificationInspected(inspected) => &mut inspected.checks,
+        Disposition::VerificationOutsideScope { checks, .. } => checks,
+        _ => &mut Vec::new(),
+    };
+    for receipt in checks.iter_mut().filter_map(|check| check.receipt.as_mut()) {
+        receipt.redact();
+    }
     let delivery = delivery_evidence(context.repositories, &run, &subject)?.preview(&run);
     let pending_attempts = run
         .attempts
@@ -883,6 +893,13 @@ pub fn handoff(
             disposition: attempt.disposition,
         })
         .collect();
+    let mut checkpoints = run.checkpoints;
+    for reason in checkpoints
+        .iter_mut()
+        .filter_map(|point| point.reason.as_mut())
+    {
+        *reason = crate::redact::redact(reason).0;
+    }
     Ok(Response::from(Disposition::HandoffInspected(Box::new(
         Handoff {
             revision: run.revision.to_string(),
@@ -896,7 +913,7 @@ pub fn handoff(
             verification,
             delivery,
             pending_attempts,
-            checkpoints: run.checkpoints,
+            checkpoints,
         },
     ))))
 }
@@ -950,6 +967,14 @@ fn submit(
         return Ok(reject(
             "refuting or deferring a finding requires local operator confirmation",
         ));
+    }
+    if let Input::DraftExternal {
+        target_ref, body, ..
+    } = &input
+        && let Some(refusal) = external::secret_refusal(target_ref, body)
+    {
+        // Refused before the request log, which would keep the secret.
+        return Ok(reject(refusal));
     }
     let tx = store.begin()?;
     if let Some(result) = replay(tx.as_ref(), request_id, payload)? {

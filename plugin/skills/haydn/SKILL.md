@@ -57,7 +57,7 @@ You may still `pause` a run, `cancel` an attempt, read `history`, and report usa
 
 ## Comment or update a ticket only through a draft
 
-Before you post a pull request comment, an issue comment or a ticket update, record its exact body with `scripts/haydn external draft` and show the operator the `external approve` command that `status` lists. Publish only after approval, with your own tools and the exact approved body, then record the URL with `external record-published` ([the command reference](references/cli.md#run-state)). Never publish a draft twice. When the policy requires provider approvals, run `external approvals` after you push the candidate and after each review; only approvals on the current head count.
+Before you post a pull request comment, an issue comment or a ticket update, record its exact body with `scripts/haydn external draft` and show the operator the `external approve` command that `status` lists. Publish only after approval, with your own tools and the exact approved body, then record the URL with `external record-published` ([the command reference](references/cli.md#run-state)). Never publish a draft twice. Never put a credential in a draft: haydn refuses it. When the policy requires provider approvals, run `external approvals` after you push the candidate and after each review; only approvals on the current head count.
 
 ## Propose a restriction for a recurring error
 
