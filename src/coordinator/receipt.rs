@@ -23,6 +23,8 @@ pub(super) enum Outcome {
     ClockUnresolvedBeforeStart,
     /// A cancellation withdrew the launch before the backend start.
     CancelledBeforeStart,
+    /// A task revision replaced the task the attempt was launched for before the backend start.
+    TaskRevisedBeforeStart,
     /// The execution exited unsuccessfully after a recorded cancellation request.
     Cancelled,
 }

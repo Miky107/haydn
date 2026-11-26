@@ -16,6 +16,7 @@ use super::experiments::{
 };
 use super::receipt::Receipt;
 use super::scope::ScopeRevision;
+use super::task::{Choice, Decision, TaskRevision};
 use super::{Attempt, AttemptState};
 use crate::checkpoint::Checkpoint;
 use crate::repository::{Binding, DeliveryPolicy};
@@ -56,6 +57,36 @@ pub(super) enum Disposition {
         run_id: String,
         decided_revision: String,
         scope_revision: Option<ScopeRevision>,
+    },
+    /// The operator replaced the task; held work waits on `decision`, if any.
+    TaskRevised {
+        run_id: String,
+        decided_revision: String,
+        task_revision: Box<TaskRevision>,
+        decision: Option<Box<Decision>>,
+    },
+    DecisionSettled {
+        run_id: String,
+        decision_id: String,
+        option: u32,
+        choice: Choice,
+        attempt_ids: Vec<String>,
+        decided_revision: String,
+    },
+    /// The answer arrived after the decision's premise changed; `replacement` asks again.
+    DecisionRepresented {
+        run_id: String,
+        superseded_id: String,
+        replacement: Option<Box<Decision>>,
+        decided_revision: String,
+    },
+    /// The attempt belongs to an earlier task revision and cannot launch.
+    RevisionHeld {
+        run_id: String,
+        attempt_id: String,
+        task_revision: u32,
+        decision_id: Option<String>,
+        decided_revision: String,
     },
     Reserved(AttemptDecision),
     Approved(AttemptDecision),
@@ -230,6 +261,8 @@ pub(super) enum Next {
     SelectVerifier,
     AwaitApproval,
     CheckpointHeld,
+    /// The next attempt belongs to an earlier task revision and waits on a decision.
+    RevisionHeld,
     /// A run pause holds new work until the local operator continues it.
     Paused,
     Launch,
@@ -256,6 +289,10 @@ pub(super) struct Inspection {
     pub evaluations: Vec<Evaluation>,
     pub delivery_policy: Option<DeliveryPolicy>,
     pub deliveries: Vec<Delivery>,
+    #[serde(default)]
+    pub task_revisions: Vec<TaskRevision>,
+    #[serde(default)]
+    pub decisions: Vec<Decision>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -334,6 +371,10 @@ impl Response {
             Accepted { run_id, .. }
             | Armed { run_id, .. }
             | ScopeRevised { run_id, .. }
+            | TaskRevised { run_id, .. }
+            | DecisionSettled { run_id, .. }
+            | DecisionRepresented { run_id, .. }
+            | RevisionHeld { run_id, .. }
             | CheckpointHeld { run_id, .. }
             | TransitionHeld { run_id, .. }
             | Paused { run_id, .. }

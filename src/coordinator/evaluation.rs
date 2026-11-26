@@ -58,11 +58,11 @@ enum EvaluationState {
 }
 
 impl Evaluation {
-    pub(super) fn retire_pending(&mut self) {
+    pub(super) fn retire_pending(&mut self, reason: &str) {
         if self.state == EvaluationState::Claimed {
             self.state = EvaluationState::Unavailable;
             self.observation = Some(Observation::Unavailable {
-                reason: "scope changed before review admission".to_owned(),
+                reason: reason.to_owned(),
             });
         }
     }

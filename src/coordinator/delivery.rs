@@ -18,6 +18,9 @@ pub(super) struct DeliveryEvidence {
     policy_tree: String,
     #[serde(default)]
     scope: Vec<String>,
+    /// The task revision the delivery answers; 0 before any revision.
+    #[serde(default, skip_serializing_if = "super::is_zero")]
+    task_revision: u32,
     target_ref: Option<String>,
     observed_target_tree: Option<String>,
     policy_ref: Option<String>,
@@ -144,6 +147,7 @@ pub(super) fn delivery_evidence(
         baseline: run.baseline.clone(),
         policy_tree: run.policy_tree.clone(),
         scope: run.scope.clone(),
+        task_revision: super::task::current(run),
         target_ref: None,
         observed_target_tree: None,
         policy_ref: None,
@@ -184,6 +188,9 @@ pub(super) fn delivery_evidence(
     .is_empty()
     {
         evidence.block("scope", "candidate_outside_run_scope");
+    }
+    if super::task::pending(run) {
+        evidence.block("task_revision", "operator_decision_pending");
     }
     if !policy.required_verifiers.is_empty() {
         let policy_files = repository.tracked_files(&run.policy_tree)?;

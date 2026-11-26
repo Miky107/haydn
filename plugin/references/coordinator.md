@@ -71,6 +71,24 @@ scripts/haydn revise-scope --run RUN_UUID --revision REVISION --request-id REQUE
 
 Use `--all` for an explicitly requested whole-repository scope and `--store` for a non-default store. Inspect the result, including retired and reconciling attempts. Handoff reports the latest accepted scope revision. Active launch and delivery permissions remain governed by their own checks.
 
+## Revise the selected run's task
+
+Use the same run when the operator changes the requested outcome or acceptance criteria. Present the complete new outcome, criteria and reason. The operator confirms the revision at a local interactive terminal.
+
+```sh
+scripts/haydn revise-task --run RUN_UUID --revision REVISION --request-id REQUEST_UUID \
+  --outcome "REQUESTED_OUTCOME" --criterion "CRITERION" --reason "OPERATOR_REASON"
+```
+
+Repeat `--criterion` for each criterion. Reserved or approved attempts of an earlier task revision are held: a launch answers `revision_held`, delivery reports the `operator_decision_pending` blocker, and `status` names the operator's `decide` commands. Launched attempts keep their own revision. Policy delivery obligations stay in force.
+
+```sh
+scripts/haydn decide --run RUN_UUID --decision DECISION_UUID --digest DIGEST --option N \
+  --request-id REQUEST_UUID
+```
+
+The digest binds the answer to the presentation the operator saw. A stale digest or a superseded decision is refused. When the decision's basis changed after it was presented, the answer is recorded against it and the decision is presented again. Option 1 keeps the held attempts under the current revision; option 2 retires them.
+
 ## Inspect configured case coverage
 
 For an approved repository binding that already emits flat TAP 13, an optional `[verifications.case_report]` table in `.haydn.toml` can declare case names and verifier input paths.

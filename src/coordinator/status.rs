@@ -89,6 +89,15 @@ pub enum NextAction {
         hold_ids: Vec<String>,
         commands: Vec<Invocation>,
     },
+    /// The attempt belongs to an earlier task revision; the operator
+    /// answers the decision with one numbered option.
+    RevisionHeld {
+        attempt_id: String,
+        task_revision: u32,
+        decision_id: Option<String>,
+        digest: Option<String>,
+        commands: Vec<Invocation>,
+    },
     Launch {
         attempt_id: String,
         command: Invocation,
@@ -223,6 +232,37 @@ pub(super) fn next_action(
             NextAction::CheckpointHeld {
                 attempt_id,
                 hold_ids,
+                commands,
+            }
+        }
+        Next::RevisionHeld => {
+            let decision = task::pending_for(run, &attempt.id);
+            let mut commands = Vec::new();
+            if let Some(decision) = decision {
+                for option in decision.option_numbers() {
+                    let option = option.to_string();
+                    let step = format!("decide {} {option}", decision.id());
+                    let id = request_id(records, run, &step)?;
+                    commands.push(line.operator(
+                        "decide",
+                        &[
+                            "--decision",
+                            decision.id(),
+                            "--digest",
+                            decision.digest(),
+                            "--option",
+                            &option,
+                            "--request-id",
+                            &id,
+                        ],
+                    ));
+                }
+            }
+            NextAction::RevisionHeld {
+                attempt_id,
+                task_revision: attempt.task_revision,
+                decision_id: decision.map(|decision| decision.id().to_owned()),
+                digest: decision.map(|decision| decision.digest().to_owned()),
                 commands,
             }
         }

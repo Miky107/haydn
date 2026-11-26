@@ -15,6 +15,7 @@ mod response;
 mod runs;
 mod scope;
 mod status;
+mod task;
 #[cfg(test)]
 mod tests;
 
@@ -71,6 +72,8 @@ pub use runs::{
 pub use scope::revise_scope;
 use scope::{ScopeRevision, apply_scope_change, in_scope, scope_exclusions};
 pub use status::{NextAction, StatusReport, status};
+use task::{Decision, TaskRevision};
+pub use task::{decide, revise_task};
 
 const CASES_PASSED: &str = "configured_cases_reported_pass";
 
@@ -110,6 +113,10 @@ struct Run {
     lease: Option<Lease>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     experiments: Vec<experiments::Experiment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    task_revisions: Vec<TaskRevision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    decisions: Vec<Decision>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -129,6 +136,13 @@ struct Attempt {
     execution: Option<Execution>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cancellation: Option<control::Cancellation>,
+    /// The task revision the attempt was reserved or last kept under.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    task_revision: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -332,6 +346,11 @@ pub fn approve(
     if attempt.disposition != AttemptState::Reserved {
         return Err("attempt is not awaiting approval".into());
     }
+    if task::held(&run, attempt) {
+        return Err(
+            "attempt belongs to an earlier task revision; decide whether it still runs".into(),
+        );
+    }
     let approved_runner = backend.identity();
     let mut presentation = format!(
         "Approve one isolated execution?\nRepository: {:?}\nPolicy tree: {}\nRun paths: {:?}\nSubject: {}\nVerifier: {}\nSource: {:?}\nCriterion: {:?}\nCommand: {:?}\nRunner: {}",
@@ -497,6 +516,8 @@ fn inspect(
         evaluations: run.evaluations,
         delivery_policy: run.delivery_policy,
         deliveries: run.deliveries,
+        task_revisions: run.task_revisions,
+        decisions: run.decisions,
     }))
     .into())
 }
@@ -738,6 +759,12 @@ fn submit(
             "scope revision requires local operator confirmation",
         ));
     }
+    if matches!(input, Input::ReviseTask { .. }) && !operator_confirmed {
+        return Ok(reject("task revision requires local operator confirmation"));
+    }
+    if matches!(input, Input::Decide { .. }) && !operator_confirmed {
+        return Ok(reject("a decision requires local operator confirmation"));
+    }
     if matches!(input, Input::ControlCheckpoint { .. }) && !operator_confirmed {
         return Ok(reject(
             "checkpoint control requires local operator confirmation",
@@ -801,6 +828,8 @@ fn submit(
                 limits,
                 lease: None,
                 experiments: Vec::new(),
+                task_revisions: Vec::new(),
+                decisions: Vec::new(),
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {
@@ -816,7 +845,24 @@ fn submit(
             let Some(mut run) = load_run(tx.as_ref(), run_id)? else {
                 return Ok(refuse(Disposition::Pending, "run does not exist"));
             };
-            if expected_revision != Some(run.revision.to_string().as_str()) {
+            if let Input::Decide {
+                decision_id,
+                digest,
+                option,
+            } = input
+            {
+                // The digest, not the run revision, binds the answer to what was presented.
+                task::settle(
+                    context.ids,
+                    tx.as_ref(),
+                    context.clock,
+                    &mut run,
+                    request_id,
+                    &decision_id,
+                    &digest,
+                    option,
+                )?
+            } else if expected_revision != Some(run.revision.to_string().as_str()) {
                 refuse(
                     Disposition::Stale,
                     "transition requires the current run revision",
@@ -881,6 +927,20 @@ fn submit(
                         scope,
                         reason,
                     )?,
+                    Input::ReviseTask {
+                        outcome,
+                        criteria,
+                        reason,
+                    } => task::apply_task_revision(
+                        context.ids,
+                        tx.as_ref(),
+                        context.clock,
+                        &mut run,
+                        request_id,
+                        outcome,
+                        criteria,
+                        reason,
+                    )?,
                     selection @ (Input::Reserve { .. } | Input::Propose { .. }) => {
                         match control::admission_hold(&run) {
                             Some(held) => held,
@@ -894,7 +954,7 @@ fn submit(
                     | Input::ConcludeExperiment { .. }) => {
                         experiments::submit(context, tx.as_ref(), &mut run, experiment)?
                     }
-                    Input::Open { .. } => unreachable!(),
+                    Input::Open { .. } | Input::Decide { .. } => unreachable!(),
                 }
             }
         }
@@ -1153,6 +1213,7 @@ fn reserve(
         scope_start_revoked: false,
         execution: None,
         cancellation: None,
+        task_revision: task::current(run),
     });
     record_run(tx, context.clock, run, "reserved")?;
     Ok(Disposition::Reserved(AttemptDecision {
@@ -1183,6 +1244,13 @@ fn next_step(run: &Run) -> Next {
     });
     if !active && !checkpoint::pauses(&run.checkpoints).is_empty() {
         return Next::Paused;
+    }
+    if run
+        .attempts
+        .last()
+        .is_some_and(|attempt| task::held(run, attempt))
+    {
+        return Next::RevisionHeld;
     }
     run.attempts
         .last()

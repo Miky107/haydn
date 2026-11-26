@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 4;
+pub const FORMAT: u32 = 5;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -46,6 +46,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 3,
         to: 4,
         apply: format_4,
+    },
+    Step {
+        from: 4,
+        to: 5,
+        apply: format_5,
     },
 ];
 
@@ -80,6 +85,12 @@ fn format_3(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
 /// Their tables are unchanged, but older releases would read those holds as verifier launch
 /// holds and drop cancellations, so the format marks stores that may contain them.
 fn format_4(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    Ok(())
+}
+
+/// Task revisions, operator decisions and attempt task revisions live in the run state.
+/// Older releases would drop them and launch attempts held for a decision.
+fn format_5(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
     Ok(())
 }
 

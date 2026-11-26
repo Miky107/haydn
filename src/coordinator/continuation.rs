@@ -112,7 +112,8 @@ pub fn continue_run(
             }
             NextAction::AwaitApproval { .. }
             | NextAction::CheckpointHeld { .. }
-            | NextAction::Paused { .. } => {
+            | NextAction::Paused { .. }
+            | NextAction::RevisionHeld { .. } => {
                 return Ok(stop(Stop::NeedsOperator, transitions, action));
             }
             NextAction::Transferred { .. } => {

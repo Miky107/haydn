@@ -221,7 +221,7 @@ pub(super) fn apply_scope_change(
 ) -> Result<Response> {
     let change = plan_scope_change(repositories, run, &scope)?;
     for evaluation in &mut run.evaluations {
-        evaluation.retire_pending();
+        evaluation.retire_pending("scope changed before review admission");
     }
     for attempt in &mut run.attempts {
         if change.retired_attempts.contains(&attempt.id) {

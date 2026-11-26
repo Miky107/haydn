@@ -56,6 +56,20 @@ pub(super) fn launch(
         tx.commit()?;
         return Ok(result);
     }
+    let task_revision = attempt.task_revision;
+    if task_revision < super::task::current(&run) {
+        let result = Response::from(Disposition::RevisionHeld {
+            run_id: run_id.to_owned(),
+            attempt_id: attempt_id.to_owned(),
+            task_revision,
+            decision_id: super::task::pending_for(&run, attempt_id)
+                .map(|decision| decision.id().to_owned()),
+            decided_revision: run.revision.to_string(),
+        });
+        record_request(tx.as_ref(), request_id, payload, &result)?;
+        tx.commit()?;
+        return Ok(result);
+    }
     let assessment = run
         .limits
         .assess(context.clock, Boundary::Launch, Governs::NewLaunches, None);
@@ -224,6 +238,11 @@ pub fn supervise(
         )?;
     let withdrawal = if attempt.cancellation.is_some() {
         Some((Outcome::CancelledBeforeStart, "start_withdrawn_for_cancel"))
+    } else if attempt.task_revision < super::task::current(&run) {
+        Some((
+            Outcome::TaskRevisedBeforeStart,
+            "start_withdrawn_for_task_revision",
+        ))
     } else if scope_changed {
         Some((
             Outcome::ScopeChangedBeforeStart,

@@ -132,6 +132,18 @@ pub(super) enum Input {
         scope: Vec<String>,
         reason: String,
     },
+    /// The requested outcome and acceptance criteria that replace the current task.
+    ReviseTask {
+        outcome: String,
+        criteria: Vec<String>,
+        reason: String,
+    },
+    /// The operator's numbered option for the decision presentation with this digest.
+    Decide {
+        decision_id: String,
+        digest: String,
+        option: u32,
+    },
     OpenExperiment {
         protocol: Box<ExperimentProtocol>,
     },

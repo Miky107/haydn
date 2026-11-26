@@ -387,6 +387,40 @@ enum Command {
         #[arg(long)]
         reason: String,
     },
+    /// Confirm and record a new requested outcome and acceptance criteria;
+    /// work reserved under the earlier task waits on an operator decision.
+    ReviseTask {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        request_id: String,
+        #[arg(long)]
+        outcome: String,
+        /// One acceptance criterion; repeat for each.
+        #[arg(long = "criterion")]
+        criteria: Vec<String>,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Confirm one numbered option of the decision presentation with this digest.
+    Decide {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        decision: String,
+        #[arg(long)]
+        digest: String,
+        #[arg(long)]
+        option: u32,
+        #[arg(long)]
+        request_id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1132,6 +1166,46 @@ fn run(cli: Cli) -> Result<()> {
                 request_id,
                 scope,
                 reason,
+            )?)
+        }
+        Command::ReviseTask {
+            store,
+            run,
+            revision,
+            request_id,
+            outcome,
+            criteria,
+            reason,
+        } => {
+            let store = run_store(store)?;
+            emit(&coordinator::revise_task(
+                run_context(&store)?,
+                &TerminalOperator,
+                run,
+                revision,
+                request_id,
+                outcome,
+                criteria,
+                reason,
+            )?)
+        }
+        Command::Decide {
+            store,
+            run,
+            decision,
+            digest,
+            option,
+            request_id,
+        } => {
+            let store = run_store(store)?;
+            emit(&coordinator::decide(
+                run_context(&store)?,
+                &TerminalOperator,
+                run,
+                decision,
+                digest,
+                option,
+                request_id,
             )?)
         }
     }
