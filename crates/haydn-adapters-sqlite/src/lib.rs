@@ -713,6 +713,20 @@ fn open(path: &Path, mode: Mode) -> Result<Connection> {
     let parent = path
         .parent()
         .ok_or("store path requires a containing directory")?;
+    // A directory-like path such as ~/.local/state/haydn would otherwise
+    // become a database file and shadow the default store's directory.
+    if mode == Mode::Create
+        && !path.exists()
+        && path
+            .extension()
+            .is_none_or(|extension| extension != "sqlite3")
+    {
+        return Err(format!(
+            "a new run store must be a .sqlite3 file, for example {}",
+            path.join("runs.sqlite3").display()
+        )
+        .into());
+    }
     private_directory(parent, mode == Mode::Create)?;
     if mode == Mode::Create && !path.exists() {
         match OpenOptions::new()
@@ -1132,6 +1146,23 @@ mod tests {
             assert!(status.migrations.is_empty());
             assert!(history(&path)? == before);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_store_must_name_a_sqlite3_file() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let state = directory.path().join("state");
+        let error = SqliteRunStore::new(state.join("haydn"))
+            .begin()
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("state/haydn/runs.sqlite3"));
+        assert!(!state.exists());
+        let error = transfer::identity(&state.join("haydn")).err().unwrap();
+        assert!(error.to_string().contains(".sqlite3 file"));
+        SqliteRunStore::new(state.join("haydn/runs.sqlite3")).begin()?;
+        assert!(state.join("haydn/runs.sqlite3").is_file());
         Ok(())
     }
 

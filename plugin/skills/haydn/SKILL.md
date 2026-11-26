@@ -38,7 +38,7 @@ When the user asks you to make or check a change with Haydn and names no run, st
 
 Follow [the run playbook](references/playbook.md) from start to delivery.
 
-1. Get the run ID from the user or from the latest output. If it is ambiguous, ask. Do not pick the most recent run on your own; `scripts/haydn runs list` shows the runs a store holds so the user can choose. Use `--store PATH` if the run used a non-default store.
+1. Get the run ID from the user or from the latest output. If it is ambiguous, ask. Do not pick the most recent run on your own; `scripts/haydn runs list` shows the runs a store holds so the user can choose. Use `--store FILE.sqlite3` if the run used a non-default store; a new store must be a `.sqlite3` file.
 2. Run `scripts/haydn status --run RUN_UUID`, or `scripts/haydn continue --run RUN_UUID --request-id NEW_UUID --max-transitions N` to take the run's own launch and reconcile steps first. Follow its `next_action` as described below.
 3. For one exact candidate tree, `scripts/haydn handoff --repo . --run RUN_UUID --subject TREE_ID` adds context: recorded verifications, evaluations, delivery status, scope revision, and outstanding attempts. Each receipt names the tree it applies to. A receipt for another tree is not evidence for this one. `scripts/haydn preview --run RUN_UUID --request-id UUID --working-tree` (or `--staged`, `--subject TREE_ID`, `--patch FILE --base TREE_ID`) shows which checks an uncommitted candidate would still need, without running them.
 4. `scripts/haydn request show --request-id UUID` recovers a lost response; `scripts/haydn artifact show --digest sha256:HEX` reads an archived artifact.
