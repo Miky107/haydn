@@ -94,7 +94,7 @@ fn measure(dialect: Dialect, path: &Path, text: String) -> Result<Observation> {
         Dialect::JavaScript => from_parser::<JavascriptParser>(path, source),
         Dialect::TypeScript => from_parser::<TypescriptParser>(path, source),
         Dialect::Tsx => from_parser::<TsxParser>(path, source),
-        Dialect::Go | Dialect::Java => Err("unsupported metric dialect".into()),
+        _ => Err("unsupported metric dialect".into()),
     }
 }
 

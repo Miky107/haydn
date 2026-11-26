@@ -55,6 +55,7 @@ pub enum Dialect {
     #[serde(rename = "typescript")]
     TypeScript,
     Tsx,
+    Julia,
 }
 
 impl Dialect {
@@ -66,6 +67,7 @@ impl Dialect {
             Self::Python => ("tree-sitter-python", "0.25.0"),
             Self::JavaScript => ("tree-sitter-javascript", "0.25.0"),
             Self::TypeScript | Self::Tsx => ("tree-sitter-typescript", "0.23.2"),
+            Self::Julia => ("tree-sitter-julia", "0.23.1"),
         }
     }
 
@@ -78,6 +80,7 @@ impl Dialect {
             "js" | "mjs" | "cjs" => Some(Self::JavaScript),
             "ts" | "mts" | "cts" => Some(Self::TypeScript),
             "tsx" => Some(Self::Tsx),
+            "jl" => Some(Self::Julia),
             _ => None,
         }
     }

@@ -113,6 +113,24 @@ class ResponsibilityTests(unittest.TestCase):
             ("lib.js", "K.run", "added"),
         })
 
+    def test_surface_reports_julia_exports(self):
+        baseline = self.fixture.tree({"Api.jl": "module Api\nexport load\nload(p) = 1\nhelper() = 2\nend\n"})
+        candidate = self.fixture.tree({"Api.jl": (
+            "module Api\nexport load, Store, square\n"
+            "function load(p::String, n::Int)::Int where T\n    1\nend\n"
+            "helper() = 2\nBase.show(io::IO, s) = print(io)\n"
+            "square = x -> x * x\nstruct Store{T} <: Any\n    v::T\nend\nabstract type Shape end\nend\n"
+        )})
+        report = self.run_command("surface", baseline, candidate)
+        changes = {(change["path"], ".".join(change["symbol"]), change["change"]) for change in report["changes"]}
+        self.assertEqual(changes, {
+            ("Api.jl", "Api.load", "signature_changed"),
+            ("Api.jl", "Api.Store", "added"),
+            ("Api.jl", "Api.square", "added"),
+        })
+        [coverage] = report["files"]
+        self.assertEqual((coverage["dialect"], coverage["after"]), ("julia", "parsed"))
+
     def test_standalone_utility_is_matched_to_the_existing_owner(self):
         baseline = self.fixture.tree({"export/csv.py": OWNER, "export/writer.py": "def write(rows):\n    return rows\n"})
         candidate = self.fixture.tree({"util/text.py": COPY})

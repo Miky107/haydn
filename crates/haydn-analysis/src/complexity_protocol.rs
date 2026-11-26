@@ -17,11 +17,11 @@ pub const GO_PARSER: &str = "go/parser go1.27.4";
 
 pub fn grammar_version(dialect: Dialect) -> Option<&'static str> {
     match dialect {
-        Dialect::Go | Dialect::Java => None,
         Dialect::Rust => Some("tree-sitter-rust 0.20.3"),
         Dialect::Python => Some("tree-sitter-python 0.20.2"),
         Dialect::JavaScript => Some("tree-sitter-javascript 0.20.0"),
         Dialect::TypeScript | Dialect::Tsx => Some("tree-sitter-typescript 0.20.1"),
+        _ => None,
     }
 }
 

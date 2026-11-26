@@ -63,6 +63,11 @@ class StructuralTests(unittest.TestCase):
                 "function ExportRows(ready: boolean) { BODY return <div/>; }\n",
                 "if (ready) { flush(); }", "flush();",
             ),
+            "export.jl": (
+                "julia", "tree-sitter-julia", "export_rows",
+                "function export_rows(ready)\n    BODY\nend\n",
+                "if ready\n        flush()\n    end", "flush()",
+            ),
         }
         before = {path: template.replace("BODY", guarded) for path, (_, _, _, template, guarded, _) in cases.items()}
         after = {path: template.replace("BODY", direct) for path, (_, _, _, template, _, direct) in cases.items()}

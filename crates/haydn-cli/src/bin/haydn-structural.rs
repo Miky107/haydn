@@ -154,6 +154,7 @@ fn grammar(dialect: Dialect) -> Language {
         Dialect::JavaScript => tree_sitter_javascript::LANGUAGE,
         Dialect::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
         Dialect::Tsx => tree_sitter_typescript::LANGUAGE_TSX,
+        Dialect::Julia => tree_sitter_julia::LANGUAGE,
     }
     .into()
 }
@@ -244,6 +245,22 @@ fn function_kind(node: Node<'_>, dialect: Dialect) -> bool {
                 | "function_expression"
                 | "generator_function"
         ),
+        Dialect::Julia => match node.kind() {
+            "function_definition" | "arrow_function_expression" => true,
+            "assignment" => node.child(0).and_then(called).is_some(),
+            _ => false,
+        },
+    }
+}
+
+/// The callee of a Julia call signature, under any return type or `where`.
+fn called(mut node: Node<'_>) -> Option<Node<'_>> {
+    loop {
+        match node.kind() {
+            "call_expression" => return node.child(0),
+            "typed_expression" | "where_expression" | "signature" => node = node.child(0)?,
+            _ => return None,
+        }
     }
 }
 
@@ -251,8 +268,14 @@ fn function_name(node: Node<'_>, dialect: Dialect, text: &str) -> Option<String>
     if !function_kind(node, dialect) {
         return None;
     }
-    node.child_by_field_name("name")
-        .or_else(|| assigned_name(node))
+    let name = match (dialect, node.kind()) {
+        (Dialect::Julia, "function_definition") => children(node)
+            .find(|child| child.kind() == "signature")
+            .and_then(called),
+        (Dialect::Julia, "assignment") => node.child(0).and_then(called),
+        _ => node.child_by_field_name("name"),
+    };
+    name.or_else(|| assigned_name(node))
         .map(|name| text[name.byte_range()].to_owned())
 }
 
@@ -268,6 +291,7 @@ fn assigned_name(node: Node<'_>) -> Option<Node<'_>> {
     };
     parent
         .child_by_field_name(field)
+        .or_else(|| parent.child(0))
         .filter(|name| *name != node)
 }
 
@@ -319,6 +343,7 @@ fn lexical_symbol(
                 | "mod_item"
                 | "trait_item"
                 | "internal_module"
+                | "module_definition"
         ) && let Some(name) = scope.child_by_field_name("name")
         {
             budget.spend(name.byte_range().len())?;
@@ -344,10 +369,8 @@ fn inspect_function(
         direct_calls: 0,
         control_constructs: 0,
     };
-    let mut pending = Vec::new();
-    if let Some(body) = node.child_by_field_name("body") {
-        pending.push(body);
-    }
+    let mut pending = body_nodes(node);
+    pending.reverse();
     while let Some(descendant) = pending.pop() {
         budget.spend(16)?;
         if function_kind(descendant, dialect) {
@@ -373,29 +396,47 @@ fn inspect_function(
     })
 }
 
+/// The parts of a function that make up its body.
+fn body_nodes(node: Node<'_>) -> Vec<Node<'_>> {
+    if let Some(body) = node.child_by_field_name("body") {
+        return vec![body];
+    }
+    match node.kind() {
+        "function_definition" => children(node)
+            .filter(|child| child.is_named() && child.kind() != "signature")
+            .collect(),
+        "assignment" | "arrow_function_expression" => {
+            children(node).skip(1).filter(Node::is_named).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn control_construct(node: Node<'_>) -> bool {
-    matches!(
-        node.kind(),
-        "if_statement"
-            | "if_expression"
-            | "conditional_expression"
-            | "ternary_expression"
-            | "elif_clause"
-            | "while_statement"
-            | "while_expression"
-            | "do_statement"
-            | "for_statement"
-            | "for_expression"
-            | "for_in_statement"
-            | "loop_expression"
-            | "match_arm"
-            | "case_clause"
-            | "switch_case"
-            | "expression_case"
-            | "type_case"
-            | "catch_clause"
-            | "except_clause"
-    )
+    node.is_named()
+        && matches!(
+            node.kind(),
+            "if_statement"
+                | "if_expression"
+                | "conditional_expression"
+                | "ternary_expression"
+                | "elif_clause"
+                | "elseif_clause"
+                | "while_statement"
+                | "while_expression"
+                | "do_statement"
+                | "for_statement"
+                | "for_expression"
+                | "for_in_statement"
+                | "loop_expression"
+                | "match_arm"
+                | "case_clause"
+                | "switch_case"
+                | "expression_case"
+                | "type_case"
+                | "catch_clause"
+                | "except_clause"
+        )
 }
 
 fn inspect_call(
@@ -657,6 +698,17 @@ fn type_name(node: Node<'_>, dialect: Dialect, text: &str) -> Option<String> {
                 | "annotation_type_declaration"
         ),
         Dialect::Python => node.kind() == "class_definition",
+        Dialect::Julia => {
+            let declared = matches!(
+                node.kind(),
+                "struct_definition" | "abstract_definition" | "primitive_definition"
+            );
+            let mut name = children(node).find(|child| declared && child.kind() == "type_head")?;
+            while name.kind() != "identifier" {
+                name = name.named_child(0)?;
+            }
+            return Some(text[name.byte_range()].to_owned());
+        }
         Dialect::JavaScript | Dialect::TypeScript | Dialect::Tsx => matches!(
             node.kind(),
             "class_declaration"
@@ -698,6 +750,7 @@ impl Exports {
                     exports.exclusive = true;
                     node.child_by_field_name("right")
                 }
+                (Dialect::Julia, "export_statement") => Some(node),
                 (Dialect::JavaScript | Dialect::TypeScript | Dialect::Tsx, "export_clause")
                     if node.parent().is_some_and(|statement| {
                         statement.child_by_field_name("source").is_none()
@@ -714,6 +767,7 @@ impl Exports {
                 let name = match name.kind() {
                     "export_specifier" => name.child_by_field_name("name"),
                     "string" => children(name).find(|part| part.kind() == "string_content"),
+                    "identifier" => Some(name),
                     _ => None,
                 };
                 if let Some(name) = name {
@@ -765,6 +819,7 @@ fn exported(
                 _ => symbol.iter().all(public),
             }
         }
+        Dialect::Julia => exports.listed.contains(name),
         Dialect::JavaScript | Dialect::TypeScript | Dialect::Tsx => {
             script_exported(node, text)
                 || (symbol.len() == 1 && exports.listed.contains(name) && top_level(node))
@@ -833,8 +888,8 @@ fn signature(node: Node<'_>, dialect: Dialect, text: &str, budget: &mut Budget) 
     while let Some(current) = pending.pop() {
         budget.spend(16)?;
         let body = current.parent().is_some_and(|parent| {
-            (function_kind(parent, dialect) || (class && parent == node))
-                && parent.child_by_field_name("body") == Some(current)
+            (function_kind(parent, dialect) && body_nodes(parent).contains(&current))
+                || (class && parent == node && parent.child_by_field_name("body") == Some(current))
         });
         if current.is_extra() || body {
             continue;
