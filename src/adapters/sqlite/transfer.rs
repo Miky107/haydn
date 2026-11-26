@@ -51,6 +51,13 @@ pub fn export(
     }
     let state = run_state(&connection, run)?
         .ok_or_else(|| format!("run {run} is not recorded in this store"))?;
+    if let Some(archived) = super::archive::archive(&connection, run)? {
+        return Err(format!(
+            "run {run} was archived at revision {}; it is read-only",
+            archived.revision
+        )
+        .into());
+    }
     let handoffs = transfers(&connection, run)?;
     let content = content(&connection, run, &state, &source, destination, &handoffs)?;
     let (recorded, bundle) = match handoffs.last() {

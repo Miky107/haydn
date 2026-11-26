@@ -17,6 +17,7 @@ use super::response::{AttemptDecision, Disposition, Response};
 use super::{AttemptState, BudgetReport, Run, approve, budget_report, respond, supervise};
 use crate::Result;
 use crate::analysis::ports::SnapshotReader;
+use crate::artifacts::{ArchiveRecord, ArtifactRecord, ArtifactReference, CleanupRecord};
 use crate::limits::{Budget, Deadline, Governs, Kind, Limit, Unit};
 use crate::repository::{Change, EntryKind, POLICY, RepositoryProvider, RepositoryView, TreeEntry};
 
@@ -36,6 +37,10 @@ struct Tables {
     runs: BTreeMap<String, String>,
     requests: BTreeMap<String, (String, String)>,
     events: Vec<(String, i64, String, String)>,
+    artifacts: BTreeMap<String, ArtifactRecord>,
+    references: Vec<ArtifactReference>,
+    cleanups: Vec<CleanupRecord>,
+    archives: BTreeMap<String, ArchiveRecord>,
 }
 
 #[derive(Clone, Default)]
@@ -97,11 +102,44 @@ impl Records for Session {
     fn store_id(&self) -> Result<Option<String>> {
         Ok(Some("memory".into()))
     }
+
+    fn artifact(&self, digest: &str) -> Result<Option<ArtifactRecord>> {
+        Ok(self.tables.borrow().artifacts.get(digest).cloned())
+    }
+
+    fn artifact_references(&self, digest: &str) -> Result<Vec<ArtifactReference>> {
+        Ok(self
+            .tables
+            .borrow()
+            .references
+            .iter()
+            .filter(|reference| reference.digest == digest)
+            .cloned()
+            .collect())
+    }
+
+    fn archive(&self, run: &str) -> Result<Option<ArchiveRecord>> {
+        Ok(self.tables.borrow().archives.get(run).cloned())
+    }
+
+    fn cleanups(&self, run: &str) -> Result<Vec<CleanupRecord>> {
+        Ok(self
+            .tables
+            .borrow()
+            .cleanups
+            .iter()
+            .filter(|cleanup| cleanup.run_id == run)
+            .cloned()
+            .collect())
+    }
 }
 
 impl Transaction for Session {
     fn save_run(&self, id: &str, revision: i64, event: &str, state: &str) -> Result<()> {
         let mut tables = self.tables.borrow_mut();
+        if tables.archives.contains_key(id) {
+            return Err(format!("run {id} was archived; it is read-only").into());
+        }
         tables.runs.insert(id.into(), state.into());
         tables
             .events
@@ -117,6 +155,29 @@ impl Transaction for Session {
         tables
             .requests
             .insert(id.into(), (payload.into(), result.into()));
+        Ok(())
+    }
+
+    fn save_artifact(&self, record: &ArtifactRecord, reference: &ArtifactReference) -> Result<()> {
+        let mut tables = self.tables.borrow_mut();
+        tables
+            .artifacts
+            .entry(record.digest.clone())
+            .or_insert_with(|| record.clone());
+        tables.references.push(reference.clone());
+        Ok(())
+    }
+
+    fn save_cleanup(&self, record: &CleanupRecord) -> Result<()> {
+        self.tables.borrow_mut().cleanups.push(record.clone());
+        Ok(())
+    }
+
+    fn save_archive(&self, record: &ArchiveRecord) -> Result<()> {
+        self.tables
+            .borrow_mut()
+            .archives
+            .insert(record.run_id.clone(), record.clone());
         Ok(())
     }
 

@@ -7,6 +7,7 @@
 
 pub mod adapters;
 pub mod analysis;
+pub mod artifacts;
 pub mod cases;
 pub mod checkpoint;
 pub mod commands;

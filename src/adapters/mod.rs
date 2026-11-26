@@ -2,6 +2,7 @@
 //! the core reaches them through the ports in `coordinator::ports`, `repository` and `analysis::ports`.
 
 pub mod analysis;
+pub mod artifacts;
 pub mod git;
 pub mod lsp;
 pub mod oci;

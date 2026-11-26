@@ -9,6 +9,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 
 use crate::{
     Result,
+    artifacts::{ArchiveRecord, ArtifactRecord, ArtifactReference, CleanupRecord},
     coordinator::ports::{Records, RunStore, Transaction},
     store::{
         Compatibility, Maintenance, Migration, Position, Snapshot, StoreBackup, StoreStatus,
@@ -18,7 +19,7 @@ use crate::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 6;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -51,6 +52,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 4,
         to: 5,
         apply: format_5,
+    },
+    Step {
+        from: 5,
+        to: 6,
+        apply: format_6,
     },
 ];
 
@@ -94,6 +100,27 @@ fn format_5(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Retained artifacts, settled cleanup obligations and archived runs.
+fn format_6(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE artifacts(digest TEXT PRIMARY KEY, size INTEGER NOT NULL,
+             media_type TEXT NOT NULL, producer TEXT NOT NULL, published_ms INTEGER NOT NULL);
+         CREATE TABLE artifact_references(run_id TEXT NOT NULL, role TEXT NOT NULL,
+             attempt_id TEXT NOT NULL DEFAULT '', digest TEXT NOT NULL REFERENCES artifacts(digest),
+             PRIMARY KEY(run_id, role, attempt_id));
+         CREATE INDEX artifact_references_digest ON artifact_references(digest);
+         CREATE TABLE cleanups(run_id TEXT NOT NULL, attempt_id TEXT NOT NULL,
+             resource TEXT NOT NULL, runtime TEXT NOT NULL, owner TEXT NOT NULL,
+             policy TEXT NOT NULL CHECK(policy IN ('remove_owned')),
+             disposition TEXT NOT NULL CHECK(disposition IN ('removed', 'absent')),
+             preserved TEXT NOT NULL, settled_ms INTEGER NOT NULL,
+             PRIMARY KEY(run_id, attempt_id, resource));
+         CREATE TABLE archives(run_id TEXT PRIMARY KEY, revision INTEGER NOT NULL,
+             archived_ms INTEGER NOT NULL);",
+    )
+}
+
+mod archive;
 mod transfer;
 pub use transfer::{export, identity, import};
 
@@ -176,6 +203,22 @@ impl Records for Session {
     fn store_id(&self) -> Result<Option<String>> {
         store_id(&self.0)
     }
+
+    fn artifact(&self, digest: &str) -> Result<Option<ArtifactRecord>> {
+        archive::artifact(&self.0, digest)
+    }
+
+    fn artifact_references(&self, digest: &str) -> Result<Vec<ArtifactReference>> {
+        archive::references(&self.0, digest)
+    }
+
+    fn archive(&self, run: &str) -> Result<Option<ArchiveRecord>> {
+        archive::archive(&self.0, run)
+    }
+
+    fn cleanups(&self, run: &str) -> Result<Vec<CleanupRecord>> {
+        archive::cleanups(&self.0, run)
+    }
 }
 
 fn transfers(connection: &Connection, run: &str) -> Result<Vec<TransferRecord>> {
@@ -214,8 +257,15 @@ fn transfers(connection: &Connection, run: &str) -> Result<Vec<TransferRecord>> 
         .collect()
 }
 
-/// Refuse a state change for a run this store handed to another store.
+/// Refuse a state change for a run this store archived or handed to another store.
 fn require_owned(connection: &Connection, run: &str) -> Result<()> {
+    if let Some(archived) = archive::archive(connection, run)? {
+        return Err(format!(
+            "run {run} was archived at revision {}; it is read-only",
+            archived.revision
+        )
+        .into());
+    }
     if let Ownership::Transferred { store_id, revision } =
         Ownership::from_records(&transfers(connection, run)?)
     {
@@ -256,6 +306,18 @@ impl Transaction for Session {
             params![id, payload, result],
         )?;
         Ok(())
+    }
+
+    fn save_artifact(&self, record: &ArtifactRecord, reference: &ArtifactReference) -> Result<()> {
+        archive::save_artifact(&self.0, record, reference)
+    }
+
+    fn save_cleanup(&self, record: &CleanupRecord) -> Result<()> {
+        archive::save_cleanup(&self.0, record)
+    }
+
+    fn save_archive(&self, record: &ArchiveRecord) -> Result<()> {
+        archive::save_archive(&self.0, record)
     }
 
     fn commit(self: Box<Self>) -> Result<()> {
@@ -926,6 +988,67 @@ mod tests {
             assert!(backup(&path, &directory.path().join("state/copy")).is_err());
             assert_eq!(fs::read(&path)?, bytes);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_archive_catalogues_artifacts_and_closes_the_run() -> Result<()> {
+        use crate::artifacts::{CleanupDisposition, CleanupPolicy, Role};
+        let directory = tempfile::tempdir()?;
+        let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let record = ArtifactRecord {
+            digest: digest.clone(),
+            size: 2,
+            media_type: "application/json".into(),
+            producer: "haydn".into(),
+            published_ms: 7,
+        };
+        let cleanup = CleanupRecord {
+            run_id: "run".into(),
+            attempt_id: "attempt".into(),
+            resource: "execution".into(),
+            runtime: "docker:socket".into(),
+            owner: "owner".into(),
+            policy: CleanupPolicy::RemoveOwned,
+            disposition: CleanupDisposition::Removed,
+            preserved: vec!["replacement".into()],
+            settled_ms: 8,
+        };
+        let tx = store.begin()?;
+        tx.save_run("run", 1, "opened", "state")?;
+        for (role, attempt_id) in [(Role::RunRecord, None), (Role::Stdout, Some("attempt"))] {
+            tx.save_artifact(
+                &record,
+                &ArtifactReference {
+                    run_id: "run".into(),
+                    role,
+                    attempt_id: attempt_id.map(Into::into),
+                    digest: digest.clone(),
+                },
+            )?;
+        }
+        tx.save_cleanup(&cleanup)?;
+        tx.save_archive(&ArchiveRecord {
+            run_id: "run".into(),
+            revision: 1,
+            archived_ms: 9,
+        })?;
+        tx.commit()?;
+
+        let records = store.read()?;
+        assert_eq!(records.artifact(&digest)?, Some(record));
+        let references = records.artifact_references(&digest)?;
+        assert_eq!(references.len(), 2);
+        assert_eq!(references[1].attempt_id.as_deref(), Some("attempt"));
+        assert_eq!(records.cleanups("run")?, [cleanup]);
+        assert_eq!(
+            records.archive("run")?.map(|archive| archive.revision),
+            Some(1)
+        );
+        drop(records);
+        let refused = store.begin()?.save_run("run", 2, "late", "next");
+        assert!(refused.unwrap_err().to_string().contains("read-only"));
         Ok(())
     }
 

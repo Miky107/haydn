@@ -1,0 +1,219 @@
+//! Retained artifacts, owned-resource cleanup and run archival.
+//!
+//! Payload bytes live in a content-addressed store behind a port; the run
+//! store catalogues each payload and every reference to it. A reader
+//! recomputes the digest at delivery, so a changed or removed payload shows
+//! as unavailable while its historical reference stays.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::Result;
+
+pub const VERSION: u32 = 1;
+
+/// The largest payload one artifact may publish.
+pub const LIMIT: usize = 8 * 1024 * 1024;
+
+/// The content address of `bytes`, as `sha256:<hex>`.
+pub fn digest(bytes: &[u8]) -> String {
+    let hex: String = Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("sha256:{hex}")
+}
+
+pub fn validate_digest(digest: &str) -> Result<()> {
+    match digest.strip_prefix("sha256:") {
+        Some(hex)
+            if hex.len() == 64
+                && hex
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) =>
+        {
+            Ok(())
+        }
+        _ => Err("artifact digest must be sha256: followed by 64 lowercase hex digits".into()),
+    }
+}
+
+/// One published payload, as the run store catalogues it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactRecord {
+    pub digest: String,
+    pub size: u64,
+    pub media_type: String,
+    /// What produced the bytes, such as `haydn` or a recorded execution source.
+    pub producer: String,
+    pub published_ms: u64,
+}
+
+/// A run's scoped link to a published payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactReference {
+    pub run_id: String,
+    pub role: Role,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// The run state as archived.
+    RunRecord,
+    /// An attempt's retained standard output.
+    Stdout,
+    /// An attempt's retained standard error.
+    Stderr,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::RunRecord => "run_record",
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        Ok(match text {
+            "run_record" => Self::RunRecord,
+            "stdout" => Self::Stdout,
+            "stderr" => Self::Stderr,
+            _ => return Err(format!("unknown artifact role {text}").into()),
+        })
+    }
+}
+
+/// The settled disposition of one owned execution resource.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CleanupRecord {
+    pub run_id: String,
+    pub attempt_id: String,
+    /// The execution identifier recorded at launch.
+    pub resource: String,
+    /// The runtime that holds the resource.
+    pub runtime: String,
+    /// The store that owns the run and settles the obligation.
+    pub owner: String,
+    pub policy: CleanupPolicy,
+    pub disposition: CleanupDisposition,
+    /// Resources found under the same name that are not the recorded one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preserved: Vec<String>,
+    pub settled_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupPolicy {
+    /// Remove the recorded resource by its exact identity when its ownership label still names
+    /// the attempt; preserve anything else.
+    RemoveOwned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupDisposition {
+    /// The recorded resource was present, owned, and removed.
+    Removed,
+    /// The runtime holds no resource with the recorded identity.
+    Absent,
+}
+
+impl CleanupDisposition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Removed => "removed",
+            Self::Absent => "absent",
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        Ok(match text {
+            "removed" => Self::Removed,
+            "absent" => Self::Absent,
+            _ => return Err(format!("unknown cleanup disposition {text}").into()),
+        })
+    }
+}
+
+/// The revision at which a run became read-only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArchiveRecord {
+    pub run_id: String,
+    pub revision: u64,
+    pub archived_ms: u64,
+}
+
+/// What `run archive` reports.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ArchiveReport {
+    pub schema_version: u32,
+    pub run_id: String,
+    /// The run revision the archive event recorded.
+    pub archived_revision: String,
+    pub archived_ms: u64,
+    pub artifacts: Vec<PublishedArtifact>,
+    pub cleanups: Vec<CleanupRecord>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct PublishedArtifact {
+    pub role: Role,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    pub digest: String,
+    pub size: u64,
+    pub media_type: String,
+    /// The retained text was cut at its bound when it was observed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+/// What `artifact show` reports.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactView {
+    pub schema_version: u32,
+    #[serde(flatten)]
+    pub record: ArtifactRecord,
+    pub availability: Availability,
+    pub references: Vec<ArtifactReference>,
+    /// The payload as text, when it is available and valid UTF-8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Availability {
+    /// The stored bytes match the catalogued digest.
+    Available,
+    /// The payload store holds no bytes for the digest.
+    Missing,
+    /// The stored bytes no longer match the digest; they are not delivered.
+    Corrupt,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digests_are_full_lowercase_sha256() {
+        let empty = digest(b"");
+        assert_eq!(
+            empty,
+            "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert!(validate_digest(&empty).is_ok());
+        assert!(validate_digest(&empty.to_uppercase()).is_err());
+        assert!(validate_digest("sha256:../../etc").is_err());
+        assert!(validate_digest(&empty[..70]).is_err());
+    }
+}

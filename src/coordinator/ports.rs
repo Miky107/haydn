@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::artifacts::{ArchiveRecord, ArtifactRecord, ArtifactReference, CleanupRecord};
 use crate::{Result, output::Output, repository::RepositoryProvider, transfer::TransferRecord};
 
 #[derive(Clone, Copy)]
@@ -52,12 +53,50 @@ pub trait Records {
     /// A run's ownership handoffs in order.
     fn transfers(&self, run: &str) -> Result<Vec<TransferRecord>>;
     fn store_id(&self) -> Result<Option<String>>;
+    fn artifact(&self, digest: &str) -> Result<Option<ArtifactRecord>>;
+    /// Every run reference to a payload, ordered by run, role and attempt.
+    fn artifact_references(&self, digest: &str) -> Result<Vec<ArtifactReference>>;
+    /// Present once the run is read-only.
+    fn archive(&self, run: &str) -> Result<Option<ArchiveRecord>>;
+    fn cleanups(&self, run: &str) -> Result<Vec<CleanupRecord>>;
 }
 
 pub trait Transaction: Records {
     fn save_run(&self, id: &str, revision: i64, event: &str, state: &str) -> Result<()>;
     fn save_request(&self, id: &str, payload: &str, result: &str) -> Result<()>;
+    /// Catalogue a published payload, once per digest, and the run's reference to it.
+    fn save_artifact(&self, record: &ArtifactRecord, reference: &ArtifactReference) -> Result<()>;
+    fn save_cleanup(&self, record: &CleanupRecord) -> Result<()>;
+    /// From the commit on, the store refuses every state change for the run.
+    fn save_archive(&self, record: &ArchiveRecord) -> Result<()>;
     fn commit(self: Box<Self>) -> Result<()>;
+}
+
+/// Immutable payload bytes addressed by their digest. The core computes and checks every
+/// digest, so an adapter only stores and returns bytes.
+pub trait ArtifactStore {
+    /// Store `bytes` under `digest`. Storing the same bytes again leaves them unchanged.
+    fn put(&self, digest: &str, bytes: &[u8]) -> Result<()>;
+    /// The stored bytes, read up to `limit` plus one byte, or `None` when absent.
+    fn get(&self, digest: &str, limit: usize) -> Result<Option<Vec<u8>>>;
+}
+
+/// The container runtime that holds attempt executions, for cleanup after an attempt settled.
+pub trait ContainerRuntime {
+    /// The runtime part of an approved runner identity. Cleanup acts only on attempts whose
+    /// runner names this runtime.
+    fn identity(&self) -> String;
+    /// Every container that carries the name the backend gives an attempt's execution.
+    fn named_for(&self, attempt: &str) -> Result<Vec<Container>>;
+    /// Remove exactly the container with this full identifier.
+    fn remove(&self, id: &str) -> Result<()>;
+}
+
+#[derive(Clone)]
+pub struct Container {
+    pub id: String,
+    /// The attempt the container's ownership label names, if any.
+    pub attempt: Option<String>,
 }
 
 /// Isolated execution of one approved command against a staged snapshot.
