@@ -1,6 +1,7 @@
 mod delivery;
 mod evaluation;
 mod execution;
+mod generation;
 mod limits;
 pub mod ports;
 mod receipt;
@@ -36,6 +37,8 @@ use evaluation::{Evaluation, review_for_delivery};
 pub use evaluation::{ReviewerAttestation, prepare_review, record_review};
 pub use execution::supervise;
 use execution::{launch, observe_execution};
+pub use generation::generated_evidence;
+use generation::regeneration_check;
 pub use limits::BudgetReport;
 use limits::{Assessment, Boundary, RunLimits};
 use receipt::{Outcome, Receipt};
@@ -434,14 +437,17 @@ fn inspect_verification(
     }
     let policy_files = repository.tracked_files(&run.policy_tree)?;
     let changes = repository.changes(&run.policy_tree, &subject)?;
-    let checks: Vec<_> = run
+    let checks: Vec<Check> = run
         .bindings
         .iter()
         .filter(|binding| binding.stage == "verify")
-        .map(|binding| {
+        .map(|binding| -> Result<Check> {
             let attempt = approved_attempt(run, &subject, binding);
             let (result, inputs) =
-                verification_disposition(binding, attempt, &changes, &policy_files);
+                match regeneration_check(repository.as_ref(), binding, attempt, &subject)? {
+                    Some(check) => (check.status.as_str(), Vec::new()),
+                    None => verification_disposition(binding, attempt, &changes, &policy_files),
+                };
             let case_handoff = if attempt.is_none() {
                 reuse_scoped_cases(
                     repository.as_ref(),
@@ -454,7 +460,7 @@ fn inspect_verification(
             } else {
                 Vec::new()
             };
-            Check {
+            Ok(Check {
                 verifier: binding.id.clone(),
                 criterion: binding.criterion.clone(),
                 disposition: result.to_owned(),
@@ -462,9 +468,9 @@ fn inspect_verification(
                 receipt: attempt.and_then(|attempt| attempt.receipt.clone()),
                 affected_verifier_inputs: inputs.into_iter().map(str::to_owned).collect(),
                 case_handoff,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_>>()?;
     let evaluation = run
         .evaluations
         .iter()

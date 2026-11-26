@@ -225,7 +225,7 @@ fn metric_observation<'a>(
     })
 }
 
-fn report_stdout<'a>(attempt: &'a Attempt, kind: &str) -> Result<&'a str> {
+pub(super) fn report_stdout<'a>(attempt: &'a Attempt, kind: &str) -> Result<&'a str> {
     let exit = exact_receipt(attempt)
         .filter(|receipt| receipt.outcome == Outcome::CommandSucceeded)
         .and_then(Receipt::exit)
@@ -250,7 +250,7 @@ fn exact_receipt(attempt: &Attempt) -> Option<&Receipt> {
     })
 }
 
-fn comparison_run(
+pub(super) fn comparison_run(
     store: &dyn RunStore,
     run_id: &str,
     repository: &dyn RepositoryView,

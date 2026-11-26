@@ -154,6 +154,19 @@ enum Command {
         #[arg(long)]
         candidate: String,
     },
+    /// Classify generated outputs a change touches and compare recorded regenerations.
+    Generated {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        candidate: String,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long, requires = "run")]
+        store: Option<PathBuf>,
+    },
     /// Compare repository dependency graphs recorded for two exact Git trees.
     Dependencies {
         #[arg(long, default_value = ".")]
@@ -733,6 +746,25 @@ fn run(cli: Cli) -> Result<()> {
             &candidate,
             full,
         )?),
+        Command::Generated {
+            repo,
+            base,
+            candidate,
+            run,
+            store,
+        } => {
+            let store = run.as_ref().map(|_| run_store(store)).transpose()?;
+            emit(&coordinator::generated_evidence(
+                &git::GitRepositories,
+                store
+                    .as_ref()
+                    .zip(run.as_deref())
+                    .map(|(store, run)| (store as &dyn coordinator::ports::RunStore, run)),
+                &repo,
+                &base,
+                &candidate,
+            )?)
+        }
         Command::ReadSource { repo, tree, path } => emit(&repository::SourceText::read(
             &git::Repository::open(&repo)?,
             &tree,

@@ -2,6 +2,7 @@
 //! subject tree has, and the confirmed local delivery record.
 
 use super::*;
+use crate::generated;
 use response::DeliveryPreview;
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -197,8 +198,16 @@ pub(super) fn delivery_evidence(
                 continue;
             };
             let attempt = approved_attempt(run, &evidence.subject, binding);
-            let (status, _) = verification_disposition(binding, attempt, &changes, &policy_files);
-            if let Some(attempt) = attempt.filter(|_| status == CASES_PASSED) {
+            let status =
+                match regeneration_check(repository.as_ref(), binding, attempt, &evidence.subject)?
+                {
+                    Some(check) => check.status.as_str(),
+                    None => verification_disposition(binding, attempt, &changes, &policy_files).0,
+                };
+            if let Some(attempt) = attempt.filter(|_| {
+                status == CASES_PASSED
+                    || status == generated::Status::RegeneratedOutputsMatch.as_str()
+            }) {
                 evidence
                     .verifier_attempts
                     .push((required.clone(), attempt.id.clone()));

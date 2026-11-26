@@ -7,7 +7,7 @@
 use schemars::{JsonSchema, Schema, generate::SchemaSettings};
 use serde::Serialize;
 
-use crate::{Result, coordinator, repository, review};
+use crate::{Result, coordinator, generated, repository, review};
 
 /// Raised when a command, its JSON input, or its JSON output changes
 /// incompatibly.
@@ -27,7 +27,7 @@ pub const SCHEMAS: [(&str, &str); 3] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 32] = [
+pub const OUTPUTS: [(&str, &str); 33] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("review-output", "review"),
@@ -60,6 +60,7 @@ pub const OUTPUTS: [(&str, &str); 32] = [
     ("transfer-identity-output", "transfer identity"),
     ("transfer-export-output", "transfer export"),
     ("transfer-import-output", "transfer import"),
+    ("generated-output", "generated"),
 ];
 
 pub fn schema(name: &str) -> Result<Schema> {
@@ -70,6 +71,7 @@ pub fn schema(name: &str) -> Result<Schema> {
         "version-output" => output::<Version>(),
         "discover-output" => output::<repository::Discovery>(),
         "review-output" => output::<repository::TreeDiff>(),
+        "generated-output" => output::<generated::Report>(),
         "read-source-output" => output::<repository::SourceText>(),
         "validate-review-output" => output::<review::ValidatedReview>(),
         "dependencies-output" => output::<crate::dependencies::Evidence>(),

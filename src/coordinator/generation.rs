@@ -1,0 +1,132 @@
+//! Regeneration evidence (ADR 0044): the receipt of an approved generator run
+//! on the exact candidate tree, compared with the candidate's owned outputs.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::Result;
+use crate::generated::{self, Check, Status};
+use crate::repository::{Binding, RepositoryProvider, RepositoryView, policy_on_tree};
+
+use super::ports::RunStore;
+use super::receipt::Outcome;
+use super::reports::{comparison_run, report_stdout};
+use super::{Attempt, AttemptState, Run, approved_attempt};
+
+/// Owned files above this size are compared as unavailable.
+const OUTPUT_FILE_LIMIT: usize = 16 * 1024 * 1024;
+
+/// The regeneration check of a synthesized verifier; `None` for any other
+/// verifier.
+pub(super) fn regeneration_check(
+    repository: &dyn RepositoryView,
+    binding: &Binding,
+    attempt: Option<&Attempt>,
+    subject: &str,
+) -> Result<Option<Check>> {
+    let Some(regeneration) = binding.regeneration.as_deref() else {
+        return Ok(None);
+    };
+    let mut check = Check {
+        verifier: binding.id.clone(),
+        subject: subject.to_owned(),
+        status: Status::ReceiptMissing,
+        attempt_id: attempt.map(|attempt| attempt.id.clone()),
+        outputs: Vec::new(),
+    };
+    let Some(attempt) = attempt else {
+        return Ok(Some(check));
+    };
+    let Some(receipt) = attempt
+        .receipt
+        .as_ref()
+        .filter(|_| attempt.disposition == AttemptState::Finished)
+    else {
+        check.status = Status::AttemptPending;
+        return Ok(Some(check));
+    };
+    if receipt.outcome != Outcome::CommandSucceeded {
+        check.status = Status::CommandUnsuccessful;
+        return Ok(Some(check));
+    }
+    let Some(manifest) = report_stdout(attempt, "regeneration")
+        .ok()
+        .and_then(|stdout| generated::parse_manifest(stdout).ok())
+    else {
+        check.status = Status::RegenerationReportUnavailable;
+        return Ok(Some(check));
+    };
+    let mut candidate = BTreeMap::new();
+    for entry in repository.entries(subject)? {
+        if entry.is_regular()
+            && regeneration
+                .outputs
+                .iter()
+                .any(|output| Path::new(&entry.path).starts_with(output))
+        {
+            let digest = repository
+                .blob(&entry.object, OUTPUT_FILE_LIMIT)
+                .ok()
+                .map(|bytes| generated::sha256_hex(&bytes));
+            candidate.insert(entry.path, digest);
+        }
+    }
+    (check.status, check.outputs) = generated::compare(regeneration, &manifest, &candidate);
+    Ok(Some(check))
+}
+
+/// What `generated` reports: the base policy's declarations, how the change
+/// touches them and, with a run, each declaration's regeneration check.
+pub fn generated_evidence(
+    repositories: &dyn RepositoryProvider,
+    run: Option<(&dyn RunStore, &str)>,
+    path: &Path,
+    base: &str,
+    candidate: &str,
+) -> Result<generated::Report> {
+    let repository = repositories.open(path)?;
+    let base = repository.tree(base)?;
+    let candidate = repository.tree(candidate)?;
+    let changes = repository.changes(&base, &candidate)?;
+    let run: Option<Run> = run
+        .map(|(store, id)| comparison_run(store, id, repository.as_ref(), &base, &changes))
+        .transpose()?;
+    let policy_tree = run.as_ref().map_or(&base, |run| &run.policy_tree).clone();
+    let policy = policy_on_tree(repository.as_ref(), &policy_tree, &[], &[])?;
+    let mut regenerations = Vec::new();
+    let mut diagnostics = policy.diagnostics;
+    if let Some(run) = &run {
+        for declaration in &policy.generated {
+            let Some(binding) = run
+                .bindings
+                .iter()
+                .find(|binding| binding.id == declaration.verifier_id())
+            else {
+                diagnostics.push(format!(
+                    "{} is outside the selected run scope",
+                    declaration.verifier_id()
+                ));
+                continue;
+            };
+            let attempt = approved_attempt(run, &candidate, binding);
+            regenerations.extend(regeneration_check(
+                repository.as_ref(),
+                binding,
+                attempt,
+                &candidate,
+            )?);
+        }
+    }
+    Ok(generated::Report {
+        schema_version: 1,
+        repository: repository.root().to_path_buf(),
+        classification: generated::classify(&policy.generated, &changes),
+        base,
+        candidate,
+        policy_tree,
+        run_id: run.map(|run| run.id),
+        declarations: policy.generated,
+        regenerations,
+        diagnostics,
+    })
+}
