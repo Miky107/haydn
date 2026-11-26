@@ -355,6 +355,7 @@ name = "haydn"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "haydn-adapters-git",
  "haydn-adapters-sqlite",
  "haydn-adapters-system",
  "haydn-analysis",
@@ -362,7 +363,6 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_json",
- "sha1",
  "sha2",
  "shlex",
  "tempfile",
@@ -374,6 +374,18 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-typescript",
  "uuid",
+]
+
+[[package]]
+name = "haydn-adapters-git"
+version = "0.1.0"
+dependencies = [
+ "haydn-adapters-system",
+ "haydn-analysis",
+ "haydn-core",
+ "sha1",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

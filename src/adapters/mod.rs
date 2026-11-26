@@ -3,6 +3,5 @@
 //! `repository` and `haydn_analysis::ports`.
 
 pub mod analysis;
-pub mod git;
 pub mod lsp;
 pub mod oci;
