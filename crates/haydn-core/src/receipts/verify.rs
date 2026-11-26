@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Body, Document, FORMAT, Signer, VERSION, body_digest};
 use crate::artifacts::digest;
+use crate::isolation::Isolation;
 use crate::repository::{RepositoryProvider, RepositoryView, TreeEntry};
 
 /// How far a receipt can be trusted, ordered from best to worst.
@@ -47,6 +48,10 @@ pub struct VerifyReport {
     pub run_id: Option<String>,
     /// The signer the receipt names, when it is signed.
     pub signer: Option<String>,
+    /// The weakest isolation among the receipt's attempts; absent when an
+    /// attempt records none.
+    #[serde(default)]
+    pub isolation: Option<Isolation>,
 }
 
 /// The fields every receipt version carries, read before the typed body.
@@ -71,6 +76,7 @@ pub fn verify(
         kind: None,
         run_id: None,
         signer: None,
+        isolation: None,
     };
     if let Some(document) = read(bytes, &mut report) {
         report.digest = Some(document.digest.clone());
@@ -86,6 +92,7 @@ pub fn verify(
             .signature
             .as_ref()
             .map(|signature| signature.signer.clone());
+        report.isolation = isolation(&document, &mut report);
         if integrity(&document, signer, &mut report) {
             subject(&document, repositories, repository, &mut report);
         }
@@ -140,6 +147,32 @@ fn read(bytes: &[u8], report: &mut VerifyReport) -> Option<Document> {
             None
         }
     }
+}
+
+/// The weakest recorded isolation. An attempt without one is noted, not
+/// held against the receipt: older receipts did not record it.
+fn isolation(document: &Document, report: &mut VerifyReport) -> Option<Isolation> {
+    let mut weakest = Some(Isolation::Container);
+    for attempt in document.body.attempts() {
+        match attempt.isolation {
+            None => note(
+                report,
+                Verdict::Valid,
+                format!("attempt {} records no isolation", attempt.attempt_id),
+            ),
+            Some(Isolation::Container) if attempt.runner.image.is_none() => note(
+                report,
+                Verdict::Tampered,
+                format!(
+                    "attempt {} claims container isolation but its runner names no image",
+                    attempt.attempt_id
+                ),
+            ),
+            Some(_) => {}
+        }
+        weakest = weakest.min(attempt.isolation);
+    }
+    weakest.filter(|_| !document.body.attempts().is_empty())
 }
 
 /// Check the document against itself and its signature; false when it is tampered.
@@ -447,6 +480,7 @@ mod tests {
         assert_eq!(report.verdict, Verdict::Valid, "{:?}", report.reasons);
         assert_eq!(report.kind.as_deref(), Some("verification"));
         assert_eq!(report.run_id.as_deref(), Some("run"));
+        assert_eq!(report.isolation, Some(Isolation::Container));
         // A staged candidate is current even when HEAD has moved.
         let staged = Clone(Some((
             "dddddddddddddddddddddddddddddddddddddddd",
@@ -509,6 +543,44 @@ mod tests {
         let report = check(&foreign, current(), None);
         assert_eq!(report.verdict, Verdict::Unverifiable);
         assert!(report.reasons[0].detail.contains("candidate"));
+    }
+
+    #[test]
+    fn isolation_is_reported_and_checked_against_the_runner() {
+        let seal = |isolation, image: Option<&str>| {
+            let mut section = attempt("a1", CANDIDATE);
+            section.isolation = isolation;
+            section.runner.image = image.map(str::to_owned);
+            Document::seal(
+                Body::Verification {
+                    run: run(),
+                    attempt: Box::new(section),
+                },
+                None,
+            )
+            .unwrap()
+        };
+        let process = check(
+            &bytes(&seal(Some(Isolation::Process), None)),
+            current(),
+            None,
+        );
+        assert_eq!(process.verdict, Verdict::Valid, "{:?}", process.reasons);
+        assert_eq!(process.isolation, Some(Isolation::Process));
+        // An older receipt without the field still verifies, with a note.
+        let older = seal(None, Some("sha256:00"));
+        let text = String::from_utf8(bytes(&older)).unwrap();
+        assert!(!text.contains("isolation"));
+        let report = check(text.as_bytes(), current(), None);
+        assert_eq!(report.verdict, Verdict::Valid);
+        assert_eq!(report.isolation, None);
+        assert!(report.reasons[0].detail.contains("no isolation"));
+        let forged = check(
+            &bytes(&seal(Some(Isolation::Container), None)),
+            current(),
+            None,
+        );
+        assert_eq!(forged.verdict, Verdict::Tampered);
     }
 
     #[test]

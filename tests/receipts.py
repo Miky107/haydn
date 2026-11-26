@@ -134,6 +134,7 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual((section["outcome"], section["exit_code"]), ("command_succeeded", 0))
         self.assertEqual(section["verifier"]["argv"], ["/bin/sh", "verify.sh"])
         self.assertEqual(section["runner"]["approved"], f"{section['runner']['runtime']}:{section['runner']['image']}")
+        self.assertEqual(section["isolation"], "container")
         self.assertEqual({output["stream"]: output["text"] for output in section["outputs"]},
                          {"stdout": REPORT, "stderr": "warning\n"})
         times = section["times"]
@@ -143,6 +144,7 @@ class ReceiptTests(unittest.TestCase):
         valid = self.verify(text, clone)
         self.assertEqual((valid["verdict"], valid["reasons"]), ("valid", []))
         self.assertEqual(valid["digest"], receipt["digest"])
+        self.assertEqual(valid["isolation"], "container")
 
         edited = json.loads(text)
         edited["body"]["attempt"]["exit_code"] = 1

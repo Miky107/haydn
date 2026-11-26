@@ -18,6 +18,7 @@ A verification receipt holds:
 - the base, candidate and policy trees, and the task revision;
 - the verifier: binding, argv and a digest of the binding;
 - the runner: the approved identity, runtime, image and the runner that executed;
+- the isolation the approved runner gave the verification, `process` or `container`;
 - the result: outcome, exit code and source, and the stdout and stderr text, each with its own digest;
 - the clock readings at reservation, approval, launch and settlement.
 
@@ -41,6 +42,8 @@ It needs no store, and `--repo` defaults to the current directory. It prints `sc
 | `stale_subject` | The receipt is intact and the trees exist, but the candidate is no longer the HEAD tree or the index. |
 | `unverifiable` | The receipt cannot be checked here. The file may not be a receipt or may use another format version. The repository may not open or may lack a cited tree. A key may have been given for an unsigned receipt. |
 | `tampered` | The body, an output or a cited attempt does not match its digest, a delivery cites an attempt with another candidate, or the signature fails. |
+
+The output also reports `isolation`: the weakest isolation among the receipt's attempts. An attempt that records no isolation, as in receipts exported before it was recorded, adds a `valid` reason and leaves `isolation` absent. An attempt that claims `container` while its runner names no image is `tampered`.
 
 When several checks fail, the worst verdict wins: `tampered` outranks `unverifiable`, which outranks `stale_subject`. Subject checks run only when the receipt is intact.
 

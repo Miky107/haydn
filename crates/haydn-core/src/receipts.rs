@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::Result;
 use crate::artifacts::digest;
 use crate::coordinator::Outcome;
+use crate::isolation::Isolation;
 
 pub use verify::{Reason, Verdict, VerifyReport, verify};
 
@@ -92,6 +93,10 @@ pub struct AttemptSection {
     pub task_revision: u32,
     pub verifier: Verifier,
     pub runner: Runner,
+    /// How the approved runner isolated the verification; absent in
+    /// receipts exported before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<Isolation>,
     pub outcome: Outcome,
     pub exit_code: Option<i32>,
     /// How the exit status was observed.
@@ -326,6 +331,7 @@ pub(crate) mod tests {
                 image: Some("sha256:00".into()),
                 executed: None,
             },
+            isolation: Some(Isolation::Container),
             outcome: Outcome::CommandSucceeded,
             exit_code: Some(0),
             exit_source: Some("docker_inspect".into()),
