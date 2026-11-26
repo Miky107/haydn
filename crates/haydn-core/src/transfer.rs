@@ -92,6 +92,11 @@ pub struct BundleContent {
     pub revision: u64,
     pub events: Vec<BundleEvent>,
     pub requests: Vec<BundleRequest>,
+    /// When each context compaction of the session was recorded, in
+    /// milliseconds, oldest first. The `[handoff] after_compactions` limit
+    /// counts them, so the run's new store must see the same count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compactions: Vec<u64>,
 }
 
 /// A bundle file: its content and the SHA-256 of the content's encoding.
@@ -203,6 +208,7 @@ mod tests {
                 },
             ],
             requests: Vec::new(),
+            compactions: Vec::new(),
         }
     }
 
@@ -222,6 +228,33 @@ mod tests {
         gap.revision = 2;
         let error = Bundle::open(&serde_json::to_vec(&Bundle::seal(gap)?)?).unwrap_err();
         assert!(error.to_string().contains("contiguous"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn compactions_are_sealed_and_a_bundle_without_them_still_opens() -> Result<()> {
+        let plain = Bundle::seal(content())?;
+        let encoded = serde_json::to_string(&plain)?;
+        assert!(!encoded.contains("compactions"), "{encoded}");
+        assert!(
+            Bundle::open(encoded.as_bytes())?
+                .content
+                .compactions
+                .is_empty()
+        );
+
+        let counted = Bundle::seal(BundleContent {
+            compactions: vec![10, 20],
+            ..content()
+        })?;
+        assert_ne!(counted.seal, plain.seal);
+        let reopened = Bundle::open(&serde_json::to_vec(&counted)?)?;
+        assert_eq!(reopened.content.compactions, [10, 20]);
+
+        let mut changed = counted.clone();
+        changed.content.compactions.pop();
+        let error = Bundle::open(&serde_json::to_vec(&changed)?).unwrap_err();
+        assert!(error.to_string().contains("seal"), "{error}");
         Ok(())
     }
 

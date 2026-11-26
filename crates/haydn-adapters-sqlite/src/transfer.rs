@@ -9,6 +9,7 @@ use haydn_core::transfer::{
     BUNDLE_FORMAT, Bundle, BundleContent, BundleEvent, BundleRequest, StoreIdentity,
     TransferExport, TransferImport, VERSION as TRANSFER_VERSION,
 };
+use std::collections::BTreeMap;
 
 /// The identity a bundle must name to be imported here; creates the store
 /// when it does not exist yet.
@@ -170,6 +171,14 @@ fn content(
             });
         }
     }
+    let mut statement = connection.prepare(
+        "SELECT recorded_ms FROM host_events WHERE run_id=?1 AND kind='compaction'
+         ORDER BY recorded_ms",
+    )?;
+    let compactions = statement
+        .query_map([run], |row| row.get::<_, i64>(0))?
+        .map(|recorded| Ok(u64::try_from(recorded?)?))
+        .collect::<Result<Vec<_>>>()?;
     Ok(BundleContent {
         format: BUNDLE_FORMAT,
         run_id: run.to_owned(),
@@ -179,6 +188,7 @@ fn content(
         revision,
         events,
         requests,
+        compactions,
     })
 }
 
@@ -312,6 +322,7 @@ pub fn import(path: &Path, bytes: &[u8]) -> Result<TransferImport> {
             }
         }
     }
+    merge_compactions(&connection, run, &content.compactions)?;
     connection.execute(
         "INSERT INTO runs(id, state) VALUES (?1, ?2)
          ON CONFLICT(id) DO UPDATE SET state=excluded.state",
@@ -339,6 +350,32 @@ pub fn import(path: &Path, bytes: &[u8]) -> Result<TransferImport> {
         events_added,
         requests_added,
     })
+}
+
+/// Record the bundle's compactions this store lacks. A run that returns
+/// carries the ones it left with, so each timestamp is added only as many
+/// times as the bundle holds more of it than the store.
+fn merge_compactions(connection: &Connection, run: &str, carried: &[u64]) -> Result<()> {
+    let mut wanted = BTreeMap::<u64, usize>::new();
+    for recorded in carried {
+        *wanted.entry(*recorded).or_default() += 1;
+    }
+    for (recorded, wanted) in wanted {
+        let recorded = i64::try_from(recorded)?;
+        let held: i64 = connection.query_row(
+            "SELECT count(*) FROM host_events
+             WHERE run_id=?1 AND kind='compaction' AND recorded_ms=?2",
+            params![run, recorded],
+            |row| row.get(0),
+        )?;
+        for _ in held..i64::try_from(wanted)? {
+            connection.execute(
+                "INSERT INTO host_events(run_id, kind, recorded_ms) VALUES (?1, 'compaction', ?2)",
+                params![run, recorded],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn run_state(connection: &Connection, run: &str) -> Result<Option<String>> {
@@ -442,6 +479,39 @@ mod tests {
         // The first bundle cannot bring the run into b a second time.
         let replay = import(&b, &bytes).unwrap_err();
         assert!(replay.to_string().contains("stale"), "{replay}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_compaction_count_moves_with_the_run_and_returns_without_doubling() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let a = source(root.path())?;
+        let b = machine(root.path(), "b");
+        let (a_id, b_id) = (identity(&a)?.store_id, identity(&b)?.store_id);
+        let source_store = SqliteRunStore::new(a.clone());
+        let compact = |store: &SqliteRunStore, recorded_ms| -> Result<()> {
+            let tx = store.begin()?;
+            tx.save_compaction(OPEN, recorded_ms)?;
+            tx.commit()
+        };
+        for recorded_ms in [100, 200, 200] {
+            compact(&source_store, recorded_ms)?;
+        }
+        let bundle = root.path().join("run.bundle");
+        export(&a, OPEN, &b_id, &bundle)?;
+        let carried: Bundle = serde_json::from_slice(&fs::read(&bundle)?)?;
+        assert_eq!(carried.content.compactions, [100, 200, 200]);
+
+        import(&b, &fs::read(&bundle)?)?;
+        let destination = SqliteRunStore::new(b.clone());
+        assert_eq!(destination.read()?.compactions(OPEN)?, 3);
+
+        compact(&destination, 300)?;
+        let back = root.path().join("back.bundle");
+        export(&b, OPEN, &a_id, &back)?;
+        import(&a, &fs::read(&back)?)?;
+        assert_eq!(source_store.read()?.compactions(OPEN)?, 4);
+        assert_eq!(destination.read()?.compactions(OPEN)?, 4);
         Ok(())
     }
 

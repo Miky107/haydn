@@ -26,6 +26,7 @@ class HandoffTriggerTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-handoff-")
         self.addCleanup(folder.cleanup)
+        self.directory = Path(folder.name)
         self.fixture = Fixture(folder.name)
         self.hook_schema = json.loads(self.fixture.cli("schema", "hook-output").stdout)
         self.status_schema = json.loads(self.fixture.cli("schema", "status-output").stdout)
@@ -39,10 +40,10 @@ class HandoffTriggerTests(unittest.TestCase):
         self.fixture.git("update-ref", TARGET, self.tree)
         self.run = self.fixture.request(opening(self.tree))["run_id"]
 
-    def session(self, source):
+    def session(self, source, store=None):
         payload = {"session_id": "s1", "cwd": str(self.fixture.repo),
                    "hook_event_name": "SessionStart", "source": source}
-        output = self.fixture.cli("hook", "session-start", "--store", self.fixture.store,
+        output = self.fixture.cli("hook", "session-start", "--store", store or self.fixture.store,
                                   payload=json.dumps(payload)).stdout
         if not output.strip():
             return None
@@ -52,9 +53,9 @@ class HandoffTriggerTests(unittest.TestCase):
         self.assertEqual(context["hookEventName"], "SessionStart")
         return context["additionalContext"]
 
-    def status(self):
+    def status(self, store=None):
         report = json.loads(self.fixture.cli(
-            "status", "--store", self.fixture.store, "--run", self.run).stdout)
+            "status", "--store", store or self.fixture.store, "--run", self.run).stdout)
         self.assertEqual(schema_errors(report, self.status_schema), [], report)
         return report.get("handoff")
 
@@ -78,6 +79,32 @@ class HandoffTriggerTests(unittest.TestCase):
         self.assertEqual(argv[:2], ["haydn", "handoff"])
         self.assertEqual(argv[-2:], ["--subject", self.tree])
         self.assertIn(" ".join(argv), self.session("startup"))
+
+    def test_a_transferred_run_keeps_the_compactions_it_counted(self):
+        self.open("after_compactions = 3\n")
+        self.session("compact")
+        self.session("compact")
+        self.assertIsNone(self.status())
+        other = self.directory / "other" / "runs.sqlite3"
+        destination = json.loads(self.fixture.cli("transfer", "identity", "--store", other).stdout)["store_id"]
+        bundle = self.directory / "run.bundle"
+        self.fixture.confirm(("transfer", "export", "--store", self.fixture.store, "--run", self.run,
+                              "--to-store", destination, "--to", bundle), "transfer")
+        self.fixture.confirm(("transfer", "import", "--store", other, "--from", bundle), "transfer")
+
+        self.assertIsNone(self.status(other))
+        advice = self.session("compact", other)
+        self.assertIn("3 context compactions", advice)
+        self.assertEqual(self.status(other), {"reason": "compactions", "count": 3, "limit": 3})
+
+        # The run comes back with the compaction it gained, not counted twice.
+        returned = self.directory / "back.bundle"
+        source = json.loads(self.fixture.cli("transfer", "identity", "--store", self.fixture.store).stdout)
+        self.fixture.confirm(("transfer", "export", "--store", other, "--run", self.run,
+                              "--to-store", source["store_id"], "--to", returned), "transfer")
+        self.fixture.confirm(("transfer", "import", "--store", self.fixture.store, "--from", returned),
+                             "transfer")
+        self.assertEqual(self.status(), {"reason": "compactions", "count": 3, "limit": 3})
 
     def test_attempts_past_the_limit_recommend_a_handoff(self):
         self.open("after_attempts = 1\n")
