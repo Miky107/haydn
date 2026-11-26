@@ -90,19 +90,27 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
     };
     let subject = latest_subject(run);
     for required in &policy.required_verifiers {
-        let passed = run.attempts.iter().any(|attempt| {
-            attempt.binding.id == *required
-                && Some(attempt.subject.as_str()) == subject
-                && attempt.disposition == AttemptState::Finished
+        let mut attempts = run.attempts.iter().filter(|attempt| {
+            attempt.binding.id == *required && Some(attempt.subject.as_str()) == subject
+        });
+        let passed = |attempt: &Attempt| {
+            attempt.disposition == AttemptState::Finished
                 && attempt
                     .receipt
                     .as_ref()
                     .is_some_and(|receipt| receipt.outcome == Outcome::CommandSucceeded)
-        });
-        if !passed {
-            let gate = delivery::gate_of(run, required).unwrap_or(GateClass::Verification);
-            push(gate, required, "receipt_missing", true);
+        };
+        if attempts.clone().any(passed) {
+            continue;
         }
+        // Say why: a receipt that did not pass is not a missing one.
+        let reason = match attempts.next_back() {
+            Some(attempt) if attempt.receipt.is_some() => "command_unsuccessful",
+            Some(attempt) if attempt.disposition != AttemptState::Retired => "attempt_pending",
+            _ => "receipt_missing",
+        };
+        let gate = delivery::gate_of(run, required).unwrap_or(GateClass::Verification);
+        push(gate, required, reason, true);
     }
     if policy.independent_review {
         let reason = match subject {

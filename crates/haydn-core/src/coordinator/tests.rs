@@ -1520,6 +1520,42 @@ fn a_warning_gate_cites_the_passing_attempt_delivery_relies_on() {
 }
 
 #[test]
+fn an_unmet_check_says_whether_its_receipt_is_missing_pending_or_failed() {
+    let policy = format!(
+        "{POLICY_TEXT}\n[delivery]\ntarget_ref = \"refs/heads/main\"\n\
+         required_verifiers = [\"unit\"]\nindependent_review = false\n[gates]\n\
+         verification = \"warning\"\n"
+    );
+    let world = World::with_policy(
+        Backend {
+            exit: RefCell::new(Some((1, String::new()))),
+            ..Backend::default()
+        },
+        &policy,
+    );
+    let run = world.opened(Vec::new(), Vec::new());
+    let reason = || status_of(&world, &run)["gate_warnings"][0]["reason"].clone();
+    assert_eq!(reason(), "receipt_missing");
+    let reserved = world.reserve(&run, "reserve", "unit");
+    let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
+        panic!("{}", shown(&reserved));
+    };
+    assert_eq!(reason(), "attempt_pending");
+    approve(
+        &world.store,
+        &world.clock,
+        &Confirm,
+        &run,
+        &attempt_id,
+        &world.backend,
+        None,
+    )
+    .unwrap();
+    continued(&world, &run, 8, Some(world.executor()));
+    assert_eq!(reason(), "command_unsuccessful");
+}
+
+#[test]
 fn a_failed_receipt_stays_for_interpretation() {
     let world = World::new(Backend {
         exit: RefCell::new(Some((1, String::new()))),
