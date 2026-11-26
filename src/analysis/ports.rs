@@ -6,6 +6,7 @@ use crate::{
 };
 
 use super::definitions::{DefinitionInput, DefinitionObservation};
+use super::symbols::{SymbolInput, SymbolObservation};
 
 pub trait SnapshotReader {
     fn text_sources(&self, tree: &str, paths: &[&str]) -> Result<Vec<(String, Option<String>)>>;
@@ -13,6 +14,11 @@ pub trait SnapshotReader {
 
 pub trait DefinitionProvider {
     fn resolve(&self, input: &DefinitionInput<'_>) -> Result<DefinitionObservation>;
+}
+
+/// A language server's document symbols for one source file.
+pub trait SymbolLister {
+    fn list(&self, input: &SymbolInput<'_>) -> Result<SymbolObservation>;
 }
 
 pub trait SyntaxProvider {

@@ -76,7 +76,7 @@ pub struct Position {
     pub character: usize,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
 pub struct Range {
     pub start: Position,
     pub end: Position,
@@ -367,7 +367,7 @@ pub fn position_at(text: &str, offset: usize, encoding: Encoding) -> Option<Posi
     Some(Position { line, character })
 }
 
-fn offset_at(text: &str, position: Position, encoding: Encoding) -> Option<usize> {
+pub(crate) fn offset_at(text: &str, position: Position, encoding: Encoding) -> Option<usize> {
     let mut lines = text.split_inclusive('\n');
     let mut start = 0;
     for _ in 0..position.line {

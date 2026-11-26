@@ -1,4 +1,5 @@
 mod compilation;
+pub mod symbols;
 mod wire;
 
 use std::collections::BTreeSet;

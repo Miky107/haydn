@@ -3,6 +3,7 @@ pub mod definitions;
 pub mod ownership;
 pub mod ports;
 pub mod reconcile;
+pub mod symbols;
 pub mod units;
 
 use std::collections::BTreeMap;
