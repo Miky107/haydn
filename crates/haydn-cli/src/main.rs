@@ -473,6 +473,11 @@ enum Command {
         #[command(subcommand)]
         action: ArtifactAction,
     },
+    /// Lint text meant for third parties against the root policy's `[outbound]`.
+    Text {
+        #[command(subcommand)]
+        action: TextAction,
+    },
     /// Export a portable receipt, or verify one against a clone.
     Receipt {
         #[command(subcommand)]
@@ -863,6 +868,21 @@ enum RequestAction {
         store: Option<PathBuf>,
         #[arg(long)]
         request_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum TextAction {
+    /// Report internal terms, haydn ids, raw shas and off-language prose;
+    /// exits 1 when there is a finding.
+    Check {
+        /// The text file, or `-` for standard input.
+        file: PathBuf,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// The commit or tree whose root policy applies.
+        #[arg(long, default_value = "HEAD")]
+        policy_ref: String,
     },
 }
 
@@ -1967,6 +1987,33 @@ fn run(cli: Cli) -> Result<()> {
         Command::Performance { action } => performance(action),
         Command::Receipt { action } => receipt(action),
         Command::External { action } => external(action),
+        Command::Text {
+            action:
+                TextAction::Check {
+                    file,
+                    repo,
+                    policy_ref,
+                },
+        } => {
+            let text = if file.as_os_str() == "-" {
+                read_input()?
+            } else {
+                read_bounded(std::fs::File::open(&file)?)?
+            };
+            let view = git::Repository::open(&repo)?;
+            let tree = view.tree(&policy_ref)?;
+            let policy = repository::policy_on_tree(&view, &tree, &[], &[])?;
+            let report = haydn_core::outbound::check(
+                &String::from_utf8(text)?,
+                &policy.outbound.unwrap_or_default(),
+            );
+            let clean = report.clean;
+            emit(&report)?;
+            if !clean {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Command::Transfer { action } => transfer(action),
         Command::Store { action } => match action {
             StoreAction::Status { store } => emit(&sqlite::status(run_store(store)?.path())?),

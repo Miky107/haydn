@@ -28,8 +28,11 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | How do a run's design experiments compare? | `experiments --run RUN_UUID [--store PATH]` |
 | Which presets and extensions does a catalog offer? | `catalog list [--dir PATH \| --git URL --ref REF]`, then `catalog show NAME [--extension] [--version V] [--digest D]`; see [catalogs](catalogs.md) |
 | Which extensions does the root policy pin, and do they resolve? | `extension list\|check --repo . --policy-ref REF`; `extension show ID --repo . --policy-ref REF` prints its skills |
+| Does text meant for a pull request, issue or comment leak anything internal? | `text check FILE\|- [--repo PATH] [--policy-ref REF]`; exits 1 on a finding |
 
 `doctor` through the wrapper also looks for each host executable the plugin supports.
+
+`text check` flags the root policy's `[outbound] internal_terms` as whole words, UUID v4 ids such as haydn run and attempt ids, raw 40-hex shas past `max_shas` (default 1), and paragraphs outside code that read as another language than `[outbound] language` (`en` or `es`). Run it on every body or comment before it leaves the repository, and rewrite what it reports.
 
 `discover` through the wrapper also reads `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, and `GEMINI.md` at any depth. The core alone reads only tool-neutral sources.
 

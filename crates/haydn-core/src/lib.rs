@@ -21,6 +21,7 @@ pub mod generated;
 pub mod hooks;
 pub mod isolation;
 pub mod limits;
+pub mod outbound;
 pub mod output;
 pub mod packages;
 pub mod performance;

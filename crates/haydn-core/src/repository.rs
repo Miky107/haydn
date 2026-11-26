@@ -241,6 +241,8 @@ struct Bindings {
     gates: Option<GateModes>,
     /// What `haydn hook` enforces in a host session.
     hooks: Option<HookPolicy>,
+    /// What `haydn text check` holds back from text meant for third parties.
+    outbound: Option<crate::outbound::OutboundPolicy>,
 }
 
 /// What `discover` reports.
@@ -398,6 +400,7 @@ fn discover_tree(
         verification: None,
         gates: GateModes::default(),
         hooks: HookPolicy::default(),
+        outbound: None,
         diagnostics: Vec::new(),
     };
     let files = policy_files(&entries, scope, &mut discovery.diagnostics);
@@ -647,6 +650,7 @@ fn merge_policies(
             }
             discovery.verification = bindings.verification;
             discovery.hooks = bindings.hooks.unwrap_or_default();
+            discovery.outbound = bindings.outbound;
             if let Some(delivery) = bindings.delivery {
                 match validate_delivery(repository, &delivery) {
                     Ok(()) => discovery.delivery = Some(delivery),
@@ -737,6 +741,7 @@ fn read_bindings(
             || config.retention.is_some()
             || config.verification.is_some()
             || config.hooks.is_some()
+            || config.outbound.is_some()
             || !config.budgets.is_empty()
             || !config.generated.is_empty()
             || !config.dependency_rules.is_empty()
@@ -746,8 +751,8 @@ fn read_bindings(
         {
             return Err(
                 "a nested policy declares only verifications, a workflow and \
-                 tighter gates; delivery, retention, verification, hooks, budgets, \
-                 generated outputs, owners, dependency rules, presets and extensions \
+                 tighter gates; delivery, retention, verification, hooks, outbound, \
+                 budgets, generated outputs, owners, dependency rules, presets and extensions \
                  belong to the root policy"
                     .into(),
             );
@@ -981,6 +986,8 @@ pub struct RepositoryPolicy {
     pub gates: GateModes,
     #[serde(skip_serializing_if = "HookPolicy::is_default")]
     pub hooks: HookPolicy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outbound: Option<crate::outbound::OutboundPolicy>,
     pub diagnostics: Vec<String>,
 }
 

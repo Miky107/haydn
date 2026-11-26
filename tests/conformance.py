@@ -945,6 +945,9 @@ exit "$failed"
                 "complexity": report("complexity", "--repo", ".", *trees),
                 "surface": report("surface", "--repo", ".", *trees),
                 "similar": report("similar", "--repo", ".", *trees, "--min-size", "1"),
+                "text check": json.loads(fixture.cli(
+                    "text", "check", "-", "--policy-ref", baseline, payload="Fixes the export.\n",
+                ).stdout),
                 "doctor": json.loads(fixture.cli(
                     "doctor", "--store", fixture.store, env={"HAYDN_TEST_PROBES": "git=2.45"},
                 ).stdout),
