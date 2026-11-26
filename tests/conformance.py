@@ -887,8 +887,11 @@ exit "$failed"
             fixture = Fixture(directory)
             baseline = fixture.tree({
                 "CONTRIBUTING.md": "Verify with /bin/sh test.sh.\n", "src/export": "id,total\n",
+                "src/lib.rs": "fn a() { b(); }\n",
             })
-            candidate = fixture.tree({"src/export": "total,id\n"})
+            candidate = fixture.tree({
+                "src/export": "total,id\n", "src/lib.rs": "fn a(x: bool) { if x { b(); } }\n",
+            })
             location = {"side": "candidate", "path": "src/export", "start_line": 1, "end_line": 1}
             draft = {
                 "findings": [{"title": "Order", "impact": "Columns swap.", "location": location}],
@@ -916,6 +919,8 @@ exit "$failed"
                     "dependencies", "--repo", ".", *trees, "--store", fixture.store,
                     "--run", fixture.request(opening(baseline))["run_id"],
                 ),
+                "structural": report("structural", "--repo", ".", *trees),
+                "complexity": report("complexity", "--repo", ".", *trees),
             }
             outputs["coordinator"] = fixture.request(opening(baseline))
             run = outputs["coordinator"]["run_id"]
@@ -966,8 +971,9 @@ exit "$failed"
                 "handoff", "--store", fixture.store, "--run", run, "--subject", candidate,
             )
             published = json.loads(fixture.cli("version", "--json").stdout)["outputs"]
-            self.assertEqual({entry["command"] for entry in published}, set(outputs))
-            for entry in published:
+            # definitions needs a language server; tests/definitions.py checks it.
+            self.assertLessEqual(set(outputs), {entry["command"] for entry in published})
+            for entry in (entry for entry in published if entry["command"] in outputs):
                 schema = json.loads(fixture.cli("schema", entry["name"]).stdout)
                 output = outputs[entry["command"]]
                 self.assertEqual(schema_errors(output, schema), [], entry["name"])

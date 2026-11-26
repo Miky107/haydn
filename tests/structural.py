@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from conformance import BINARY, Fixture
+from conformance import BINARY, Fixture, schema_errors
 
 
 class StructuralTests(unittest.TestCase):
@@ -21,7 +21,10 @@ class StructuralTests(unittest.TestCase):
             [binary, "structural", "--repo", ".", "--base", baseline, "--candidate", candidate],
             cwd=self.fixture.repo, capture_output=True, text=True, check=True, timeout=25,
         )
-        return json.loads(result.stdout)
+        report = json.loads(result.stdout)
+        schema = json.loads(self.fixture.cli("schema", "structural-output").stdout)
+        self.assertEqual(schema_errors(report, schema), [])
+        return report
 
     def test_moved_call_in_all_bundled_dialects(self):
         cases = {

@@ -8,7 +8,7 @@ import tempfile
 import tomllib
 import unittest
 
-from conformance import BINARY, Fixture, opening, request
+from conformance import BINARY, Fixture, opening, request, schema_errors
 
 
 METRIC_POLICY = (
@@ -72,7 +72,10 @@ class RepositoryMetricsTests(unittest.TestCase):
             "complexity", "--base", baseline or self.baseline, "--candidate", candidate,
             "--run", self.run, "--store", self.fixture.store,
         )
-        return json.loads(result.stdout)
+        report = json.loads(result.stdout)
+        schema = json.loads(self.fixture.cli("schema", "complexity-output").stdout)
+        self.assertEqual(schema_errors(report, schema), [])
+        return report
 
     def state(self):
         return self.fixture.request(request("inspect", run_id=self.run))

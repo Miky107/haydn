@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 
-from conformance import Fixture
+from conformance import Fixture, schema_errors
 
 
 RUNNER = os.environ.get("HAYDN_TEST_LSP_RUNNER")
@@ -11,6 +11,12 @@ RUNNER = os.environ.get("HAYDN_TEST_LSP_RUNNER")
 
 @unittest.skipUnless(RUNNER, "requires a local clangd runner image")
 class DefinitionTests(unittest.TestCase):
+    def confirm(self, fixture, *args, **options):
+        report = fixture.confirm(*args, **options)
+        schema = json.loads(fixture.cli("schema", "definitions-output").stdout)
+        self.assertEqual(schema_errors(report, schema), [])
+        return report
+
     def test_pinned_compilation_databases_change_resolution_with_identical_code(self):
         with tempfile.TemporaryDirectory() as folder:
             fixture = Fixture(folder)
@@ -54,7 +60,7 @@ class DefinitionTests(unittest.TestCase):
                 "--base-byte", offset, "--candidate-byte", offset, "--language", "cpp",
                 "--compile-db", database, "--compile-root", root, *json.loads(RUNNER),
             )
-            result = fixture.confirm(
+            result = self.confirm(fixture, 
                 (*args, "--candidate", configured), "analyze",
                 before_confirm=lambda: fixture.git("update-ref", baseline_ref, outside),
             )
@@ -76,13 +82,13 @@ class DefinitionTests(unittest.TestCase):
                 self.assertEqual(observation["locations"], [{"path": header, "start_byte": start, "end_byte": start + 5}])
 
             fixture.git("update-ref", baseline_ref, baseline)
-            same = fixture.confirm((*args, "--candidate", equivalent), "analyze")
+            same = self.confirm(fixture, (*args, "--candidate", equivalent), "analyze")
             self.assertEqual(same["comparison"], "same_locations", same)
             self.assertIs(same["configuration_changed"], False)
             for tree, diagnostic in ((outside, "outside the declared repository root"),
                                      (unknown, "unsupported compile argument"),
                                      (ambiguous, "multiple entries for the selected file")):
-                excluded = fixture.confirm((*args, "--candidate", tree), "analyze")
+                excluded = self.confirm(fixture, (*args, "--candidate", tree), "analyze")
                 self.assertEqual(excluded["comparison"], "coverage_incomplete", excluded)
                 self.assertEqual(excluded["baseline"]["status"], "resolved")
                 self.assertEqual(excluded["candidate"]["status"], "unavailable")
@@ -112,7 +118,7 @@ class DefinitionTests(unittest.TestCase):
             blocked = fixture.cli(*args, "--context", header, check=False)
             self.assertNotEqual(blocked.returncode, 0)
             self.assertIn("requires an interactive terminal", blocked.stderr)
-            result = fixture.confirm(
+            result = self.confirm(fixture, 
                 (*args, "--context", header), "analyze",
                 before_confirm=lambda: fixture.git("update-ref", baseline_ref, candidate),
             )
@@ -133,7 +139,7 @@ class DefinitionTests(unittest.TestCase):
                          "utf-32": len(call_prefix)}
                 self.assertEqual(observation["provider_position"], {"line": 1, "character": units[encoding]})
 
-            missing = fixture.confirm(args, "analyze")
+            missing = self.confirm(fixture, args, "analyze")
             self.assertEqual(missing["comparison"], "coverage_incomplete")
             for side in ("baseline", "candidate"):
                 self.assertEqual(missing[side]["status"], "partial", missing)
@@ -151,10 +157,10 @@ class DefinitionTests(unittest.TestCase):
                 "definitions", "--base", tree, "--candidate", tree, "--path", path,
                 "--base-byte", str(offset), "--language", "c", *json.loads(RUNNER),
             )
-            result = fixture.confirm((*args, "--candidate-byte", str(offset)), "analyze")
+            result = self.confirm(fixture, (*args, "--candidate-byte", str(offset)), "analyze")
             self.assertEqual(result["comparison"], "same_locations", result)
             self.assertEqual(result["baseline"]["provider"]["configuration"]["language"], "c")
-            rejected = fixture.confirm((*args, "--candidate-byte", str(len(text) + 1)), "analyze")
+            rejected = self.confirm(fixture, (*args, "--candidate-byte", str(len(text) + 1)), "analyze")
             self.assertEqual(rejected["comparison"], "coverage_incomplete", rejected)
             self.assertEqual(rejected["baseline"]["status"], "resolved")
             self.assertEqual(rejected["candidate"]["status"], "unavailable")
