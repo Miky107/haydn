@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::kept::{KeptView, replay_qualified};
 use super::*;
 use crate::artifacts::digest;
 use crate::cases::CaseState;
@@ -31,6 +32,8 @@ struct CaseRecord {
     verifier: String,
     case: String,
     observations: Vec<CaseObservation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    kept_inputs: Vec<KeptView>,
 }
 
 #[derive(Clone, Serialize, JsonSchema)]
@@ -229,7 +232,7 @@ pub(super) fn fingerprint(inputs: &BTreeMap<String, String>) -> Result<String> {
     Ok(digest(&serde_json::to_vec(inputs)?))
 }
 
-/// Every attempt's result for each named case.
+/// Every attempt's result for each named case, with the inputs kept for it.
 pub fn case_history(
     context: RunContext<'_>,
     run_id: &str,
@@ -243,10 +246,21 @@ pub fn case_history(
             continue;
         }
         let seen = observe(&run, &mut trees, verifier, name)?;
+        let latest = seen.last();
+        let kept_inputs = run
+            .kept_inputs
+            .iter()
+            .filter(|input| input.verifier == verifier && input.case == name)
+            .map(|input| KeptView {
+                replay_qualified: replay_qualified(input, latest.map(current_conditions)),
+                input: input.clone(),
+            })
+            .collect();
         cases.push(CaseRecord {
             verifier: verifier.to_owned(),
             case: name.to_owned(),
             observations: seen.into_iter().map(|seen| seen.observation).collect(),
+            kept_inputs,
         });
     }
     Ok(CaseHistory {
@@ -501,6 +515,15 @@ fn observe<'a>(
         });
     }
     Ok(seen)
+}
+
+/// The conditions a replay of a seed or token would run under now.
+fn current_conditions<'a>(seen: &'a Seen<'a>) -> (&'a Binding, Option<&'a str>, Option<&'a str>) {
+    (
+        seen.binding,
+        seen.observation.runner.as_deref(),
+        seen.observation.inputs.as_deref(),
+    )
 }
 
 fn classify(attempt: &Attempt, case: &str) -> CaseResult {

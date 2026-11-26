@@ -341,6 +341,30 @@ enum Command {
         #[arg(long)]
         candidate: Option<String>,
     },
+    /// Keep the input that made an attempt's required case fail.
+    KeepInput {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        attempt: String,
+        #[arg(long)]
+        case: String,
+        /// The file holding the input, seed, replay token or reference.
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long, value_parser = input_kind)]
+        kind: coordinator::InputKind,
+        /// The tool or person that produced the input.
+        #[arg(long)]
+        generator: String,
+        /// The digest of the kept input this one was minimized from.
+        #[arg(long)]
+        minimized_from: Option<String>,
+    },
     /// Report where a run stands, its holds and lease, and the next command to run.
     Status {
         #[arg(long)]
@@ -704,6 +728,12 @@ enum TransferAction {
         #[arg(long)]
         from: PathBuf,
     },
+}
+
+fn input_kind(value: &str) -> std::result::Result<coordinator::InputKind, String> {
+    use serde::de::{Deserialize, IntoDeserializer, value::Error};
+    coordinator::InputKind::deserialize(IntoDeserializer::<Error>::into_deserializer(value))
+        .map_err(|error| error.to_string())
 }
 
 fn run_status(value: &str) -> std::result::Result<coordinator::RunStatus, String> {
@@ -1280,6 +1310,41 @@ fn run(cli: Cli) -> Result<()> {
                 &case,
                 verifier.as_deref(),
                 candidate.as_deref(),
+            )?)
+        }
+        Command::KeepInput {
+            store,
+            run,
+            revision,
+            attempt,
+            case,
+            input,
+            kind,
+            generator,
+            minimized_from,
+        } => {
+            let store = run_store(store)?;
+            let artifacts = FsArtifactStore::beside(store.path())?;
+            let mut bytes = Vec::new();
+            let limit = haydn::artifacts::LIMIT as u64;
+            std::fs::File::open(&input)?
+                .take(limit + 1)
+                .read_to_end(&mut bytes)?;
+            emit(&coordinator::keep_input(
+                coordinator::Keeping {
+                    context: run_context(&store)?,
+                    artifacts: &artifacts,
+                },
+                &coordinator::KeepInput {
+                    run_id: &run,
+                    expected_revision: &revision,
+                    attempt_id: &attempt,
+                    case: &case,
+                    kind,
+                    generator: &generator,
+                    minimized_from: minimized_from.as_deref(),
+                    bytes: &bytes,
+                },
             )?)
         }
         Command::Status { store, run } => {

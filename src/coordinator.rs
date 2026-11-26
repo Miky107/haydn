@@ -9,6 +9,7 @@ mod execution;
 mod experiments;
 mod findings;
 mod generation;
+mod kept;
 mod lease;
 mod limits;
 mod performance;
@@ -63,6 +64,7 @@ pub use experiments::ExperimentReport;
 pub use findings::{Evidence, FindingDisposition, FindingReport, dispose_finding};
 pub use generation::generated_evidence;
 use generation::regeneration_check;
+pub use kept::{InputKind, KeepInput, Keeping, KeptInputReport, keep_input};
 pub use limits::BudgetReport;
 use limits::{Assessment, Boundary, RunLimits};
 pub use performance::{
@@ -161,6 +163,8 @@ struct Run {
     /// Advisory learned-restriction proposals (ADR 0047).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     restriction_proposals: Vec<restrictions::RestrictionProposal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    kept_inputs: Vec<kept::KeptInput>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -929,6 +933,7 @@ fn submit(
                 assignments: Vec::new(),
                 performance: Vec::new(),
                 restriction_proposals: Vec::new(),
+                kept_inputs: Vec::new(),
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {

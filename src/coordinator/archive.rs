@@ -197,7 +197,7 @@ pub fn archive_run(
     })
 }
 
-fn refuse_closed(records: &dyn super::ports::Records, run_id: &str) -> Result<()> {
+pub(super) fn refuse_closed(records: &dyn super::ports::Records, run_id: &str) -> Result<()> {
     if let Some(archive) = records.archive(run_id)? {
         return Err(format!("run {run_id} was archived at revision {}", archive.revision).into());
     }
