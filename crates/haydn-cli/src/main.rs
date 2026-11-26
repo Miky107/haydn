@@ -12,6 +12,7 @@ use haydn_adapters_system::{
     artifacts::FsArtifactStore,
     catalogs, grouping,
     host::{ProcessBackend, ProcessRunnerOptions},
+    probes,
     signing::FakeSigner,
     staging::TempDirStager,
     supervisor::ProcessSupervisor,
@@ -396,6 +397,18 @@ enum Command {
         /// The run store; defaults to $HAYDN_RUN_STORE, then the usual path.
         #[arg(long)]
         store: Option<PathBuf>,
+    },
+    /// Report what the environment offers haydn and the repository's
+    /// verifiers: git, the store, the policy, the container runtime, the
+    /// toolchains the build files call for, and the installed hosts.
+    Doctor {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// A host executable to look for; repeat for each.
+        #[arg(long)]
+        host: Vec<String>,
     },
     /// Report where a run stands, its holds and lease, and the next command to run.
     Status {
@@ -1278,6 +1291,45 @@ fn provider_approvals() -> Box<dyn ProviderApprovals> {
     }
 }
 
+/// Scripts doctor's version probes, as `PROGRAM=VERSION;...`, for tests.
+const TEST_PROBES: &str = "HAYDN_TEST_PROBES";
+
+fn doctor(repo: &std::path::Path, store: Option<PathBuf>, hosts: &[String]) -> Result<()> {
+    let status = run_store(store)
+        .and_then(|store| sqlite::status(store.path()))
+        .map_err(|error| error.to_string());
+    let repository = (|| -> Result<haydn_core::doctor::Repository> {
+        let view = git::Repository::open(repo)?;
+        let tree = view.tree("HEAD")?;
+        let paths = view
+            .entries(&tree)?
+            .into_iter()
+            .filter(repository::TreeEntry::is_regular)
+            .map(|entry| entry.path)
+            .collect();
+        let policy = repository::policy_on_tree(&view, &tree, &[], &[])?;
+        Ok(haydn_core::doctor::Repository::new(paths, &policy))
+    })()
+    .map_err(|error| error.to_string());
+    let inputs = haydn_core::doctor::Inputs {
+        store: status,
+        repository,
+        hosts,
+    };
+    let report = match std::env::var(TEST_PROBES) {
+        Ok(script) => {
+            let scripted = probes::Scripted::parse(&script)?;
+            haydn_core::doctor::report(inputs, &scripted, &scripted)
+        }
+        Err(_) => haydn_core::doctor::report(
+            inputs,
+            &probes::PathTools::from_env(),
+            &PathProbe::from_env(),
+        ),
+    };
+    emit(&report)
+}
+
 /// No trial runner ships with this release; tests script the grades.
 fn trials() -> Result<Box<dyn TrialRunner>> {
     Ok(match std::env::var(TEST_TRIALS) {
@@ -1772,6 +1824,7 @@ fn run(cli: Cli) -> Result<()> {
                 },
             )?)
         }
+        Command::Doctor { repo, store, host } => doctor(&repo, store, &host),
         Command::Hook { event, store } => {
             let input: haydn_core::hooks::HookInput = serde_json::from_slice(&read_input()?)?;
             let Some(mut decision) = input.event(event) else {

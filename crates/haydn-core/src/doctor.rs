@@ -1,0 +1,489 @@
+//! `haydn doctor`: what the environment offers haydn and the repository's
+//! verifiers. Every reading arrives through a port or as a value the
+//! composition root gathered; the report itself is pure.
+
+use std::collections::BTreeSet;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::isolation::{ContainerProbe, Isolation};
+use crate::repository::RepositoryPolicy;
+use crate::store::{Compatibility, StoreStatus};
+
+const VERSION: u32 = 1;
+
+/// Asks an installed program for its version.
+pub trait Toolchains {
+    /// The first line PROGRAM prints for ARGS, or why it printed none.
+    fn version(&self, program: &str, args: &[&str]) -> std::result::Result<String, String>;
+}
+
+/// What the composition root read before the report.
+pub struct Inputs<'a> {
+    /// The store's status, or why it could not be read.
+    pub store: std::result::Result<StoreStatus, String>,
+    /// What the repository's HEAD tracks and asks for.
+    pub repository: std::result::Result<Repository, String>,
+    /// Host executables the plugin may run in.
+    pub hosts: &'a [String],
+}
+
+/// The repository at HEAD, as far as the report needs it.
+pub struct Repository {
+    pub paths: Vec<String>,
+    /// The isolation the root policy requires.
+    pub isolation: Isolation,
+    pub diagnostics: Vec<String>,
+}
+
+impl Repository {
+    pub fn new(paths: Vec<String>, policy: &RepositoryPolicy) -> Self {
+        Self {
+            paths,
+            isolation: policy
+                .verification
+                .map(|verification| verification.isolation)
+                .unwrap_or_default(),
+            diagnostics: policy.diagnostics.clone(),
+        }
+    }
+}
+
+/// What `haydn doctor` reports.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DoctorReport {
+    pub schema_version: u32,
+    /// No item is `missing`.
+    pub ready: bool,
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Item {
+    pub check: Check,
+    /// The tool, host or resource checked.
+    pub name: String,
+    pub state: State,
+    pub detail: String,
+    /// What to do about a `warning` or `missing` item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    Git,
+    Store,
+    Repository,
+    Policy,
+    Container,
+    Toolchain,
+    Host,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Ok,
+    Warning,
+    Missing,
+}
+
+impl Item {
+    fn new(check: Check, name: &str, state: State, detail: String, fix: Option<&str>) -> Self {
+        Self {
+            check,
+            name: name.to_owned(),
+            state,
+            detail,
+            fix: fix.map(str::to_owned),
+        }
+    }
+}
+
+/// A tool a tracked build file calls for.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Need {
+    language: &'static str,
+    program: &'static str,
+    args: &'static [&'static str],
+    /// The tracked file that calls for it.
+    marker: String,
+}
+
+/// Build files by name, the language they imply, and the program that
+/// language's verifiers run. A tracked wrapper script stands in for its
+/// build tool.
+type Toolchain = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    Option<&'static str>,
+);
+
+const TOOLCHAINS: &[Toolchain] = &[
+    ("package.json", "node", "node", &["--version"], None),
+    ("pnpm-lock.yaml", "node", "pnpm", &["--version"], None),
+    ("yarn.lock", "node", "yarn", &["--version"], None),
+    ("bun.lock", "node", "bun", &["--version"], None),
+    ("bun.lockb", "node", "bun", &["--version"], None),
+    ("pyproject.toml", "python", "python3", &["--version"], None),
+    (
+        "requirements.txt",
+        "python",
+        "python3",
+        &["--version"],
+        None,
+    ),
+    ("setup.py", "python", "python3", &["--version"], None),
+    ("Pipfile", "python", "python3", &["--version"], None),
+    ("uv.lock", "python", "uv", &["--version"], None),
+    ("poetry.lock", "python", "poetry", &["--version"], None),
+    ("pom.xml", "java", "java", &["-version"], None),
+    ("pom.xml", "java", "mvn", &["--version"], Some("mvnw")),
+    ("build.gradle", "java", "java", &["-version"], None),
+    (
+        "build.gradle",
+        "java",
+        "gradle",
+        &["--version"],
+        Some("gradlew"),
+    ),
+    ("build.gradle.kts", "java", "java", &["-version"], None),
+    (
+        "build.gradle.kts",
+        "java",
+        "gradle",
+        &["--version"],
+        Some("gradlew"),
+    ),
+    ("Project.toml", "julia", "julia", &["--version"], None),
+    ("go.mod", "go", "go", &["version"], None),
+    ("Cargo.toml", "rust", "cargo", &["--version"], None),
+    ("global.json", "dotnet", "dotnet", &["--version"], None),
+    (".csproj", "dotnet", "dotnet", &["--version"], None),
+    (".fsproj", "dotnet", "dotnet", &["--version"], None),
+    (".sln", "dotnet", "dotnet", &["--version"], None),
+    ("Gemfile", "ruby", "ruby", &["--version"], None),
+    ("composer.json", "php", "php", &["--version"], None),
+    ("mix.exs", "elixir", "elixir", &["--version"], None),
+    ("Package.swift", "swift", "swift", &["--version"], None),
+];
+
+/// The toolchains the tracked build files call for, one per program.
+fn needs(paths: &[String]) -> Vec<Need> {
+    let names = paths
+        .iter()
+        .map(|path| path.rsplit('/').next().unwrap_or(path))
+        .collect::<BTreeSet<_>>();
+    let mut needs = Vec::<Need>::new();
+    for path in paths {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        for &(marker, language, program, args, wrapper) in TOOLCHAINS {
+            let matches = if marker.starts_with('.') {
+                name.ends_with(marker)
+            } else {
+                name == marker
+            };
+            if !matches
+                || wrapper.is_some_and(|wrapper| names.contains(wrapper))
+                || needs.iter().any(|need| need.program == program)
+            {
+                continue;
+            }
+            needs.push(Need {
+                language,
+                program,
+                args,
+                marker: path.clone(),
+            });
+        }
+    }
+    needs.sort();
+    needs
+}
+
+/// Check the environment against what the store, the policy and the
+/// tracked build files need.
+pub fn report(
+    inputs: Inputs<'_>,
+    tools: &dyn Toolchains,
+    container: &dyn ContainerProbe,
+) -> DoctorReport {
+    let mut items = vec![match tools.version("git", &["--version"]) {
+        Ok(version) => Item::new(Check::Git, "git", State::Ok, version, None),
+        Err(error) => Item::new(
+            Check::Git,
+            "git",
+            State::Missing,
+            error,
+            Some("install git and put it on PATH"),
+        ),
+    }];
+    items.push(store(inputs.store));
+    let required = match inputs.repository {
+        Ok(Repository {
+            paths,
+            isolation,
+            diagnostics,
+        }) => {
+            items.push(Item::new(
+                Check::Repository,
+                "repository",
+                State::Ok,
+                format!("{} tracked files at HEAD", paths.len()),
+                None,
+            ));
+            items.push(match diagnostics.first() {
+                None => Item::new(
+                    Check::Policy,
+                    "policy",
+                    State::Ok,
+                    "the policy at HEAD reads without diagnostics".to_owned(),
+                    None,
+                ),
+                Some(first) => Item::new(
+                    Check::Policy,
+                    "policy",
+                    State::Warning,
+                    format!("{first} ({} diagnostics in all)", diagnostics.len()),
+                    Some("run haydn discover and correct the policy it reports"),
+                ),
+            });
+            for need in needs(&paths) {
+                items.push(toolchain(&need, tools));
+            }
+            isolation
+        }
+        Err(error) => {
+            items.push(Item::new(
+                Check::Repository,
+                "repository",
+                State::Missing,
+                error,
+                Some("run doctor inside a git repository or pass --repo"),
+            ));
+            Isolation::Process
+        }
+    };
+    items.push(match (container.respond(), required) {
+        (Ok(()), _) => Item::new(
+            Check::Container,
+            "container",
+            State::Ok,
+            "a container runtime responded".to_owned(),
+            None,
+        ),
+        (Err(error), Isolation::Container) => Item::new(
+            Check::Container,
+            "container",
+            State::Missing,
+            format!("{error}; the root policy requires container isolation"),
+            Some("start docker or podman, or point --docker-socket at a running daemon"),
+        ),
+        (Err(error), Isolation::Process) => Item::new(
+            Check::Container,
+            "container",
+            State::Warning,
+            format!("{error}; verification falls back to a host process"),
+            Some("start docker or podman to isolate verification in a container"),
+        ),
+    });
+    items.extend(hosts(inputs.hosts, tools));
+    DoctorReport {
+        schema_version: VERSION,
+        ready: items.iter().all(|item| item.state != State::Missing),
+        items,
+    }
+}
+
+fn store(status: std::result::Result<StoreStatus, String>) -> Item {
+    let status = match status {
+        Ok(status) => status,
+        Err(error) => {
+            return Item::new(
+                Check::Store,
+                "store",
+                State::Missing,
+                error,
+                Some("check that the store path is readable, or pass --store"),
+            );
+        }
+    };
+    let (state, detail, fix) = match status.compatibility {
+        Compatibility::Current => (State::Ok, "the store accepts work", None),
+        Compatibility::Missing => (
+            State::Ok,
+            "no store yet; the first state change creates it",
+            None,
+        ),
+        Compatibility::UpgradeAvailable => (
+            State::Warning,
+            "the store is in an older format and accepts no work",
+            Some("run haydn store upgrade"),
+        ),
+        Compatibility::Newer => (
+            State::Missing,
+            "a newer release wrote the store",
+            Some("install the release that wrote it"),
+        ),
+        Compatibility::Foreign => (
+            State::Missing,
+            "the file is not a haydn run store",
+            Some("pass --store with a run store path"),
+        ),
+        Compatibility::Snapshot => (
+            State::Missing,
+            "the store is an inspection-only backup",
+            Some("pass --store with a live run store"),
+        ),
+    };
+    Item::new(
+        Check::Store,
+        "store",
+        state,
+        format!("{}: {detail}", status.path),
+        fix,
+    )
+}
+
+fn toolchain(need: &Need, tools: &dyn Toolchains) -> Item {
+    match tools.version(need.program, need.args) {
+        Ok(version) => Item::new(
+            Check::Toolchain,
+            need.program,
+            State::Ok,
+            format!("{version} ({} for {})", need.language, need.marker),
+            None,
+        ),
+        Err(error) => Item::new(
+            Check::Toolchain,
+            need.program,
+            State::Missing,
+            format!("{error}; {} calls for {}", need.marker, need.language),
+            Some(&format!(
+                "install {} and put it on PATH before verifying",
+                need.program
+            )),
+        ),
+    }
+}
+
+fn hosts(names: &[String], tools: &dyn Toolchains) -> Vec<Item> {
+    let found = names
+        .iter()
+        .filter_map(|name| {
+            tools
+                .version(name, &["--version"])
+                .ok()
+                .map(|version| Item::new(Check::Host, name, State::Ok, version, None))
+        })
+        .collect::<Vec<_>>();
+    if !found.is_empty() {
+        return found;
+    }
+    let detail = if names.is_empty() {
+        "no host executables were named".to_owned()
+    } else {
+        format!("none of {} responded", names.join(", "))
+    };
+    vec![Item::new(
+        Check::Host,
+        "hosts",
+        State::Warning,
+        detail,
+        Some(
+            "install a host the plugin supports, or run doctor through the plugin's scripts/haydn",
+        ),
+    )]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    struct Fake(BTreeMap<&'static str, &'static str>);
+
+    impl Toolchains for Fake {
+        fn version(&self, program: &str, _: &[&str]) -> std::result::Result<String, String> {
+            self.0
+                .get(program)
+                .map(|version| (*version).to_owned())
+                .ok_or_else(|| format!("{program} is not on PATH"))
+        }
+    }
+
+    impl ContainerProbe for Fake {
+        fn respond(&self) -> std::result::Result<(), String> {
+            self.0
+                .contains_key("docker")
+                .then_some(())
+                .ok_or_else(|| "no container runtime".to_owned())
+        }
+    }
+
+    fn paths(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn build_files_call_for_their_toolchains_once() {
+        let found = needs(&paths(&[
+            "app/package.json",
+            "web/package.json",
+            "svc/build.gradle.kts",
+            "svc/gradlew",
+            "lib/pom.xml",
+            "src/App.csproj",
+        ]));
+        let programs = found.iter().map(|need| need.program).collect::<Vec<_>>();
+        assert_eq!(programs, ["dotnet", "java", "mvn", "node"]);
+    }
+
+    #[test]
+    fn a_required_container_is_missing_and_an_optional_one_warns() {
+        let tools = Fake(BTreeMap::from([("git", "git version 2.45.0")]));
+        let repository = |paths, isolation| Repository {
+            paths,
+            isolation,
+            diagnostics: Vec::new(),
+        };
+        let optional = report(
+            Inputs {
+                store: Err("unreadable".to_owned()),
+                repository: Ok(repository(paths(&["go.mod"]), Isolation::Process)),
+                hosts: &[],
+            },
+            &tools,
+            &tools,
+        );
+        let states = optional
+            .items
+            .iter()
+            .map(|item| (item.name.as_str(), item.state))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(states["git"], State::Ok);
+        assert_eq!(states["store"], State::Missing);
+        assert_eq!(states["go"], State::Missing);
+        assert_eq!(states["container"], State::Warning);
+        assert_eq!(states["hosts"], State::Warning);
+        assert!(!optional.ready);
+
+        let required = report(
+            Inputs {
+                store: Err("unreadable".to_owned()),
+                repository: Ok(repository(Vec::new(), Isolation::Container)),
+                hosts: &[],
+            },
+            &tools,
+            &tools,
+        );
+        let container = required.items.iter().find(|item| item.name == "container");
+        assert_eq!(container.map(|item| item.state), Some(State::Missing));
+    }
+}

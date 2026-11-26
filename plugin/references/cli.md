@@ -6,6 +6,7 @@ Every command prints one JSON document on standard output and exits non-zero wit
 
 | Question | Command |
 | --- | --- |
+| Can this machine run haydn and the repository's verifiers? | `doctor [--repo PATH] [--store PATH]`; each item is `ok`, `warning` or `missing` with a `fix` |
 | Which rules, verifiers, and instruction sources apply to a tree? | `discover --repo . --policy-ref REF [--scope PATH]... [--intent TERM] [--instruction-source PATH]...` |
 | What exactly is this source on that tree? | `read-source --repo . --tree TREE_ID --path PATH` |
 | What changed between two trees, pinned to tree IDs? | `review --repo . --base REF --candidate REF` |
@@ -27,6 +28,8 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | How do a run's design experiments compare? | `experiments --run RUN_UUID [--store PATH]` |
 | Which presets and extensions does a catalog offer? | `catalog list [--dir PATH \| --git URL --ref REF]`, then `catalog show NAME [--extension] [--version V] [--digest D]`; see [catalogs](catalogs.md) |
 | Which extensions does the root policy pin, and do they resolve? | `extension list\|check --repo . --policy-ref REF`; `extension show ID --repo . --policy-ref REF` prints its skills |
+
+`doctor` through the wrapper also looks for each host executable the plugin supports.
 
 `discover` through the wrapper also reads `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, and `GEMINI.md` at any depth. The core alone reads only tool-neutral sources.
 

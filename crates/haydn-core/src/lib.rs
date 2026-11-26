@@ -15,6 +15,7 @@ pub mod commands;
 pub mod contract;
 pub mod coordinator;
 pub mod dependencies;
+pub mod doctor;
 pub mod gates;
 pub mod generated;
 pub mod hooks;
