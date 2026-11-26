@@ -5,6 +5,7 @@
 //! presence, runtime use, and advisories stay reported coverage gaps.
 
 mod lockfiles;
+mod node_locks;
 mod version;
 
 use std::cmp::Ordering;
@@ -186,6 +187,8 @@ enum Format {
     GoSum,
     Uv,
     Poetry,
+    Yarn,
+    Pnpm,
 }
 
 /// Classify a repository path by its file name.
@@ -197,7 +200,9 @@ fn classify(path: &str) -> Option<(Ecosystem, FileRole, Option<Format>)> {
         "Cargo.lock" => (Cargo, Lockfile, Some(Format::Cargo)),
         "package.json" => (Npm, Manifest, None),
         "package-lock.json" | "npm-shrinkwrap.json" => (Npm, Lockfile, Some(Format::Npm)),
-        "yarn.lock" | "pnpm-lock.yaml" | "bun.lock" => (Npm, Lockfile, None),
+        "yarn.lock" => (Npm, Lockfile, Some(Format::Yarn)),
+        "pnpm-lock.yaml" => (Npm, Lockfile, Some(Format::Pnpm)),
+        "bun.lock" => (Npm, Lockfile, None),
         "go.mod" => (Go, Manifest, None),
         "go.sum" => (Go, Lockfile, Some(Format::GoSum)),
         "pyproject.toml" | "requirements.txt" | "Pipfile" => (Pypi, Manifest, None),
@@ -219,6 +224,8 @@ fn format_name(format: Format) -> &'static str {
         Format::GoSum => "go-mod-and-sum",
         Format::Uv => "uv-lock",
         Format::Poetry => "poetry-lock",
+        Format::Yarn => "yarn-lock-v1-berry",
+        Format::Pnpm => "pnpm-lock-v6-v9",
     }
 }
 
@@ -441,6 +448,13 @@ fn resolve(side: &Side, format: Format, path: &str) -> std::result::Result<Resol
         Format::Npm => lockfiles::npm(&text),
         Format::Uv => lockfiles::uv(&text),
         Format::Poetry => lockfiles::poetry(&text),
+        Format::Yarn | Format::Pnpm => {
+            let manifest = side.read(&format!("{}package.json", prefix(directory(path))))?;
+            match format {
+                Format::Yarn => node_locks::yarn(&text, manifest.as_deref()),
+                _ => node_locks::pnpm(&text, manifest.as_deref()),
+            }
+        }
         Format::GoSum => {
             let sums = side.read(&format!("{}go.sum", prefix(directory(path))))?;
             lockfiles::go(&text, sums.as_deref())

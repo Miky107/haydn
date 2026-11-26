@@ -7,7 +7,7 @@ default-run = "haydn"
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
-marked-yaml = "=0.8.0"
+marked-yaml = { version = "=0.8.0", features = ["serde"] }
 percent-encoding = "=2.3.2"
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 rusqlite = { version = "0.38", features = ["bundled"] }

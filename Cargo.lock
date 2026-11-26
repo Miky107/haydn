@@ -448,6 +448,7 @@ checksum = "3a76cf4e66a8ffccfce983161b0faafe61a5ef03fe875ef2e3deb897e4e915fa"
 dependencies = [
  "doc-comment",
  "hashlink 0.10.0",
+ "serde",
  "yaml-rust2",
 ]
 

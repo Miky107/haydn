@@ -32,7 +32,7 @@ pub struct Resolution {
 }
 
 impl Resolution {
-    fn root(&mut self, name: &str, dependencies: impl IntoIterator<Item = String>) {
+    pub(super) fn root(&mut self, name: &str, dependencies: impl IntoIterator<Item = String>) {
         self.roots
             .entry(name.to_owned())
             .or_default()

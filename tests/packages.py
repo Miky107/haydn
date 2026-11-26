@@ -205,26 +205,114 @@ class PackageTests(unittest.TestCase):
         self.assertEqual((flask["kind"], flask["after"]["role"]), ("integrity_changed", "production"))
         self.assertNotIn("source", flask["after"], "the default index stays unestablished")
 
+    def test_yarn_classic_and_berry_selections_with_manifest_roles(self):
+        manifest = json.dumps({"name": "web", "dependencies": {"left": "^1"}, "devDependencies": {"tap": "^1"}})
+
+        def classic(left):
+            return (
+                "# yarn lockfile v1\n\n\n"
+                f'left@^1:\n  version "{left}"\n  resolved "https://r/left-{left}.tgz"\n'
+                f'  integrity sha512-left{left}\n  dependencies:\n    pad "^2"\n\n'
+                'pad@^2:\n  version "2.0.0"\n  integrity sha512-pad\n\n'
+                'tap@^1:\n  version "1.0.0"\n'
+            )
+
+        def berry(pad):
+            return (
+                "__metadata:\n  version: 8\n  cacheKey: 10\n\n"
+                '"left@npm:^1":\n  version: 1.0.0\n  resolution: "left@npm:1.0.0"\n'
+                '  dependencies:\n    pad: "npm:^2"\n  checksum: 10c0/left\n  linkType: hard\n\n'
+                f'"pad@npm:^2":\n  version: 2.0.0\n  resolution: "pad@{pad}"\n  linkType: hard\n\n'
+                '"app@workspace:.":\n  version: 0.0.0-use.local\n  resolution: "app@workspace:."\n'
+                '  dependencies:\n    left: "npm:^1"\n  linkType: soft\n'
+            )
+
+        baseline = self.fixture.tree({
+            "web/package.json": manifest, "web/yarn.lock": classic("1.0.0"),
+            "app/yarn.lock": berry("npm:2.0.0"),
+        })
+        candidate = self.fixture.tree({
+            "web/yarn.lock": classic("1.1.0").replace("pad@^2:", '"pad@^2", "pad@^2.0":'),
+            "app/yarn.lock": berry("https://example.com/pad-2.0.0.tgz"),
+        })
+        report = self.compare(baseline, candidate)
+        files = {entry["path"]: entry for entry in report["files"]}
+        self.assertEqual(files["web/yarn.lock"]["format"], "yarn-lock-v1-berry")
+        web = self.changes(report, "web/yarn.lock")
+        self.assertEqual({name: change["kind"] for name, change in web.items()}, {"left": "upgraded"})
+        self.assertEqual(web["left"]["path"], ["web", "left"])
+        self.assertEqual(web["left"]["after"]["role"], "production")
+        self.assertEqual(web["left"]["after"]["integrity"], "sha512-left1.1.0")
+        app = self.changes(report, "app/yarn.lock")
+        self.assertEqual(app["pad"]["kind"], "source_changed")
+        self.assertNotIn("source", app["pad"]["before"], "the default registry stays unestablished")
+        self.assertEqual(app["pad"]["after"]["source"], "https://example.com/pad-2.0.0.tgz")
+        self.assertEqual(app["pad"]["path"], ["app", "left", "pad"])
+
+    def test_pnpm_importers_snapshots_and_build_scripts(self):
+        def v9(left):
+            return (
+                "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n"
+                f"      left:\n        specifier: ^1\n        version: {left}\n"
+                "    devDependencies:\n      tap:\n        specifier: ^1\n        version: 1.0.0\n\n"
+                f"packages:\n\n  left@{left}:\n    resolution: {{integrity: sha512-left{left}}}\n\n"
+                "  pad@2.0.0:\n    resolution: {integrity: sha512-pad}\n\n"
+                "  tap@1.0.0:\n    resolution: {integrity: sha512-tap}\n\n"
+                f"snapshots:\n\n  left@{left}:\n    dependencies:\n      pad: 2.0.0\n\n"
+                "  pad@2.0.0: {}\n\n  tap@1.0.0:\n    dependencies:\n      pad: 2.0.0\n"
+            )
+
+        def v6(version, build):
+            return (
+                "lockfileVersion: '6.0'\n\ndependencies:\n  native:\n"
+                f"    specifier: ^3\n    version: {version}\n\npackages:\n\n"
+                f"  /native@{version}:\n    resolution: {{integrity: sha512-native}}\n"
+                f"    requiresBuild: {build}\n    dev: false\n"
+            )
+
+        baseline = self.fixture.tree({
+            "ui/package.json": json.dumps({"name": "ui"}), "ui/pnpm-lock.yaml": v9("1.0.0"),
+            "cli/pnpm-lock.yaml": v6("3.0.0", "false"),
+        })
+        candidate = self.fixture.tree({
+            "ui/pnpm-lock.yaml": v9("0.9.0"), "cli/pnpm-lock.yaml": v6("3.1.0", "true"),
+        })
+        report = self.compare(baseline, candidate)
+        files = {entry["path"]: entry for entry in report["files"]}
+        self.assertEqual(files["ui/pnpm-lock.yaml"]["format"], "pnpm-lock-v6-v9")
+        ui = self.changes(report, "ui/pnpm-lock.yaml")
+        self.assertEqual({name: change["kind"] for name, change in ui.items()}, {"left": "downgraded"})
+        self.assertEqual(ui["left"]["path"], ["ui", "left"])
+        self.assertEqual(ui["left"]["after"]["role"], "production")
+        native = self.changes(report, "cli/pnpm-lock.yaml")["native"]
+        self.assertEqual(native["kind"], "upgraded")
+        self.assertEqual(native["path"], [".", "native"])
+        self.assertTrue(native["after"]["install_script"])
+        self.assertIn(("install_script_not_observed", "native@3.1.0"), self.gaps(report))
+
     def test_unsupported_and_unreadable_lockfiles_are_coverage_gaps(self):
         baseline = self.fixture.tree({
-            "a/yarn.lock": "# v1\n", "b/package-lock.json": npm_lock({}),
+            "a/bun.lock": "{}\n", "b/package-lock.json": npm_lock({}),
             "c/package-lock.json": json.dumps({"lockfileVersion": 1, "dependencies": {}}),
             "Cargo.toml": "[package]\n", "Cargo.lock": cargo_lock(),
         })
         candidate = self.fixture.tree({
-            "a/yarn.lock": "# v1\nleft@^1:\n", "b/package-lock.json": '{"lockfileVersion": 3, "packages": ',
+            "a/bun.lock": '{"lockfileVersion": 1}\n', "b/package-lock.json": '{"lockfileVersion": 3, "packages": ',
             "c/package-lock.json": json.dumps({"lockfileVersion": 1, "dependencies": {"x": {}}}),
             "Cargo.toml": "[package]\nname = 'x'\n",
+            "d/yarn.lock": "left@^1:\n", "e/pnpm-lock.yaml": "lockfileVersion: 5.4\n",
         })
         report = self.compare(baseline, candidate)
         self.assertEqual(report["changes"], [])
         gaps = self.gaps(report)
-        self.assertIn(("unsupported_format", "a/yarn.lock"), gaps)
+        self.assertIn(("unsupported_format", "a/bun.lock"), gaps)
+        self.assertIn(("unreadable", "d/yarn.lock"), gaps)
+        self.assertIn(("unreadable", "e/pnpm-lock.yaml"), gaps)
         self.assertIn(("unreadable", "b/package-lock.json"), gaps)
         self.assertIn(("unreadable", "c/package-lock.json"), gaps)
         self.assertNotIn("installed_inventory_not_observed", {kind for kind, _ in gaps})
         files = {entry["path"]: entry for entry in report["files"]}
-        self.assertNotIn("format", files["a/yarn.lock"])
+        self.assertNotIn("format", files["a/bun.lock"])
         self.assertEqual(files["Cargo.toml"]["pairing"], "manifest_without_lockfile")
         self.assertEqual(self.compare(candidate, candidate)["files"], [])
 
