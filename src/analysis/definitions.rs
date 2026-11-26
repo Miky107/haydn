@@ -1,10 +1,11 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::Result;
 
@@ -12,7 +13,7 @@ use super::ports::{DefinitionProvider, SnapshotReader};
 
 pub const MAX_CONTEXT_FILES: usize = 16;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, JsonSchema)]
 pub struct Occurrence<'a> {
     pub tree: &'a str,
     pub path: &'a str,
@@ -29,18 +30,20 @@ pub struct DefinitionSide<'a> {
     pub provider: &'a dyn DefinitionProvider,
 }
 
-#[derive(PartialEq, Eq, Serialize)]
+#[derive(PartialEq, Eq, Serialize, JsonSchema)]
 pub struct DefinitionIdentity {
     pub method: &'static str,
     pub server: String,
     pub version: String,
     pub artifact: String,
+    /// The server's own configuration, opaque to Haydn: reports compare it
+    /// only for equality.
     pub configuration: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub configuration_source: Option<String>,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 pub enum Encoding {
     #[serde(rename = "utf-8")]
     Utf8,
@@ -50,7 +53,7 @@ pub enum Encoding {
     Utf32,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
 pub struct Position {
     pub line: usize,
     pub character: usize,
@@ -74,58 +77,182 @@ pub struct DefinitionObservation {
     pub coverage_gaps: BTreeSet<&'static str>,
 }
 
-pub fn compare(
+/// The `definitions` report, or the record of a declined comparison.
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum DefinitionReport<'a> {
+    Compared {
+        schema_version: u32,
+        repository: PathBuf,
+        baseline: Box<SideObservation<'a>>,
+        candidate: Box<SideObservation<'a>>,
+        comparison: Outcome,
+        context: Vec<String>,
+        /// Whether the server configurations differ; null unless both sides
+        /// were observed.
+        configuration_changed: Option<bool>,
+    },
+    Cancelled {
+        schema_version: u32,
+        comparison: Cancelled,
+    },
+}
+
+impl DefinitionReport<'_> {
+    pub fn cancelled() -> Self {
+        Self::Cancelled {
+            schema_version: 1,
+            comparison: Cancelled::Cancelled,
+        }
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Cancelled {
+    Cancelled,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    CoverageIncomplete,
+    ProvidersNotComparable,
+    SameLocations,
+    ChangedLocations,
+}
+
+/// What one side's definition provider reported, or why it could not.
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum SideObservation<'a> {
+    Observed {
+        occurrence: Occurrence<'a>,
+        status: Resolution,
+        provider: DefinitionIdentity,
+        encoding: Encoding,
+        provider_position: Option<Position>,
+        coverage_gaps: BTreeSet<&'static str>,
+        locations: Vec<Location>,
+    },
+    Unavailable {
+        occurrence: Occurrence<'a>,
+        status: Unavailable,
+        diagnostic: String,
+    },
+}
+
+#[derive(PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Resolution {
+    Resolved,
+    Partial,
+    Unresolved,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Unavailable {
+    Unavailable,
+}
+
+#[derive(PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Location {
+    pub path: String,
+    pub start_byte: usize,
+    pub end_byte: usize,
+}
+
+/// What the operator approves before a definition comparison runs.
+#[derive(Serialize)]
+pub struct Approval<'a, P, C> {
+    pub repository: &'a Path,
+    pub baseline: Occurrence<'a>,
+    pub candidate: Occurrence<'a>,
+    pub context: &'a [String],
+    pub provider: P,
+    pub compile_database: Option<(&'a str, &'a Path)>,
+    pub baseline_configuration: C,
+    pub candidate_configuration: C,
+}
+
+pub fn compare<'a>(
     snapshots: &dyn SnapshotReader,
     repository: &Path,
-    baseline: DefinitionSide<'_>,
-    candidate: DefinitionSide<'_>,
+    baseline: DefinitionSide<'a>,
+    candidate: DefinitionSide<'a>,
     context: &[String],
-) -> Result<Value> {
+) -> Result<DefinitionReport<'a>> {
     if context.len() > MAX_CONTEXT_FILES {
         return Err("definition comparison accepts up to 16 context files".into());
     }
     let before = observe(baseline.provider, snapshots, baseline.occurrence, context);
     let after = observe(candidate.provider, snapshots, candidate.occurrence, context);
-    let configuration_changed = before
-        .get("provider")
-        .zip(after.get("provider"))
-        .map(|(before, after)| before["configuration"] != after["configuration"]);
-    let comparison = if before["status"] != "resolved" || after["status"] != "resolved" {
-        "coverage_incomplete"
-    } else if ["method", "server", "version", "artifact"]
-        .iter()
-        .any(|field| before["provider"][*field] != after["provider"][*field])
-    {
-        "providers_not_comparable"
-    } else if before["locations"] == after["locations"] {
-        "same_locations"
-    } else {
-        "changed_locations"
+    let (configuration_changed, comparison) = match (&before, &after) {
+        (
+            SideObservation::Observed {
+                status: old_status,
+                provider: old,
+                locations: old_locations,
+                ..
+            },
+            SideObservation::Observed {
+                status: new_status,
+                provider: new,
+                locations: new_locations,
+                ..
+            },
+        ) => {
+            let comparison =
+                if *old_status != Resolution::Resolved || *new_status != Resolution::Resolved {
+                    Outcome::CoverageIncomplete
+                } else if old.method != new.method
+                    || old.server != new.server
+                    || old.version != new.version
+                    || old.artifact != new.artifact
+                {
+                    Outcome::ProvidersNotComparable
+                } else if old_locations == new_locations {
+                    Outcome::SameLocations
+                } else {
+                    Outcome::ChangedLocations
+                };
+            (Some(old.configuration != new.configuration), comparison)
+        }
+        _ => (None, Outcome::CoverageIncomplete),
     };
-    Ok(json!({
-        "schema_version": 1, "repository": repository, "baseline": before, "candidate": after,
-        "comparison": comparison, "context": context,
-        "configuration_changed": configuration_changed,
-    }))
-}
-
-fn observe(
-    provider: &dyn DefinitionProvider,
-    snapshots: &dyn SnapshotReader,
-    occurrence: Occurrence<'_>,
-    context: &[String],
-) -> Value {
-    observe_snapshot(provider, snapshots, occurrence, context).unwrap_or_else(|error| {
-        json!({"occurrence": occurrence, "status": "unavailable", "diagnostic": error.to_string()})
+    Ok(DefinitionReport::Compared {
+        schema_version: 1,
+        repository: repository.to_owned(),
+        baseline: Box::new(before),
+        candidate: Box::new(after),
+        comparison,
+        context: context.to_vec(),
+        configuration_changed,
     })
 }
 
-fn observe_snapshot(
+fn observe<'a>(
     provider: &dyn DefinitionProvider,
     snapshots: &dyn SnapshotReader,
-    occurrence: Occurrence<'_>,
+    occurrence: Occurrence<'a>,
     context: &[String],
-) -> Result<Value> {
+) -> SideObservation<'a> {
+    observe_snapshot(provider, snapshots, occurrence, context).unwrap_or_else(|error| {
+        SideObservation::Unavailable {
+            occurrence,
+            status: Unavailable::Unavailable,
+            diagnostic: error.to_string(),
+        }
+    })
+}
+
+fn observe_snapshot<'a>(
+    provider: &dyn DefinitionProvider,
+    snapshots: &dyn SnapshotReader,
+    occurrence: Occurrence<'a>,
+    context: &[String],
+) -> Result<SideObservation<'a>> {
     let requested: BTreeSet<_> = context
         .iter()
         .map(String::as_str)
@@ -184,17 +311,28 @@ fn observe_snapshot(
         }
     }
     let status = if !observed.coverage_gaps.is_empty() {
-        "partial"
+        Resolution::Partial
     } else if locations.is_empty() {
-        "unresolved"
+        Resolution::Unresolved
     } else {
-        "resolved"
+        Resolution::Resolved
     };
-    Ok(json!({
-        "occurrence": occurrence, "status": status, "provider": observed.provider,
-        "encoding": observed.encoding, "provider_position": provider_position, "coverage_gaps": observed.coverage_gaps,
-        "locations": locations.into_iter().map(|(path, start_byte, end_byte)| json!({"path": path, "start_byte": start_byte, "end_byte": end_byte})).collect::<Vec<_>>(),
-    }))
+    Ok(SideObservation::Observed {
+        occurrence,
+        status,
+        provider: observed.provider,
+        encoding: observed.encoding,
+        provider_position,
+        coverage_gaps: observed.coverage_gaps,
+        locations: locations
+            .into_iter()
+            .map(|(path, start_byte, end_byte)| Location {
+                path,
+                start_byte,
+                end_byte,
+            })
+            .collect(),
+    })
 }
 
 pub fn position_at(text: &str, offset: usize, encoding: Encoding) -> Option<Position> {
@@ -243,6 +381,7 @@ fn offset_at(text: &str, position: Position, encoding: Encoding) -> Option<usize
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn maps_only_exact_positions_across_unicode_and_crlf() {
@@ -346,7 +485,8 @@ mod tests {
             occurrence,
             provider: &Provider,
         };
-        let report = compare(&Snapshot, Path::new("/repo"), side(), side(), &[])?;
+        let report =
+            serde_json::to_value(compare(&Snapshot, Path::new("/repo"), side(), side(), &[])?)?;
         assert_eq!(report["comparison"], "coverage_incomplete");
         assert_eq!(
             report["baseline"]["locations"],

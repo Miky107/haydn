@@ -14,7 +14,7 @@ use haydn::coordinator::{
     ports::{Executor, Operator, RunContext},
     respond,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use haydn::repository::{self, RepositoryView};
 use haydn::{Result, checkpoint, commands, contract, coordinator, review};
@@ -454,12 +454,18 @@ fn run(cli: Cli) -> Result<()> {
             };
             let before_provider = provider.configure(&repository, before, database);
             let after_provider = provider.configure(&repository, after, database);
-            let binding = json!({"repository": repository.root(), "baseline": before,
-                "candidate": after, "context": context, "provider": provider.binding(),
-                "compile_database": database, "baseline_configuration": before_provider.binding(),
-                "candidate_configuration": after_provider.binding()});
+            let binding = serde_json::to_value(definitions::Approval {
+                repository: repository.root(),
+                baseline: before,
+                candidate: after,
+                context: &context,
+                provider: provider.binding(),
+                compile_database: database,
+                baseline_configuration: before_provider.binding(),
+                candidate_configuration: after_provider.binding(),
+            })?;
             let presentation = format!("Approve one local definition comparison?\n{binding:#}");
-            if TerminalOperator.confirm(&presentation, "analyze")? {
+            serde_json::to_value(if TerminalOperator.confirm(&presentation, "analyze")? {
                 definitions::compare(
                     &repository,
                     repository.root(),
@@ -474,8 +480,8 @@ fn run(cli: Cli) -> Result<()> {
                     &context,
                 )?
             } else {
-                json!({"schema_version": 1, "comparison": "cancelled"})
-            }
+                definitions::DefinitionReport::cancelled()
+            })?
         }
         Command::Complexity {
             repo,
