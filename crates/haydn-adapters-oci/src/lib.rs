@@ -208,16 +208,12 @@ impl OciCli {
             "--ipc=none",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
-            "--pids-limit=64",
-            "--memory=256m",
-            "--cpus=1",
-            "--user=65534:65534",
             "--log-driver=local",
             "--log-opt=max-size=1m",
             "--log-opt=max-file=2",
             "--workdir=/repo",
-            "--env=HOME=/tmp",
-            "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m",
+        ]);
+        command.args(LIMITS).args([
             "--name",
             &name,
             "--label",
@@ -557,6 +553,16 @@ impl ContainerProbe for PathProbe {
     }
 }
 
+// plugin/references/coordinator.md states these to agents.
+const LIMITS: [&str; 6] = [
+    "--user=65534:65534",
+    "--env=HOME=/tmp",
+    "--memory=256m",
+    "--pids-limit=64",
+    "--cpus=1",
+    "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m",
+];
+
 fn is_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -575,6 +581,24 @@ fn check(output: &Capture, operation: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_coordinator_reference_states_the_container_limits() {
+        let reference = include_str!("../../../plugin/references/coordinator.md");
+        for (limit, stated) in LIMITS.iter().zip([
+            "user 65534",
+            "`HOME=/tmp`",
+            "256 MiB of memory",
+            "64 processes",
+            "one CPU",
+            "64 MiB `/tmp` that cannot hold executables",
+        ]) {
+            assert!(
+                reference.contains(stated),
+                "{limit} is not stated as {stated}"
+            );
+        }
+    }
 
     #[test]
     fn runner_options_are_recovered_from_an_approved_identity() {
