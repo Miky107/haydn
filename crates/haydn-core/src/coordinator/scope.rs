@@ -104,7 +104,7 @@ pub fn revise_scope(
         change.reconciling_attempts,
     );
     if !operator.confirm(&presentation, "revise")? {
-        return Ok(refuse(Disposition::Cancelled, "scope revision declined"));
+        return Ok(refuse(Disposition::Declined, "scope revision declined"));
     }
     drop(conn);
     dispatch(context, request, None, true)

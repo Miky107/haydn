@@ -470,8 +470,12 @@ pub fn approve(
     }
     let approved_runner = backend.identity();
     let isolation = backend.isolation();
+    let question = match isolation {
+        crate::isolation::Isolation::Container => "Approve one container execution?",
+        crate::isolation::Isolation::Process => "Approve one host process execution?",
+    };
     let mut presentation = format!(
-        "Approve one isolated execution?\nRepository: {:?}\nPolicy tree: {}\nRun paths: {:?}\nSubject: {}\nVerifier: {}\nSource: {:?}\nCriterion: {:?}\nCommand: {:?}\nRunner: {}\nIsolation: {}",
+        "{question}\nRepository: {:?}\nPolicy tree: {}\nRun paths: {:?}\nSubject: {}\nVerifier: {}\nSource: {:?}\nCriterion: {:?}\nCommand: {:?}\nRunner: {}\nIsolation: {}",
         run.repository,
         run.policy_tree,
         run.scope,
@@ -521,7 +525,7 @@ pub fn approve(
         )?;
     }
     if !operator.confirm(&presentation, "approve")? {
-        return Ok(refuse(Disposition::Cancelled, "approval declined"));
+        return Ok(refuse(Disposition::Declined, "approval declined"));
     }
     drop(conn);
     let tx = store.begin()?;
@@ -579,10 +583,7 @@ pub fn control_checkpoint(
         serde_json::to_string(&control)?
     );
     if !operator.confirm(&presentation, "confirm")? {
-        return Ok(refuse(
-            Disposition::Cancelled,
-            "checkpoint control declined",
-        ));
+        return Ok(refuse(Disposition::Declined, "checkpoint control declined"));
     }
     let request = Request::Submit {
         schema_version: 1,

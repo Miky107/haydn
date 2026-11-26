@@ -122,7 +122,7 @@ pub fn prepare_review(
     );
     if !operator.confirm(&presentation, "review")? {
         return Ok(refuse(
-            Disposition::Cancelled,
+            Disposition::Declined,
             "review packet release declined",
         ));
     }
@@ -236,7 +236,7 @@ pub fn record_review(
         );
         if !operator.confirm(&presentation, "attest")? {
             return Ok(refuse(
-                Disposition::Cancelled,
+                Disposition::Declined,
                 "independence attestation declined",
             ));
         }

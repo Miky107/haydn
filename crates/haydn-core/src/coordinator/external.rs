@@ -267,7 +267,7 @@ pub fn approve_external(
             draft.body,
         );
         if !operator.confirm(&presentation, "approve")? {
-            return Ok(refuse(Disposition::Cancelled, "draft approval declined"));
+            return Ok(refuse(Disposition::Declined, "draft approval declined"));
         }
     }
     drop(conn);

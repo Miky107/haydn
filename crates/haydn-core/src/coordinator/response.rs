@@ -41,7 +41,7 @@ pub struct Response {
 pub(super) enum Disposition {
     Unsupported(Reason),
     Rejected(Rejection),
-    Cancelled(Reason),
+    Declined(Reason),
     Stale(Reason),
     Conflict(Reason),
     Pending(Reason),
@@ -525,7 +525,7 @@ impl Response {
             IntegrationBlocked(refusal) => Some(&refusal.run_id),
             Unsupported(_)
             | Rejected(_)
-            | Cancelled(_)
+            | Declined(_)
             | Stale(_)
             | Conflict(_)
             | Pending(_)

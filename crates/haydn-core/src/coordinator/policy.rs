@@ -131,7 +131,7 @@ pub fn revise_policy(
         change.reconciling_attempts,
     );
     if !operator.confirm(&presentation, "revise")? {
-        return Ok(refuse(Disposition::Cancelled, "policy revision declined"));
+        return Ok(refuse(Disposition::Declined, "policy revision declined"));
     }
     drop(conn);
     dispatch(context, request, None, true)

@@ -354,7 +354,7 @@ pub fn dispose_finding(
     );
     if !operator.confirm(&presentation, word)? {
         return Ok(refuse(
-            Disposition::Cancelled,
+            Disposition::Declined,
             "finding disposition declined",
         ));
     }

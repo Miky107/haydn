@@ -916,8 +916,54 @@ fn a_host_process_approval_shows_the_path_the_command_sees() {
     .unwrap();
     let presentation = operator.0.into_inner();
     assert!(
+        presentation.starts_with("Approve one host process execution?\n"),
+        "{presentation}"
+    );
+    assert!(
         presentation.contains("\nPATH: /usr/bin:/bin; a program installed elsewhere"),
         "{presentation}"
+    );
+}
+
+#[test]
+fn a_declined_approval_says_declined_and_names_the_container() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    let reserved = world.reserve(&run, "reserve", "unit");
+    let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
+        panic!("{}", shown(&reserved));
+    };
+    struct Refuse(RefCell<String>);
+    impl Operator for Refuse {
+        fn require_available(&self) -> Result<()> {
+            Ok(())
+        }
+        fn confirm(&self, presentation: &str, _: &str) -> Result<bool> {
+            self.0.replace(presentation.to_owned());
+            Ok(false)
+        }
+    }
+    let operator = Refuse(RefCell::default());
+    let declined = approve(
+        &world.store,
+        &world.clock,
+        &operator,
+        &run,
+        &attempt_id,
+        &world.backend,
+        None,
+    )
+    .unwrap();
+    assert!(matches!(declined.disposition, Disposition::Declined(_)));
+    assert_eq!(
+        serde_json::to_value(&declined).unwrap()["disposition"],
+        "declined"
+    );
+    assert!(
+        operator
+            .0
+            .into_inner()
+            .starts_with("Approve one container execution?\n")
     );
 }
 

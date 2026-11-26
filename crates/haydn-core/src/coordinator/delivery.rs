@@ -455,7 +455,7 @@ pub fn deliver(
         serde_json::to_string(&preview)?
     );
     if !operator.confirm(&presentation, "deliver")? {
-        return Ok(refuse(Disposition::Cancelled, "local delivery declined"));
+        return Ok(refuse(Disposition::Declined, "local delivery declined"));
     }
     drop(conn);
     let tx = store.begin()?;

@@ -321,7 +321,7 @@ pub fn revise_task(
         obligations(&run),
     );
     if !operator.confirm(&presentation, "revise")? {
-        return Ok(refuse(Disposition::Cancelled, "task revision declined"));
+        return Ok(refuse(Disposition::Declined, "task revision declined"));
     }
     drop(conn);
     dispatch(context, request, None, true)
@@ -510,7 +510,7 @@ pub fn decide(
             chosen.label,
         );
         if !operator.confirm(&presentation, "decide")? {
-            return Ok(refuse(Disposition::Cancelled, "decision declined"));
+            return Ok(refuse(Disposition::Declined, "decision declined"));
         }
     }
     drop(conn);
