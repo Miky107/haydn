@@ -31,6 +31,26 @@ function words(args: string): string[] {
   return result;
 }
 
+// What `haydn hook` answered: hold or deny with a reason, or advise.
+type Verdict = { block?: string; context?: string };
+type Context = { cwd: string; agent?: { kind: string; id?: string }; sessionManager?: { getSessionId?(): string } };
+
+// omp can load an extension twice and runs subagents' events in the same
+// process, so a host event is answered once per process: a repeat gets the
+// first answer back and runs no second `haydn hook`.
+type Answer = { verdict: Verdict | undefined; expires: number };
+const answers = ((globalThis as Record<symbol, unknown>)[Symbol.for("haydn.omp")] ??= new Map<string, Answer>()) as Map<string, Answer>;
+function once(key: string | undefined, work: () => Verdict | undefined, window = Infinity) {
+  if (!key) return work();
+  const now = Date.now();
+  const known = answers.get(key);
+  if (known && known.expires > now) return known.verdict;
+  const verdict = work();
+  answers.set(key, { verdict, expires: now + window });
+  if (answers.size > 512) answers.delete(answers.keys().next().value!);
+  return verdict;
+}
+
 export default function (pi: ExtensionAPI) {
   const executable = fileURLToPath(new URL("./skills/haydn/scripts/haydn", import.meta.url));
   pi.registerCommand("haydn", {
@@ -52,28 +72,63 @@ export default function (pi: ExtensionAPI) {
 
   // `haydn hook` reads the payload in tests/fixtures/hooks/omp.json.
   const tools: Record<string, string> = { edit: "Edit", write: "Write", bash: "Bash" };
-  const decide = (event: "stop" | "pre-tool-use", payload: Record<string, unknown>) => {
+  const decide = (event: "stop" | "pre-tool-use" | "session-start", payload: Record<string, unknown>): Verdict | undefined => {
     const store = process.env.HAYDN_RUN_STORE;
     const argv = ["hook", event, ...(store ? ["--store", store] : [])];
     const result = spawnSync(executable, argv, { input: JSON.stringify(payload), encoding: "utf8", timeout: 30000 });
     if (result.status !== 0 || !result.stdout.trim()) return undefined;
-    const reply = JSON.parse(result.stdout);
-    return reply.hookSpecificOutput?.permissionDecisionReason ?? (reply.decision === "block" ? reply.reason : undefined);
+    try {
+      const reply = JSON.parse(result.stdout);
+      const block = reply.hookSpecificOutput?.permissionDecisionReason ?? (reply.decision === "block" ? reply.reason : undefined);
+      if (block) return { block };
+      const context = reply.hookSpecificOutput?.additionalContext;
+      return context ? { context } : undefined;
+    } catch {
+      return undefined;
+    }
   };
+  const sessionOf = (ctx: Context) => ctx.sessionManager?.getSessionId?.();
+
+  // Every agent's edits and commands are guarded, subagents included.
   pi.on("tool_call", async (event, ctx) => {
     const name = tools[event.toolName];
     if (!name) return;
     const input = event.input as Record<string, unknown>;
-    const reason = decide("pre-tool-use", {
-      cwd: ctx.cwd, hook_event_name: "PreToolUse", tool_name: name,
+    const id = event.toolCallId && `tool:${ctx.agent?.id}:${event.toolCallId}`;
+    const verdict = once(id, () => decide("pre-tool-use", {
+      cwd: ctx.cwd, hook_event_name: "PreToolUse", session_id: sessionOf(ctx), tool_name: name,
       tool_input: { file_path: input.path ?? input.file_path, command: input.command },
-    });
-    return reason ? { block: true, reason } : undefined;
+    }));
+    return verdict?.block ? { block: true, reason: verdict.block } : undefined;
   });
-  let held = false;
-  pi.on("agent_end", async (_event, ctx) => {
-    const reason = decide("stop", { cwd: ctx.cwd, hook_event_name: "Stop", stop_hook_active: held });
-    held = reason !== undefined;
-    if (reason) pi.sendUserMessage(reason, { deliverAs: "followUp" });
+
+  // Only the main agent's turn ends, and ends once: `agent_end` also fires
+  // for each subagent and after `session_stop`, so it cannot hold a stop.
+  pi.on("session_stop", async (event, ctx) => {
+    if (ctx.agent?.kind === "sub") return;
+    const last = event.messages?.at(-1) as { timestamp?: unknown } | undefined;
+    const id = event.messages && `stop:${event.session_id}:${event.messages.length}:${last?.timestamp}:${event.stop_hook_active}`;
+    const verdict = once(id, () => decide("stop", {
+      cwd: ctx.cwd, hook_event_name: "Stop", session_id: event.session_id, stop_hook_active: event.stop_hook_active === true,
+    }));
+    return verdict?.block ? { decision: "block", reason: verdict.block } : undefined;
+  });
+
+  // A session's start, and its compaction, are the main agent's; the advice
+  // rides on the next turn's context.
+  const begin = (ctx: Context, source: "startup" | "compact", key: string, window: number) => {
+    if (ctx.agent?.kind === "sub") return;
+    once(key, () => {
+      const verdict = decide("session-start", {
+        cwd: ctx.cwd, hook_event_name: "SessionStart", session_id: sessionOf(ctx), source,
+      });
+      if (verdict?.context) pi.sendMessage({ customType: "haydn-handoff", content: verdict.context, display: true }, { deliverAs: "nextTurn" });
+      return verdict;
+    }, window);
+  };
+  pi.on("session_start", async (_event, ctx) => begin(ctx, "startup", `start:${sessionOf(ctx)}`, 5000));
+  pi.on("session_compact", async (event, ctx) => {
+    const entry = (event as { compactionEntry?: { id?: string } }).compactionEntry?.id;
+    begin(ctx, "compact", `compact:${sessionOf(ctx)}:${entry ?? Date.now()}`, Infinity);
   });
 }

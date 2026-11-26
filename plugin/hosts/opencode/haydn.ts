@@ -1,45 +1,153 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // Translates opencode events into the hook payload `haydn hook` reads
-// (tests/fixtures/hooks/opencode.json) and runs the skills' wrapper.
+// (tests/fixtures/hooks/opencode.json) and runs the skills' wrapper. One
+// default export serves both plugin generations: `setup` is the 2.x entry
+// point and `server` the 1.x one; each calls the same `behaviour`.
 
 const executable = fileURLToPath(new URL("../skills/haydn/scripts/haydn", import.meta.url));
-const tools: Record<string, string> = { edit: "Edit", write: "Write", patch: "apply_patch", bash: "Bash" };
+const tools: Record<string, string> = { edit: "Edit", write: "Write", patch: "apply_patch", shell: "Bash", bash: "Bash" };
 
-function decide(event: "stop" | "pre-tool-use", payload: Record<string, unknown>) {
+// What `haydn hook` answered: hold or deny with a reason, or advise.
+type Verdict = { block?: string; context?: string };
+type Answer = { verdict: Verdict | undefined; expires: number };
+
+// A host can load a plugin twice, and its events carry no id, so an event
+// is answered once per process within a window: a repeat gets the first
+// answer back and runs no second `haydn hook`. `held` is the sessions a
+// stop hook has already held once.
+const shared = ((globalThis as Record<symbol, unknown>)[Symbol.for("haydn.opencode")] ??= {
+  answers: new Map<string, Answer>(),
+  held: new Set<string>(),
+}) as { answers: Map<string, Answer>; held: Set<string> };
+
+function once(key: string | undefined, work: () => Verdict | undefined, window = Infinity) {
+  if (!key) return { verdict: work(), fresh: true };
+  const now = Date.now();
+  const known = shared.answers.get(key);
+  if (known && known.expires > now) return { verdict: known.verdict, fresh: false };
+  const verdict = work();
+  shared.answers.set(key, { verdict, expires: now + window });
+  if (shared.answers.size > 512) shared.answers.delete(shared.answers.keys().next().value!);
+  return { verdict, fresh: true };
+}
+
+function decide(event: "stop" | "pre-tool-use" | "session-start", payload: Record<string, unknown>): Verdict | undefined {
   const store = process.env.HAYDN_RUN_STORE;
   const argv = ["hook", event, ...(store ? ["--store", store] : [])];
   const result = spawnSync(executable, argv, { input: JSON.stringify(payload), encoding: "utf8", timeout: 30000 });
   if (result.status !== 0 || !result.stdout.trim()) return undefined;
-  const reply = JSON.parse(result.stdout);
-  return reply.hookSpecificOutput?.permissionDecisionReason ?? (reply.decision === "block" ? reply.reason : undefined);
+  try {
+    const reply = JSON.parse(result.stdout);
+    const block = reply.hookSpecificOutput?.permissionDecisionReason ?? (reply.decision === "block" ? reply.reason : undefined);
+    if (block) return { block };
+    const context = reply.hookSpecificOutput?.additionalContext;
+    return context ? { context } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-export const HaydnHooks = async ({ client, directory }: any) => {
-  const held = new Set<string>();
+// What a plugin generation gives `behaviour`: a session's directory and
+// whether it is a main session, and a way to put text in front of the model.
+type Host = {
+  session(id: string): Promise<{ main: boolean; directory: string }>;
+  say(id: string, text: string, reply: boolean): Promise<unknown>;
+};
+
+function behaviour(host: Host) {
+  return {
+    // Every session's edits and commands are guarded, subagents' included.
+    async guard(sessionID: string, tool: string, id: string | undefined, args: Record<string, any>) {
+      const name = tools[tool];
+      if (!name) return undefined;
+      const { directory } = await host.session(sessionID);
+      return once(id && `tool:${id}`, () => decide("pre-tool-use", {
+        cwd: directory, hook_event_name: "PreToolUse", session_id: sessionID, tool_name: name,
+        tool_input: { file_path: args.filePath ?? args.path, command: args.command ?? args.patchText },
+      })).verdict?.block;
+    },
+    // A main session's start, and its compaction; the advice goes in front of the model.
+    async start(sessionID: string, source: "startup" | "compact") {
+      const { main, directory } = await host.session(sessionID);
+      if (!main) return;
+      const { verdict, fresh } = once(`${source}:${sessionID}`, () => decide("session-start", {
+        cwd: directory, hook_event_name: "SessionStart", session_id: sessionID, source,
+      }), source === "startup" ? Infinity : 5000);
+      if (fresh && verdict?.context) await host.say(sessionID, verdict.context, false);
+    },
+    // A main session going idle; a hold sends the reason back as the next turn.
+    async stop(sessionID: string) {
+      const { main, directory } = await host.session(sessionID);
+      if (!main) return;
+      const { verdict, fresh } = once(`stop:${sessionID}`, () => decide("stop", {
+        cwd: directory, hook_event_name: "Stop", session_id: sessionID, stop_hook_active: shared.held.has(sessionID),
+      }), 1500);
+      if (!fresh) return;
+      if (!verdict?.block) {
+        shared.held.delete(sessionID);
+        return;
+      }
+      shared.held.add(sessionID);
+      await host.say(sessionID, verdict.block, true);
+    },
+  };
+}
+
+// opencode 2.x: tool and session hooks, and the event stream.
+async function setup(context: any) {
+  const known = new Map<string, { main: boolean; directory: string }>();
+  const behave = behaviour({
+    async session(id) {
+      let info = known.get(id);
+      if (!info) {
+        const record = await context.session.get({ sessionID: id }).catch(() => undefined);
+        info = { main: !record?.parentID, directory: record?.location?.directory ?? context.location.directory };
+        if (record) known.set(id, info);
+      }
+      return info;
+    },
+    say: (id, text) => context.session.synthetic({ sessionID: id, text, metadata: { source: "haydn" } }).catch(() => undefined),
+  });
+  await context.tool.hook("execute.before", async (call: any) => {
+    const reason = await behave.guard(call.sessionID, call.tool, call.id, call.input ?? {});
+    if (reason) throw new Error(reason);
+  });
+  // A session is new to the plugin at its first prompt, which the advice then joins.
+  await context.session.hook("prompt", ({ sessionID }: any) => {
+    shared.held.delete(sessionID);
+    return behave.start(sessionID, "startup");
+  });
+  await context.session.hook("experimental.idle", ({ sessionID }: any) => behave.stop(sessionID));
+  const stream = new AbortController();
+  (async () => {
+    for await (const event of context.event.subscribe({ signal: stream.signal })) {
+      if (event.type === "session.compaction.ended") await behave.start(event.data.sessionID, "compact");
+    }
+  })().catch(() => undefined);
+  return () => stream.abort();
+}
+
+// opencode 1.x.
+async function server({ client, directory }: any) {
+  const behave = behaviour({
+    async session(id) {
+      const record = (await client.session.get({ path: { id } }).catch(() => undefined))?.data;
+      return { main: !record?.parentID, directory };
+    },
+    say: (id, text, reply) => client.session.prompt({ path: { id }, body: { noReply: !reply, parts: [{ type: "text", text }] } }).catch(() => undefined),
+  });
   return {
     "tool.execute.before": async (input: any, output: any) => {
-      const name = tools[input.tool];
-      if (!name) return;
-      const args = output.args ?? {};
-      const reason = decide("pre-tool-use", {
-        cwd: directory, hook_event_name: "PreToolUse", session_id: input.sessionID, tool_name: name,
-        tool_input: { file_path: args.filePath ?? args.path, command: args.command ?? args.patchText },
-      });
+      const reason = await behave.guard(input.sessionID, input.tool, input.callID, output.args ?? {});
       if (reason) throw new Error(reason);
     },
     event: async ({ event }: any) => {
-      if (event.type !== "session.idle") return;
-      const session = event.properties.sessionID;
-      const reason = decide("stop", {
-        cwd: directory, hook_event_name: "Stop", session_id: session, stop_hook_active: held.has(session),
-      });
-      if (!reason) {
-        held.delete(session);
-        return;
-      }
-      held.add(session);
-      await client.session.prompt({ path: { id: session }, body: { parts: [{ type: "text", text: reason }] } });
+      if (event.type === "session.created") await behave.start(event.properties.info.id, "startup");
+      else if (event.type === "session.compacted") await behave.start(event.properties.sessionID, "compact");
+      else if (event.type === "session.idle") await behave.stop(event.properties.sessionID);
     },
   };
-};
+}
+
+export default { id: "haydn", server, setup };
