@@ -157,6 +157,16 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(self.criterion(cut, "timeouts")["reason"], "population_unknown")
         self.assertEqual(cut["decision"], "pending")
 
+    def test_fixed_waiting_clients_report_their_narrower_scope(self):
+        body = protocol("clients", criteria=[RATE], objective=SPEED)
+        body["workload"]["arrival"] = {"kind": "waiting_clients", "clients": 8}
+        looped = measured("loop", "cand", latency=50)
+        del looped["counts"]["intended"]
+        looped = self.measurement(self.compared(body, [baseline(), looped]), "loop")
+        self.assertEqual((looped["population"]["status"], looped["population"]["arrival"]),
+                         ("known", {"kind": "waiting_clients", "clients": 8}))
+        self.assertEqual(looped["decision"], "met")
+
     def test_a_different_setup_keeps_criteria_pending(self):
         warm = measured("warm", "cache")
         warm["conditions"]["cache"] = "warm"
@@ -224,6 +234,25 @@ class PerformanceTests(unittest.TestCase):
         fresh = self.compared(self.confirmation("fresh", "repeat"), [*explored, retuned])["selection"]
         self.assertEqual(fresh["needs_fresh_confirmation"], ["quick"])
         self.assertEqual(fresh["target"], "open")
+
+    def test_an_exhausted_budget_closes_before_confirmation(self):
+        selection = self.compared(self.confirmation("budget", "repeat"), [
+            baseline(), self.explored("quick", 60), baseline("base2", "confirmation"),
+            self.confirmed("c1", "quick", 9800, 10200), self.confirmed("c2", "quick", 9300, 9600),
+            self.confirmed("c3", "quick", 9000, 9200),
+        ])["selection"]
+        self.assertEqual([item["outcome"] for item in selection["confirmations"]],
+                         ["rejected", "inconclusive", "ineligible"])
+        self.assertEqual((selection["remaining_confirmations"], selection["investigation"], selection["target"]),
+                         (0, "closed", "failed"))
+
+    def test_a_rough_estimate_is_labelled_and_leaves_the_target_open(self):
+        body = {**self.confirmation("rough", "close"), "rough_estimate": True}
+        selection = self.compared(body, [baseline(), self.explored("quick", 60)])["selection"]
+        self.assertEqual((selection["remaining_confirmations"], selection["eligible"], selection["target"]),
+                         (2, "quick", "open"))
+        self.assertEqual(selection["claim"],
+                         {"kind": "rough_estimate", "variant": "quick", "measurement": "quick", "value": 60})
 
     def test_unreadable_payloads_keep_criteria_pending(self):
         report = self.compared(protocol("latency", criteria=[RATE], objective=SPEED),
