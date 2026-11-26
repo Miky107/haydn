@@ -1,12 +1,14 @@
 //! Operating-system adapters: processes, supervision, staging directories,
 //! artifact files, host-process execution, the clock and identifiers, the
-//! terminal operator, trials, provider approvals, change grouping,
-//! directory catalogs, version probes, and a fake receipt signer. Only
-//! the binaries name them; the core reaches them through its ports.
+//! terminal operator, trials, provider approvals (a file for tests, GitHub
+//! through `gh`), change grouping, directory catalogs, version probes, and
+//! a fake receipt signer. Only the binaries name them; the core reaches
+//! them through its ports.
 
 pub mod approvals;
 pub mod artifacts;
 pub mod catalogs;
+pub mod github;
 pub mod grouping;
 pub mod host;
 pub mod probes;

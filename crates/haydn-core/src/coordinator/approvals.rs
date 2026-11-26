@@ -32,6 +32,44 @@ pub struct ProviderApproval {
     pub commit: String,
 }
 
+/// Why a provider could not report a change request's review state. Each
+/// one fails closed: no review is recorded and the gate stays unmet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderFailure {
+    /// The provider's command-line client is not installed.
+    ClientMissing,
+    /// The client is installed but holds no valid sign-in.
+    Unauthenticated,
+    /// No change request was named for the run.
+    ChangeNotNamed,
+    /// The change request cannot be tied to the run's repository: it names
+    /// another one, or the repository has no origin the provider recognises.
+    RepositoryMismatch,
+    /// The provider has no such change request, or the sign-in cannot see it.
+    ChangeNotFound,
+    /// The client or the provider did not answer, or answered with an error.
+    Failed,
+    /// The answer was not the review shape the provider documents.
+    Malformed,
+}
+
+/// A provider that could not report; `detail` is for the operator.
+#[derive(Clone, Debug)]
+pub struct ProviderError {
+    pub reason: ProviderFailure,
+    pub detail: String,
+}
+
+impl ProviderError {
+    pub fn new(reason: ProviderFailure, detail: impl Into<String>) -> Self {
+        Self {
+            reason,
+            detail: detail.into(),
+        }
+    }
+}
+
 /// A provider review as haydn observed it.
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 pub(super) struct ApprovalRecord {
@@ -172,7 +210,8 @@ pub(super) fn record(
 }
 
 /// Record the provider's current review state for the run's change
-/// request; `external approvals`.
+/// request; `external approvals`. A provider that cannot report leaves
+/// the run unchanged.
 pub fn observe_approvals(
     context: RunContext<'_>,
     provider: &dyn ProviderApprovals,
@@ -183,8 +222,16 @@ pub fn observe_approvals(
     let conn = context.store.read()?;
     let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
     drop(conn);
-    let Some(review) = provider.review(&run.repository)? else {
-        return Ok(reject("no provider is configured to report approvals"));
+    let review = match provider.review(&run.repository) {
+        Ok(review) => review,
+        Err(error) => {
+            return Ok(Disposition::ProviderUnavailable {
+                run_id: run.id,
+                reason: error.reason,
+                detail: error.detail,
+            }
+            .into());
+        }
     };
     let request = Request::Submit {
         schema_version: 1,

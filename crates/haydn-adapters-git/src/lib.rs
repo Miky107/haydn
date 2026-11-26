@@ -12,6 +12,7 @@ use sha2::Digest;
 
 use haydn_analysis::ports::SnapshotReader;
 
+use haydn_adapters_system::github::OriginRemote;
 use haydn_adapters_system::process;
 use haydn_core::{
     Result,
@@ -472,6 +473,19 @@ impl Refs for GitRefs {
                 _ => Ok(false),
             },
         }
+    }
+}
+
+/// Reads a repository's `origin` URL from its own configuration.
+pub struct GitOrigin;
+
+impl OriginRemote for GitOrigin {
+    fn url(&self, repository: &Path) -> Result<Option<String>> {
+        let root = Repository::open(repository)?.root;
+        let args = ["config", "--get", "remote.origin.url"];
+        git_unless(&root, &args, 4096, Some(1))?
+            .map(|output| Ok(String::from_utf8(output)?.trim().to_owned()))
+            .transpose()
     }
 }
 

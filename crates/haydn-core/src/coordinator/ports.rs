@@ -76,8 +76,10 @@ pub trait Refs {
 /// Reads the review state of the change request that carries a
 /// repository's candidate from its provider (ADR 0040).
 pub trait ProviderApprovals {
-    /// `None` when no provider is configured.
-    fn review(&self, repository: &Path) -> Result<Option<super::ProviderReview>>;
+    fn review(
+        &self,
+        repository: &Path,
+    ) -> std::result::Result<super::ProviderReview, super::ProviderError>;
 }
 
 /// Evaluates whether a model gets a computable fact wrong (ADR 0053 rule 5).

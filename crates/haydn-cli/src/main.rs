@@ -10,7 +10,7 @@ use haydn_adapters_sqlite::{self as sqlite, SqliteRunStore, default_path};
 use haydn_adapters_system::{
     approvals,
     artifacts::FsArtifactStore,
-    catalogs, grouping,
+    catalogs, github, grouping,
     host::{ProcessBackend, ProcessRunnerOptions},
     probes,
     signing::FakeSigner,
@@ -967,8 +967,8 @@ enum ExternalAction {
         #[arg(long)]
         url: String,
     },
-    /// Record the provider's reviewers and approvals for the run's change
-    /// request, read through the configured provider.
+    /// Record the reviewers and approvals GitHub reports for the run's pull
+    /// request, read with `gh`. Nothing is written to GitHub.
     Approvals {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -976,6 +976,10 @@ enum ExternalAction {
         run: String,
         #[arg(long)]
         request_id: String,
+        /// The pull request: `OWNER/REPO#N`, `#N`, `N` or its URL. It must be
+        /// in the repository the `origin` remote names.
+        #[arg(long)]
+        change: Option<String>,
     },
 }
 
@@ -1316,11 +1320,11 @@ fn clock() -> Result<&'static dyn Clock> {
 const TEST_TRIALS: &str = "HAYDN_TEST_TRIALS";
 const TEST_PROVIDER_REVIEW: &str = "HAYDN_TEST_PROVIDER_REVIEW";
 
-/// No provider adapter ships with this release; tests name a review file.
-fn provider_approvals() -> Box<dyn ProviderApprovals> {
+/// GitHub through `gh`; tests name a review file instead.
+fn provider_approvals(change: Option<String>) -> Box<dyn ProviderApprovals> {
     match std::env::var_os(TEST_PROVIDER_REVIEW) {
         Some(path) => Box::new(approvals::ReviewFile(path.into())),
-        None => Box::new(approvals::Unconfigured),
+        None => Box::new(github::GitHub::new(change, Box::new(git::GitOrigin))),
     }
 }
 
@@ -2346,11 +2350,12 @@ fn external(action: ExternalAction) -> Result<()> {
             store,
             run,
             request_id,
+            change,
         } => {
             let store = run_store(store)?;
             emit(&coordinator::observe_approvals(
                 run_context(&store)?,
-                provider_approvals().as_ref(),
+                provider_approvals(change).as_ref(),
                 run,
                 request_id,
             )?)

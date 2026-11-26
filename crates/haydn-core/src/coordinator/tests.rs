@@ -2848,11 +2848,11 @@ fn only_the_operator_approves_the_drafted_body() {
     assert!(matches!(twice.disposition, Disposition::Conflict(_)));
 }
 
-struct Reports(Option<super::ProviderReview>);
+struct Reports(std::result::Result<super::ProviderReview, super::ProviderError>);
 
 impl super::ports::ProviderApprovals for Reports {
-    fn review(&self, _: &Path) -> Result<Option<super::ProviderReview>> {
-        Ok(self.0.clone())
+    fn review(&self, _: &Path) -> std::result::Result<super::ProviderReview, super::ProviderError> {
+        self.0.clone()
     }
 }
 
@@ -2888,13 +2888,9 @@ fn only_the_provider_reports_approvals() {
     assert!(matches!(submitted.disposition, Disposition::Rejected(_)));
     assert!(world.state(&run).provider_approvals.is_empty());
 
-    let none =
-        super::observe_approvals(world.context(), &Reports(None), run.clone(), "none".into())
-            .unwrap();
-    assert!(matches!(none.disposition, Disposition::Rejected(_)));
     let observed = super::observe_approvals(
         world.context(),
-        &Reports(Some(review_of(head))),
+        &Reports(Ok(review_of(head))),
         run.clone(),
         "observe".into(),
     )
@@ -2905,6 +2901,33 @@ fn only_the_provider_reports_approvals() {
         shown(&observed)
     );
     assert_eq!(world.state(&run).provider_approvals[0].subject, "tree");
+}
+
+#[test]
+fn a_provider_that_cannot_report_records_nothing_and_says_why() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    let failure = super::ProviderError::new(super::ProviderFailure::Unauthenticated, "no login");
+    let response = super::observe_approvals(
+        world.context(),
+        &Reports(Err(failure)),
+        run.clone(),
+        "offline".into(),
+    )
+    .unwrap();
+    match response.disposition {
+        Disposition::ProviderUnavailable {
+            run_id,
+            reason,
+            detail,
+        } => {
+            assert_eq!(run_id, run);
+            assert_eq!(reason, super::ProviderFailure::Unauthenticated);
+            assert_eq!(detail, "no login");
+        }
+        _ => panic!("{}", shown(&response)),
+    }
+    assert!(world.state(&run).provider_approvals.is_empty());
 }
 
 const TOKEN: &str = "ghp_0123456789abcdefABCDEF0123456789abcd";

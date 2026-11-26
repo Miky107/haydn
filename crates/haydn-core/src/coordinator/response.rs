@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
-use super::approvals::ApprovalRecord;
+use super::approvals::{ApprovalRecord, ProviderFailure};
 use super::assignments::{AssignmentDecision, AssignmentRefusal, Integration, IntegrationRefusal};
 use super::continuation::{ContinueReport, Transition};
 use super::control::Stop;
@@ -138,6 +138,13 @@ pub(super) enum Disposition {
         record: Box<ApprovalRecord>,
         /// Reviewers whose only approvals are on older commits; they do not count.
         stale_approvals: Vec<String>,
+    },
+    /// The provider could not report the review state; nothing was recorded
+    /// and the approvals gate stays as it was.
+    ProviderUnavailable {
+        run_id: String,
+        reason: ProviderFailure,
+        detail: String,
     },
     /// Advisory: adopting it is an operator policy revision.
     RestrictionProposed {
@@ -530,6 +537,7 @@ impl Response {
             | Conflict(_)
             | Pending(_)
             | Unchanged(_)
+            | ProviderUnavailable { .. }
             | AttemptAlreadyDisposed { .. } => None,
         }
     }

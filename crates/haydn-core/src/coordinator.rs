@@ -58,7 +58,9 @@ use ports::{
     TrialRunner,
 };
 
-pub use approvals::{ProviderApproval, ProviderReview, observe_approvals};
+pub use approvals::{
+    ProviderApproval, ProviderError, ProviderFailure, ProviderReview, observe_approvals,
+};
 pub use archive::{Archival, archive_run, show_artifact};
 pub use assignments::integrate;
 pub use attribution::{Attribution, CaseHistory, attribute, case_history};
