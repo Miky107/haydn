@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned, de::IgnoredAny};
 use serde_json::value::RawValue;
 
-use crate::adapters::process;
+use haydn_adapters_system::process;
 use haydn_core::Result;
 
 pub(super) const SERVER_SECONDS: u64 = 12;

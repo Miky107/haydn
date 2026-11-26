@@ -355,6 +355,7 @@ name = "haydn"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "haydn-adapters-system",
  "haydn-analysis",
  "haydn-core",
  "percent-encoding",
@@ -372,6 +373,15 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+ "uuid",
+]
+
+[[package]]
+name = "haydn-adapters-system"
+version = "0.1.0"
+dependencies = [
+ "haydn-core",
+ "tempfile",
  "uuid",
 ]
 

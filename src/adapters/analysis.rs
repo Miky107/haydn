@@ -9,7 +9,7 @@ use haydn_analysis::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::adapters::process;
+use haydn_adapters_system::process;
 use haydn_core::Result;
 
 /// The bundled syntax and metric providers, each run as a sibling executable.

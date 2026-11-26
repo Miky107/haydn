@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 
-use crate::adapters::process::{Capture, capture};
+use haydn_adapters_system::process::{Capture, capture};
 use haydn_core::Result;
 use haydn_core::coordinator::ports::{
     Container as Named, ContainerRuntime, ExecutionBackend, Observation, RunnerOptions,

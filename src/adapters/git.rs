@@ -12,7 +12,7 @@ use sha2::Digest;
 
 use haydn_analysis::ports::SnapshotReader;
 
-use crate::adapters::process;
+use haydn_adapters_system::process;
 use haydn_core::{
     Result,
     coordinator::ports::Refs,
