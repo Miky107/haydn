@@ -57,7 +57,19 @@ CORE_DENIED_CRATES = {"rusqlite", "tempfile", "sha1", "clap"}
 CORE_DENIED_FEATURES = {"uuid": {"v4", "fast-rng"}}
 SKILL_FIELDS = {"name", "description"}
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-COMMAND = re.compile(r"scripts/haydn ([a-z][a-z-]*)(?: ([a-z]+))?")
+FLAG = re.compile(r"(?<![\w-])--([a-z][a-z0-9-]*)")
+WORD = re.compile(r"[a-z][a-z-]*")
+# Frontmatter keys each host reads from the reviewer role, and the check that
+# keeps the reviewer read-only there (ADR 0051).
+ROLE_KEYS = {"claude": {"tools"}, "cursor": {"readonly"}, "opencode": {"mode", "permission"},
+             "omp": {"tools", "spawns"}, "codex": {"sandbox_mode"}}
+ROLE_READ_ONLY = {
+    "claude": lambda f: not {"Edit", "Write", "Bash", "NotebookEdit"} & {t.strip() for t in f["tools"].split(",")},
+    "cursor": lambda f: f["readonly"] is True,
+    "opencode": lambda f: all(f["permission"].get(k) == "deny" for k in ("edit", "bash", "webfetch")),
+    "omp": lambda f: not {"edit", "write", "bash"} & set(f["tools"]),
+    "codex": lambda f: f["sandbox_mode"] == "read-only",
+}
 
 
 def require(condition, message):
@@ -77,22 +89,94 @@ def frontmatter(path):
     return fields, body.strip()
 
 
-def cli_commands(binary):
-    """Subcommand names the executable accepts, read from its own help."""
-    text = subprocess.run([binary, "--help"], capture_output=True, text=True).stdout
-    commands = set()
-    in_commands = False
+def cli_tree(binary, path=()):
+    """The command tree the executable accepts, read from its own help: each
+    node's options and subcommands, recursively."""
+    text = subprocess.run([binary, *path, "--help"], capture_output=True, text=True).stdout
+    flags, children, section = set(), {}, None
     for line in text.splitlines():
-        if line.strip().lower().startswith("commands:"):
-            in_commands = True
+        if line and not line.startswith(" "):
+            section = line.split(":", 1)[0].strip().lower()
             continue
-        if in_commands:
-            match = re.match(r"\s{2,}([a-z][a-z-]*)\s", line)
+        if section == "commands":
+            match = re.match(r"\s{2,}([a-z][a-z-]*)(\s|$)", line)
+            if match and match.group(1) != "help":
+                children[match.group(1)] = None
+        elif section == "options":
+            match = re.match(r"\s+(?:-\w, )?--([a-z][a-z0-9-]*)", line)
             if match:
-                commands.add(match.group(1))
-            elif line.strip() and not line.startswith(" "):
-                in_commands = False
-    return commands
+                flags.add(match.group(1))
+    for name in children:
+        children[name] = cli_tree(binary, (*path, name))
+    return {"flags": flags, "commands": children}
+
+
+def descendant_flags(node):
+    flags = set(node["flags"])
+    for child in node["commands"].values():
+        flags |= descendant_flags(child)
+    return flags
+
+
+def cited_commands(text):
+    """Command lines a document cites: fenced lines that start with the
+    wrapper or `haydn`, and inline code spans. Returns (prefixed, words)."""
+    cited, prose = [], []
+    fenced = False
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif fenced:
+            if re.match(r"\s*(scripts/)?haydn ", line):
+                while line.endswith("\\") and index + 1 < len(lines):
+                    index += 1
+                    line = line[:-1] + " " + lines[index]
+                cited.append(line.strip())
+        else:
+            prose.append(line)
+        index += 1
+    for span in re.findall(r"`([^`]+)`", "\n".join(prose)):
+        cited.append(" ".join(span.split()))
+    result = []
+    for line in cited:
+        prefixed = re.match(r"(?:scripts/)?haydn(?: |$)", line)
+        words = line[prefixed.end():].split() if prefixed else line.split()
+        if words:
+            result.append((bool(prefixed), words))
+    return result
+
+
+def check_commands(path, text, tree):
+    """Every cited command, subcommand and flag must exist in the CLI."""
+    for prefixed, words in cited_commands(text):
+        name = words[0]
+        if not WORD.fullmatch(name):
+            continue
+        if name not in tree["commands"]:
+            require(not prefixed, f"{path}: unknown command `haydn {name}`")
+            continue
+        chain, node = [name], tree["commands"][name]
+        allowed = set(node["flags"])
+        if node["commands"] and len(words) > 1 and WORD.fullmatch(words[1]):
+            require(words[1] in node["commands"], f"{path}: unknown command `haydn {name} {words[1]}`")
+            chain.append(words[1])
+            node = node["commands"][words[1]]
+        allowed |= descendant_flags(node)
+        for flag in FLAG.findall(" ".join(words[1:])):
+            require(flag in allowed, f"{path}: `haydn {' '.join(chain)}` has no --{flag}")
+
+
+def check_role_hosts():
+    hosts = json.loads((SOURCE / "agents/reviewer.hosts.json").read_text())
+    hosts.pop("$comment", None)
+    require(set(hosts) == set(ROLE_KEYS), f"reviewer.hosts.json must cover exactly {sorted(ROLE_KEYS)}")
+    for host, spec in hosts.items():
+        fields = spec.get("toml", spec.get("frontmatter", {}))
+        require(set(fields) == ROLE_KEYS[host], f"reviewer.hosts.json: {host} keys must be {sorted(ROLE_KEYS[host])}")
+        require(ROLE_READ_ONLY[host](fields), f"reviewer.hosts.json: {host} reviewer is not read-only")
 
 
 def check_core():
@@ -155,7 +239,7 @@ def check_source(binary):
     require(json.loads(listed.group(1)) == wrapper_files,
             "coordinator.md instruction_files differ from the wrapper's INSTRUCTION_FILES")
 
-    known = cli_commands(binary) if binary else set()
+    tree = cli_tree(binary) if binary else None
     for skill in sorted((SOURCE / "skills").iterdir()):
         entry = skill / "SKILL.md"
         require(entry.is_file(), f"{skill}: missing SKILL.md")
@@ -176,18 +260,19 @@ def check_source(binary):
             for target in re.findall(r"\]\(([^\s)#]+)", text):
                 if "://" not in target:
                     require((path.parent / target).exists(), f"{path}: broken link {target}")
-            for command, operation in COMMAND.findall(text):
-                if known:
-                    require(command in known, f"{path}: unknown command `haydn {command}`")
+            if tree:
+                check_commands(path, text, tree)
 
     fallback = (SOURCE / "AGENTS.md").read_text()
-    for command in re.findall(r"`haydn ([a-z][a-z-]*)", fallback):
-        if known:
-            require(command in known, f"plugin/AGENTS.md: unknown command `haydn {command}`")
+    if tree:
+        check_commands(SOURCE / "AGENTS.md", fallback, tree)
     require("`haydn version --json`" in fallback, "plugin/AGENTS.md must point at `haydn version --json`")
 
     fields, body = frontmatter(SOURCE / "agents/reviewer.md")
     require(set(fields) == SKILL_FIELDS, "reviewer.md frontmatter must be exactly name and description")
+    require((SOURCE / "skills/review/references/reviewer.md").resolve() == (SOURCE / "agents/reviewer.md").resolve(),
+            "skills/review/references/reviewer.md must be the shared reviewer role")
+    check_role_hosts()
     return version, body
 
 
@@ -232,6 +317,9 @@ def check_package(host, package, version, role, identities):
         observed = subprocess.run([wrapper, "--version"], capture_output=True, text=True,
                                   env={k: v for k, v in os.environ.items() if k != "HAYDN_BIN"}).stdout.strip()
         require(observed == f"haydn {version}", f"{host}: {skill.name} wrapper runs {observed!r}")
+    references = [p for p in skills if p.name.endswith("review")]
+    require(len(references) == 1 and frontmatter(references[0] / "references/reviewer.md")[1] == role,
+            f"{host}: the review skill lacks the reviewer role")
     for path in package.rglob("agents/haydn-reviewer.md"):
         require(frontmatter(path)[1] == role, f"{host}: reviewer role differs from agents/reviewer.md")
     for path in package.rglob("haydn-reviewer.toml"):
