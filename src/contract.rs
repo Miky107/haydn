@@ -15,8 +15,14 @@ pub const CONTRACT_VERSION: u32 = 1;
 
 /// Structured inputs with a published JSON Schema.
 pub const SCHEMAS: [(&str, &str); 3] = [
-    ("review", "review draft read by validate-review and evaluate record"),
-    ("coordinator-request", "request read by coordinator on stdin"),
+    (
+        "review",
+        "review draft read by validate-review and evaluate record",
+    ),
+    (
+        "coordinator-request",
+        "request read by coordinator on stdin",
+    ),
     ("policy", "repository policy file .haydn.toml"),
 ];
 

@@ -387,13 +387,11 @@ fn run(cli: Cli) -> Result<()> {
             repo,
             base,
             candidate,
-        } => {
-            serde_json::to_value(repository::TreeDiff::compute(
-                &git::Repository::open(&repo)?,
-                &base,
-                &candidate,
-            )?)?
-        }
+        } => serde_json::to_value(repository::TreeDiff::compute(
+            &git::Repository::open(&repo)?,
+            &base,
+            &candidate,
+        )?)?,
         Command::Structural {
             repo,
             base,

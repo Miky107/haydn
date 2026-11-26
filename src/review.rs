@@ -203,7 +203,6 @@ pub struct ValidatedReview {
     review: ReviewDraft,
 }
 
-
 fn parse_draft(input: &[u8]) -> Result<ReviewDraft> {
     let input = std::str::from_utf8(input)?.trim();
     let input = input
