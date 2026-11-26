@@ -424,3 +424,455 @@ fn map(change: String, pull: Pull, reviews: &[Review]) -> ProviderReview {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    const HEAD: &str = "1111111111111111111111111111111111111111";
+    const OLD: &str = "2222222222222222222222222222222222222222";
+
+    fn remote(url: &str) -> Option<(String, String, String)> {
+        Remote::parse(url).map(|remote| (remote.host, remote.owner, remote.name))
+    }
+
+    fn origin(host: &str, owner: &str, name: &str) -> Option<(String, String, String)> {
+        Some((host.to_owned(), owner.to_owned(), name.to_owned()))
+    }
+
+    #[test]
+    fn an_origin_names_its_host_owner_and_repository() {
+        let github = origin("github.com", "cli", "cli");
+        for url in [
+            "https://github.com/cli/cli",
+            "https://github.com/cli/cli.git",
+            "https://github.com/cli/cli/",
+            "https://someone:secret@github.com/cli/cli.git",
+            "https://GitHub.com:443/cli/cli.git",
+            "ssh://git@github.com/cli/cli.git",
+            "ssh://git@github.com:22/cli/cli.git",
+            "git://github.com/cli/cli.git",
+            "git@github.com:cli/cli.git",
+            "github.com:cli/cli",
+        ] {
+            assert_eq!(remote(url), github, "{url}");
+        }
+        assert_eq!(
+            remote("git@git.corp.example:team/app.v2.git"),
+            origin("git.corp.example", "team", "app.v2")
+        );
+        for url in [
+            "",
+            "/srv/git/repo.git",
+            "../repo",
+            "file:///srv/git/repo.git",
+            "http://github.com/cli/cli",
+            "https://github.com/cli",
+            "https://github.com/cli/cli/extra",
+            "https://github.com/../cli",
+            "https://github.com/cli/c li",
+            "https://-evil.example/cli/cli",
+            "https:///cli/cli",
+        ] {
+            assert_eq!(remote(url), None, "{url}");
+        }
+    }
+
+    fn named(text: &str) -> Option<(Option<String>, Option<String>, u64)> {
+        Named::parse(text).map(|named| {
+            let slug = named.slug.map(|(owner, name)| format!("{owner}/{name}"));
+            (named.host, slug, named.number)
+        })
+    }
+
+    #[test]
+    fn a_change_is_named_by_number_slug_or_url() {
+        let slug = Some("cli/cli".to_owned());
+        assert_eq!(named("12"), Some((None, None, 12)));
+        assert_eq!(named("#12"), Some((None, None, 12)));
+        assert_eq!(named("cli/cli#12"), Some((None, slug.clone(), 12)));
+        assert_eq!(
+            named("https://github.com/cli/cli/pull/12/"),
+            Some((Some("github.com".to_owned()), slug, 12))
+        );
+        for text in [
+            "",
+            "0",
+            "-1",
+            "12345678901",
+            "cli#12",
+            "cli/cli",
+            "cli/cli#",
+            "cli/cli#1x",
+            "a/b/c#1",
+            "../etc#1",
+            "https://github.com/cli/cli/issues/12",
+            "https://github.com/cli/cli/pull/12/files",
+            "http://github.com/cli/cli/pull/12",
+        ] {
+            assert_eq!(named(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_must_stay_in_the_origin_repository() {
+        let remote = Remote::parse("git@github.com:Cli/cli.git").unwrap();
+        for (text, within) in [
+            ("12", true),
+            ("cli/CLI#12", true),
+            ("https://github.com/cli/cli/pull/12", true),
+            ("other/cli#12", false),
+            ("cli/other#12", false),
+            ("https://github.example/cli/cli/pull/12", false),
+        ] {
+            assert_eq!(
+                Named::parse(text).unwrap().within(&remote),
+                within,
+                "{text}"
+            );
+        }
+    }
+
+    fn review(id: u64, login: &str, state: &str, commit: &str, at: &str, who: &str) -> Review {
+        Review {
+            id,
+            user: Some(Login {
+                login: login.to_owned(),
+            }),
+            state: state.to_owned(),
+            commit_id: Some(commit.to_owned()),
+            submitted_at: (!at.is_empty()).then(|| at.to_owned()),
+            author_association: Some(who.to_owned()),
+        }
+    }
+
+    fn pull(requested: &[&str], teams: &[&str]) -> Pull {
+        Pull {
+            head: Head { sha: HEAD.into() },
+            requested_reviewers: requested
+                .iter()
+                .map(|login| Login {
+                    login: (*login).to_owned(),
+                })
+                .collect(),
+            requested_teams: teams
+                .iter()
+                .map(|slug| Team {
+                    slug: (*slug).to_owned(),
+                })
+                .collect(),
+        }
+    }
+
+    fn approved(review: &ProviderReview) -> Vec<(&str, &str)> {
+        review
+            .approvals
+            .iter()
+            .map(|approval| (approval.reviewer.as_str(), approval.commit.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn the_latest_decisive_review_of_each_reviewer_stands() {
+        let reviews = [
+            review(1, "ana", "APPROVED", OLD, "2026-01-01T10:00:00Z", "MEMBER"),
+            review(
+                2,
+                "ana",
+                "CHANGES_REQUESTED",
+                HEAD,
+                "2026-01-01T11:00:00Z",
+                "MEMBER",
+            ),
+            review(
+                3,
+                "bo",
+                "CHANGES_REQUESTED",
+                OLD,
+                "2026-01-01T10:00:00Z",
+                "OWNER",
+            ),
+            review(4, "bo", "APPROVED", HEAD, "2026-01-01T12:00:00Z", "OWNER"),
+            review(5, "bo", "COMMENTED", HEAD, "2026-01-01T13:00:00Z", "OWNER"),
+            review(
+                6,
+                "cy",
+                "APPROVED",
+                OLD,
+                "2026-01-01T10:00:00Z",
+                "COLLABORATOR",
+            ),
+            review(
+                7,
+                "cy",
+                "DISMISSED",
+                OLD,
+                "2026-01-01T11:00:00Z",
+                "COLLABORATOR",
+            ),
+            review(
+                8,
+                "di",
+                "APPROVED",
+                HEAD,
+                "2026-01-01T10:00:00Z",
+                "COLLABORATOR",
+            ),
+        ];
+        let review = map("o/r#1".into(), pull(&[], &[]), &reviews);
+        assert_eq!(review.head, HEAD);
+        assert_eq!(approved(&review), [("bo", HEAD), ("di", HEAD)]);
+        assert_eq!(review.reviewers, ["ana", "bo", "cy", "di"]);
+    }
+
+    #[test]
+    fn a_review_submitted_later_wins_whatever_its_id() {
+        let reviews = [
+            review(9, "ana", "APPROVED", HEAD, "2026-01-01T10:00:00Z", "MEMBER"),
+            review(
+                3,
+                "ana",
+                "CHANGES_REQUESTED",
+                HEAD,
+                "2026-01-01T11:00:00Z",
+                "MEMBER",
+            ),
+        ];
+        let review = map("o/r#1".into(), pull(&[], &[]), &reviews);
+        assert!(review.approvals.is_empty());
+    }
+
+    #[test]
+    fn approvals_on_older_commits_are_kept_for_the_core_to_discount() {
+        let reviews = [review(
+            1,
+            "ana",
+            "APPROVED",
+            OLD,
+            "2026-01-01T10:00:00Z",
+            "MEMBER",
+        )];
+        let review = map("o/r#1".into(), pull(&[], &[]), &reviews);
+        assert_eq!(approved(&review), [("ana", OLD)]);
+    }
+
+    #[test]
+    fn only_people_who_may_approve_are_heard() {
+        let reviews = [
+            review(
+                1,
+                "stranger",
+                "APPROVED",
+                HEAD,
+                "2026-01-01T10:00:00Z",
+                "NONE",
+            ),
+            review(
+                2,
+                "fan",
+                "APPROVED",
+                HEAD,
+                "2026-01-01T10:00:00Z",
+                "CONTRIBUTOR",
+            ),
+            Review {
+                author_association: None,
+                ..review(3, "old", "APPROVED", HEAD, "2026-01-01T10:00:00Z", "")
+            },
+            Review {
+                user: None,
+                ..review(4, "", "APPROVED", HEAD, "2026-01-01T10:00:00Z", "MEMBER")
+            },
+            review(5, "draft", "APPROVED", HEAD, "", "MEMBER"),
+        ];
+        let review = map("o/r#1".into(), pull(&[], &[]), &reviews);
+        assert_eq!(approved(&review), [("draft", HEAD)]);
+        assert_eq!(review.reviewers, ["draft"]);
+    }
+
+    #[test]
+    fn requested_reviewers_and_teams_are_assigned_once() {
+        let reviews = [review(
+            1,
+            "ana",
+            "APPROVED",
+            HEAD,
+            "2026-01-01T10:00:00Z",
+            "MEMBER",
+        )];
+        let review = map("o/r#1".into(), pull(&["ana", "bo"], &["core"]), &reviews);
+        assert_eq!(review.reviewers, ["ana", "bo", "team:core"]);
+    }
+
+    #[test]
+    fn pages_of_reviews_read_as_one_list() {
+        let page = |id: u64| {
+            format!(
+                r#"[{{"id":{id},"user":{{"login":"u{id}","id":1}},"state":"APPROVED",
+                "commit_id":"{HEAD}","submitted_at":"2026-01-01T10:00:00Z",
+                "author_association":"MEMBER","body":"ok"}}]"#
+            )
+        };
+        let bytes = format!("{}{}\n{}", page(1), page(2), "[]");
+        let reviews = review_pages(bytes.as_bytes()).unwrap();
+        assert_eq!(
+            reviews.iter().map(|review| review.id).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert!(review_pages(b"{\"message\":\"x\"}").is_err());
+    }
+
+    fn finished(code: Option<i32>, stderr: &str) -> Capture {
+        Capture {
+            exit_code: code,
+            timed_out: false,
+            stdout: crate::process::Output::default(),
+            stderr: crate::process::Output {
+                bytes: stderr.as_bytes().to_vec(),
+                truncated: false,
+            },
+        }
+    }
+
+    fn reason(code: Option<i32>, stderr: &str) -> Option<ProviderFailure> {
+        failure(&finished(code, stderr)).map(|error| error.reason)
+    }
+
+    #[test]
+    fn gh_failures_are_told_apart() {
+        assert_eq!(reason(Some(0), ""), None);
+        assert_eq!(
+            reason(
+                Some(4),
+                "To get started with GitHub CLI, run: gh auth login"
+            ),
+            Some(ProviderFailure::Unauthenticated)
+        );
+        assert_eq!(
+            reason(Some(1), "gh: Bad credentials (HTTP 401)"),
+            Some(ProviderFailure::Unauthenticated)
+        );
+        assert_eq!(
+            reason(Some(1), "gh: Not Found (HTTP 404)"),
+            Some(ProviderFailure::ChangeNotFound)
+        );
+        let other = failure(&finished(
+            Some(1),
+            "\ngh: API rate limit exceeded (HTTP 403)\n",
+        ));
+        let other = other.unwrap();
+        assert_eq!(other.reason, ProviderFailure::Failed);
+        assert!(other.detail.contains("rate limit"), "{}", other.detail);
+        let mut slow = finished(None, "");
+        slow.timed_out = true;
+        assert_eq!(
+            failure(&slow).map(|error| error.reason),
+            Some(ProviderFailure::Failed)
+        );
+        let mut long = finished(Some(0), "");
+        long.stdout.truncated = true;
+        assert_eq!(
+            failure(&long).map(|error| error.reason),
+            Some(ProviderFailure::Failed)
+        );
+    }
+
+    struct Origin(Option<&'static str>);
+
+    impl OriginRemote for Origin {
+        fn url(&self, _: &Path) -> Result<Option<String>> {
+            Ok(self.0.map(str::to_owned))
+        }
+    }
+
+    fn github(change: Option<&str>, origin: Option<&'static str>) -> GitHub {
+        GitHub::new(change.map(str::to_owned), Box::new(Origin(origin)))
+    }
+
+    fn refusal(github: &GitHub) -> ProviderFailure {
+        github.review(Path::new("/repo")).unwrap_err().reason
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_tied_to_the_origin_never_reaches_gh() {
+        let origin = Some("git@github.com:cli/cli.git");
+        let guarded = |change, origin| github(change, origin).with_program("/nonexistent/gh");
+        assert_eq!(
+            refusal(&guarded(None, origin)),
+            ProviderFailure::ChangeNotNamed
+        );
+        assert_eq!(
+            refusal(&guarded(Some("soon"), origin)),
+            ProviderFailure::ChangeNotNamed
+        );
+        for (change, origin) in [
+            ("other/repo#1", origin),
+            ("1", None),
+            ("1", Some("/srv/git/repo.git")),
+        ] {
+            assert_eq!(
+                refusal(&guarded(Some(change), origin)),
+                ProviderFailure::RepositoryMismatch,
+                "{change} {origin:?}"
+            );
+        }
+        // Past those checks the only failure left is the missing client.
+        assert_eq!(
+            refusal(&guarded(Some("cli/cli#1"), origin)),
+            ProviderFailure::ClientMissing
+        );
+    }
+
+    fn stub(dir: &Path, script: &str) -> PathBuf {
+        let path = dir.join("gh");
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        // A test thread that forks while the script is still open for
+        // writing makes the first exec fail as busy; wait that out.
+        for _ in 0..200 {
+            match Command::new(&path).arg("ready").output() {
+                Err(error) if error.raw_os_error() == Some(26) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => break,
+            }
+        }
+        path
+    }
+
+    #[test]
+    fn a_pull_request_is_read_with_get_requests_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls");
+        let script = format!(
+            r#"#!/bin/sh
+[ "$1" = ready ] && exit 0
+echo "$*" >> '{log}'
+case "$*" in
+*/pulls/12/reviews*) echo '[{{"id":1,"user":{{"login":"ana"}},"state":"APPROVED","commit_id":"{HEAD}","submitted_at":"2026-01-01T10:00:00Z","author_association":"MEMBER"}}]' ;;
+*/pulls/12) echo '{{"head":{{"sha":"{HEAD}"}},"requested_reviewers":[{{"login":"bo"}}],"requested_teams":[]}}' ;;
+*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+esac
+"#,
+            log = log.display()
+        );
+        let program = stub(dir.path(), &script);
+        let github =
+            github(Some("#12"), Some("https://github.example/cli/cli.git")).with_program(program);
+        let review = github.review(Path::new("/repo")).unwrap();
+        assert_eq!(review.change, "cli/cli#12");
+        assert_eq!(review.reviewers, ["ana", "bo"]);
+        assert_eq!(approved(&review), [("ana", HEAD)]);
+        let calls = fs::read_to_string(log).unwrap();
+        assert_eq!(calls.lines().count(), 2);
+        for call in calls.lines() {
+            assert!(
+                call.starts_with("api --method GET --hostname github.example "),
+                "{call}"
+            );
+        }
+    }
+}
