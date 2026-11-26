@@ -17,7 +17,7 @@ Run `scripts/haydn status --run RUN_UUID` and follow its `next_action` ([the run
 
 Then run `scripts/haydn handoff --repo . --run RUN_UUID --subject TREE_ID` for the exact candidate. Its `delivery` is `delivery_ready` or `delivery_pending`.
 
-- **Pending:** report each outstanding requirement exactly as Haydn names it, for example a missing verifier or `review_independence_unverified`. Do not argue that a requirement is satisfied by other evidence.
+- **Pending:** report each outstanding requirement exactly as Haydn names it, for example a missing verifier or `review_independence_unverified`. Do not argue that a requirement is satisfied by other evidence. `case_report_unconfigured` means the policy declares no case report for that verifier ([case coverage](references/coordinator.md#inspect-configured-case-coverage)); report it to the operator, since only a policy change clears it.
 - **Ready:** continue.
 
 ## 2. Compare the evidence

@@ -15,6 +15,7 @@ Run `scripts/haydn continue --run RUN_UUID --request-id NEW_UUID --max-transitio
 
 - `actor: agent`: run its `argv` with its `stdin`, exactly as written, replacing only an upper-case placeholder.
 - A verifier to select or a check still missing: follow the `verify` skill.
+- `interpret_receipt`: run its `inspect` once and read the receipt. The action stays the same until another attempt or delivery, so do not run it again; go on to the next item that applies.
 - A review missing, unverified or with findings: follow the `review` skill. Settle each `finding:` hold with `scripts/haydn findings --run RUN_UUID` and a `dispose_finding` request.
 - A `scope` hold: record `reconcile_scope` for the candidate, read `scripts/haydn scope-review --run RUN_UUID --subject TREE_ID`, and revert the run's own out-of-scope changes ([settle scope and review findings](coordinator.md#settle-scope-and-review-findings)).
 - `assignment_held`: retire the assignment with its reason and replan ([parallel assignments](coordinator.md#parallel-assignments)).

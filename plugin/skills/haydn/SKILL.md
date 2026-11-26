@@ -1,9 +1,9 @@
 ---
 name: haydn
-description: Continue or inspect a Haydn engineering run, and route repository questions to Haydn's deterministic commands. Use when the user names a Haydn run, asks to resume work from another session, or asks what changed, what applies, or what is verified for a Git tree.
+description: Start, continue or inspect a Haydn engineering run, and route repository questions to Haydn's deterministic commands. Use when the user asks to make a change with Haydn, names a Haydn run, asks to resume work from another session, or asks what changed, what applies, or what is verified for a Git tree.
 ---
 
-# Continue a Haydn run
+# Start or continue a Haydn run
 
 Haydn is a command-line tool that answers engineering questions with recorded facts: which rules apply to a tree, what changed between two trees, which verifier ran on which exact content, and what remains before delivery. Every command prints JSON. Call it through `scripts/haydn` in this skill's directory.
 
@@ -25,6 +25,14 @@ When a question has a Haydn command, run the command and use its answer. Do not 
 | Which restrictions were proposed, and was each adopted | `restrictions --run RUN_UUID` |
 
 The full catalog, identities, and error handling are in [the command reference](references/cli.md). Read it before your first state-changing request.
+
+## Start a run
+
+When the user asks you to make or check a change with Haydn and names no run, start one before you edit. Without a run, Haydn records nothing and the repository's `[hooks]` guards stay off.
+
+1. Run `scripts/haydn discover --repo . --policy-ref HEAD` and note the required verifiers.
+2. Open the run with an `open` request to `scripts/haydn coordinator` ([coordinator requests](references/coordinator.md)). Scope it to the paths the task needs. Keep the returned run ID.
+3. Make the change, then follow the `verify` skill and the run's `next_action` below. Report the change as verified only from a receipt, and commit only when the run allows it.
 
 ## Resume a run
 
@@ -52,6 +60,8 @@ When you would wait for a run to move on, never sleep, sleep in a loop, or poll 
 ## Operator decisions stay with the operator
 
 Commands that ask for confirmation at an interactive terminal, and `artifact prune`, are the operator's; [the command reference](references/cli.md#operator-only-commands) lists them. Do not run them yourself, answer their prompts, or pipe input into them. Show the exact command and wait for the operator to report the result.
+
+A plugin install does not put `haydn` on the operator's `PATH`. When you show an operator command, replace its leading `haydn` with the absolute path of this skill's `scripts/haydn`, and keep `--store` if the run uses one.
 
 You may still `pause` a run, `cancel` an attempt, read `history`, and report usage with `report_usage` yourself. Assign parallel work with `assign`, `integrate` its commit, and `retire_assignment` when `status` reports `assignment_held` ([parallel assignments](references/coordinator.md#parallel-assignments)).
 

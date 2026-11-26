@@ -156,7 +156,7 @@ scripts/haydn propose-restriction --run RUN_UUID --revision REVISION --request-i
 
 ## Inspect configured case coverage
 
-For an approved repository binding that already emits flat TAP 13, an optional `[verifications.case_report]` table in `.haydn.toml` can declare case names and verifier input paths.
+For an approved repository binding that already emits flat TAP 13, a `[verifications.case_report]` table in `.haydn.toml` can declare case names and verifier input paths. A verifier in `required_verifiers` needs this table, with at least one verifier input, before delivery: a passing exit alone leaves delivery pending with `case_report_unconfigured` or `verifier_inputs_unavailable`. Adding the table is a policy change for the operator.
 
 ```toml
 [verifications.case_report]
