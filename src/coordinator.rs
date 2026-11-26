@@ -42,7 +42,10 @@ use generation::regeneration_check;
 pub use limits::BudgetReport;
 use limits::{Assessment, Boundary, RunLimits};
 use receipt::{Outcome, Receipt};
-pub use reports::{Metrics, compare_references, dependency_evidence, repository_metrics};
+pub use reports::{
+    Metrics, compare_references, dependency_evidence, repository_metrics, repository_syntax,
+    structural_references,
+};
 pub use request::schema as request_schema;
 use request::{Input, Request};
 pub use response::Response;
@@ -273,6 +276,13 @@ pub fn approve(
         write!(
             presentation,
             "\nMetric report {}",
+            serde_json::to_string(report)?
+        )?;
+    }
+    if let Some(report) = &attempt.binding.syntax_report {
+        write!(
+            presentation,
+            "\nSyntax report {}",
             serde_json::to_string(report)?
         )?;
     }

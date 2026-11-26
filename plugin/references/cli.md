@@ -9,7 +9,7 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Which rules, verifiers, and instruction sources apply to a tree? | `discover --repo . --policy-ref REF [--scope PATH]... [--intent TERM] [--instruction-source PATH]...` |
 | What exactly is this source on that tree? | `read-source --repo . --tree TREE_ID --path PATH` |
 | What changed between two trees, pinned to tree IDs? | `review --repo . --base REF --candidate REF` |
-| Which functions and calls changed? | `structural --repo . --base TREE_ID --candidate TREE_ID` |
+| Which functions and calls changed? | `structural --repo . --base TREE_ID --candidate TREE_ID [--run RUN_UUID --store PATH]` |
 | Did per-function complexity change? | `complexity --repo . --base TREE_ID --candidate TREE_ID [--run RUN_UUID --store PATH]` |
 | Which dependency rules and consumers are affected? | `dependencies --repo . --base TREE_ID --candidate TREE_ID --run RUN_UUID [--full]` |
 | Which locked packages and dependency files changed? | `packages --repo . --base TREE_ID --candidate TREE_ID` |

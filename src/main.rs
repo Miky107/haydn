@@ -64,6 +64,10 @@ enum Command {
         base: String,
         #[arg(long)]
         candidate: String,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long, requires = "run")]
+        store: Option<PathBuf>,
     },
     /// List exported declarations two exact Git trees add, remove or change.
     Surface {
@@ -586,13 +590,22 @@ fn run(cli: Cli) -> Result<()> {
             repo,
             base,
             candidate,
-        } => emit(&coordinator::compare_references(
-            analysis::providers(),
-            &git::Repository::open(&repo)?,
-            &base,
-            &candidate,
-            coordinator::Metrics::None,
-        )?),
+            run,
+            store,
+        } => {
+            let store = run.as_ref().map(|_| run_store(store)).transpose()?;
+            emit(&coordinator::structural_references(
+                analysis::providers(),
+                analysis::units(),
+                &git::Repository::open(&repo)?,
+                &base,
+                &candidate,
+                store
+                    .as_ref()
+                    .zip(run.as_deref())
+                    .map(|(store, run)| (store as &dyn coordinator::ports::RunStore, run)),
+            )?)
+        }
         Command::Surface {
             repo,
             base,

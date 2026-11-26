@@ -17,7 +17,7 @@ Run `scripts/haydn discover --repo . --policy-ref BASE_TREE` with `--scope PATH`
 
 ## 3. Collect facts about the change
 
-- `structural --base BASE_TREE --candidate CANDIDATE_TREE`: changed functions and calls.
+- `structural --base BASE_TREE --candidate CANDIDATE_TREE [--run RUN_UUID]`: changed functions and calls. With a run, `repository_syntax` adds the units an approved repository syntax provider reported, and `reconciliation` shows where it and the bundled extraction agree or conflict. A conflict or an `outside_coverage` silence is a coverage gap, not evidence that a unit is absent.
 - `complexity --base BASE_TREE --candidate CANDIDATE_TREE [--run RUN_UUID]`: per-function complexity. Apply thresholds only to the method and scope the repository approved, and cite the method and coverage.
 - `dependencies --base BASE_TREE --candidate CANDIDATE_TREE --run RUN_UUID`: dependency rules, witnesses, and affected consumers. Use `case_selection` to find existing cases. Resolve the run's scope before requesting a case marked `outside_scope`.
 - `packages --base BASE_TREE --candidate CANDIDATE_TREE`: packages added, removed, upgraded, downgraded, or re-sourced in changed lockfiles, and lockfiles that changed without their manifest. Lock entries show what resolution selected, not what is installed or used at runtime; cite the reported coverage gaps when a finding depends on either.

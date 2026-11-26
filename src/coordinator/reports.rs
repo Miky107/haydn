@@ -3,11 +3,15 @@ use std::path::Path;
 
 use crate::{
     Result,
-    analysis::{self, Comparison, ports::Providers},
+    analysis::{
+        self, Comparison,
+        ports::{Providers, UnitProvider},
+        reconcile::{Inventory, Observer, ObserverSource, reconcile},
+    },
     cases::CaseState,
     dependencies, provider_report,
     repository::{Binding, Change, RepositoryView, verifiers_outside_scope},
-    repository_metrics as metrics,
+    repository_metrics as metrics, repository_syntax as syntax,
 };
 
 use super::{
@@ -213,6 +217,226 @@ pub fn repository_metrics(
             competing_bindings: conflicts,
         },
     })
+}
+
+/// The run's admitted repository syntax receipts for the changed paths,
+/// reconciled per side with the bundled declared-unit extraction.
+pub fn repository_syntax(
+    store: &dyn RunStore,
+    run_id: &str,
+    repository: &dyn RepositoryView,
+    units: &dyn UnitProvider,
+    baseline: &str,
+    candidate: &str,
+    changes: &[Change],
+) -> Result<syntax::Evidence> {
+    let run = comparison_run(store, run_id, repository, baseline, changes)?;
+    let mut pairs: Vec<_> = run
+        .bindings
+        .iter()
+        .filter(|binding| binding.syntax_report.is_some())
+        .map(|binding| ReportPair {
+            binding,
+            before: approved_attempt(&run, baseline, binding),
+            after: approved_attempt(&run, candidate, binding),
+            proposal_source: None,
+        })
+        .collect();
+    pairs.extend(report_proposals(&run, baseline, candidate, |binding| {
+        binding.syntax_report.is_some()
+    }));
+    let mut diagnostics = Vec::new();
+    let mut proposals = Vec::new();
+    let mut files = Vec::new();
+    let mut observations = Vec::new();
+    if !pairs.is_empty() {
+        let policy_files = repository.tracked_files(&run.policy_tree)?;
+        let old_changes = repository.changes(&run.policy_tree, baseline)?;
+        let new_changes = repository.changes(&run.policy_tree, candidate)?;
+        for pair in pairs {
+            let binding = pair.binding;
+            if !changes
+                .iter()
+                .any(|change| binding.covers_path(&change.path))
+            {
+                continue;
+            }
+            let source = if pair.proposal_source.is_some() {
+                ObserverSource::ProposalReceipt
+            } else {
+                ObserverSource::RepositoryReceipt
+            };
+            let result = (|| {
+                let profile = binding
+                    .syntax_report
+                    .as_deref()
+                    .ok_or("missing syntax report")?;
+                for changes in [&old_changes, &new_changes] {
+                    let (state, _) =
+                        verifier_input_status(&profile.verifier_inputs, changes, &policy_files);
+                    if state != CASES_PASSED {
+                        return Err(state.into());
+                    }
+                }
+                let (old, new) = pair.receipts("syntax")?;
+                let old = syntax_observation(old, profile)?;
+                let new = syntax_observation(new, profile)?;
+                let found = syntax::compare(
+                    repository,
+                    (baseline, candidate),
+                    changes,
+                    binding,
+                    source,
+                    &old,
+                    &new,
+                )?;
+                Ok::<_, Box<dyn std::error::Error>>((found, old, new))
+            })();
+            let status = match result {
+                Ok((found, _, _)) if found.is_empty() => {
+                    metrics::BindingStatus::CoverageUnavailable
+                }
+                Ok((mut found, old, new)) => {
+                    let status = metrics::BindingStatus::Observed {
+                        paths: found.iter().map(|file| file.path.clone()).collect(),
+                    };
+                    for file in &mut found {
+                        file.proposal_source = pair.proposal_source.map(str::to_owned);
+                    }
+                    files.extend(found);
+                    observations.push((binding, source, old, new));
+                    status
+                }
+                Err(error) => metrics::BindingStatus::ReceiptUnavailable {
+                    reason: error.to_string(),
+                },
+            };
+            let diagnostic = metrics::BindingDiagnostic {
+                verifier: binding.id.clone(),
+                status,
+            };
+            if let Some(source) = pair.proposal_source {
+                proposals.push(metrics::ProposalDiagnostic {
+                    binding: diagnostic,
+                    source: source.to_owned(),
+                    before_attempt_id: pair.before.map(|attempt| attempt.id.clone()),
+                    after_attempt_id: pair.after.map(|attempt| attempt.id.clone()),
+                });
+            } else {
+                diagnostics.push(diagnostic);
+            }
+        }
+    }
+    let admitted: BTreeSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    let present = |path: &str, absence: &str| {
+        !changes
+            .iter()
+            .any(|change| change.path == path && change.status == absence)
+    };
+    let bundled = (|| {
+        let side = |tree, absence| {
+            let paths: Vec<&str> = admitted
+                .iter()
+                .copied()
+                .filter(|path| present(path, absence))
+                .collect();
+            analysis::units::extract(units, repository, tree, &paths)
+        };
+        Ok::<_, Box<dyn std::error::Error>>((side(baseline, "A")?, side(candidate, "D")?))
+    })();
+    let (bundled, bundled_units_diagnostic) = match bundled {
+        Ok(found) => (Some(found), None),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    let identity = units.identity();
+    let reconciliation = admitted
+        .iter()
+        .map(|path| {
+            let side = |before: bool| {
+                if !present(path, if before { "A" } else { "D" }) {
+                    return None;
+                }
+                let mut inventories: Vec<Inventory> = observations
+                    .iter()
+                    .map(|(binding, source, old, new)| {
+                        if before { old } else { new }.inventory(binding, *source, path)
+                    })
+                    .collect();
+                if let Some(bundled) = &bundled {
+                    let file = if before { &bundled.0 } else { &bundled.1 }.get(*path);
+                    inventories.push(Inventory {
+                        observer: Observer {
+                            source: ObserverSource::BundledUnits,
+                            name: identity.id.clone(),
+                            version: identity.version.clone(),
+                            method: identity.method.clone(),
+                            verifier: None,
+                        },
+                        coverage: file.map(|file| file.coverage),
+                        units: file
+                            .into_iter()
+                            .flat_map(|file| &file.units)
+                            .map(|unit| (unit.symbol.clone(), unit.span))
+                            .collect(),
+                    });
+                }
+                Some(reconcile(inventories))
+            };
+            syntax::FileReconciliation {
+                path: (*path).to_owned(),
+                before: side(true),
+                after: side(false),
+            }
+        })
+        .collect();
+    Ok(syntax::Evidence {
+        selection: syntax::Selection {
+            run_id: run.id,
+            revision: run.revision.to_string(),
+            policy_tree: run.policy_tree,
+            bindings: diagnostics,
+            proposals,
+        },
+        files,
+        reconciliation,
+        bundled_units_diagnostic,
+    })
+}
+
+fn syntax_observation<'a>(
+    attempt: &'a Attempt,
+    binding: &provider_report::Binding,
+) -> Result<syntax::Observation<'a>> {
+    Ok(syntax::Observation {
+        attempt: &attempt.id,
+        report: syntax::Report::read(binding, report_stdout(attempt, "syntax")?)?,
+    })
+}
+
+/// `structural` between two references, plus the run's repository syntax
+/// evidence when a run is selected.
+pub fn structural_references(
+    providers: Providers<'_>,
+    units: &dyn UnitProvider,
+    repository: &dyn RepositoryView,
+    baseline: &str,
+    candidate: &str,
+    run: Option<(&dyn RunStore, &str)>,
+) -> Result<analysis::Report> {
+    let mut result = compare_references(providers, repository, baseline, candidate, Metrics::None)?;
+    if let (Some((store, run)), analysis::Report::Structural(report)) = (run, &mut result) {
+        let changes = report.git_changes.clone();
+        report.repository_syntax = Some(repository_syntax(
+            store,
+            run,
+            repository,
+            units,
+            &report.baseline,
+            &report.candidate,
+            &changes,
+        )?);
+    }
+    Ok(result)
 }
 
 fn metric_observation<'a>(
