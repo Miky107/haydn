@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use super::limits::{Boundary, ChargeState, DeadlineState, Decision, Source, Usage};
 use super::ports::{
     Clock, ExecutionBackend, Executor, Ids, LaunchError, Observation, Operator, Records,
     RunContext, RunStore, Snapshot, SnapshotStager, Supervisor, Transaction,
@@ -13,10 +14,10 @@ use super::ports::{
 use super::receipt::{Outcome, Receipt};
 use super::request::{Input, Request};
 use super::response::{AttemptDecision, Disposition, Response};
-use super::{AttemptState, Run, approve, respond, supervise};
+use super::{AttemptState, BudgetReport, Run, approve, budget_report, respond, supervise};
 use crate::Result;
 use crate::analysis::ports::SnapshotReader;
-use crate::limits::{Budget, Deadline};
+use crate::limits::{Budget, Deadline, Governs, Kind, Limit, Unit};
 use crate::repository::{Change, EntryKind, POLICY, RepositoryProvider, RepositoryView, TreeEntry};
 
 const ROOT: &str = "/repository";
@@ -694,4 +695,377 @@ fn records_written_as_container_id_still_load() {
         world.receipt(&run).exit().unwrap().provider_execution_id,
         "execution-1"
     );
+}
+
+fn attempts(id: &str, limit: u64, verifier: Option<&str>) -> Budget {
+    Budget {
+        id: id.into(),
+        unit: Unit::Attempts,
+        limit,
+        kind: Kind::Ceiling,
+        verifier: verifier.map(Into::into),
+    }
+}
+
+fn deadline(id: &str, governs: Governs, limit: Limit) -> Deadline {
+    Deadline {
+        id: id.into(),
+        governs,
+        limit,
+    }
+}
+
+fn report(world: &World, run: &str) -> BudgetReport {
+    budget_report(world.context(), run).unwrap()
+}
+
+/// The (settled, outstanding, released, available) usage of one budget, and its charge states.
+fn usage(report: &BudgetReport, id: &str) -> ((u64, u64, u64, u64), Vec<ChargeState>) {
+    let budget = report
+        .budgets
+        .iter()
+        .find(|budget| budget.declared.budget.id == id)
+        .unwrap();
+    let Usage::Counted {
+        settled,
+        outstanding,
+        released,
+        available,
+        ..
+    } = budget.usage
+    else {
+        panic!("budget {id} is not counted");
+    };
+    (
+        (settled, outstanding, released, available),
+        budget.charges.iter().map(|charge| charge.state).collect(),
+    )
+}
+
+/// Launch and supervise the approved attempt to a receipt.
+fn finish(world: &World, run: &str, attempt: &str) {
+    world.launch(run, attempt, Some(world.executor()));
+    let handoff = world.supervisor.0.borrow()[0].2.clone();
+    supervise(
+        world.context(),
+        run,
+        attempt,
+        &handoff,
+        42,
+        world.executor(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_exhausted_ceiling_refuses_reservation_without_a_state_change() {
+    let world = World::new(Backend::default());
+    let run = world.opened(vec![attempts("none", 0, None)], Vec::new());
+    let revision = world.revision(&run);
+
+    let refused = world.reserve(&run, "reserve", "unit");
+    let Disposition::BudgetExhausted {
+        budget_id,
+        limit,
+        settled,
+        outstanding,
+        ..
+    } = refused.disposition
+    else {
+        panic!("{}", shown(&refused));
+    };
+    assert_eq!(
+        (budget_id.as_str(), limit, settled, outstanding),
+        ("none", 0, 0, 0)
+    );
+    assert!(world.state(&run).attempts.is_empty());
+    assert_eq!(world.revision(&run), revision);
+}
+
+#[test]
+fn a_replayed_reservation_charges_once() {
+    let world = World::new(Backend::default());
+    let run = world.opened(vec![attempts("one", 1, None)], Vec::new());
+    let request = Request::Submit {
+        schema_version: 1,
+        run_id: Some(run.clone()),
+        request_id: "reserve".into(),
+        expected_revision: Some(world.revision(&run)),
+        input: Input::Reserve {
+            verifier: "unit".into(),
+            subject: "main".into(),
+        },
+    };
+    let bytes = serde_json::to_vec(&request).unwrap();
+    let first = respond(world.context(), &bytes, None).unwrap();
+    let replayed = respond(world.context(), &bytes, None).unwrap();
+
+    assert!(matches!(first.disposition, Disposition::Reserved(_)));
+    assert_eq!(shown(&first), shown(&replayed));
+    assert!(usage(&report(&world, &run), "one") == ((0, 1, 0, 0), vec![ChargeState::Reserved]));
+}
+
+#[test]
+fn a_settled_charge_counts_against_later_reservations() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt_with(vec![attempts("one", 1, None)], Vec::new());
+    finish(&world, &run, &attempt);
+
+    assert!(usage(&report(&world, &run), "one") == ((1, 0, 0, 0), vec![ChargeState::Settled]));
+    let refused = world.reserve(&run, "again", "unit");
+    assert!(
+        matches!(
+            refused.disposition,
+            Disposition::BudgetExhausted {
+                settled: 1,
+                outstanding: 0,
+                ..
+            }
+        ),
+        "{}",
+        shown(&refused)
+    );
+}
+
+#[test]
+fn an_assignment_budget_charges_only_its_verifier() {
+    let world = World::new(Backend::default());
+    let run = world.opened(
+        vec![
+            attempts("other", 0, Some("other")),
+            attempts("run", 2, None),
+        ],
+        Vec::new(),
+    );
+
+    let reserved = world.reserve(&run, "reserve", "unit");
+    assert!(
+        matches!(reserved.disposition, Disposition::Reserved(_)),
+        "{}",
+        shown(&reserved)
+    );
+    let report = report(&world, &run);
+    assert!(usage(&report, "other") == ((0, 0, 0, 0), Vec::new()));
+    assert!(usage(&report, "run") == ((0, 1, 0, 1), vec![ChargeState::Reserved]));
+}
+
+#[test]
+fn a_policy_budget_applies_to_every_run_and_cannot_be_redeclared() {
+    let policy =
+        format!("{POLICY_TEXT}\n[[budgets]]\nid = \"policy\"\nunit = \"attempts\"\nlimit = 0\n");
+    let world = World::with_policy(Backend::default(), &policy);
+    let run = world.opened(Vec::new(), Vec::new());
+    let refused = world.reserve(&run, "reserve", "unit");
+    assert!(
+        matches!(&refused.disposition, Disposition::BudgetExhausted { budget_id, .. } if budget_id == "policy"),
+        "{}",
+        shown(&refused)
+    );
+    assert!(report(&world, &run).budgets[0].declared.source == Source::Policy);
+
+    let world = World::with_policy(Backend::default(), &policy);
+    let rejected = world.open(vec![attempts("policy", 5, None)], Vec::new());
+    assert!(
+        matches!(rejected.disposition, Disposition::Rejected(_)),
+        "{}",
+        shown(&rejected)
+    );
+}
+
+#[test]
+fn an_expired_launch_window_refuses_reservation_even_if_the_clock_steps_back() {
+    let world = World::new(Backend::default());
+    let window = Limit::Elapsed { duration_ms: 500 };
+    let run = world.opened(
+        Vec::new(),
+        vec![deadline("window", Governs::NewLaunches, window)],
+    );
+
+    world.set_clock(1_500);
+    let refused = world.reserve(&run, "reserve", "unit");
+    let Disposition::DeadlineExpired {
+        deadline_ids,
+        observed_at_ms,
+        attempt_id: None,
+        ..
+    } = refused.disposition
+    else {
+        panic!("{}", shown(&refused));
+    };
+    assert_eq!(
+        (deadline_ids, observed_at_ms),
+        (vec!["window".to_owned()], 1_500)
+    );
+
+    world.set_clock(1_200);
+    let again = world.reserve(&run, "again", "unit");
+    assert!(
+        matches!(
+            again.disposition,
+            Disposition::DeadlineExpired {
+                observed_at_ms: 1_200,
+                ..
+            }
+        ),
+        "{}",
+        shown(&again)
+    );
+    let report = report(&world, &run);
+    assert!(report.deadlines[0].subjects[0].state == DeadlineState::Expired);
+    let decisions: Vec<_> = report
+        .observations
+        .iter()
+        .map(|observation| observation.decision.clone())
+        .collect();
+    assert!(
+        decisions
+            == [
+                Decision::Expired {
+                    deadline_ids: vec!["window".into()]
+                },
+                Decision::ClockDiscontinuity {
+                    latest_reading_ms: 1_500
+                }
+            ]
+    );
+    assert!(world.state(&run).attempts.is_empty());
+}
+
+#[test]
+fn a_clock_behind_its_last_reading_leaves_reservation_pending() {
+    let world = World::new(Backend::default());
+    let window = Limit::Calendar {
+        expires_at_ms: 5_000,
+    };
+    let run = world.opened(
+        Vec::new(),
+        vec![deadline("window", Governs::NewLaunches, window)],
+    );
+
+    world.set_clock(900);
+    let pending = world.reserve(&run, "reserve", "unit");
+    assert!(
+        matches!(pending.disposition, Disposition::Pending(_)),
+        "{}",
+        shown(&pending)
+    );
+    assert!(
+        report(&world, &run).observations[0].decision
+            == Decision::ClockDiscontinuity {
+                latest_reading_ms: 1_000
+            }
+    );
+
+    world.set_clock(1_100);
+    let reserved = world.reserve(&run, "later", "unit");
+    assert!(
+        matches!(reserved.disposition, Disposition::Reserved(_)),
+        "{}",
+        shown(&reserved)
+    );
+}
+
+#[test]
+fn an_expired_launch_window_keeps_the_approved_reservation() {
+    let world = World::new(Backend::default());
+    let window = Limit::Elapsed { duration_ms: 500 };
+    let (run, attempt) = world.approved_attempt_with(
+        vec![attempts("one", 1, None)],
+        vec![deadline("window", Governs::NewLaunches, window)],
+    );
+
+    world.set_clock(1_600);
+    let refused = world.launch(&run, &attempt, Some(world.executor()));
+    assert!(
+        matches!(&refused.disposition, Disposition::DeadlineExpired { attempt_id: Some(id), .. } if *id == attempt),
+        "{}",
+        shown(&refused)
+    );
+    assert!(world.state(&run).attempts[0].disposition == AttemptState::Approved);
+    assert!(world.backend.calls.borrow().is_empty());
+    assert!(usage(&report(&world, &run), "one").1 == vec![ChargeState::Reserved]);
+}
+
+#[test]
+fn an_expiry_before_the_backend_start_withdraws_and_releases_the_charge() {
+    let world = World::new(Backend::default());
+    let window = Limit::Calendar {
+        expires_at_ms: 1_500,
+    };
+    let (run, attempt) = world.approved_attempt_with(
+        vec![attempts("one", 1, None)],
+        vec![deadline("window", Governs::NewLaunches, window)],
+    );
+    world.launch(&run, &attempt, Some(world.executor()));
+    let handoff = world.supervisor.0.borrow()[0].2.clone();
+
+    world.set_clock(2_000);
+    supervise(
+        world.context(),
+        &run,
+        &attempt,
+        &handoff,
+        42,
+        world.executor(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        world.receipt(&run).outcome,
+        Outcome::DeadlineExpiredBeforeStart
+    );
+    assert!(world.state(&run).attempts[0].disposition == AttemptState::Retired);
+    assert!(
+        !world
+            .backend
+            .calls
+            .borrow()
+            .contains(&"start execution-1".to_owned())
+    );
+    assert!(usage(&report(&world, &run), "one") == ((0, 0, 1, 1), vec![ChargeState::Released]));
+}
+
+#[test]
+fn an_expired_running_attempt_is_stopped_at_reconcile() {
+    let world = World::new(Backend::default());
+    world.backend.running.set(true);
+    let window = Limit::Elapsed { duration_ms: 100 };
+    let (run, attempt) = world.approved_attempt_with(
+        Vec::new(),
+        vec![deadline("run", Governs::RunningWork, window)],
+    );
+    world.launch(&run, &attempt, Some(world.executor()));
+    let reconcile = |request_id: &str, executor| {
+        world.send(
+            Request::Reconcile {
+                schema_version: 1,
+                run_id: run.clone(),
+                request_id: request_id.into(),
+                attempt_id: attempt.clone(),
+            },
+            executor,
+        )
+    };
+    let stop = "stop execution-1".to_owned();
+
+    world.set_clock(1_050);
+    reconcile("early", Some(world.executor()));
+    assert!(!world.backend.calls.borrow().contains(&stop));
+    let subject = &report(&world, &run).deadlines[0].subjects[0];
+    assert_eq!(
+        (subject.subject.as_deref(), subject.expires_at_ms),
+        (Some(attempt.as_str()), Some(1_100))
+    );
+
+    world.set_clock(1_200);
+    reconcile("unattended", None);
+    assert!(!world.backend.calls.borrow().contains(&stop));
+    assert!(report(&world, &run).observations.last().unwrap().boundary == Boundary::Reconcile);
+
+    reconcile("late", Some(world.executor()));
+    assert!(world.backend.calls.borrow().contains(&stop));
+
+    world.backend.running.set(false);
+    reconcile("exited", Some(world.executor()));
+    assert_eq!(world.receipt(&run).outcome, Outcome::DeadlineExceeded);
 }
