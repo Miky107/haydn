@@ -5,6 +5,11 @@
 //! action stops the continuation rather than being retried (ADR 0034).
 //! Nothing here waits: an observation still outstanding comes back as that
 //! repeat, with the pending response that explains it.
+//!
+//! Each transition is recorded as it completes, and the report when the
+//! continuation stops, under its request id: the same id replays the
+//! report, or resumes an interrupted continuation within its original
+//! bound.
 
 use std::path::Path;
 
@@ -18,10 +23,11 @@ use crate::transfer::Ownership;
 const VERSION: u32 = 1;
 
 /// What `continue` reports.
-#[derive(Serialize, JsonSchema)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub struct ContinueReport {
     schema_version: u32,
     run_id: String,
+    request_id: String,
     max_transitions: u32,
     /// The steps taken, in order.
     transitions: Vec<Transition>,
@@ -32,8 +38,8 @@ pub struct ContinueReport {
 }
 
 /// One coordinator step, the request it sent and the response recorded.
-#[derive(Serialize, JsonSchema)]
-struct Transition {
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct Transition {
     action: Step,
     attempt_id: String,
     request_id: String,
@@ -42,7 +48,7 @@ struct Transition {
 }
 
 /// The only actions `continue` takes itself.
-#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum Step {
     Launch,
@@ -50,7 +56,7 @@ enum Step {
 }
 
 /// Why the continuation handed control back.
-#[derive(Serialize, JsonSchema)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 enum Stop {
     /// The next action needs the agent's judgment, including a scope or
@@ -72,21 +78,68 @@ enum Stop {
     },
 }
 
+/// A recorded continuation, as `history` and `status` show it.
+#[derive(Serialize, JsonSchema)]
+pub(super) struct ContinuationSummary {
+    request_id: String,
+    max_transitions: u32,
+    /// The steps taken, in order.
+    steps: Vec<Step>,
+    stop: Stop,
+    /// The revision the continuation started from.
+    from_revision: String,
+    /// The revision it stopped at.
+    revision: String,
+}
+
 pub fn continue_run(
     context: RunContext<'_>,
     runner: &dyn RunnerOptions,
     executor: Option<Executor<'_>>,
     store: Option<&Path>,
     run_id: &str,
+    request_id: &str,
     max_transitions: u32,
 ) -> Result<ContinueReport> {
     validate_id(run_id)?;
+    validate_id(request_id)?;
     let missing = || format!("run {run_id} is not recorded in this store");
     if !context.store.exists() {
         return Err(missing().into());
     }
+    let record = |ordinal| {
+        serde_json::to_string(&Request::Continue {
+            schema_version: 1,
+            run_id: run_id.to_owned(),
+            request_id: request_id.to_owned(),
+            max_transitions,
+            ordinal,
+        })
+    };
+    let payload = record(None)?;
+    let mut transitions = {
+        let records = context.store.read()?;
+        if let Some(report) = recorded(records.as_ref(), request_id, &payload)? {
+            return Ok(report);
+        }
+        let mut transitions = Vec::new();
+        loop {
+            let ordinal = u32::try_from(transitions.len())?;
+            let Some((previous, result)) = records.request(&step_id(request_id, ordinal))? else {
+                break;
+            };
+            if previous != record(Some(ordinal))? {
+                return Err(conflict(request_id).into());
+            }
+            let response: Response = serde_json::from_str(&result)?;
+            let Disposition::ContinuationStepped { transition, .. } = response.disposition else {
+                return Err(conflict(request_id).into());
+            };
+            transitions.push(*transition);
+        }
+        transitions
+    };
     let mut seen: Vec<String> = Vec::new();
-    let mut transitions = Vec::new();
     loop {
         let (mut run, action) = {
             let records = context.store.read()?;
@@ -96,14 +149,18 @@ pub fn continue_run(
             (run, action)
         };
         let revision = run.revision.to_string();
-        let stop = |stop, transitions, next_action| ContinueReport {
-            schema_version: VERSION,
-            run_id: run_id.to_owned(),
-            max_transitions,
-            transitions,
-            stop,
-            revision: revision.clone(),
-            next_action,
+        let stop = |stop, transitions, next_action| {
+            let report = ContinueReport {
+                schema_version: VERSION,
+                run_id: run_id.to_owned(),
+                request_id: request_id.to_owned(),
+                max_transitions,
+                transitions,
+                stop,
+                revision: revision.clone(),
+                next_action,
+            };
+            finish(context, &payload, report)
         };
         let (step, attempt_id) = match &action {
             NextAction::Launch { attempt_id, .. } => (Step::Launch, attempt_id.clone()),
@@ -115,20 +172,20 @@ pub fn continue_run(
             | NextAction::ResolveScope { .. }
             | NextAction::DisposeFindings { .. }
             | NextAction::AssignmentHeld { .. } => {
-                return Ok(stop(Stop::NeedsAgent, transitions, action));
+                return stop(Stop::NeedsAgent, transitions, action);
             }
             NextAction::AwaitApproval { .. }
             | NextAction::CheckpointHeld { .. }
             | NextAction::Paused { .. }
             | NextAction::RevisionHeld { .. }
             | NextAction::IntegrationHeld { .. } => {
-                return Ok(stop(Stop::NeedsOperator, transitions, action));
+                return stop(Stop::NeedsOperator, transitions, action);
             }
             NextAction::Archived { .. } => {
-                return Ok(stop(Stop::Archived, transitions, action));
+                return stop(Stop::Archived, transitions, action);
             }
             NextAction::Transferred { .. } => {
-                return Ok(stop(Stop::Transferred, transitions, action));
+                return stop(Stop::Transferred, transitions, action);
             }
         };
         let fingerprint = fingerprint(&mut run, step, &attempt_id)?;
@@ -137,10 +194,10 @@ pub fn continue_run(
                 fingerprint,
                 first_seen_after: u32::try_from(index)?,
             };
-            return Ok(stop(repeated, transitions, action));
+            return stop(repeated, transitions, action);
         }
         if transitions.len() >= max_transitions as usize {
-            return Ok(stop(Stop::TransitionLimit, transitions, action));
+            return stop(Stop::TransitionLimit, transitions, action);
         }
         seen.push(fingerprint);
         let (NextAction::Launch { command, .. } | NextAction::ReconcileAttempt { command, .. }) =
@@ -151,19 +208,138 @@ pub fn continue_run(
         let request = command
             .stdin
             .ok_or("a coordinator step carries its request")?;
-        let (Request::Launch { request_id, .. } | Request::Reconcile { request_id, .. }) = &request
+        let (Request::Launch { request_id: id, .. } | Request::Reconcile { request_id: id, .. }) =
+            &request
         else {
             return Err("a coordinator step is a launch or a reconcile".into());
         };
-        let request_id = request_id.clone();
+        let step_request = id.clone();
         let response = dispatch(context, request, executor, false)?;
-        transitions.push(Transition {
-            action: step,
-            attempt_id,
-            request_id,
-            from_revision: revision,
-            response,
+        let ordinal = u32::try_from(transitions.len())?;
+        let stepped = Response::from(Disposition::ContinuationStepped {
+            run_id: run_id.to_owned(),
+            continuation_id: request_id.to_owned(),
+            ordinal,
+            transition: Box::new(Transition {
+                action: step,
+                attempt_id,
+                request_id: step_request,
+                from_revision: revision,
+                response,
+            }),
         });
+        let tx = context.store.begin()?;
+        let id = step_id(request_id, ordinal);
+        record_request(tx.as_ref(), &id, &record(Some(ordinal))?, &stepped)?;
+        tx.commit()?;
+        let Disposition::ContinuationStepped { transition, .. } = stepped.disposition else {
+            unreachable!("recorded as a step");
+        };
+        transitions.push(*transition);
+    }
+}
+
+/// The report recorded under `request_id`, if any.
+fn recorded(
+    records: &dyn Records,
+    request_id: &str,
+    payload: &str,
+) -> Result<Option<ContinueReport>> {
+    let Some((previous, result)) = records.request(request_id)? else {
+        return Ok(None);
+    };
+    if previous != payload {
+        return Err(conflict(request_id).into());
+    }
+    let response: Response = serde_json::from_str(&result)?;
+    match response.disposition {
+        Disposition::ContinuationRecorded { report, .. } => Ok(Some(*report)),
+        _ => Err(conflict(request_id).into()),
+    }
+}
+
+/// Record where the continuation stopped. A run that moved to another
+/// store or was archived takes no record here; its report is the same
+/// whenever it is asked for.
+fn finish(
+    context: RunContext<'_>,
+    payload: &str,
+    report: ContinueReport,
+) -> Result<ContinueReport> {
+    if matches!(report.stop, Stop::Transferred | Stop::Archived) {
+        return Ok(report);
+    }
+    let request_id = report.request_id.clone();
+    let response = Response::from(Disposition::ContinuationRecorded {
+        run_id: report.run_id.clone(),
+        report: Box::new(report),
+    });
+    let tx = context.store.begin()?;
+    if let Err(error) =
+        record_request(tx.as_ref(), &request_id, payload, &response).and_then(|()| tx.commit())
+    {
+        let records = context.store.read()?;
+        return recorded(records.as_ref(), &request_id, payload)?.ok_or(error);
+    }
+    let Disposition::ContinuationRecorded { report, .. } = response.disposition else {
+        unreachable!("recorded as a continuation");
+    };
+    Ok(*report)
+}
+
+fn conflict(request_id: &str) -> String {
+    format!("request {request_id} was recorded with different inputs")
+}
+
+/// The id a continuation's transition is recorded under.
+fn step_id(request_id: &str, ordinal: u32) -> String {
+    let digest = Sha256::digest(format!("continue\0{request_id}\0{ordinal}"));
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    uuid::Builder::from_custom_bytes(bytes)
+        .into_uuid()
+        .to_string()
+}
+
+/// The run's recorded continuations, oldest first.
+pub(super) fn continuations(
+    records: &dyn Records,
+    run_id: &str,
+) -> Result<Vec<ContinuationSummary>> {
+    let mut found = Vec::new();
+    for (_, payload, result) in records.requests()? {
+        if !payload.starts_with(r#"{"operation":"continue""#) {
+            continue;
+        }
+        let request: Request = serde_json::from_str(&payload)?;
+        let ours = matches!(
+            &request,
+            Request::Continue { run_id: id, ordinal: None, .. } if id == run_id
+        );
+        if !ours {
+            continue;
+        }
+        let response: Response = serde_json::from_str(&result)?;
+        if let Disposition::ContinuationRecorded { report, .. } = response.disposition {
+            found.push(summary(*report));
+        }
+    }
+    let revision = |summary: &ContinuationSummary| summary.revision.parse::<i64>().unwrap_or(0);
+    found.sort_by(|a, b| (revision(a), &a.request_id).cmp(&(revision(b), &b.request_id)));
+    Ok(found)
+}
+
+fn summary(report: ContinueReport) -> ContinuationSummary {
+    ContinuationSummary {
+        from_revision: report.transitions.first().map_or_else(
+            || report.revision.clone(),
+            |first| first.from_revision.clone(),
+        ),
+        steps: report.transitions.iter().map(|step| step.action).collect(),
+        request_id: report.request_id,
+        max_transitions: report.max_transitions,
+        stop: report.stop,
+        revision: report.revision,
     }
 }
 

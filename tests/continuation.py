@@ -50,7 +50,7 @@ class ContinueTests(unittest.TestCase):
         return json.loads(result.stdout)
 
     def proceed(self, clock, run, limit=8, *runner):
-        result = self.at(clock, "continue", "--store", self.fixture.store, "--run", run,
+        result = self.at(clock, "continue", "--store", self.fixture.store, "--run", run, "--request-id", str(uuid.uuid4()),
                          "--max-transitions", str(limit), *runner)
         report = json.loads(result.stdout)
         self.assertEqual(schema_errors(report, self.schema), [])
@@ -183,15 +183,15 @@ class ContinueTests(unittest.TestCase):
 
     def test_the_same_records_and_clock_give_the_same_report(self):
         run = self.send(1_000, opening(self.tree))["run_id"]
-        argv = ("continue", "--store", self.fixture.store, "--run", run, "--max-transitions", "3")
+        argv = ("continue", "--store", self.fixture.store, "--run", run, "--request-id", "c", "--max-transitions", "3")
         self.assertEqual(self.at(5_000, *argv).stdout, self.at(5_000, *argv).stdout)
 
     def test_a_bound_below_one_and_an_unknown_run_are_errors(self):
         run = self.send(1_000, opening(self.tree))["run_id"]
-        zero = self.at(1_000, "continue", "--store", self.fixture.store, "--run", run,
+        zero = self.at(1_000, "continue", "--store", self.fixture.store, "--run", run, "--request-id", str(uuid.uuid4()),
                        "--max-transitions", "0", check=False)
         self.assertNotEqual(zero.returncode, 0)
-        missing = self.at(1_000, "continue", "--store", self.fixture.store, "--run", str(uuid.uuid4()),
+        missing = self.at(1_000, "continue", "--store", self.fixture.store, "--run", str(uuid.uuid4()), "--request-id", "c",
                           "--max-transitions", "1", check=False)
         self.assertNotEqual(missing.returncode, 0)
         self.assertIn("not recorded", missing.stderr)

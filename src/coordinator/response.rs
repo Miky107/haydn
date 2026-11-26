@@ -8,6 +8,7 @@ use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
 use super::assignments::{AssignmentDecision, AssignmentRefusal, Integration, IntegrationRefusal};
+use super::continuation::{ContinueReport, Transition};
 use super::control::Stop;
 use super::delivery::{Delivery, DeliveryEvidence};
 use super::evaluation::{Evaluation, Independence};
@@ -189,6 +190,18 @@ pub(super) enum Disposition {
     AssignmentRetired(AssignmentDecision),
     Integrated(Integration),
     IntegrationBlocked(IntegrationRefusal),
+    /// A `continue` invocation, its transitions and why it stopped (ADR 0011).
+    ContinuationRecorded {
+        run_id: String,
+        report: Box<ContinueReport>,
+    },
+    /// One transition of a continuation, recorded as it completes.
+    ContinuationStepped {
+        run_id: String,
+        continuation_id: String,
+        ordinal: u32,
+        transition: Box<Transition>,
+    },
     Observed {
         run_id: String,
         attempt_id: String,
@@ -423,6 +436,8 @@ impl Response {
             | Paused { run_id, .. }
             | CancellationRecorded { run_id, .. }
             | BudgetExhausted { run_id, .. }
+            | ContinuationRecorded { run_id, .. }
+            | ContinuationStepped { run_id, .. }
             | DeadlineExpired { run_id, .. }
             | Observed { run_id, .. }
             | EvaluationClaimed { run_id, .. }

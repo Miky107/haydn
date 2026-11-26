@@ -96,6 +96,16 @@ impl Records for Session {
         Ok(self.tables.borrow().requests.get(id).cloned())
     }
 
+    fn requests(&self) -> Result<Vec<(String, String, String)>> {
+        Ok(self
+            .tables
+            .borrow()
+            .requests
+            .iter()
+            .map(|(id, (payload, result))| (id.clone(), payload.clone(), result.clone()))
+            .collect())
+    }
+
     fn runs(&self) -> Result<Vec<(String, String)>> {
         Ok(self.tables.borrow().runs.clone().into_iter().collect())
     }
@@ -177,16 +187,6 @@ impl Records for Session {
 
     fn expiration(&self, digest: &str) -> Result<Option<crate::artifacts::Expiration>> {
         Ok(self.tables.borrow().expirations.get(digest).cloned())
-    }
-
-    fn requests(&self) -> Result<Vec<(String, String, String)>> {
-        Ok(self
-            .tables
-            .borrow()
-            .requests
-            .iter()
-            .map(|(id, (payload, result))| (id.clone(), payload.clone(), result.clone()))
-            .collect())
     }
 
     fn retired(&self, id: &str) -> Result<Option<crate::artifacts::RetiredRequest>> {
@@ -1554,8 +1554,21 @@ fn continued(
     max: u32,
     executor: Option<Executor<'_>>,
 ) -> serde_json::Value {
-    let report = super::continue_run(world.context(), &Options, executor, None, run, max).unwrap();
-    serde_json::to_value(report).unwrap()
+    static CONTINUATIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let ordinal = CONTINUATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = format!("continue-{ordinal}");
+    continued_as(world, run, &id, max, executor).unwrap()
+}
+
+fn continued_as(
+    world: &World,
+    run: &str,
+    id: &str,
+    max: u32,
+    executor: Option<Executor<'_>>,
+) -> Result<serde_json::Value> {
+    let report = super::continue_run(world.context(), &Options, executor, None, run, id, max)?;
+    Ok(serde_json::to_value(report)?)
 }
 
 fn steps(report: &serde_json::Value) -> Vec<String> {
@@ -1668,6 +1681,60 @@ fn continue_leaves_a_pause_to_the_operator() {
     assert_eq!(paused["next_action"]["action"], "paused");
     assert_eq!(world.revision(&run), revision);
     assert!(world.backend.calls.borrow().is_empty());
+}
+
+#[test]
+fn a_continuation_replays_its_recorded_report() {
+    let world = World::new(Backend::default());
+    let (run, _) = world.approved_attempt();
+    let first = continued_as(&world, &run, "c", 8, Some(world.executor())).unwrap();
+    let calls = world.backend.calls.borrow().len();
+    let revision = world.revision(&run);
+
+    let again = continued_as(&world, &run, "c", 8, Some(world.executor())).unwrap();
+    assert_eq!(again, first);
+    assert_eq!(world.backend.calls.borrow().len(), calls);
+    assert_eq!(world.revision(&run), revision);
+
+    let conflict = continued_as(&world, &run, "c", 3, Some(world.executor()));
+    assert!(
+        conflict
+            .unwrap_err()
+            .to_string()
+            .contains("different inputs")
+    );
+
+    let history = serde_json::to_value(super::history(&world.store, &run).unwrap()).unwrap();
+    let recorded = &history["continuations"][0];
+    assert_eq!(recorded["request_id"], "c");
+    assert_eq!(recorded["stop"], first["stop"]);
+    assert_eq!(recorded["steps"].as_array().unwrap().len(), 2);
+    let status = status_of(&world, &run);
+    assert_eq!(status["last_continuation"]["request_id"], "c");
+}
+
+#[test]
+fn an_interrupted_continuation_resumes_within_its_limit() {
+    let world = World::new(Backend::default());
+    let (run, _) = world.approved_attempt();
+    let first = continued_as(&world, &run, "c", 1, Some(world.executor())).unwrap();
+    assert_eq!(steps(&first), ["launch"]);
+    world.store.0.borrow_mut().requests.remove("c");
+
+    let resumed = continued_as(&world, &run, "c", 1, Some(world.executor())).unwrap();
+    assert_eq!(steps(&resumed), ["launch"], "the recorded step counts");
+    assert_eq!(resumed["stop"]["reason"], "transition_limit");
+    assert_eq!(
+        world
+            .backend
+            .calls
+            .borrow()
+            .iter()
+            .filter(|call| call.starts_with("observe"))
+            .count(),
+        0,
+        "no step is taken past the original limit"
+    );
 }
 
 #[test]

@@ -98,6 +98,17 @@ pub(super) enum Request {
         request_id: String,
         attempt_id: String,
     },
+    /// A bounded `continue` (ADR 0011), recorded so that the same request
+    /// id replays it. Only the `continue` command takes it; `ordinal`
+    /// marks the record of one of its transitions.
+    Continue {
+        schema_version: u32,
+        run_id: String,
+        request_id: String,
+        max_transitions: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ordinal: Option<u32>,
+    },
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

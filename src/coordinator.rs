@@ -293,7 +293,8 @@ fn dispatch(
         | Request::Deliver { schema_version, .. }
         | Request::Integrate { schema_version, .. }
         | Request::Pause { schema_version, .. }
-        | Request::Cancel { schema_version, .. } => *schema_version,
+        | Request::Cancel { schema_version, .. }
+        | Request::Continue { schema_version, .. } => *schema_version,
     };
     if version != 1 {
         return Ok(refuse(
@@ -367,6 +368,7 @@ fn dispatch(
         }
         Request::Deliver { .. } => Ok(reject("delivery requires local operator confirmation")),
         Request::Integrate { .. } => Ok(reject("integration requires the integrate command")),
+        Request::Continue { .. } => Ok(reject("a continuation requires the continue command")),
         Request::Pause {
             run_id,
             request_id,
@@ -1497,7 +1499,8 @@ fn request_run<'a>(request: &'a Request, decision: &'a Response) -> Option<&'a s
         | Request::Deliver { run_id, .. }
         | Request::Integrate { run_id, .. }
         | Request::Pause { run_id, .. }
-        | Request::Cancel { run_id, .. } => Some(run_id.as_str()),
+        | Request::Cancel { run_id, .. }
+        | Request::Continue { run_id, .. } => Some(run_id.as_str()),
         Request::Inspect { .. } => None,
     }
 }

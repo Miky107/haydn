@@ -77,6 +77,8 @@ pub trait RunStore {
 pub trait Records {
     fn run_state(&self, id: &str) -> Result<Option<String>>;
     fn request(&self, id: &str) -> Result<Option<(String, String)>>;
+    /// Every recorded request as (id, payload, result), ordered by id.
+    fn requests(&self) -> Result<Vec<(String, String, String)>>;
     /// Every run as (id, state), ordered by identifier.
     fn runs(&self) -> Result<Vec<(String, String)>>;
     /// A run's recorded revisions in order as (revision, event, state).
@@ -97,8 +99,6 @@ pub trait Records {
     /// Every catalogued payload, ordered by digest.
     fn artifacts(&self) -> Result<Vec<ArtifactRecord>>;
     fn expiration(&self, digest: &str) -> Result<Option<Expiration>>;
-    /// Every request record as (id, payload, result), ordered by identifier.
-    fn requests(&self) -> Result<Vec<(String, String, String)>>;
     fn retired(&self, id: &str) -> Result<Option<RetiredRequest>>;
 }
 

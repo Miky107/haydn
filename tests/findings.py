@@ -181,7 +181,7 @@ class FindingTests(unittest.TestCase):
                          ("needs_agent", "resolve_scope"))
 
     def report_continue(self):
-        report = json.loads(self.fixture.cli("continue", "--store", self.fixture.store, "--run", self.run,
+        report = json.loads(self.fixture.cli("continue", "--store", self.fixture.store, "--run", self.run, "--request-id", str(uuid.uuid4()),
                                              "--max-transitions", "4").stdout)
         schema = json.loads(self.fixture.cli("schema", "continue-output").stdout)
         self.assertEqual(schema_errors(report, schema), [], "continue-output")

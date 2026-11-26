@@ -43,7 +43,7 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Stop one attempt: retire a reservation or stop its execution | `cancel [--store PATH] --run RUN_UUID --attempt ATTEMPT_UUID --request-id UUID [runner options]` |
 | How did a run reach its current state? | `history [--store PATH] --run RUN_UUID` |
 | Where does a run stand, and what runs next? | `status [--store PATH] --run RUN_UUID` |
-| Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] --run RUN_UUID --max-transitions N` |
+| Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] --run RUN_UUID --request-id ID --max-transitions N` |
 | Which review findings does a run hold, and how was each settled? | `findings [--store PATH] --run RUN_UUID` |
 | Propose a restriction that would prevent a recurring error | `propose-restriction [--store PATH] --run RUN_UUID --revision REV --request-id UUID < proposal.json` |
 | Which restrictions were proposed, here and in other runs of the repository, and was each adopted? | `restrictions [--store PATH] --run RUN_UUID` |
@@ -58,7 +58,7 @@ A refusal naming `store upgrade` means the store predates this build: report it 
 
 `status` reports a run's holds, current attempt, lease and `next_action`. The next action comes from the stored run alone, so the same records give the same action. It names who runs it (`agent` or `operator`), the exact `argv`, and the request for standard input. Its request ID derives from the run, its revision and the step, so run the command exactly as written; running it again replays the recorded response. Run `status` or `continue` instead of sleeping or polling. The lease is renewed by every recorded change and reads `expired` after 30 minutes without one. It is advisory and never moves ownership.
 
-`continue` takes the steps the coordinator owns, launch and reconcile, with the request each `next_action` offers, and stops at the first action for the agent or the operator, at a transferred or archived run, or after `--max-transitions` steps. It reports each transition with its request and response, the `stop` reason, and the final `next_action`. It stops with `repeated` when a step leaves the run and its next action as they were, such as a reconcile still pending, rather than retrying. It never waits, approves, resumes, or lifts a checkpoint. Approved runner options come from the run unless you pass them.
+`continue` takes the steps the coordinator owns, launch and reconcile, with the request each `next_action` offers, and stops at the first action for the agent or the operator, at a transferred or archived run, or after `--max-transitions` steps. It reports each transition with its request and response, the `stop` reason, and the final `next_action`. It stops with `repeated` when a step leaves the run and its next action as they were, such as a reconcile still pending, rather than retrying. It never waits, approves, resumes, or lifts a checkpoint. Approved runner options come from the run unless you pass them. Each continuation records its steps and stop under `--request-id`: running it again with the same inputs returns the recorded report, finishes an interrupted one within its original bound, and different inputs under the same ID are an error. `history` lists every recorded continuation and `status` shows the last as `last_continuation`.
 
 `propose-restriction` records an advisory proposal; see [coordinator requests](coordinator.md#propose-a-restriction). It never changes the run's policy.
 

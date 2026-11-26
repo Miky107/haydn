@@ -15,7 +15,7 @@ When a question has a Haydn command, run the command and use its answer. Do not 
 | --- | --- |
 | What state a run is in for a candidate | `handoff --repo . --run RUN_UUID --subject TREE_ID` |
 | What to run next for a run | `status --run RUN_UUID` |
-| Take a run's own launch and reconcile steps | `continue --run RUN_UUID --max-transitions N` |
+| Take a run's own launch and reconcile steps | `continue --run RUN_UUID --request-id NEW_UUID --max-transitions N` |
 | Which rules and verifiers apply | `discover --repo . --policy-ref REF` |
 | What changed, pinned to tree IDs | `review --repo . --base REF --candidate REF` |
 | Which functions and calls changed | `structural --repo . --base TREE_ID --candidate TREE_ID` |
@@ -39,7 +39,7 @@ The full catalog, identities, and error handling are in [the command reference](
 
 ## Never wait by sleeping
 
-When you would wait for a run to move on, never sleep, sleep in a loop, or poll on a timer. Run `scripts/haydn continue --run RUN_UUID --max-transitions N` or `scripts/haydn status --run RUN_UUID`, and follow the `next_action`:
+When you would wait for a run to move on, never sleep, sleep in a loop, or poll on a timer. Run `scripts/haydn continue --run RUN_UUID --request-id NEW_UUID --max-transitions N` or `scripts/haydn status --run RUN_UUID`, and follow the `next_action`:
 
 - `actor: agent`: run `argv` with `stdin` as the request, exactly as written. Its request ID is already filled in; replace only an upper-case placeholder such as `VERIFIER_ID` with the value it names.
 - `actor: operator`: show the command and wait for the operator to report the result. Then run `status` again.

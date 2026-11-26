@@ -382,6 +382,9 @@ enum Command {
         run: String,
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         max_transitions: u32,
+        /// Names this continuation; the same id replays its report.
+        #[arg(long)]
+        request_id: String,
         #[command(flatten)]
         runner: RunnerOptions,
     },
@@ -1395,6 +1398,7 @@ fn run(cli: Cli) -> Result<()> {
             store,
             run,
             max_transitions,
+            request_id,
             runner,
         } => {
             let records = run_store(store.clone())?;
@@ -1412,6 +1416,7 @@ fn run(cli: Cli) -> Result<()> {
                 execution.as_ref().map(LocalExecution::executor),
                 store.as_deref(),
                 &run,
+                &request_id,
                 max_transitions,
             )?)
         }

@@ -88,7 +88,7 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual([item["run_id"] for item in listed["runs"]], [self.run])
         status = self.report("status", "--store", self.fixture.store, "--run", self.run)
         self.assertEqual((status["status"], status["next_action"]["action"]), ("archived", "archived"))
-        continued = self.report("continue", "--store", self.fixture.store, "--run", self.run,
+        continued = self.report("continue", "--store", self.fixture.store, "--run", self.run, "--request-id", "c",
                                 "--max-transitions", "3")
         self.assertEqual((continued["stop"]["reason"], continued["transitions"]), ("archived", []))
         late = self.fixture.cli("coordinator", "--store", self.fixture.store, check=False, payload=json.dumps(

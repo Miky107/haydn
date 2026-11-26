@@ -1037,7 +1037,7 @@ exit "$failed"
                 "--request-id", str(uuid.uuid4()),
             )
             outputs["continue"] = report(
-                "continue", "--store", fixture.store, "--run", run, "--max-transitions", "1",
+                "continue", "--store", fixture.store, "--run", run, "--request-id", "c", "--max-transitions", "1",
             )
             def commit(tree, *parents):
                 header = "".join(f"parent {parent}\n" for parent in parents)

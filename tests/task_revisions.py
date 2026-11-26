@@ -129,7 +129,8 @@ class TaskRevisionTests(unittest.TestCase):
         self.assertEqual(action["commands"][0]["argv"][1], "decide")
         self.assertEqual(self.status()["next_action"], action)
         proceeded = json.loads(self.fixture.cli(
-            "continue", "--store", self.fixture.store, "--run", self.run, "--max-transitions", "3").stdout)
+            "continue", "--store", self.fixture.store, "--run", self.run, "--request-id", "c",
+            "--max-transitions", "3").stdout)
         self.assertEqual((proceeded["transitions"], proceeded["stop"]), ([], {"reason": "needs_operator"}))
         self.assertEqual(proceeded["next_action"]["action"], "revision_held")
         delivery = json.loads(self.fixture.cli(

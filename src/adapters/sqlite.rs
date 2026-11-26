@@ -269,6 +269,15 @@ impl Records for Session {
             .optional()?)
     }
 
+    fn requests(&self) -> Result<Vec<(String, String, String)>> {
+        let mut statement = self
+            .0
+            .prepare("SELECT id, payload, result FROM requests ORDER BY id")?;
+        Ok(statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     fn runs(&self) -> Result<Vec<(String, String)>> {
         let mut statement = self.0.prepare("SELECT id, state FROM runs ORDER BY id")?;
         Ok(statement
@@ -323,15 +332,6 @@ impl Records for Session {
 
     fn expiration(&self, digest: &str) -> Result<Option<Expiration>> {
         archive::expiration(&self.0, digest)
-    }
-
-    fn requests(&self) -> Result<Vec<(String, String, String)>> {
-        let mut statement = self
-            .0
-            .prepare("SELECT id, payload, result FROM requests ORDER BY id")?;
-        Ok(statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect::<rusqlite::Result<_>>()?)
     }
 
     fn retired(&self, id: &str) -> Result<Option<RetiredRequest>> {

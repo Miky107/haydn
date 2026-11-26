@@ -34,6 +34,8 @@ pub struct StatusReport {
     /// Cleanups taken on at launch that neither recovery nor archive has discharged.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     undischarged_cleanups: Vec<crate::artifacts::CleanupObligation>,
+    /// The latest recorded `continue` and why it stopped.
+    last_continuation: Option<super::continuation::ContinuationSummary>,
     next_action: NextAction,
 }
 
@@ -82,7 +84,7 @@ struct CurrentAttempt {
 
 /// Who runs a command. Operator commands confirm at an interactive
 /// terminal; the agent shows them and waits.
-#[derive(Serialize, JsonSchema)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Actor {
     Agent,
@@ -90,7 +92,7 @@ pub enum Actor {
 }
 
 /// One command line, and the request to write to its standard input.
-#[derive(Serialize, JsonSchema)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub struct Invocation {
     actor: Actor,
     argv: Vec<String>,
@@ -98,7 +100,7 @@ pub struct Invocation {
 }
 
 /// The step the run's records call for, with the command that takes it.
-#[derive(Serialize, JsonSchema)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum NextAction {
     /// Reserve a verifier for a subject tree: one of `verifiers`, or a
@@ -252,6 +254,7 @@ pub fn status(
                 digest: reference.digest,
             })
             .collect(),
+        last_continuation: super::continuation::continuations(records.as_ref(), run_id)?.pop(),
         next_action: next_action(records.as_ref(), &run, &ownership, runner, store)?,
         ownership,
     })

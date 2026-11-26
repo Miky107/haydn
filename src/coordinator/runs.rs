@@ -208,6 +208,8 @@ pub struct RunHistory {
     consistent: bool,
     revisions: Vec<Revision>,
     transfers: Vec<TransferRecord>,
+    /// The run's recorded `continue` invocations, oldest first.
+    continuations: Vec<super::continuation::ContinuationSummary>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -286,6 +288,7 @@ pub fn history(store: &dyn RunStore, run_id: &str) -> Result<RunHistory> {
         consistent,
         revisions,
         transfers,
+        continuations: super::continuation::continuations(records.as_ref(), run_id)?,
     })
 }
 
