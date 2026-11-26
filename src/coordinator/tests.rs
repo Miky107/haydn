@@ -6,13 +6,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use serde_json::{Value, json};
-
 use super::ports::{
     ExecutionBackend, Executor, Ids, LaunchError, Observation, Operator, Records, RunContext,
     RunStore, Snapshot, SnapshotStager, Supervisor, Transaction,
 };
-use super::{approve, respond, supervise};
+use super::receipt::{Outcome, Receipt};
+use super::request::{Input, Request};
+use super::response::{AttemptDecision, Disposition, Response};
+use super::{AttemptState, Run, approve, respond, supervise};
 use crate::Result;
 use crate::analysis::ports::SnapshotReader;
 use crate::repository::{Change, EntryKind, POLICY, RepositoryProvider, RepositoryView, TreeEntry};
@@ -336,44 +337,85 @@ impl World {
         }
     }
 
-    fn send(&self, request: Value, executor: Option<Executor<'_>>) -> Value {
-        respond(self.context(), request.to_string().as_bytes(), executor).unwrap()
+    fn send(&self, request: Request, executor: Option<Executor<'_>>) -> Response {
+        let bytes = serde_json::to_vec(&request).unwrap();
+        respond(self.context(), &bytes, executor).unwrap()
     }
 
     /// Open a run, reserve the declared verifier, and approve it. Returns (run, attempt).
     fn approved_attempt(&self) -> (String, String) {
         let opened = self.send(
-            json!({"schema_version": 1, "operation": "submit", "run_id": null,
-                "request_id": "open", "expected_revision": null,
-                "input": {"kind": "open", "repository": ROOT, "baseline": "main", "policy_ref": "main"}}),
+            Request::Submit {
+                schema_version: 1,
+                run_id: None,
+                request_id: "open".into(),
+                expected_revision: None,
+                input: Input::Open {
+                    repository: ROOT.into(),
+                    baseline: "main".into(),
+                    policy_ref: "main".into(),
+                    scope: Vec::new(),
+                    instruction_files: Vec::new(),
+                },
+            },
             None,
         );
-        assert_eq!(opened["disposition"], "accepted", "{opened}");
-        let run = opened["run_id"].as_str().unwrap().to_owned();
+        let Disposition::Accepted {
+            run_id: run,
+            decided_revision,
+        } = opened.disposition
+        else {
+            panic!("{}", shown(&opened));
+        };
         let reserved = self.send(
-            json!({"schema_version": 1, "operation": "submit", "run_id": run,
-                "request_id": "reserve", "expected_revision": opened["decided_revision"],
-                "input": {"kind": "reserve", "verifier": "unit", "subject": "main"}}),
+            Request::Submit {
+                schema_version: 1,
+                run_id: Some(run.clone()),
+                request_id: "reserve".into(),
+                expected_revision: Some(decided_revision),
+                input: Input::Reserve {
+                    verifier: "unit".into(),
+                    subject: "main".into(),
+                },
+            },
             None,
         );
-        assert_eq!(reserved["disposition"], "reserved", "{reserved}");
-        let attempt = reserved["attempt_id"].as_str().unwrap().to_owned();
-        let approved = approve(&self.store, &Confirm, &run, &attempt, &self.backend).unwrap();
-        assert_eq!(approved["disposition"], "approved", "{approved}");
-        (run, attempt)
+        let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
+            panic!("{}", shown(&reserved));
+        };
+        let approved = approve(&self.store, &Confirm, &run, &attempt_id, &self.backend).unwrap();
+        assert!(
+            matches!(approved.disposition, Disposition::Approved(_)),
+            "{}",
+            shown(&approved)
+        );
+        (run, attempt_id)
     }
 
-    fn launch(&self, run: &str, attempt: &str, executor: Option<Executor<'_>>) -> Value {
+    fn launch(&self, run: &str, attempt: &str, executor: Option<Executor<'_>>) -> Response {
         self.send(
-            json!({"schema_version": 1, "operation": "launch", "run_id": run,
-                "request_id": "launch", "attempt_id": attempt}),
+            Request::Launch {
+                schema_version: 1,
+                run_id: run.into(),
+                request_id: "launch".into(),
+                attempt_id: attempt.into(),
+            },
             executor,
         )
     }
 
-    fn state(&self, run: &str) -> Value {
+    fn state(&self, run: &str) -> Run {
         serde_json::from_str(&self.store.0.borrow().runs[run]).unwrap()
     }
+
+    /// The receipt recorded on the run's first attempt.
+    fn receipt(&self, run: &str) -> Receipt {
+        self.state(run).attempts[0].receipt.clone().unwrap()
+    }
+}
+
+fn shown(response: &Response) -> String {
+    serde_json::to_string(response).unwrap()
 }
 
 #[test]
@@ -382,7 +424,11 @@ fn an_approved_attempt_runs_through_the_ports_to_a_receipt() {
     let (run, attempt) = world.approved_attempt();
 
     let launched = world.launch(&run, &attempt, Some(world.executor()));
-    assert_eq!(launched["disposition"], "launch_claimed", "{launched}");
+    assert!(
+        matches!(launched.disposition, Disposition::LaunchClaimed(_)),
+        "{}",
+        shown(&launched)
+    );
     assert_eq!(
         *world.repositories.0.materialized.borrow(),
         [("tree".to_owned(), PathBuf::from("/snapshot"))],
@@ -393,8 +439,8 @@ fn an_approved_attempt_runs_through_the_ports_to_a_receipt() {
         (spawned_run.as_str(), spawned_attempt.as_str()),
         (run.as_str(), attempt.as_str())
     );
-    let execution = &world.state(&run)["attempts"][0]["execution"];
-    assert_eq!(execution["execution_id"], "execution-1");
+    let execution = world.state(&run).attempts[0].execution.clone().unwrap();
+    assert_eq!(execution.execution_id, "execution-1");
 
     supervise(
         world.context(),
@@ -406,15 +452,15 @@ fn an_approved_attempt_runs_through_the_ports_to_a_receipt() {
     )
     .unwrap();
 
-    let state = world.state(&run);
-    let finished = &state["attempts"][0];
-    assert_eq!(finished["disposition"], "finished");
-    assert_eq!(finished["execution"]["supervisor_pid"], 42);
-    let receipt = &finished["receipt"];
-    assert_eq!(receipt["outcome"], "command_succeeded");
-    assert_eq!(receipt["provider_execution_id"], "execution-1");
-    assert_eq!(receipt["runner"], "memory");
-    assert_eq!(receipt["source"], "memory");
+    let finished = world.state(&run).attempts.remove(0);
+    assert!(finished.disposition == AttemptState::Finished);
+    assert_eq!(finished.execution.unwrap().supervisor_pid, Some(42));
+    let receipt = finished.receipt.unwrap();
+    assert_eq!(receipt.outcome, Outcome::CommandSucceeded);
+    let exit = receipt.exit().unwrap();
+    assert_eq!(exit.provider_execution_id, "execution-1");
+    assert_eq!(exit.runner.as_deref(), Some("memory"));
+    assert_eq!(exit.source, "memory");
     assert_eq!(
         *world.backend.calls.borrow(),
         [
@@ -439,12 +485,22 @@ fn an_approved_attempt_runs_through_the_ports_to_a_receipt() {
     );
 
     let replayed = world.send(
-        json!({"schema_version": 1, "operation": "reconcile", "run_id": run,
-            "request_id": "reconcile", "attempt_id": attempt}),
+        Request::Reconcile {
+            schema_version: 1,
+            run_id: run,
+            request_id: "reconcile".into(),
+            attempt_id: attempt,
+        },
         None,
     );
-    assert_eq!(replayed["disposition"], "observed", "{replayed}");
-    assert_eq!(replayed["receipt"], *receipt);
+    let Disposition::Observed {
+        receipt: Some(observed),
+        ..
+    } = replayed.disposition
+    else {
+        panic!("{}", shown(&replayed));
+    };
+    assert_eq!(observed, receipt);
 }
 
 #[test]
@@ -506,8 +562,7 @@ fn a_backend_deadline_is_recorded_and_stops_the_execution() {
     )
     .unwrap();
 
-    let receipt = &world.state(&run)["attempts"][0]["receipt"];
-    assert_eq!(receipt["outcome"], "deadline_exceeded");
+    assert_eq!(world.receipt(&run).outcome, Outcome::DeadlineExceeded);
     assert!(
         world
             .backend
@@ -553,10 +608,14 @@ fn a_launch_without_the_approved_backend_stays_pending() {
     };
 
     let launched = world.launch(&run, &attempt, Some(executor));
-    assert_eq!(launched["disposition"], "pending", "{launched}");
+    assert!(
+        matches!(launched.disposition, Disposition::Pending(_)),
+        "{}",
+        shown(&launched)
+    );
     assert!(other.calls.borrow().is_empty());
     assert!(world.supervisor.0.borrow().is_empty());
-    assert_eq!(world.state(&run)["attempts"][0]["disposition"], "approved");
+    assert!(world.state(&run).attempts[0].disposition == AttemptState::Approved);
 }
 
 #[test]
@@ -579,7 +638,7 @@ fn records_written_as_container_id_still_load() {
     )
     .unwrap();
     assert_eq!(
-        world.state(&run)["attempts"][0]["receipt"]["provider_execution_id"],
+        world.receipt(&run).exit().unwrap().provider_execution_id,
         "execution-1"
     );
 }

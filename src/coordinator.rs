@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::Result;
 use crate::cases::ReportState;
@@ -130,8 +129,8 @@ pub fn respond(
     context: RunContext<'_>,
     bytes: &[u8],
     executor: Option<Executor<'_>>,
-) -> Result<Value> {
-    dispatch(context, serde_json::from_slice(bytes)?, executor, false)?.value()
+) -> Result<Response> {
+    dispatch(context, serde_json::from_slice(bytes)?, executor, false)
 }
 
 fn dispatch(
@@ -230,7 +229,7 @@ pub fn approve(
     run_id: &str,
     attempt_id: &str,
     backend: &dyn ExecutionBackend,
-) -> Result<Value> {
+) -> Result<Response> {
     operator.require_available()?;
     let conn = store.read()?;
     let run = load_run(conn.as_ref(), run_id)?.ok_or("unknown run")?;
@@ -263,13 +262,13 @@ pub fn approve(
         )?;
     }
     if !operator.confirm(&presentation, "approve")? {
-        return refuse(Disposition::Cancelled, "approval declined").value();
+        return Ok(refuse(Disposition::Cancelled, "approval declined"));
     }
     drop(conn);
     let tx = store.begin()?;
     let mut current = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
     if current.revision != run.revision {
-        return refuse(Disposition::Stale, "run changed before approval").value();
+        return Ok(refuse(Disposition::Stale, "run changed before approval"));
     }
     let attempt = current
         .attempts
@@ -280,12 +279,11 @@ pub fn approve(
     attempt.disposition = AttemptState::Approved;
     record_run(tx.as_ref(), &mut current, "approved")?;
     tx.commit()?;
-    Response::from(Disposition::Approved(AttemptDecision {
+    Ok(Response::from(Disposition::Approved(AttemptDecision {
         run_id: run_id.to_owned(),
         attempt_id: attempt_id.to_owned(),
         decided_revision: current.revision.to_string(),
-    }))
-    .value()
+    })))
 }
 
 pub fn control_checkpoint(
@@ -296,7 +294,7 @@ pub fn control_checkpoint(
     revision: String,
     request_id: String,
     control: Control,
-) -> Result<Value> {
+) -> Result<Response> {
     operator.require_available()?;
     let conn = context.store.read()?;
     let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
@@ -315,7 +313,10 @@ pub fn control_checkpoint(
         serde_json::to_string(&control)?
     );
     if !operator.confirm(&presentation, "confirm")? {
-        return refuse(Disposition::Cancelled, "checkpoint control declined").value();
+        return Ok(refuse(
+            Disposition::Cancelled,
+            "checkpoint control declined",
+        ));
     }
     let request = Request::Submit {
         schema_version: 1,
@@ -324,7 +325,7 @@ pub fn control_checkpoint(
         expected_revision: Some(revision),
         input: Input::ControlCheckpoint { hold_id, control },
     };
-    dispatch(context, request, None, true)?.value()
+    dispatch(context, request, None, true)
 }
 
 fn inspect(
@@ -575,22 +576,21 @@ pub fn handoff(
     repository: &Path,
     run_id: &str,
     subject: &str,
-) -> Result<Value> {
+) -> Result<Response> {
     let store = context.store;
     if !store.exists() {
-        return refuse(Disposition::Pending, "run store does not exist").value();
+        return Ok(refuse(Disposition::Pending, "run store does not exist"));
     }
     let conn = store.read()?;
     let Some(run) = load_run(conn.as_ref(), run_id)? else {
-        return refuse(Disposition::Pending, "run does not exist").value();
+        return Ok(refuse(Disposition::Pending, "run does not exist"));
     };
     let repository = context.repositories.open(repository)?;
     if repository.root() != run.repository {
-        return refuse(
+        return Ok(refuse(
             Disposition::Conflict,
             "selected run belongs to a different repository",
-        )
-        .value();
+        ));
     }
     let subject = repository.tree(subject)?;
     let verification = inspect_verification(context.repositories, &run, &subject)?;
@@ -605,21 +605,22 @@ pub fn handoff(
             disposition: attempt.disposition,
         })
         .collect();
-    Response::from(Disposition::HandoffInspected(Box::new(Handoff {
-        revision: run.revision.to_string(),
-        scope_revision: run.scope_revisions.last().cloned(),
-        run_id: run.id,
-        repository: run.repository,
-        subject,
-        baseline: run.baseline,
-        policy_tree: run.policy_tree,
-        scope: run.scope,
-        verification,
-        delivery,
-        pending_attempts,
-        checkpoints: run.checkpoints,
-    })))
-    .value()
+    Ok(Response::from(Disposition::HandoffInspected(Box::new(
+        Handoff {
+            revision: run.revision.to_string(),
+            scope_revision: run.scope_revisions.last().cloned(),
+            run_id: run.id,
+            repository: run.repository,
+            subject,
+            baseline: run.baseline,
+            policy_tree: run.policy_tree,
+            scope: run.scope,
+            verification,
+            delivery,
+            pending_attempts,
+            checkpoints: run.checkpoints,
+        },
+    ))))
 }
 
 fn submit(

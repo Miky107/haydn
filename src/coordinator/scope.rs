@@ -2,7 +2,6 @@ use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::{
     Attempt, AttemptState, Disposition, Input, Request, Response, Run, clear_unused_steps,
@@ -43,7 +42,7 @@ pub fn revise_scope(
     request_id: String,
     scope: Vec<String>,
     reason: String,
-) -> Result<Value> {
+) -> Result<Response> {
     validate_id(&request_id)?;
     if reason.trim().is_empty()
         || reason.chars().count() > 500
@@ -68,22 +67,20 @@ pub fn revise_scope(
         &request_id,
         &serde_json::to_string(&request)?,
     )? {
-        return result.value();
+        return Ok(result);
     }
     let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
     if revision != run.revision.to_string() {
-        return refuse(
+        return Ok(refuse(
             Disposition::Stale,
             "scope revision requires the current run revision",
-        )
-        .value();
+        ));
     }
     if scope == normalized_scope(run.scope.clone())? {
-        return refuse(
+        return Ok(refuse(
             Disposition::Unchanged,
             "the requested paths match the current scope",
-        )
-        .value();
+        ));
     }
     operator.require_available()?;
     let change = plan_scope_change(context.repositories, &run, &scope)?;
@@ -107,10 +104,10 @@ pub fn revise_scope(
         change.reconciling_attempts,
     );
     if !operator.confirm(&presentation, "revise")? {
-        return refuse(Disposition::Cancelled, "scope revision declined").value();
+        return Ok(refuse(Disposition::Cancelled, "scope revision declined"));
     }
     drop(conn);
-    dispatch(context, request, None, true)?.value()
+    dispatch(context, request, None, true)
 }
 
 fn normalized_scope(mut paths: Vec<String>) -> Result<Vec<String>> {

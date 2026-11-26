@@ -44,6 +44,7 @@ pub(super) enum Request {
         run_id: String,
         request_id: String,
         subject: String,
+        /// Opaque: the retired operation is refused without reading it.
         evaluator: serde_json::Value,
     },
     PrepareReview {

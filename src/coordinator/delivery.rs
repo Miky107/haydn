@@ -222,7 +222,7 @@ pub fn deliver(
     run_id: &str,
     subject: &str,
     request_id: &str,
-) -> Result<Value> {
+) -> Result<Response> {
     let store = context.store;
     validate_id(request_id)?;
     let payload = serde_json::to_string(&Request::Deliver {
@@ -233,12 +233,12 @@ pub fn deliver(
     })?;
     let conn = store.read()?;
     if let Some(result) = replay(conn.as_ref(), request_id, &payload)? {
-        return result.value();
+        return Ok(result);
     }
     let run = load_run(conn.as_ref(), run_id)?.ok_or("unknown run")?;
     let preview = delivery_evidence(context.repositories, &run, subject)?;
     if !preview.blockers.is_empty() {
-        return preview.preview(&run).value();
+        return Ok(preview.preview(&run));
     }
     operator.require_available()?;
     let presentation = format!(
@@ -247,20 +247,19 @@ pub fn deliver(
         serde_json::to_string(&preview)?
     );
     if !operator.confirm(&presentation, "deliver")? {
-        return refuse(Disposition::Cancelled, "local delivery declined").value();
+        return Ok(refuse(Disposition::Cancelled, "local delivery declined"));
     }
     drop(conn);
     let tx = store.begin()?;
     if let Some(result) = replay(tx.as_ref(), request_id, &payload)? {
-        return result.value();
+        return Ok(result);
     }
     let mut current = load_run(tx.as_ref(), run_id)?.ok_or("run disappeared before delivery")?;
     if current.revision != run.revision {
-        return refuse(
+        return Ok(refuse(
             Disposition::Stale,
             "run changed before delivery confirmation",
-        )
-        .value();
+        ));
     }
     let evidence = delivery_evidence(context.repositories, &current, &preview.subject)?;
     let result = if !evidence.blockers.is_empty() {
@@ -296,5 +295,5 @@ pub fn deliver(
     };
     record_request(tx.as_ref(), request_id, &payload, &result)?;
     tx.commit()?;
-    result.value()
+    Ok(result)
 }

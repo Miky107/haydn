@@ -6,14 +6,12 @@ use std::path::PathBuf;
 
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::delivery::{Delivery, DeliveryEvidence};
 use super::evaluation::{Evaluation, Independence};
 use super::receipt::Receipt;
 use super::scope::ScopeRevision;
 use super::{Attempt, AttemptState};
-use crate::Result;
 use crate::checkpoint::Checkpoint;
 use crate::repository::{Binding, DeliveryPolicy};
 use crate::review::Packet;
@@ -22,7 +20,7 @@ use crate::review::Packet;
 pub struct Response {
     schema_version: u32,
     #[serde(flatten)]
-    disposition: Disposition,
+    pub(super) disposition: Disposition,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -258,10 +256,6 @@ pub(super) struct PendingAttempt {
 }
 
 impl Response {
-    pub(super) fn value(self) -> Result<Value> {
-        Ok(serde_json::to_value(self)?)
-    }
-
     /// The run a recorded response decided on, if it names one.
     pub(super) fn run_id(&self) -> Option<&str> {
         use Disposition::*;
