@@ -168,6 +168,9 @@ struct Run {
     restriction_proposals: Vec<restrictions::RestrictionProposal>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     kept_inputs: Vec<kept::KeptInput>,
+    /// The root policy's retention when the run opened; absent means the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retention: Option<crate::artifacts::RetentionPolicy>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -943,6 +946,7 @@ fn submit(
                 performance: Vec::new(),
                 restriction_proposals: Vec::new(),
                 kept_inputs: Vec::new(),
+                retention: discovery.retention,
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {

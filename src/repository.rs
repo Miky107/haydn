@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{ownership, ports::SnapshotReader};
+use crate::artifacts::RetentionPolicy;
 use crate::{Result, cases, commands, dependencies, generated, limits, provider_report};
 
 mod workflow;
@@ -217,6 +218,8 @@ struct Bindings {
     owners: Vec<ownership::Owner>,
     /// The order in which the agent runs this policy's checks.
     workflow: Option<Workflow>,
+    /// How long published payloads outlive their archived runs.
+    retention: Option<RetentionPolicy>,
 }
 
 /// What `discover` reports.
@@ -366,6 +369,7 @@ fn discover_tree(
         policy_scopes: Vec::new(),
         conflicts: Vec::new(),
         workflow: None,
+        retention: None,
         diagnostics: Vec::new(),
     };
     let files = policy_files(&entries, scope, &mut discovery.diagnostics);
@@ -592,6 +596,7 @@ fn merge_policies(
             discovery.dependency_rules = bindings.dependency_rules;
             discovery.budgets = bindings.budgets;
             discovery.generated = bindings.generated;
+            discovery.retention = bindings.retention;
             if let Some(delivery) = bindings.delivery {
                 match validate_delivery(repository, &delivery) {
                     Ok(()) => discovery.delivery = Some(delivery),
@@ -666,6 +671,7 @@ fn read_bindings(
     }
     if !directory.is_empty() {
         if config.delivery.is_some()
+            || config.retention.is_some()
             || !config.budgets.is_empty()
             || !config.generated.is_empty()
             || !config.dependency_rules.is_empty()
@@ -673,7 +679,8 @@ fn read_bindings(
         {
             return Err(
                 "a nested policy declares only verifications and a workflow; \
-                 delivery, budgets, generated outputs, owners and dependency rules \
+                 delivery, retention, budgets, generated outputs, owners and \
+                 dependency rules \
                  belong to the root policy"
                     .into(),
             );
@@ -715,6 +722,9 @@ fn read_bindings(
         }
     }
     limits::validate_budgets(&config.budgets)?;
+    if let Some(retention) = config.retention {
+        retention.validate()?;
+    }
     let mut rule_ids = BTreeSet::new();
     if config.dependency_rules.len() > dependencies::MAX_RULES {
         return Err("dependency rule count exceeds the policy limit".into());
@@ -863,6 +873,8 @@ pub struct RepositoryPolicy {
     pub conflicts: Vec<PolicyConflict>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workflow: Option<BoundWorkflow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retention: Option<RetentionPolicy>,
     pub diagnostics: Vec<String>,
 }
 
@@ -1109,6 +1121,30 @@ independent_review = false
         let policy = policy_on_tree(&tree, "tree", &[], &[]).unwrap();
         assert!(policy.delivery.is_none());
         assert_eq!(policy.diagnostics.len(), 2);
+    }
+
+    #[test]
+    fn retention_belongs_to_the_root_policy_within_its_range() {
+        let with = |days: &str| {
+            let mut tree = tree();
+            let text = format!("{POLICY_TEXT}\n[retention]\nartifact_days = {days}\n");
+            tree.0
+                .insert(POLICY, (EntryKind::File, Box::leak(text.into_boxed_str())));
+            policy_on_tree(&tree, "tree", &[], &[]).unwrap()
+        };
+        assert_eq!(with("7").retention.unwrap().ms(), 7 * 24 * 60 * 60 * 1000);
+        for refused in ["0", "3651"] {
+            let policy = with(refused);
+            assert!(policy.retention.is_none());
+            assert!(policy.diagnostics[0].contains("artifact_days must be 1 to 3650"));
+        }
+        let nested = nested(&[(
+            "a/.haydn.toml",
+            "schema_version = 1\n[retention]\nartifact_days = 7\n",
+        )]);
+        let policy = policy_on_tree(&nested, "tree", &[], &[]).unwrap();
+        assert!(policy.retention.is_none());
+        assert!(policy.diagnostics[0].contains("retention"));
     }
 
     #[test]

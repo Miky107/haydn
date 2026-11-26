@@ -1,4 +1,4 @@
-use crate::artifacts::{LIMIT, digest};
+use crate::artifacts::{ArtifactReference, LIMIT, Role, digest};
 use crate::limits::{Governs, Start};
 use crate::{Result, checkpoint, output::Output};
 
@@ -6,7 +6,7 @@ use super::{
     Attempt, AttemptDecision, AttemptState, Disposition, Execution, Response, clear_unused_steps,
     limits::{Assessment, Boundary},
     load_run, obligations,
-    ports::{Clock, Executor, LaunchError, Observation, RunContext, RunStore},
+    ports::{Clock, Executor, LaunchError, Observation, RunContext, RunStore, Transaction},
     receipt::{Coverage, Evidence, Exit, Logs, Outcome, Receipt},
     record_request, record_run, refuse, replay, repository_for_run,
     scope::attempt_eligible,
@@ -129,6 +129,9 @@ pub(super) fn launch(
         attempt_id,
         &executor.identity(),
     )?;
+    if let Some(input) = &input {
+        reference_input(tx.as_ref(), run_id, attempt_id, input)?;
+    }
     record_run(tx.as_ref(), context.clock, &mut run, "launch_claimed")?;
     let result = Response::from(Disposition::LaunchClaimed(AttemptDecision {
         run_id: run_id.to_owned(),
@@ -347,6 +350,32 @@ pub fn supervise(
 }
 
 /// Refuse a launch a new-launch deadline no longer admits. The reservation is retained.
+/// Hold the kept input for as long as the launching run is live. A payload retention already
+/// reclaimed stays expired; reading it fails the launch.
+fn reference_input(
+    tx: &dyn Transaction,
+    run_id: &str,
+    attempt_id: &str,
+    input: &str,
+) -> Result<()> {
+    let Some(record) = tx.artifact(input)? else {
+        return Ok(());
+    };
+    if tx.expiration(input)?.is_some() {
+        return Ok(());
+    }
+    tx.save_artifact(
+        &record,
+        &ArtifactReference {
+            run_id: run_id.to_owned(),
+            role: Role::LaunchInput,
+            attempt_id: Some(attempt_id.to_owned()),
+            preview_id: None,
+            digest: input.to_owned(),
+        },
+    )
+}
+
 /// The kept input's bytes, checked against the digest the replay was approved with.
 fn kept_bytes(executor: Executor<'_>, input: &str) -> Result<Vec<u8>> {
     let bytes = executor

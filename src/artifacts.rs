@@ -157,6 +157,44 @@ pub struct CleanupObligation {
     pub recorded_ms: u64,
 }
 
+/// Days a payload outlives the archive of every run that references it, unless the root
+/// policy declares otherwise.
+pub const DEFAULT_RETENTION_DAYS: u32 = 30;
+
+const MAX_RETENTION_DAYS: u32 = 3650;
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// The root policy's `[retention]` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionPolicy {
+    /// Days, 1 to 3650, a payload stays after every run referencing it is archived.
+    pub artifact_days: u32,
+}
+
+impl Default for RetentionPolicy {
+    fn default() -> Self {
+        Self {
+            artifact_days: DEFAULT_RETENTION_DAYS,
+        }
+    }
+}
+
+impl RetentionPolicy {
+    pub fn validate(self) -> Result<()> {
+        if (1..=MAX_RETENTION_DAYS).contains(&self.artifact_days) {
+            Ok(())
+        } else {
+            Err(format!("retention artifact_days must be 1 to {MAX_RETENTION_DAYS}").into())
+        }
+    }
+
+    pub fn ms(self) -> u64 {
+        u64::from(self.artifact_days) * DAY_MS
+    }
+}
+
 /// A payload reclaimed under its retention; its catalogue entry and
 /// references stay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

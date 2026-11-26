@@ -125,6 +125,11 @@ fn a_replay_runs_against_the_kept_input_and_judges_only_that_input() {
         created.unwrap().as_str(),
         format!("create {replay} /snapshot make test </snapshot.input").as_str()
     );
+    let shown = show_artifact(&world.store, &world.inputs, &digest).unwrap();
+    assert!(shown.references.iter().any(|reference| {
+        reference.role == crate::artifacts::Role::LaunchInput
+            && reference.attempt_id.as_deref() == Some(replay.as_str())
+    }));
     let view = kept_view(&world, &run);
     assert_eq!(view["reproduction"], "reproduced");
     assert_eq!(view["replays"].as_array().unwrap().len(), 1);
