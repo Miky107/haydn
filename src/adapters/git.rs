@@ -1,11 +1,16 @@
 //! Git adapter: tree primitives for the repository port, read through the `git` executable.
 
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+
+use sha2::Digest;
 
 use crate::analysis::ports::SnapshotReader;
 
@@ -14,8 +19,9 @@ use crate::{
     adapters::process,
     coordinator::ports::Refs,
     repository::{
-        Change, EntryKind, RepositoryProvider, RepositoryView, TreeEntry, text_sources,
-        validate_path,
+        Change, EntryKind, Listing, RepositoryProvider, RepositoryView, TreeEntry, Unresolved,
+        UnresolvedReason::{self, *},
+        text_sources, validate_path,
     },
 };
 
@@ -174,6 +180,293 @@ impl RepositoryView for Repository {
         }
         Ok(())
     }
+
+    fn staged(&self) -> Result<Listing> {
+        let output = git(&self.root, &INDEX_LISTING, 16 * 1024 * 1024)?;
+        index_listing(&index_records(&output)?)
+    }
+
+    fn working(&self, included: &[String]) -> Result<Listing> {
+        let format = git(&self.root, &["rev-parse", "--show-object-format"], 64)?;
+        let sha256 = match format.trim_ascii() {
+            b"sha1" => false,
+            b"sha256" => true,
+            _ => return Err("unsupported Git object format".into()),
+        };
+        let output = git(&self.root, &INDEX_LISTING, 16 * 1024 * 1024)?;
+        let mut listing = Listing::default();
+        let mut tracked = BTreeSet::new();
+        for record in index_records(&output)? {
+            let path = match String::from_utf8(record.name) {
+                Ok(path) => path,
+                Err(error) => {
+                    unresolved(&mut listing, hex_name(error.as_bytes()), NameNotUtf8);
+                    continue;
+                }
+            };
+            validate_path(&path)?;
+            tracked.insert(path.clone());
+            let reason = match (record.stage, record.tag, record.mode.as_str()) {
+                (stage, _, _) if stage != b'0' => Unmerged,
+                (_, b'S' | b's', _) => SkipWorktree,
+                (_, _, "160000") => NestedCheckout,
+                _ => match inspect(&self.root, &path, sha256) {
+                    Inspection::Absent => continue,
+                    Inspection::Found(kind, object) => {
+                        listing.entries.push(TreeEntry { path, kind, object });
+                        continue;
+                    }
+                    Inspection::Unresolved(reason) => reason,
+                },
+            };
+            unresolved(&mut listing, path, reason);
+        }
+        for path in included.iter().collect::<BTreeSet<_>>() {
+            validate_path(path)?;
+            if tracked.contains(path) {
+                continue;
+            }
+            match inspect(&self.root, path, sha256) {
+                Inspection::Absent => unresolved(&mut listing, path.clone(), Missing),
+                Inspection::Found(kind, object) => listing.entries.push(TreeEntry {
+                    path: path.clone(),
+                    kind,
+                    object,
+                }),
+                Inspection::Unresolved(reason) => unresolved(&mut listing, path.clone(), reason),
+            }
+        }
+        listing.entries.sort_by(|a, b| a.path.cmp(&b.path));
+        listing.unresolved.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(listing)
+    }
+
+    fn patched(&self, base: &str, patch: &[u8]) -> Result<Listing> {
+        validate_object(base)?;
+        let objects = git(
+            &self.root,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "objects",
+            ],
+            4096,
+        )?;
+        let objects = String::from_utf8(objects)?;
+        // A scratch index and object directory take every write; the repository's own
+        // objects are only read, as alternates.
+        let scratch = tempfile::tempdir()?;
+        let index = scratch.path().join("index");
+        let written = scratch.path().join("objects");
+        fs::create_dir(&written)?;
+        let environment = [
+            ("GIT_INDEX_FILE", index.as_os_str()),
+            ("GIT_OBJECT_DIRECTORY", written.as_os_str()),
+            (
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                OsStr::new(objects.trim_end_matches('\n')),
+            ),
+        ];
+        git_with(&self.root, &["read-tree", base], &environment, None, 4096)?;
+        git_with(
+            &self.root,
+            &["apply", "--cached", "--whitespace=nowarn", "-"],
+            &environment,
+            Some(patch.to_vec()),
+            64 * 1024,
+        )?;
+        let output = git_with(
+            &self.root,
+            &INDEX_LISTING,
+            &environment,
+            None,
+            16 * 1024 * 1024,
+        )?;
+        index_listing(&index_records(&output)?)
+    }
+}
+
+const INDEX_LISTING: [&str; 4] = ["ls-files", "--stage", "-v", "-z"];
+
+struct IndexRecord {
+    tag: u8,
+    mode: String,
+    object: String,
+    stage: u8,
+    name: Vec<u8>,
+}
+
+/// Parse `ls-files --stage -v -z` records: `TAG MODE OBJECT STAGE\tNAME`.
+fn index_records(output: &[u8]) -> Result<Vec<IndexRecord>> {
+    let mut records = Vec::new();
+    for record in output.split_terminator_bytes() {
+        if records.len() == TREE_LIMIT {
+            return Err("index has too many Git entries".into());
+        }
+        let tab = record
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .ok_or("invalid Git index record")?;
+        let meta = std::str::from_utf8(&record[..tab])?;
+        let fields: Vec<_> = meta.split(' ').collect();
+        let [tag, mode, object, stage] = fields.as_slice() else {
+            return Err("invalid Git index metadata".into());
+        };
+        validate_object(object)?;
+        let ([tag], [stage]) = (tag.as_bytes(), stage.as_bytes()) else {
+            return Err("invalid Git index metadata".into());
+        };
+        records.push(IndexRecord {
+            tag: *tag,
+            mode: (*mode).to_owned(),
+            object: (*object).to_owned(),
+            stage: *stage,
+            name: record[tab + 1..].to_vec(),
+        });
+    }
+    Ok(records)
+}
+
+fn index_listing(records: &[IndexRecord]) -> Result<Listing> {
+    let mut listing = Listing::default();
+    for record in records {
+        let Ok(path) = std::str::from_utf8(&record.name) else {
+            unresolved(&mut listing, hex_name(&record.name), NameNotUtf8);
+            continue;
+        };
+        validate_path(path)?;
+        if record.stage != b'0' {
+            unresolved(&mut listing, path.to_owned(), Unmerged);
+            continue;
+        }
+        let kind = match record.mode.as_str() {
+            "100644" => EntryKind::File,
+            "100755" => EntryKind::Executable,
+            "120000" => EntryKind::Symlink,
+            _ => EntryKind::Other,
+        };
+        listing.entries.push(TreeEntry {
+            path: path.to_owned(),
+            kind,
+            object: record.object.clone(),
+        });
+    }
+    Ok(listing)
+}
+
+fn unresolved(listing: &mut Listing, path: String, reason: UnresolvedReason) {
+    // Conflict stages of one path arrive together.
+    if listing
+        .unresolved
+        .last()
+        .is_some_and(|last| last.path == path)
+    {
+        return;
+    }
+    listing.unresolved.push(Unresolved { path, reason });
+}
+
+fn hex_name(name: &[u8]) -> String {
+    let hex: String = name.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("hex:{hex}")
+}
+
+enum Inspection {
+    Absent,
+    Found(EntryKind, String),
+    Unresolved(UnresolvedReason),
+}
+
+/// Identify the live file at `path` as Git would store it, without following links or
+/// running filters.
+fn inspect(root: &Path, path: &str, sha256: bool) -> Inspection {
+    let mut current = root.to_path_buf();
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        current.push(part);
+        let metadata = match fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+            {
+                return Inspection::Absent;
+            }
+            Err(_) => return Inspection::Unresolved(Unreadable),
+        };
+        if parts.peek().is_none() {
+            return identify(&current, &metadata, sha256);
+        }
+        if metadata.file_type().is_symlink() {
+            return Inspection::Unresolved(TraversesLink);
+        }
+        if !metadata.is_dir() {
+            return Inspection::Absent;
+        }
+    }
+    Inspection::Absent
+}
+
+fn identify(path: &Path, before: &fs::Metadata, sha256: bool) -> Inspection {
+    let identified = if before.file_type().is_symlink() {
+        fs::read_link(path).and_then(|target| {
+            let target = target.into_os_string().into_vec();
+            let length = target.len() as u64;
+            blob_identity(&mut target.as_slice(), length, sha256)
+                .map(|object| (EntryKind::Symlink, object))
+        })
+    } else if before.is_file() {
+        let kind = if before.mode() & 0o100 != 0 {
+            EntryKind::Executable
+        } else {
+            EntryKind::File
+        };
+        OpenOptions::new()
+            .read(true)
+            .open(path)
+            .and_then(|mut file| blob_identity(&mut file, before.len(), sha256))
+            .map(|object| (kind, object))
+    } else {
+        return Inspection::Unresolved(NotAFile);
+    };
+    let Ok((kind, object)) = identified else {
+        return Inspection::Unresolved(Unreadable);
+    };
+    match fs::symlink_metadata(path) {
+        Ok(after)
+            if after.ino() == before.ino()
+                && after.len() == before.len()
+                && after.mtime() == before.mtime()
+                && after.mtime_nsec() == before.mtime_nsec()
+                && after.ctime() == before.ctime()
+                && after.ctime_nsec() == before.ctime_nsec() =>
+        {
+            Inspection::Found(kind, object)
+        }
+        _ => Inspection::Unresolved(ChangedDuringInspection),
+    }
+}
+
+/// Hash `length` bytes as a Git blob; any other length read means the file changed.
+fn blob_identity(reader: &mut dyn Read, length: u64, sha256: bool) -> std::io::Result<String> {
+    fn hashed<D: Digest + Write>(reader: &mut dyn Read, length: u64) -> std::io::Result<String> {
+        let mut hasher = D::new();
+        Digest::update(&mut hasher, format!("blob {length}\0").as_bytes());
+        let read = std::io::copy(&mut reader.take(length + 1), &mut hasher)?;
+        if read != length {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        Ok(hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect())
+    }
+    if sha256 {
+        hashed::<sha2::Sha256>(reader, length)
+    } else {
+        hashed::<sha1::Sha1>(reader, length)
+    }
 }
 
 /// Moves integration refs with `git update-ref`'s compare-and-swap.
@@ -304,6 +597,27 @@ fn git_unless(
     limit: usize,
     negative: Option<i32>,
 ) -> Result<Option<Vec<u8>>> {
+    run(root, args, &[], None, limit, negative)
+}
+
+fn git_with(
+    root: &Path,
+    args: &[&str],
+    environment: &[(&str, &OsStr)],
+    input: Option<Vec<u8>>,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    Ok(run(root, args, environment, input, limit, None)?.unwrap_or_default())
+}
+
+fn run(
+    root: &Path,
+    args: &[&str],
+    environment: &[(&str, &OsStr)],
+    input: Option<Vec<u8>>,
+    limit: usize,
+    negative: Option<i32>,
+) -> Result<Option<Vec<u8>>> {
     let mut command = Command::new(git_executable());
     command
         .current_dir(root)
@@ -313,8 +627,13 @@ fn git_unless(
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .envs(environment.iter().copied())
         .args(args);
-    let result = process::capture(command, Duration::from_secs(8), limit, 64 * 1024)?;
+    let deadline = Duration::from_secs(8);
+    let result = match input {
+        Some(bytes) => process::capture_with_bytes(command, bytes, deadline, limit, 64 * 1024)?,
+        None => process::capture(command, deadline, limit, 64 * 1024)?,
+    };
     let reason = match result.exit_code {
         _ if result.timed_out => "deadline exceeded".to_owned(),
         _ if result.stdout.truncated || result.stderr.truncated => {
@@ -343,5 +662,52 @@ impl NulRecords for [u8] {
             .unwrap_or(self)
             .split(|byte| *byte == 0)
             .filter(|record| !record.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blob_identity_matches_git() {
+        let empty = blob_identity(&mut b"".as_slice(), 0, false).unwrap();
+        assert_eq!(empty, "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+        let text = blob_identity(&mut b"hello\n".as_slice(), 6, false).unwrap();
+        assert_eq!(text, "ce013625030ba8dba906f756967f9e9ca394464a");
+        assert!(blob_identity(&mut b"hello\n".as_slice(), 5, false).is_err());
+        let wide = blob_identity(&mut b"".as_slice(), 0, true).unwrap();
+        assert_eq!(
+            wide,
+            "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"
+        );
+    }
+
+    #[test]
+    fn index_records_keep_tags_stages_and_raw_names() {
+        let object = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+        let mut bytes = format!(
+            "H 100644 {object} 0\tsrc/a\0S 100644 {object} 0\tsrc/b\0\
+             H 100644 {object} 1\tc\0H 100644 {object} 2\tc\0H 100644 {object} 0\tbad"
+        )
+        .into_bytes();
+        bytes.extend_from_slice(b"\xff\0");
+        let records = index_records(&bytes).unwrap();
+        assert_eq!(records[1].tag, b'S');
+        let listing = index_listing(&records).unwrap();
+        assert_eq!(listing.entries.len(), 2);
+        assert_eq!(
+            listing.unresolved,
+            [
+                Unresolved {
+                    path: "c".into(),
+                    reason: Unmerged
+                },
+                Unresolved {
+                    path: "hex:626164ff".into(),
+                    reason: NameNotUtf8
+                },
+            ]
+        );
     }
 }

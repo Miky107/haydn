@@ -88,9 +88,65 @@ pub trait RepositoryView: SnapshotReader {
             .map(|entry| entry.path)
             .collect())
     }
+
+    /// The index entries as staged, read without refreshing or writing the index.
+    fn staged(&self) -> Result<Listing> {
+        Err("this repository offers no staged view".into())
+    }
+
+    /// The live files at the tracked paths and at `included` untracked or ignored paths,
+    /// identified by their bytes as stored, without filters, writes or link traversal.
+    fn working(&self, _included: &[String]) -> Result<Listing> {
+        Err("this repository offers no working-tree view".into())
+    }
+
+    /// The entries of `base` with a patch applied, without writing the checkout, the index
+    /// or the repository's object store.
+    fn patched(&self, _base: &str, _patch: &[u8]) -> Result<Listing> {
+        Err("this repository cannot apply patches".into())
+    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The entries of a staged or working-tree view, and the paths it could not resolve.
+#[derive(Clone, Debug, Default)]
+pub struct Listing {
+    pub entries: Vec<TreeEntry>,
+    pub unresolved: Vec<Unresolved>,
+}
+
+/// A path a view could not identify within its allowed effects.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Unresolved {
+    /// The repository-relative name, or `hex:` and its bytes when it is not UTF-8.
+    pub path: String,
+    pub reason: UnresolvedReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnresolvedReason {
+    /// The index holds conflict stages for the path.
+    Unmerged,
+    /// The name is not UTF-8.
+    NameNotUtf8,
+    /// A parent directory of the path is a symbolic link.
+    TraversesLink,
+    /// The path holds something other than a file or a link, such as a directory.
+    NotAFile,
+    /// The path is a nested checkout whose content the view does not read.
+    NestedCheckout,
+    /// The index marks the path as outside the sparse checkout.
+    SkipWorktree,
+    /// An included path does not exist.
+    Missing,
+    /// The file could not be read.
+    Unreadable,
+    /// The file changed while it was read.
+    ChangedDuringInspection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum EntryKind {
     File,
     Executable,

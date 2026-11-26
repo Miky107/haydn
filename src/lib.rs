@@ -28,6 +28,7 @@ pub mod review;
 pub mod source;
 pub mod store;
 pub mod strict_json;
+pub mod subject;
 pub mod syntax_protocol;
 pub mod transfer;
 pub mod unit_protocol;
