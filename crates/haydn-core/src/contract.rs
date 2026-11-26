@@ -7,6 +7,7 @@
 use schemars::{JsonSchema, Schema, generate::SchemaSettings};
 use serde::Serialize;
 
+use crate::catalog::report;
 use crate::{Result, coordinator, generated, repository, review};
 
 /// Raised when a command, its JSON input, or its JSON output changes
@@ -27,7 +28,7 @@ pub const SCHEMAS: [(&str, &str); 3] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 58] = [
+pub const OUTPUTS: [(&str, &str); 63] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("review-output", "review"),
@@ -86,6 +87,11 @@ pub const OUTPUTS: [(&str, &str); 58] = [
     ("performance-report-output", "performance report"),
     ("generated-output", "generated"),
     ("preview-output", "preview"),
+    ("catalog-list-output", "catalog list"),
+    ("catalog-show-output", "catalog show"),
+    ("extension-list-output", "extension list"),
+    ("extension-show-output", "extension show"),
+    ("extension-check-output", "extension check"),
 ];
 
 pub fn schema(name: &str) -> Result<Schema> {
@@ -151,6 +157,11 @@ pub fn schema(name: &str) -> Result<Schema> {
         "performance-record-output" => output::<coordinator::MeasurementRecorded>(),
         "performance-report-output" => output::<coordinator::PerformanceReport>(),
         "preview-output" => output::<coordinator::PreviewReport>(),
+        "catalog-list-output" => output::<report::CatalogList>(),
+        "catalog-show-output" => output::<report::CatalogShow>(),
+        "extension-list-output" => output::<report::ExtensionList>(),
+        "extension-show-output" => output::<report::ExtensionShow>(),
+        "extension-check-output" => output::<report::ExtensionCheck>(),
         _ => return Err(format!("unknown schema {name}; see haydn version").into()),
     })
 }

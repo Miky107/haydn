@@ -16,11 +16,14 @@ use sha2::{Digest, Sha256};
 
 use crate::Result;
 
+mod fetch;
 mod layer;
+pub mod report;
 use crate::generated::{self, Declaration};
 use crate::repository::{
     Binding, RepositoryView, TreeEntry, Workflow, validate_path, validate_verifier_id,
 };
+pub use fetch::{CatalogFetcher, Fetched, fetch, is_object, validate_reference, validate_url};
 pub use layer::{Applied, AppliedExtension, AppliedPreset, Layer, open, resolve};
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -28,7 +31,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const INDEX: &str = "catalog.toml";
 /// The manifest file at the root of every extension directory.
 pub const EXTENSION_MANIFEST: &str = "extension.toml";
-const FILE_LIMIT: usize = 256 * 1024;
+pub const FILE_LIMIT: usize = 256 * 1024;
 const SNAPSHOT_LIMIT: usize = 8 * 1024 * 1024;
 const MAX_FILES: usize = 4096;
 const MAX_ENTRIES: usize = 256;

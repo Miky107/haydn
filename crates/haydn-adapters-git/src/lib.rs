@@ -23,6 +23,7 @@ use haydn_core::{
     },
 };
 
+pub mod catalogs;
 mod working;
 
 const TREE_LIMIT: usize = 100_000;

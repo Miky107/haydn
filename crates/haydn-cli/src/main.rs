@@ -8,11 +8,12 @@ use haydn_adapters_git as git;
 use haydn_adapters_oci::{OciBackend, OciCli, OciRunnerOptions, OciRuntime};
 use haydn_adapters_sqlite::{self as sqlite, SqliteRunStore, default_path};
 use haydn_adapters_system::{
-    artifacts::FsArtifactStore, grouping, staging::TempDirStager, supervisor::ProcessSupervisor,
-    system, terminal::TerminalOperator, trials,
+    artifacts::FsArtifactStore, catalogs, grouping, staging::TempDirStager,
+    supervisor::ProcessSupervisor, system, terminal::TerminalOperator, trials,
 };
 use haydn_analysis::definitions::{self, DefinitionSide, Occurrence};
 use haydn_core::analysis::units;
+use haydn_core::catalog::{self, report};
 use haydn_core::coordinator::{
     ports::{Clock, Executor, Operator, RunContext, RunnerOptions as _, TrialRunner},
     respond,
@@ -449,6 +450,16 @@ enum Command {
         #[command(subcommand)]
         action: StoreAction,
     },
+    /// Read the presets and extensions a catalog offers.
+    Catalog {
+        #[command(subcommand)]
+        action: CatalogAction,
+    },
+    /// Report the extensions the root policy pins.
+    Extension {
+        #[command(subcommand)]
+        action: ExtensionAction,
+    },
     #[command(hide = true)]
     Supervise {
         #[arg(long)]
@@ -653,6 +664,72 @@ enum StoreAction {
         /// New file for the snapshot; read it later with `--store`.
         #[arg(long)]
         to: PathBuf,
+    },
+}
+
+#[derive(Args)]
+struct CatalogSource {
+    /// A catalog in a local directory; the built-in catalog by default.
+    #[arg(long, conflicts_with = "git")]
+    dir: Option<PathBuf>,
+    /// A catalog in a Git repository, read at `--ref`.
+    #[arg(long, requires = "reference")]
+    git: Option<String>,
+    /// A commit, which pins the catalog, or a branch or tag to resolve.
+    #[arg(long = "ref", id = "reference", requires = "git")]
+    reference: Option<String>,
+    /// Where fetched catalogs are kept.
+    #[arg(long)]
+    cache: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum CatalogAction {
+    /// Report the catalog's presets and extensions with their digests.
+    List {
+        #[command(flatten)]
+        source: CatalogSource,
+    },
+    /// Report one preset, or with `--extension` one extension, of the catalog.
+    Show {
+        name: String,
+        #[arg(long)]
+        extension: bool,
+        #[arg(long)]
+        version: Option<String>,
+        #[arg(long)]
+        digest: Option<String>,
+        #[command(flatten)]
+        source: CatalogSource,
+    },
+}
+
+#[derive(Args)]
+struct PolicyAt {
+    #[arg(long, default_value = ".")]
+    repo: PathBuf,
+    /// The commit whose root policy is read.
+    #[arg(long, default_value = "HEAD")]
+    policy_ref: String,
+}
+
+#[derive(Subcommand)]
+enum ExtensionAction {
+    /// Report each pinned extension and what it applied.
+    List {
+        #[command(flatten)]
+        at: PolicyAt,
+    },
+    /// Report one pinned extension with the text of its skills.
+    Show {
+        id: String,
+        #[command(flatten)]
+        at: PolicyAt,
+    },
+    /// Check that every pin resolves and no verifier stays pending.
+    Check {
+        #[command(flatten)]
+        at: PolicyAt,
     },
 }
 
@@ -899,6 +976,25 @@ impl RunnerOptions {
 
 fn run_store(path: Option<PathBuf>) -> Result<SqliteRunStore> {
     Ok(SqliteRunStore::new(path.map_or_else(default_path, Ok)?))
+}
+
+fn open_catalog(source: CatalogSource) -> Result<catalog::Catalog> {
+    match (source.dir, source.git, source.reference) {
+        (Some(dir), None, None) => {
+            let (path, snapshot) = catalogs::directory(&dir)?;
+            let path = path.display().to_string();
+            catalog::Catalog::open(catalog::Origin::Directory { path }, snapshot)
+        }
+        (None, Some(url), Some(reference)) => {
+            let cache = match source.cache {
+                Some(cache) => cache,
+                None => default_path()?.with_file_name("catalogs"),
+            };
+            catalog::fetch(&git::catalogs::GitCatalogs::new(cache), &url, &reference)
+        }
+        (None, None, None) => catalog::Catalog::builtin(),
+        _ => Err("name a catalog with --dir, or with --git and --ref".into()),
+    }
 }
 
 /// Pins the core clock to a reading in Unix epoch milliseconds, for reproducible test runs.
@@ -1528,6 +1624,42 @@ fn run(cli: Cli) -> Result<()> {
             StoreAction::Upgrade { store } => emit(&sqlite::upgrade(run_store(store)?.path())?),
             StoreAction::Backup { store, to } => {
                 emit(&sqlite::backup(run_store(store)?.path(), &to)?)
+            }
+        },
+        Command::Catalog { action } => match action {
+            CatalogAction::List { source } => emit(&report::list(&open_catalog(source)?)),
+            CatalogAction::Show {
+                name,
+                extension,
+                version,
+                digest,
+                source,
+            } => emit(&report::show(
+                &open_catalog(source)?,
+                &name,
+                extension,
+                version.as_deref(),
+                digest.as_deref(),
+            )?),
+        },
+        Command::Extension { action } => match action {
+            ExtensionAction::List { at } => emit(&report::extensions(
+                &git::Repository::open(&at.repo)?,
+                &at.policy_ref,
+            )?),
+            ExtensionAction::Show { id, at } => emit(&report::extension(
+                &git::Repository::open(&at.repo)?,
+                &at.policy_ref,
+                &id,
+            )?),
+            ExtensionAction::Check { at } => {
+                let output = report::check(&git::Repository::open(&at.repo)?, &at.policy_ref)?;
+                let ok = output.ok;
+                emit(&output)?;
+                if !ok {
+                    std::process::exit(1);
+                }
+                Ok(())
             }
         },
         Command::Supervise {
