@@ -8,6 +8,8 @@
 
 mod assess;
 mod selection;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
