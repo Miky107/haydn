@@ -1,0 +1,178 @@
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from conformance import BINARY, Fixture, schema_errors
+
+
+OWNER = """def header_name(value):
+    cleaned = value.strip().lower()
+    parts = [part for part in cleaned.split(" ") if part]
+    if not parts:
+        return "column"
+    return "_".join(parts)
+"""
+
+COPY = OWNER.replace("header_name", "tidy_header").replace("column", "field")
+
+INLINE = """def export_rows(rows, title):
+    name = ""
+    for char in title:
+        if char.isalnum():
+            name += char.lower()
+        elif name and not name.endswith("_"):
+            name += "_"
+    return [name] + rows
+"""
+
+
+class ResponsibilityTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.fixture = Fixture(Path(directory.name))
+
+    def run_command(self, command, baseline, candidate, *argv):
+        result = subprocess.run(
+            [BINARY, command, "--repo", ".", "--base", baseline, "--candidate", candidate, *argv],
+            cwd=self.fixture.repo, capture_output=True, text=True, check=True, timeout=60,
+        )
+        report = json.loads(result.stdout)
+        schema = json.loads(self.fixture.cli("schema", f"{command}-output").stdout)
+        self.assertEqual(schema_errors(report, schema), [])
+        self.assertEqual((report["baseline"], report["candidate"]), (baseline, candidate))
+        self.assertIsNone(report["diagnostic"])
+        return report
+
+    def similar(self, baseline, candidate, *argv):
+        report = self.run_command("similar", baseline, candidate, *argv)
+        self.assertEqual(report, self.run_command("similar", baseline, candidate, *argv))
+        return report
+
+    def test_surface_reports_exported_declarations_in_each_dialect(self):
+        before = {
+            "lib.rs": "pub fn load(path: &str) -> u8 { 1 }\nfn helper() {}\npub fn keep() {}\n",
+            "api.go": "package api\nfunc Load(p string) int { return 1 }\nfunc Old() {}\n",
+            "api.py": "def load(path):\n    return 1\n",
+            "api.ts": "export function load(p: string): number { return 1 }\n",
+            "Api.java": "public class Api { public int load(String p) { return 1; } }\n",
+            "broken.py": "def ok():\n    pass\n",
+        }
+        after = {
+            "lib.rs": "pub fn load(path: &str, limit: usize) -> u8 { 1 }\npub fn helper() {}\nfn keep() {}\n",
+            "api.go": "package api\nfunc Load(p string) int { return 2 }\nfunc New() {}\n",
+            "api.py": "def load(path):\n    return 2\ndef _private():\n    pass\nclass Store:\n    def save(self, row):\n        pass\n",
+            "api.ts": "export function load(p: string, q: number): number { return 1 }\nfunction local() {}\n",
+            "Api.java": "public class Api { int load(String p) { return 1; } }\n",
+            "broken.py": "def ok(:\n",
+            "notes.txt": "plain\n",
+        }
+        baseline = self.fixture.tree(before)
+        candidate = self.fixture.tree(after)
+        report = self.run_command("surface", baseline, candidate)
+        self.assertEqual(report, self.run_command("surface", baseline, candidate))
+        self.assertEqual(report["provider"]["method"], "tree-sitter-declared-units-v1")
+        changes = {(change["path"], ".".join(change["symbol"]), change["change"]) for change in report["changes"]}
+        self.assertEqual(changes, {
+            ("lib.rs", "load", "signature_changed"),
+            ("lib.rs", "helper", "exported"),
+            ("lib.rs", "keep", "unexported"),
+            ("api.go", "Old", "removed"),
+            ("api.go", "New", "added"),
+            ("api.py", "Store", "added"),
+            ("api.py", "Store.save", "added"),
+            ("api.ts", "load", "signature_changed"),
+            ("Api.java", "Api.load", "unexported"),
+        })
+        signature = next(change for change in report["changes"] if change["symbol"] == ["load"] and change["path"] == "lib.rs")
+        self.assertEqual(signature["before"]["signature"], "pub fn load(path: &str) -> u8")
+        self.assertEqual(signature["after"]["signature"], "pub fn load(path: &str, limit: usize) -> u8")
+        coverage = {entry["path"]: (entry["before"], entry["after"]) for entry in report["files"]}
+        self.assertEqual(coverage["broken.py"], ("parsed", "syntax_error"))
+        self.assertEqual(coverage["notes.txt"], ("absent", "grammar_unavailable"))
+        self.assertFalse(any(change["path"] in {"broken.py", "notes.txt"} for change in report["changes"]))
+
+    def test_standalone_utility_is_matched_to_the_existing_owner(self):
+        baseline = self.fixture.tree({"export/csv.py": OWNER, "export/writer.py": "def write(rows):\n    return rows\n"})
+        candidate = self.fixture.tree({"util/text.py": COPY})
+        report = self.similar(baseline, candidate)
+        method = report["method"]
+        self.assertEqual((method["shingle"], method["threshold"], method["min_size"]), (4, 0.8, 40))
+        self.assertIn("jaccard", method["score"])
+        [subject] = report["subjects"]
+        self.assertEqual((subject["path"], subject["symbol"], subject["change"]), ("util/text.py", ["tidy_header"], "added"))
+        [match] = subject["matches"]
+        self.assertEqual((match["path"], match["symbol"]), ("export/csv.py", ["header_name"]))
+        self.assertEqual((match["score"], match["shared"], match["union"]), (1.0, match["union"], match["union"]))
+        self.assertEqual((match["placement"], match["baseline"]), ("elsewhere", "unchanged"))
+        self.assertEqual(report["scope"]["tree"], candidate)
+
+    def test_inline_reimplementation_with_a_different_structure_is_not_matched(self):
+        baseline = self.fixture.tree({"export/csv.py": OWNER, "export/rows.py": "def export_rows(rows, title):\n    return [header_name(title)] + rows\n"})
+        candidate = self.fixture.tree({"export/rows.py": INLINE})
+        report = self.similar(baseline, candidate)
+        [subject] = report["subjects"]
+        self.assertEqual((subject["symbol"], subject["change"]), (["export_rows"], "changed"))
+        self.assertEqual(subject["matches"], [])
+        scope = report["scope"]
+        self.assertEqual((scope["eligible_files"], scope["parsed_files"], scope["omitted_files"]), (2, 2, 0))
+        self.assertEqual(scope["incomplete"], [])
+        loose = self.similar(baseline, candidate, "--threshold", "0")
+        [subject] = loose["subjects"]
+        [match] = subject["matches"]
+        self.assertEqual(match["symbol"], ["header_name"])
+        self.assertLess(match["score"], 0.8)
+
+    def test_identical_normalization_under_separate_requirements_keeps_the_match(self):
+        ui = OWNER.replace("header_name", "label_text").replace("column", "label")
+        baseline = self.fixture.tree({"export/csv.py": OWNER, "ui/labels.py": "def label_text(value):\n    return value\n"})
+        candidate = self.fixture.tree({"ui/labels.py": ui})
+        report = self.similar(baseline, candidate)
+        [subject] = report["subjects"]
+        [match] = subject["matches"]
+        self.assertEqual((match["path"], match["score"]), ("export/csv.py", 1.0))
+        self.assertEqual(set(match), {"path", "symbol", "span", "size", "shared", "union", "score", "placement", "baseline"})
+
+    def test_capped_index_leaves_coverage_partial(self):
+        baseline = self.fixture.tree({"export/csv.py": OWNER, "a/other.py": "def other():\n    pass\n"})
+        candidate = self.fixture.tree({"util/text.py": COPY})
+        report = self.similar(baseline, candidate, "--max-files", "1")
+        scope = report["scope"]
+        self.assertEqual((scope["max_files"], scope["eligible_files"], scope["omitted_files"]), (1, 3, 1))
+        [subject] = report["subjects"]
+        self.assertEqual(subject["matches"], [])
+        self.assertEqual(self.similar(baseline, candidate)["subjects"][0]["matches"][0]["path"], "export/csv.py")
+
+    def test_existing_bypass_and_incomplete_baseline(self):
+        baseline = self.fixture.tree({"export/csv.py": OWNER, "util/text.py": COPY + "\ndef other():\n    pass\n"})
+        candidate = self.fixture.tree({"util/text.py": COPY + "\ndef other():\n    return 1\n"})
+        report = self.similar(baseline, candidate, "--min-size", "5")
+        symbols = [subject["symbol"] for subject in report["subjects"]]
+        self.assertEqual(symbols, [["other"]])
+        broken = self.fixture.tree({"util/text.py": COPY + "\ndef other(:\n"})
+        candidate = self.fixture.tree({"util/text.py": COPY + "\ndef other():\n    return 2\n"})
+        report = self.similar(broken, candidate)
+        [subject] = report["subjects"]
+        self.assertEqual((subject["symbol"], subject["change"]), (["tidy_header"], "unknown"))
+        self.assertEqual(subject["matches"][0]["path"], "export/csv.py")
+        self.assertEqual(report["scope"]["small_subjects"][0]["symbol"], ["other"])
+
+    def test_matches_name_the_baseline_state_of_the_existing_unit(self):
+        baseline = self.fixture.tree({"export/csv.py": OWNER.replace("column", "col")})
+        candidate = self.fixture.tree({"export/csv.py": OWNER, "export/copy.py": COPY})
+        report = self.similar(baseline, candidate)
+        found = {subject["path"]: subject for subject in report["subjects"]}
+        self.assertEqual(found["export/csv.py"]["change"], "changed")
+        self.assertEqual(found["export/copy.py"]["matches"][0]["baseline"], "changed")
+        self.assertEqual(found["export/copy.py"]["matches"][0]["placement"], "same_directory")
+
+    def test_invalid_settings_are_rejected(self):
+        tree = self.fixture.tree({"a.py": OWNER})
+        result = self.fixture.cli("similar", "--base", tree, "--candidate", tree, "--threshold", "1.5", check=False)
+        self.assertNotEqual(result.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -22,6 +22,8 @@ Run `scripts/haydn discover --repo . --policy-ref BASE_TREE` with `--scope PATH`
 - `dependencies --base BASE_TREE --candidate CANDIDATE_TREE --run RUN_UUID`: dependency rules, witnesses, and affected consumers. Use `case_selection` to find existing cases. Resolve the run's scope before requesting a case marked `outside_scope`.
 - `packages --base BASE_TREE --candidate CANDIDATE_TREE`: packages added, removed, upgraded, downgraded, or re-sourced in changed lockfiles, and lockfiles that changed without their manifest. Lock entries show what resolution selected, not what is installed or used at runtime; cite the reported coverage gaps when a finding depends on either.
 - `definitions`: for C or C++ symbols, the operator runs the lookup with an approved clangd image.
+- `surface --base BASE_TREE --candidate CANDIDATE_TREE`: exported declarations added, removed, re-signed or (un)exported. Visibility is declared, not resolved; files whose coverage is not `parsed` or `absent` have no surface facts.
+- `similar --base BASE_TREE --candidate CANDIDATE_TREE`: existing functions whose normalized shape scores at or above the threshold against each new or changed function. A match is a lead to an owner, not ownership: read its contract, callers and tests before suggesting reuse, and keep a shared-ownership claim unsupported when the requirements are independent. No match holds only for the reported `scope`; a different structure, `omitted_files` or `incomplete` files can hide the owner, so search further before claiming none exists. A match with `baseline: unchanged` existed before the change.
 
 Then read the changed contracts, nearby implementations, and affected callers.
 

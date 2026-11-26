@@ -13,6 +13,8 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Did per-function complexity change? | `complexity --repo . --base TREE_ID --candidate TREE_ID [--run RUN_UUID --store PATH]` |
 | Which dependency rules and consumers are affected? | `dependencies --repo . --base TREE_ID --candidate TREE_ID --run RUN_UUID [--full]` |
 | Which locked packages and dependency files changed? | `packages --repo . --base TREE_ID --candidate TREE_ID` |
+| Which exported declarations did the change add, remove or alter? | `surface --repo . --base TREE_ID --candidate TREE_ID` |
+| Does a new or changed function resemble an existing one? | `similar --repo . --base TREE_ID --candidate TREE_ID [--threshold 0.8] [--min-size 40] [--max-files 1000]` |
 | Where does a C or C++ symbol resolve on each side? | `definitions --help`; needs an approved local clangd image |
 | What does a valid review look like? | `schema review` (also `review-schema`) |
 | Which contract, commands, and input schemas does this build support? | `version --json`, then `schema NAME` for `review`, `coordinator-request`, or `policy` |

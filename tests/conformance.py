@@ -923,6 +923,8 @@ exit "$failed"
                 "structural": report("structural", "--repo", ".", *trees),
                 "packages": report("packages", "--repo", ".", *trees),
                 "complexity": report("complexity", "--repo", ".", *trees),
+                "surface": report("surface", "--repo", ".", *trees),
+                "similar": report("similar", "--repo", ".", *trees, "--min-size", "1"),
             }
             outputs["coordinator"] = fixture.request(opening(baseline))
             run = outputs["coordinator"]["run_id"]
