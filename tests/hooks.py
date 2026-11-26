@@ -137,9 +137,10 @@ class HookTests(unittest.TestCase):
         self.open(policy('[gates]\nverification = "warning"\n'))
         self.assertEqual(self.stop()[0], "proceed")
         warned = self.status()
-        self.assertEqual(warned["gate_warnings"], [
-            {"gate": "verification", "requirement": "unit", "reason": "receipt_missing"},
-        ])
+        [warning] = warned["gate_warnings"]
+        self.assertEqual((warning["gate"], warning["requirement"], warning["reason"]),
+                         ("verification", "unit", "receipt_missing"))
+        self.assertIn("No attempt ran this check", warning["hint"])
         candidate = self.fixture.tree({"src/lib.rs": "fn a() { b() }\n"})
         self.submit("reconcile_scope", subject=candidate)
         preview = self.fixture.request(request("inspect", run_id=self.run, delivery_subject=candidate))

@@ -139,7 +139,8 @@ class ScopeRevisionTests(unittest.TestCase):
         self.assertEqual(handoff["verification"]["disposition"], "verification_outside_scope")
         self.assertEqual(handoff["verification"]["paths"], ["clients/notes"])
         self.assertEqual(handoff["delivery"]["disposition"], "delivery_pending")
-        blockers = handoff["delivery"]["evidence"]["blockers"]
+        blockers = [{k: b[k] for k in ("requirement", "reason")}
+                    for b in handoff["delivery"]["evidence"]["blockers"]]
         self.assertIn({"requirement": "scope", "reason": "candidate_outside_run_scope"}, blockers)
         self.assertIn({"requirement": "client-export", "reason": "required_verifier_unavailable"}, blockers)
 

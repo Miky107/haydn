@@ -113,8 +113,10 @@ class ProcessRunner(unittest.TestCase):
         self.assertEqual(receipt["outcome"], "command_succeeded", receipt)
         self.assertEqual(blockers, [{
             "requirement": "export", "reason": "isolation_below_required",
+            "hint": blockers[0]["hint"],
             "isolation": {"required": "container", "observed": "process"},
         }])
+        self.assertIn("stronger runner", blockers[0]["hint"])
 
 
 if __name__ == "__main__":

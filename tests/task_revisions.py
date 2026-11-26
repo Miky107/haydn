@@ -136,8 +136,8 @@ class TaskRevisionTests(unittest.TestCase):
         delivery = json.loads(self.fixture.cli(
             "deliver", "--store", self.fixture.store, "--run", self.run, "--subject", self.candidate,
             "--request-id", str(uuid.uuid4())).stdout)
-        self.assertIn({"requirement": "task_revision", "reason": "operator_decision_pending"},
-                      delivery["evidence"]["blockers"])
+        self.assertIn(("task_revision", "operator_decision_pending"),
+                      [(b["requirement"], b["reason"]) for b in delivery["evidence"]["blockers"]])
 
         answer = self.submit("decide", decision_id=decision["id"], digest=decision["digest"], option=1)
         self.assertEqual(answer["disposition"], "rejected")

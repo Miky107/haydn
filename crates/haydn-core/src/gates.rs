@@ -221,6 +221,135 @@ pub struct GateWarning {
     /// id, `scope` or `finding:ID`.
     pub requirement: String,
     pub reason: String,
+    /// What the reason means and who can meet it, in one line.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint: String,
+}
+
+impl GateWarning {
+    pub fn new(gate: GateClass, requirement: String, reason: String) -> Self {
+        let hint = hint(&reason).to_owned();
+        Self {
+            gate,
+            requirement,
+            reason,
+            hint,
+        }
+    }
+}
+
+/// One line on what an unmet requirement's reason means and who acts;
+/// empty for a reason it does not know.
+pub fn hint(reason: &str) -> &'static str {
+    match reason {
+        "metered_ceiling_reached" => {
+            "Reported usage reached a run-wide ceiling; only the operator can raise it."
+        }
+        "candidate_outside_run_scope" => {
+            "The candidate changes paths outside the scope; revert them or have the operator revise the scope."
+        }
+        "ownership_unresolved" => {
+            "The run and existing work changed the same paths; settle them with `scope-review`."
+        }
+        "finding_unresolved" => {
+            "A review finding is marked unresolved; only the operator can refute or defer it."
+        }
+        "finding_undisposed" => {
+            "A review finding has no disposition; fix it, then record `dispose_finding`."
+        }
+        "finding_disposition_stale" => {
+            "The finding was disposed for another candidate; dispose it again for this one."
+        }
+        "receipt_missing" => {
+            "No attempt ran this check on the candidate; reserve the verifier and run it."
+        }
+        "attempt_pending" => {
+            "The latest attempt has not settled; run `continue` or `status` again."
+        }
+        "command_unsuccessful" => {
+            "The latest attempt did not pass; read its receipt, fix the candidate and run it again."
+        }
+        "case_report_unconfigured" => {
+            "The verifier declares no `[verifications.case_report]`; only a policy change by the operator meets it."
+        }
+        "case_evidence_pending" => {
+            "The receipt does not report every required case passing; check the suite's report output."
+        }
+        "suite_report_conflicts_with_exit" => {
+            "The suite reported failed cases although the command exited cleanly; fix the suite or the candidate."
+        }
+        "verifier_inputs_unavailable" => {
+            "The case report names no `verifier_inputs` the policy tree holds; only a policy change meets it."
+        }
+        "verifier_inputs_changed" => {
+            "The candidate edits the verifier's own inputs; revert them or have the operator revise the policy."
+        }
+        "isolation_below_required" => {
+            "The passing attempt ran with weaker isolation than the policy requires; run it on a stronger runner."
+        }
+        "required_verifier_unavailable" => {
+            "The run has no verify binding for this required check; the operator must revise the policy."
+        }
+        "regeneration_report_unavailable" => {
+            "The generator printed no complete manifest; fix the generator's report output."
+        }
+        "regenerated_outputs_differ" => {
+            "Regenerating changes committed outputs; commit the regenerated files."
+        }
+        "review_missing" => "No independent review covers this candidate; follow the review skill.",
+        "review_pending" => {
+            "The review is claimed but not recorded yet; wait for the reviewer to record it."
+        }
+        "review_unavailable" => {
+            "The reviewer could not review the candidate; prepare a new review."
+        }
+        "review_independence_unverified" => {
+            "The assigned review is not attested as independent; the operator attests it."
+        }
+        "review_subject_unavailable" => {
+            "The review covers another baseline, candidate or policy; review this candidate."
+        }
+        "review_packet_incomplete" => {
+            "The review packet missed criteria or sources; prepare the review again."
+        }
+        "review_criteria_changed" => {
+            "The review criteria changed since the review; review the candidate again."
+        }
+        "review_coverage_pending" => {
+            "The review reported coverage gaps; review the uncovered parts."
+        }
+        "provider_approvals_missing" => {
+            "No provider approvals are recorded; run `external approvals` after pushing."
+        }
+        "provider_head_differs" => {
+            "The provider's head is not this candidate; push it and run `external approvals` again."
+        }
+        "reviewers_unassigned" => {
+            "The change request lacks the required reviewers; ask for them at the provider."
+        }
+        "approvals_missing" => {
+            "Required reviewers have not approved the current head; only they can approve."
+        }
+        "operator_decision_pending" => "A task revision awaits the operator's decision.",
+        "approved_policy_unavailable" => {
+            "The run has no approved delivery policy; the operator must revise the policy."
+        }
+        "target_unavailable" | "target_changed" => {
+            "The target ref is missing or moved since the run opened; the operator decides how to go on."
+        }
+        "policy_unavailable" | "policy_changed" => {
+            "The policy ref is missing or moved since the run opened; the operator decides how to go on."
+        }
+        "default_branch" => "The work is on the default branch; move it to a branch of its own.",
+        "branch_changed" => {
+            "The bound checkout has another branch checked out; return to the run's branch."
+        }
+        "other_checkout" => "The work happens in another checkout; return to the run's checkout.",
+        "checkout_unavailable" => {
+            "The run's checkout can no longer be read; the operator decides how to go on."
+        }
+        _ => "",
+    }
 }
 
 /// The `[hooks]` table: what `haydn hook` enforces in a host session.
@@ -267,6 +396,69 @@ impl HookPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_unmet_reason_explains_itself_in_one_line() {
+        let named = [
+            "metered_ceiling_reached",
+            "candidate_outside_run_scope",
+            "ownership_unresolved",
+            "finding_unresolved",
+            "finding_undisposed",
+            "finding_disposition_stale",
+            "case_report_unconfigured",
+            "case_evidence_pending",
+            "suite_report_conflicts_with_exit",
+            "verifier_inputs_unavailable",
+            "verifier_inputs_changed",
+            "isolation_below_required",
+            "required_verifier_unavailable",
+            "review_missing",
+            "review_pending",
+            "review_unavailable",
+            "review_independence_unverified",
+            "review_subject_unavailable",
+            "review_packet_incomplete",
+            "review_criteria_changed",
+            "review_coverage_pending",
+            "provider_approvals_missing",
+            "provider_head_differs",
+            "reviewers_unassigned",
+            "approvals_missing",
+            "operator_decision_pending",
+            "approved_policy_unavailable",
+            "target_unavailable",
+            "target_changed",
+            "policy_unavailable",
+            "policy_changed",
+        ];
+        let generated = [
+            crate::generated::Status::ReceiptMissing,
+            crate::generated::Status::AttemptPending,
+            crate::generated::Status::CommandUnsuccessful,
+            crate::generated::Status::RegenerationReportUnavailable,
+            crate::generated::Status::RegeneratedOutputsDiffer,
+        ]
+        .map(crate::generated::Status::as_str);
+        let drift = [
+            crate::worktree::Drift::DefaultBranch,
+            crate::worktree::Drift::BranchChanged,
+            crate::worktree::Drift::OtherCheckout,
+            crate::worktree::Drift::CheckoutUnavailable,
+        ]
+        .map(crate::worktree::Drift::as_str);
+        for reason in named.iter().chain(&generated).chain(&drift) {
+            let hint = hint(reason);
+            assert!(!hint.is_empty() && !hint.contains('\n'), "{reason}");
+        }
+        assert_eq!(hint("something_new"), "");
+        let warning = GateWarning::new(
+            GateClass::Verification,
+            "unit".into(),
+            "receipt_missing".into(),
+        );
+        assert_eq!(warning.hint, hint("receipt_missing"));
+    }
 
     #[test]
     fn modes_order_off_below_warning_below_error() {

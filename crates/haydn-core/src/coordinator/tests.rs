@@ -1607,6 +1607,11 @@ fn discover_warns_of_the_case_report_a_passing_check_will_still_need() {
         preview["evidence"]["blockers"][0]["reason"], discovered.warnings[0].code,
         "the passing check is held for the reason discover named: {preview}"
     );
+    assert_eq!(
+        preview["evidence"]["blockers"][0]["hint"],
+        crate::gates::hint("case_report_unconfigured"),
+        "{preview}"
+    );
 }
 
 #[test]
@@ -1626,6 +1631,10 @@ fn an_unmet_check_says_whether_its_receipt_is_missing_pending_or_failed() {
     let run = world.opened(Vec::new(), Vec::new());
     let reason = || status_of(&world, &run)["gate_warnings"][0]["reason"].clone();
     assert_eq!(reason(), "receipt_missing");
+    assert_eq!(
+        status_of(&world, &run)["gate_warnings"][0]["hint"],
+        crate::gates::hint("receipt_missing")
+    );
     let reserved = world.reserve(&run, "reserve", "unit");
     let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
         panic!("{}", shown(&reserved));

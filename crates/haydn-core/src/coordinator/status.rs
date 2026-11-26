@@ -308,10 +308,12 @@ pub fn status(
     let worktree = worktree_issues(context.repositories, &run);
     let mut gate_warnings = unmet::warnings(&run);
     if run.gates.mode(GateClass::Worktree) == GateMode::Warning {
-        gate_warnings.extend(worktree.iter().map(|issue| crate::gates::GateWarning {
-            gate: GateClass::Worktree,
-            requirement: "worktree".to_owned(),
-            reason: issue.reason.as_str().to_owned(),
+        gate_warnings.extend(worktree.iter().map(|issue| {
+            crate::gates::GateWarning::new(
+                GateClass::Worktree,
+                "worktree".to_owned(),
+                issue.reason.as_str().to_owned(),
+            )
         }));
     }
     Ok(StatusReport {

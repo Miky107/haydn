@@ -55,6 +55,9 @@ pub(super) struct DeliveryEvidence {
 pub(super) struct DeliveryBlocker {
     requirement: String,
     reason: String,
+    /// What the reason means and who can meet it, in one line.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    hint: String,
     /// Set when a passing receipt ran with weaker isolation than the root policy requires.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     isolation: Option<IsolationShortfall>,
@@ -65,9 +68,11 @@ pub(super) const ISOLATION_BELOW_REQUIRED: &str = "isolation_below_required";
 
 impl DeliveryEvidence {
     pub(super) fn block(&mut self, requirement: impl Into<String>, reason: impl Into<String>) {
+        let reason = reason.into();
         self.blockers.push(DeliveryBlocker {
             requirement: requirement.into(),
-            reason: reason.into(),
+            hint: crate::gates::hint(&reason).to_owned(),
+            reason,
             isolation: None,
         });
     }
@@ -76,6 +81,7 @@ impl DeliveryEvidence {
         self.blockers.push(DeliveryBlocker {
             requirement: requirement.to_owned(),
             reason: ISOLATION_BELOW_REQUIRED.to_owned(),
+            hint: crate::gates::hint(ISOLATION_BELOW_REQUIRED).to_owned(),
             isolation: Some(shortfall),
         });
     }
@@ -125,6 +131,7 @@ impl DeliveryEvidence {
                     gate,
                     requirement: blocker.requirement,
                     reason: blocker.reason,
+                    hint: blocker.hint,
                 }),
                 Some((_, GateMode::Off)) => {}
             }

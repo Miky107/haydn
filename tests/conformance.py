@@ -396,7 +396,9 @@ class Conformance(unittest.TestCase):
                 fixture.git("update-ref", target_ref, candidate)
             ))
             self.assertEqual(refusal["disposition"], "delivery_pending")
-            self.assertEqual(refusal["evidence"]["blockers"], [{"requirement": "target", "reason": "target_changed"}])
+            self.assertEqual([(b["requirement"], b["reason"]) for b in refusal["evidence"]["blockers"]],
+                             [("target", "target_changed")])
+            self.assertIn("target ref", refusal["evidence"]["blockers"][0]["hint"])
             self.assertEqual(inspect()["deliveries"], [])
             fixture.git("update-ref", target_ref, baseline)
             self.assertEqual(json.loads(fixture.cli(*challenged).stdout), refusal)

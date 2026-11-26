@@ -145,11 +145,7 @@ pub(super) fn warnings(run: &Run) -> Vec<GateWarning> {
     unmet(run)
         .into_iter()
         .filter(|unmet| run.gates.requirement(unmet.gate, &unmet.requirement) == GateMode::Warning)
-        .map(|unmet| GateWarning {
-            gate: unmet.gate,
-            requirement: unmet.requirement,
-            reason: unmet.reason,
-        })
+        .map(|unmet| GateWarning::new(unmet.gate, unmet.requirement, unmet.reason))
         .collect()
 }
 

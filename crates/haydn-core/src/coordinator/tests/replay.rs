@@ -212,8 +212,14 @@ fn a_policy_requiring_containers_leaves_a_passing_process_receipt_unmet() {
         serde_json::to_string(&blockers.unwrap()).unwrap()
     };
     assert_eq!(gated("process"), "[]");
+    let blockers: serde_json::Value = serde_json::from_str(&gated("container")).unwrap();
     assert_eq!(
-        gated("container"),
-        r#"[{"requirement":"unit","reason":"isolation_below_required","isolation":{"required":"container","observed":"process"}}]"#
+        blockers,
+        serde_json::json!([{
+            "requirement": "unit",
+            "reason": "isolation_below_required",
+            "hint": crate::gates::hint("isolation_below_required"),
+            "isolation": {"required": "container", "observed": "process"},
+        }])
     );
 }
