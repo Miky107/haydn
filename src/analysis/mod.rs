@@ -1,6 +1,7 @@
 mod complexity;
 pub mod definitions;
 pub mod ports;
+pub mod units;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

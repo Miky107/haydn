@@ -10,6 +10,7 @@ use haydn::adapters::{
     supervisor::ProcessSupervisor,
 };
 use haydn::analysis::definitions::{self, DefinitionSide, Occurrence};
+use haydn::analysis::units;
 use haydn::coordinator::{
     ports::{Executor, Operator, RunContext},
     respond,
@@ -62,6 +63,33 @@ enum Command {
         base: String,
         #[arg(long)]
         candidate: String,
+    },
+    /// List exported declarations two exact Git trees add, remove or change.
+    Surface {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        candidate: String,
+    },
+    /// Score existing functions against new or changed ones by normalized syntax shape.
+    Similar {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        candidate: String,
+        /// Minimum Jaccard score of a reported match, from 0 to 1.
+        #[arg(long, default_value_t = units::DEFAULT_THRESHOLD)]
+        threshold: f64,
+        /// Minimum normalized node count of a compared function.
+        #[arg(long, default_value_t = units::DEFAULT_MIN_SIZE)]
+        min_size: usize,
+        /// Maximum unchanged files searched besides the changed ones.
+        #[arg(long, default_value_t = units::DEFAULT_MAX_FILES)]
+        max_files: usize,
     },
     /// Compare definitions at named source positions in two exact Git trees.
     Definitions {
@@ -438,6 +466,34 @@ fn run(cli: Cli) -> Result<()> {
             &base,
             &candidate,
             coordinator::Metrics::None,
+        )?),
+        Command::Surface {
+            repo,
+            base,
+            candidate,
+        } => emit(&units::surface_references(
+            analysis::units(),
+            &git::Repository::open(&repo)?,
+            &base,
+            &candidate,
+        )?),
+        Command::Similar {
+            repo,
+            base,
+            candidate,
+            threshold,
+            min_size,
+            max_files,
+        } => emit(&units::similar_references(
+            analysis::units(),
+            &git::Repository::open(&repo)?,
+            &base,
+            &candidate,
+            &units::Settings {
+                threshold,
+                min_size,
+                max_files,
+            },
         )?),
         Command::Definitions {
             repo,

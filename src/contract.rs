@@ -27,7 +27,7 @@ pub const SCHEMAS: [(&str, &str); 3] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 23] = [
+pub const OUTPUTS: [(&str, &str); 25] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("review-output", "review"),
@@ -51,6 +51,8 @@ pub const OUTPUTS: [(&str, &str); 23] = [
     ("store-upgrade-output", "store upgrade"),
     ("store-backup-output", "store backup"),
     ("packages-output", "packages"),
+    ("surface-output", "surface"),
+    ("similar-output", "similar"),
 ];
 
 pub fn schema(name: &str) -> Result<Schema> {
@@ -81,6 +83,8 @@ pub fn schema(name: &str) -> Result<Schema> {
         "store-upgrade-output" => output::<crate::store::StoreUpgrade>(),
         "store-backup-output" => output::<crate::store::StoreBackup>(),
         "packages-output" => output::<crate::packages::PackageReport>(),
+        "surface-output" => output::<crate::analysis::units::SurfaceReport>(),
+        "similar-output" => output::<crate::analysis::units::SimilarReport>(),
         _ => return Err(format!("unknown schema {name}; see haydn version").into()),
     })
 }
