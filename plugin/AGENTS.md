@@ -1,0 +1,30 @@
+## Haydn
+
+This repository uses Haydn for engineering facts. When a question has an
+answer Haydn can compute, run the command and use its JSON instead of
+inferring the answer. `haydn` must be on `PATH`; see the Haydn README.
+
+- Start with `haydn version --json`. It lists every command this build
+  supports and the schemas of its structured inputs. `haydn COMMAND --help`
+  gives the arguments, and `haydn schema NAME` gives an input's schema.
+- Rules, verifiers, and instruction sources that apply to a change:
+  `haydn discover --repo . --policy-ref REF --instruction-file AGENTS.md`.
+- What changed, pinned to Git tree IDs: `haydn review --repo . --base REF
+  --candidate REF`. Use the returned tree IDs, not refs, in later commands.
+- Changed functions, callers, complexity, and dependency rules:
+  `haydn structural`, `haydn complexity`, and `haydn dependencies` with
+  `--base TREE_ID --candidate TREE_ID`.
+- Exact source on a tree: `haydn read-source --repo . --tree TREE_ID
+  --path PATH`. Cite only lines read this way.
+- Before reporting review findings, check every cited location with
+  `haydn validate-review --repo . --base TREE_ID --candidate TREE_ID`,
+  passing the draft on standard input.
+
+Every command prints one JSON document. A refusal is evidence: report it
+with its message, and do not retry with different inputs to get past it.
+
+`approve`, `revise-scope`, `checkpoint`, `evaluate prepare`, an attested
+`evaluate record`, and `deliver` are operator commands. They ask for
+confirmation at an interactive terminal. Do not run them, answer their
+prompts, or pipe input into them; show the exact command and wait for the
+operator.

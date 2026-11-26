@@ -153,6 +153,12 @@ def check_source(binary):
                 if known:
                     require(command in known, f"{path}: unknown command `haydn {command}`")
 
+    fallback = (SOURCE / "AGENTS.md").read_text()
+    for command in re.findall(r"`haydn ([a-z][a-z-]*)", fallback):
+        if known:
+            require(command in known, f"plugin/AGENTS.md: unknown command `haydn {command}`")
+    require("`haydn version --json`" in fallback, "plugin/AGENTS.md must point at `haydn version --json`")
+
     fields, body = frontmatter(SOURCE / "agents/reviewer.md")
     require(set(fields) == SKILL_FIELDS, "reviewer.md frontmatter must be exactly name and description")
     return version, body

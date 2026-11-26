@@ -134,6 +134,20 @@ curl -fsSL https://raw.githubusercontent.com/miguelcsx/haydn/main/plugin/scripts
 
 The skills land in `~/.agents/skills`.
 
+### Agents without skills
+
+For an agent that reads `AGENTS.md` but cannot load skills, install the
+executables with `--link` (below) and add Haydn's section to the
+repository's `AGENTS.md`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/miguelcsx/haydn/main/plugin/AGENTS.md >> AGENTS.md
+```
+
+The section names the read-only commands, points the agent at
+`haydn version --json` for the rest, and keeps operator commands at the
+terminal. It is shorter than the skills and does not replace them.
+
 ### Executables only
 
 The same script installs just the executables, and with `--link` puts `haydn`
