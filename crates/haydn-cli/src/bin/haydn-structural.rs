@@ -252,15 +252,23 @@ fn function_name(node: Node<'_>, dialect: Dialect, text: &str) -> Option<String>
         return None;
     }
     node.child_by_field_name("name")
-        .or_else(|| {
-            let parent = node.parent()?;
-            if parent.kind() == "variable_declarator" {
-                parent.child_by_field_name("name")
-            } else {
-                None
-            }
-        })
+        .or_else(|| assigned_name(node))
         .map(|name| text[name.byte_range()].to_owned())
+}
+
+/// The binding an anonymous function is assigned to, if any.
+fn assigned_name(node: Node<'_>) -> Option<Node<'_>> {
+    let parent = node.parent()?;
+    let field = match parent.kind() {
+        "variable_declarator" | "public_field_definition" => "name",
+        "pair" => "key",
+        "field_definition" => "property",
+        "assignment" | "assignment_expression" => "left",
+        _ => return None,
+    };
+    parent
+        .child_by_field_name(field)
+        .filter(|name| *name != node)
 }
 
 fn lexical_symbol(
@@ -600,6 +608,7 @@ fn extract_file(file: units::File) -> Result<units::FileUnits> {
 
 fn collect_units(root: Node<'_>, dialect: Dialect, text: &str) -> Option<Vec<units::Unit>> {
     let mut budget = Budget(8 * 1024 * 1024);
+    let exports = Exports::collect(root, dialect, text, &mut budget)?;
     let mut found = Vec::new();
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
@@ -614,7 +623,7 @@ fn collect_units(root: Node<'_>, dialect: Dialect, text: &str) -> Option<Vec<uni
                 units::UnitKind::Type => (0, Vec::new()),
             };
             found.push(units::Unit {
-                exported: exported(node, dialect, text, &symbol),
+                exported: exported(node, dialect, text, &symbol, &exports),
                 signature: signature(node, dialect, text, &mut budget)?,
                 digest: format!(
                     "{:016x}",
@@ -665,7 +674,65 @@ fn children<'a>(node: Node<'a>) -> impl Iterator<Item = Node<'a>> {
     (0..node.child_count()).filter_map(move |index| node.child(index))
 }
 
-fn exported(node: Node<'_>, dialect: Dialect, text: &str, symbol: &[String]) -> bool {
+/// Names a file lists as its public surface: `__all__` in Python, export
+/// clauses in JavaScript and TypeScript.
+#[derive(Default)]
+struct Exports {
+    listed: BTreeSet<String>,
+    exclusive: bool,
+}
+
+impl Exports {
+    fn collect(root: Node<'_>, dialect: Dialect, text: &str, budget: &mut Budget) -> Option<Self> {
+        let mut exports = Self::default();
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            budget.spend(16)?;
+            let names = match (dialect, node.kind()) {
+                (Dialect::Python, "assignment" | "augmented_assignment")
+                    if node.parent().and_then(|statement| statement.parent()) == Some(root)
+                        && node
+                            .child_by_field_name("left")
+                            .is_some_and(|left| &text[left.byte_range()] == "__all__") =>
+                {
+                    exports.exclusive = true;
+                    node.child_by_field_name("right")
+                }
+                (Dialect::JavaScript | Dialect::TypeScript | Dialect::Tsx, "export_clause")
+                    if node.parent().is_some_and(|statement| {
+                        statement.child_by_field_name("source").is_none()
+                    }) =>
+                {
+                    Some(node)
+                }
+                _ => {
+                    push_children(node, &mut pending);
+                    continue;
+                }
+            };
+            for name in names.into_iter().flat_map(children) {
+                let name = match name.kind() {
+                    "export_specifier" => name.child_by_field_name("name"),
+                    "string" => children(name).find(|part| part.kind() == "string_content"),
+                    _ => None,
+                };
+                if let Some(name) = name {
+                    budget.spend(name.byte_range().len())?;
+                    exports.listed.insert(text[name.byte_range()].to_owned());
+                }
+            }
+        }
+        Some(exports)
+    }
+}
+
+fn exported(
+    node: Node<'_>,
+    dialect: Dialect,
+    text: &str,
+    symbol: &[String],
+    exports: &Exports,
+) -> bool {
     let mut ancestor = node.parent();
     while let Some(scope) = ancestor {
         if function_kind(scope, dialect) {
@@ -687,11 +754,32 @@ fn exported(node: Node<'_>, dialect: Dialect, text: &str, symbol: &[String]) -> 
                         && children(child).any(|modifier| modifier.kind() == "public")
                 })
         }
-        Dialect::Python => symbol
-            .iter()
-            .all(|part| !part.starts_with('_') || (part.starts_with("__") && part.ends_with("__"))),
-        Dialect::JavaScript | Dialect::TypeScript | Dialect::Tsx => script_exported(node, text),
+        Dialect::Python => {
+            let public = |part: &String| {
+                !part.starts_with('_') || (part.starts_with("__") && part.ends_with("__"))
+            };
+            match symbol.split_first() {
+                Some((first, rest)) if exports.exclusive => {
+                    exports.listed.contains(first) && rest.iter().all(public)
+                }
+                _ => symbol.iter().all(public),
+            }
+        }
+        Dialect::JavaScript | Dialect::TypeScript | Dialect::Tsx => {
+            script_exported(node, text)
+                || (symbol.len() == 1 && exports.listed.contains(name) && top_level(node))
+        }
     }
+}
+
+fn top_level(node: Node<'_>) -> bool {
+    let declaration = match node.parent() {
+        Some(parent) if parent.kind() == "variable_declarator" => parent.parent(),
+        _ => Some(node),
+    };
+    declaration
+        .and_then(|declaration| declaration.parent())
+        .is_some_and(|parent| parent.parent().is_none())
 }
 
 fn script_exported(node: Node<'_>, text: &str) -> bool {
@@ -705,15 +793,31 @@ fn script_exported(node: Node<'_>, text: &str) -> bool {
     {
         return true;
     }
-    let hidden = children(node).any(|child| {
+    if let Some(target) = node
+        .parent()
+        .filter(|parent| parent.kind() == "assignment_expression")
+        .and_then(|parent| parent.child_by_field_name("left"))
+    {
+        let target = &text[target.byte_range()];
+        return target.starts_with("exports.") || target.starts_with("module.exports");
+    }
+    let member = match node.parent() {
+        Some(field) if matches!(field.kind(), "field_definition" | "public_field_definition") => {
+            field
+        }
+        _ if node.kind() == "method_definition" => node,
+        _ => return false,
+    };
+    let hidden = children(member).any(|child| {
         child.kind() == "accessibility_modifier" && &text[child.byte_range()] != "public"
-    }) || node
-        .child_by_field_name("name")
-        .is_some_and(|name| name.kind() == "private_property_identifier");
-    node.kind() == "method_definition"
-        && !hidden
-        && node
+    }) || ["name", "property"]
+        .into_iter()
+        .filter_map(|field| member.child_by_field_name(field))
+        .any(|name| name.kind() == "private_property_identifier");
+    !hidden
+        && member
             .parent()
+            .filter(|body| body.kind() == "class_body")
             .and_then(|body| body.parent())
             .is_some_and(|class| script_exported(class, text))
 }

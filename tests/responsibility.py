@@ -94,6 +94,25 @@ class ResponsibilityTests(unittest.TestCase):
         self.assertEqual(coverage["notes.txt"], ("absent", "grammar_unavailable"))
         self.assertFalse(any(change["path"] in {"broken.py", "notes.txt"} for change in report["changes"]))
 
+    def test_surface_follows_export_lists_and_assigned_functions(self):
+        baseline = self.fixture.tree({"notes.txt": "plain\n"})
+        candidate = self.fixture.tree({
+            "mod.py": "__all__ = ['load', 'Store']\ndef load():\n    pass\ndef save():\n    pass\nclass Store:\n    def put(self):\n        pass\n    def _hide(self):\n        pass\n",
+            "lib.js": "function a() {}\nconst b = () => 1;\nfunction c() {}\nexport { a, b as bee };\nexports.d = function () {};\nexport class K {\n  run = () => 1;\n  #hide = () => 2;\n}\n",
+        })
+        report = self.run_command("surface", baseline, candidate)
+        changes = {(change["path"], ".".join(change["symbol"]), change["change"]) for change in report["changes"]}
+        self.assertEqual(changes, {
+            ("mod.py", "load", "added"),
+            ("mod.py", "Store", "added"),
+            ("mod.py", "Store.put", "added"),
+            ("lib.js", "a", "added"),
+            ("lib.js", "b", "added"),
+            ("lib.js", "exports.d", "added"),
+            ("lib.js", "K", "added"),
+            ("lib.js", "K.run", "added"),
+        })
+
     def test_standalone_utility_is_matched_to_the_existing_owner(self):
         baseline = self.fixture.tree({"export/csv.py": OWNER, "export/writer.py": "def write(rows):\n    return rows\n"})
         candidate = self.fixture.tree({"util/text.py": COPY})
