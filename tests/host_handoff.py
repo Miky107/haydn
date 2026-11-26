@@ -1,8 +1,13 @@
-"""Exercise the local macOS host adapters on one shared run."""
+"""Exercise the local macOS host adapters on one shared run.
+
+The real host apps (Claude Code, OpenCode, OMP, Codex) and a packaged `dist/`
+are needed, so the check skips this unless HAYDN_TEST_HOSTS=1. A host that is
+not installed is skipped by name; Claude Code opens the run, so it is required.
+"""
 
 import base64
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -16,6 +21,7 @@ import tempfile
 from threading import Thread
 import time
 import traceback
+import unittest
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -31,6 +37,8 @@ conformance.BINARY = CLAUDE / "libexec/haydn"
 # The plugin wrapper passes these to `discover`, and the coordinator template
 # passes them to `open`; the direct core calls below pass the same list.
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md")
+# The container daemon's clock can trail this machine's by a second or more.
+SKEW = timedelta(seconds=10)
 INSTRUCTION_FLAGS = [flag for name in INSTRUCTION_FILES for flag in ("--instruction-file", name)]
 
 
@@ -221,6 +229,12 @@ def opencode_inspections(fixture, run, subjects, baseline, scratch):
         return reports
 
 
+def reachable(report):
+    # Whether a container runtime answers depends on what the host app's
+    # sandbox lets the CLI reach, so it is not part of the comparison.
+    return {key: value for key, value in report.items() if key != "verification_runtime"}
+
+
 def omp_inspections(fixture, run, subjects, baseline, scratch):
     env = {**os.environ, "PI_CODING_AGENT_DIR": str(scratch/"omp-agent"),
            "HAYDN_RUN_STORE": str(fixture.store), "OPENAI_API_KEY": "synthetic-local-test"}
@@ -230,11 +244,11 @@ def omp_inspections(fixture, run, subjects, baseline, scratch):
     with child(argv, fixture.repo, env) as server:
         lines = json_lines(server)
         reports = []
-        prompts = [(f"/haydn {run} {subject}", "haydn-handoff") for subject in subjects]
-        prompts.append((f"/haydn structural {baseline} {subjects[0]}", "haydn-structural"))
-        prompts.append((f"/haydn complexity {baseline} {subjects[0]} {run}", "haydn-complexity"))
-        prompts.append((f"/haydn discover {baseline} complexity", "haydn-discovery"))
-        prompts.append((f"/haydn dependencies {baseline} {subjects[0]} {run}", "haydn-dependencies"))
+        # The extension passes the arguments to the wrapper unchanged and names
+        # each message after the command it ran.
+        wrapper = DIST/"omp/haydn/skills/haydn/scripts/haydn"
+        prompts = [("/haydn " + shlex.join(argv[1:]), f"haydn-{argv[1]}")
+                   for argv in inspection_argv(fixture, wrapper, run, subjects, baseline)]
         for index, (prompt, custom_type) in enumerate(prompts):
             ident = str(index)
             send(server, {"id": ident, "type": "prompt", "message": prompt})
@@ -255,9 +269,9 @@ def main():
         fixture = Fixture(folder)
         target = "refs/haydn-test/target"
         baseline = fixture.tree({
-            "AGENTS.md": (
-                "Run the named export check on both fixtures before delivery.\n"
-                "\n# Complexity\nUse the local workflow meter used by CI.\n"
+            "AGENTS.md": "Run the named export check on both fixtures before delivery.\n",
+            "CONTRIBUTING.md": (
+                "# Complexity\nUse the local workflow meter used by CI.\n"
                 "\n# Architecture\nThe production domain must avoid the database.\n"
             ),
             ".haydn.toml": (
@@ -401,7 +415,7 @@ def main():
         }
         external = next(item for item in configured["impact"]["consumers"] if item["vertex"] == "client-export")
         scoped_check, = external["case_selection"]["candidates"]
-        assert scoped_check["criterion"] == "clients/AGENTS.md#format"
+        assert scoped_check["criterion"] == "clients/CONTRIBUTING.md#format"
         assert scoped_check["run_binding"] == "outside_scope"
         assert scoped_check["execution"]["after"] == {"attempt_id": None, "status": "scope_review_required"}
         assert claude_review_read(fixture, scratch, commands[5], "Review production dependency changes.") == direct[5]
@@ -439,14 +453,18 @@ def main():
         assert scoped_check["execution"]["after"] == {"attempt_id": None, "status": "current_receipt_required"}
         assert claude_review_read(fixture, scratch, commands[5], "Review dependencies after the scope revision.") == direct[5]
         failures = []
-        for name, adapter in (
-            ("OpenCode", lambda: opencode_inspections(fixture, run, subjects, baseline, scratch)),
-            ("OMP", lambda: omp_inspections(fixture, run, subjects, baseline, scratch)),
-            ("Codex", lambda: codex_inspections(fixture, run, subjects, baseline)),
+        for name, programs, adapter in (
+            ("OpenCode", ("opencode",), lambda: opencode_inspections(fixture, run, subjects, baseline, scratch)),
+            ("OMP", ("omp", "/usr/bin/sandbox-exec"), lambda: omp_inspections(fixture, run, subjects, baseline, scratch)),
+            ("Codex", ("codex",), lambda: codex_inspections(fixture, run, subjects, baseline)),
         ):
+            missing = [program for program in programs if shutil.which(program) is None]
+            if missing:
+                print(f"{name}: skipped, {', '.join(missing)} not found", flush=True)
+                continue
             try:
                 observed = adapter()
-                assert observed == direct, (name, [report.get("diagnostic") for report in observed])
+                assert [reachable(report) for report in observed] == [reachable(report) for report in direct], name
                 assert fixture.request(request("inspect", run_id=run)) == before
                 print(f"{name}: exact handoff, changed-fixture control, syntax, complexity, discovery and dependencies passed", flush=True)
             except Exception:
@@ -454,12 +472,27 @@ def main():
                 print(f"{name}: host verification failed", flush=True)
                 traceback.print_exc()
         events = subprocess.check_output([
-            *docker_argv(runner), "events", "--since", started.isoformat(), "--until", datetime.now(timezone.utc).isoformat(),
+            *docker_argv(runner), "events", "--since", (started - SKEW).isoformat(), "--until", datetime.now(timezone.utc).isoformat(),
             "--filter", f"label=org.haydn.attempt={attempt}", "--filter", "event=start", "--format", "{{.Actor.ID}}",
         ], text=True, timeout=10)
-        assert events.splitlines() == [before["attempts"][-1]["receipt"]["provider_execution_id"]], events
+        started_container = before["attempts"][-1]["receipt"]["provider_execution_id"]
+        assert events.splitlines() == [started_container], (events, started_container, attempt)
         assert not failures, failures
 
 
+class HostHandoffTests(unittest.TestCase):
+    @unittest.skipUnless(
+        os.environ.get("HAYDN_TEST_HOSTS") == "1",
+        "needs the real host apps: set HAYDN_TEST_HOSTS=1 with claude, opencode, omp and codex "
+        "installed and dist/ built by scripts/package.py",
+    )
+    def test_each_installed_host_returns_the_direct_reports(self):
+        if "HAYDN_TEST_RUNNER" not in os.environ:
+            self.skipTest("HAYDN_TEST_RUNNER names no container runner")
+        if shutil.which("claude") is None or not conformance.BINARY.exists():
+            self.skipTest("claude is not installed or dist/claude is not built")
+        main()
+
+
 if __name__ == "__main__":
-    main()
+    unittest.main()
