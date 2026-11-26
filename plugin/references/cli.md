@@ -34,8 +34,16 @@ Every command prints one JSON document on standard output and exits non-zero wit
 | Can this build use the store, and is maintenance running? | `store status [--store PATH]` |
 | Move the store to this build's format | `store upgrade [--store PATH]` |
 | Keep an inspection-only copy | `store backup [--store PATH] --to NEW_PATH` |
+| Which runs does the store hold, and where does each stand? | `runs list [--store PATH] [--repository PATH] [--status STATUS] [--subject TREE_ID]` |
+| What did a recorded request ask, and what was decided? | `request show [--store PATH] --request-id UUID` |
+| How did a run reach its current state? | `history [--store PATH] --run RUN_UUID` |
+| Which identity must a transfer bundle name to enter this store? | `transfer identity [--store PATH]` |
 
 A refusal naming `store upgrade` means the store predates this build: report it and upgrade only when the operator asks. A store under maintenance keeps state changes pending; retry after it ends. A backup passed as `--store` answers reads but never admits or launches work.
+
+`runs list` reports the next step for each run, or `transferred` when another store owns it. Use it to find a run the user names, not to choose one for them. `request show` recovers a lost response by its request ID. Every request input must be strict JSON: no duplicate or unknown members, no trailing data, valid UTF-8, and integers only up to 9007199254740991.
+
+A run has one owning store. After `transfer export` the source keeps a read-only copy and refuses every change to the run; continue it in the store that imported it.
 
 ## Operator-only commands
 
@@ -49,6 +57,8 @@ These ask for confirmation at an interactive terminal. A model must not run them
 | Release a review packet | `evaluate prepare --run RUN_UUID --subject TREE_ID --request-id UUID` |
 | Attest an independent review | `evaluate record ... --draft FILE --reviewer-session ID --reviewer-evidence LOCATOR` |
 | Record delivery of a candidate | `deliver --run RUN_UUID --subject TREE_ID --request-id UUID` |
+| Hand a run to another store | `transfer export --run RUN_UUID --to-store STORE_ID --to NEW_PATH` |
+| Take a run handed to this store | `transfer import --from BUNDLE_PATH` |
 
 ## Identities
 

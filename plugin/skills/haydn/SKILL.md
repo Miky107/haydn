@@ -24,7 +24,7 @@ The full catalog, identities, and error handling are in [the command reference](
 
 ## Resume a run
 
-1. Get the run ID and the exact candidate tree from the user or from the latest output. If either is ambiguous, ask. Do not pick the most recent run on your own.
+1. Get the run ID and the exact candidate tree from the user or from the latest output. If either is ambiguous, ask. Do not pick the most recent run on your own. `scripts/haydn runs list` shows the runs a store holds so the user can choose; `scripts/haydn request show --request-id UUID` recovers a lost response.
 2. Run `scripts/haydn handoff --repo . --run RUN_UUID --subject TREE_ID`. Use `--store PATH` if the run used a non-default store.
 3. Read the result: recorded verifications, evaluations, delivery status, scope revision, and outstanding attempts. Each receipt names the tree it applies to. A receipt for another tree is not evidence for this one.
 4. Decide the next step from the result:
@@ -36,7 +36,7 @@ The full catalog, identities, and error handling are in [the command reference](
 
 ## Operator decisions stay with the operator
 
-`approve`, `revise-scope`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, and `deliver` ask for confirmation at an interactive terminal. Do not run them yourself, answer their prompts, or pipe input into them. Show the exact command and wait for the operator to report the result.
+`approve`, `revise-scope`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, and `transfer export` or `transfer import` ask for confirmation at an interactive terminal. Do not run them yourself, answer their prompts, or pipe input into them. Show the exact command and wait for the operator to report the result.
 
 ## When Haydn cannot answer
 

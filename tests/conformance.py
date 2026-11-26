@@ -442,7 +442,7 @@ class Conformance(unittest.TestCase):
             rejected = fixture.cli(*record, payload=json.dumps(invalid), check=False)
             self.assertIn("source was not included in the review packet", rejected.stderr)
             duplicate = json.dumps(valid).replace('"findings": []', '"findings": [], "findings": []')
-            self.assertIn("duplicate field", fixture.cli(*record, payload=duplicate, check=False).stderr)
+            self.assertIn("duplicate member name", fixture.cli(*record, payload=duplicate, check=False).stderr)
 
             def admit():
                 return json.loads(fixture.cli(*record, payload=json.dumps(valid)).stdout)
@@ -981,6 +981,23 @@ exit "$failed"
                 "store", "backup", "--store", fixture.store,
                 "--to", fixture.store.parent / "backup.sqlite3",
             )
+            shown = opening(baseline)
+            moved = fixture.request(shown)["run_id"]
+            outputs["runs list"] = report("runs", "list", "--store", fixture.store)
+            outputs["request show"] = report(
+                "request", "show", "--store", fixture.store, "--request-id", shown["request_id"],
+            )
+            outputs["history"] = report("history", "--store", fixture.store, "--run", run)
+            other = Path(directory) / "other" / "runs.sqlite3"
+            outputs["transfer identity"] = report("transfer", "identity", "--store", other)
+            bundle = Path(directory) / "run.bundle"
+            outputs["transfer export"] = fixture.confirm((
+                "transfer", "export", "--store", fixture.store, "--run", moved,
+                "--to-store", outputs["transfer identity"]["store_id"], "--to", bundle,
+            ), "transfer")
+            outputs["transfer import"] = fixture.confirm(
+                ("transfer", "import", "--store", other, "--from", bundle), "transfer",
+            )
             published = json.loads(fixture.cli("version", "--json").stdout)["outputs"]
             # definitions needs a language server; tests/definitions.py checks it.
             self.assertLessEqual(set(outputs), {entry["command"] for entry in published})
@@ -989,6 +1006,89 @@ exit "$failed"
                 output = outputs[entry["command"]]
                 self.assertEqual(schema_errors(output, schema), [], entry["name"])
                 self.assertNotEqual(schema_errors({}, schema), [], entry["name"])
+
+    def test_request_input_is_strict_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory)
+            tree = fixture.tree({"src/export": "id,total\n"})
+            valid = json.dumps(opening(tree))
+            cases = {
+                "duplicate member name": valid.replace('"operation"', '"operation": "inspect", "operation"', 1),
+                "unknown field": valid[:-1] + ', "extra": 1}',
+                "trailing data": valid + " {}",
+                "unpaired surrogate": valid.replace('"src"', '"\\ud800"', 1),
+                "exceeds 9007199254740991": valid.replace('"schema_version": 1', '"schema_version": 9007199254740992', 1),
+                "nonnegative integers": valid.replace('"schema_version": 1', '"schema_version": 1.0', 1),
+            }
+            for reason, payload in cases.items():
+                result = fixture.cli("coordinator", "--store", fixture.store, payload=payload, check=False)
+                self.assertNotEqual(result.returncode, 0, reason)
+                self.assertIn(reason, result.stderr, reason)
+            result = subprocess.run(
+                [BINARY, "coordinator", "--store", fixture.store], cwd=fixture.repo,
+                input=valid.encode().replace(b'"src"', b'"\xff"'), capture_output=True, timeout=90,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"UTF-8", result.stderr)
+            self.assertEqual(json.loads(fixture.cli("runs", "list", "--store", fixture.store).stdout)["runs"], [])
+
+    def test_a_run_moves_to_another_store_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory)
+            baseline = fixture.tree({"src/export": "id,total\n"})
+            opened_request = opening(baseline)
+            run = fixture.request(opened_request)["run_id"]
+            fixture.request(opening(baseline))
+            other = Path(directory) / "other" / "runs.sqlite3"
+
+            def report(*argv):
+                return json.loads(fixture.cli(*argv).stdout)
+
+            listed = report("runs", "list", "--store", fixture.store, "--status", "select_verifier")
+            self.assertEqual(len(listed["runs"]), 2)
+            self.assertEqual(listed["runs"][0]["repository"], str(fixture.repo.resolve()))
+            self.assertEqual(listed["runs"][0]["last_activity"]["revision"], "1")
+            self.assertEqual(report("runs", "list", "--store", fixture.store, "--subject", "none")["runs"], [])
+            shown = report("request", "show", "--store", fixture.store,
+                           "--request-id", opened_request["request_id"])
+            self.assertEqual(shown["run_id"], run)
+            self.assertEqual(shown["request"]["input"], opened_request["input"])
+            self.assertEqual(shown["decision"]["run_id"], run)
+
+            destination = report("transfer", "identity", "--store", other)["store_id"]
+            source = report("transfer", "identity", "--store", fixture.store)["store_id"]
+            self.assertNotEqual(source, destination)
+            bundle = Path(directory) / "run.bundle"
+            exported = fixture.confirm((
+                "transfer", "export", "--store", fixture.store, "--run", run,
+                "--to-store", destination, "--to", bundle,
+            ), "transfer")
+            self.assertTrue(exported["recorded"])
+            self.assertEqual(bundle.stat().st_mode & 0o777, 0o600)
+            transferred = report("runs", "list", "--store", fixture.store, "--status", "transferred")
+            self.assertEqual([item["run_id"] for item in transferred["runs"]], [run])
+            refused = fixture.cli("coordinator", "--store", fixture.store, check=False, payload=json.dumps(
+                request("submit", run_id=run, expected_revision="1",
+                        input={"kind": "reserve", "subject": baseline, "verifier": "missing"})))
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("transferred", refused.stderr)
+
+            imported = fixture.confirm(
+                ("transfer", "import", "--store", other, "--from", bundle), "transfer",
+            )
+            self.assertEqual((imported["run_id"], imported["source_store"]), (run, source))
+            inspect = request("inspect", run_id=run)
+            before = fixture.cli("coordinator", "--store", fixture.store, payload=json.dumps(inspect))
+            after = fixture.cli("coordinator", "--store", other, payload=json.dumps(inspect))
+            self.assertEqual(json.loads(before.stdout)["revision"], json.loads(after.stdout)["revision"])
+            history = report("history", "--store", other, "--run", run)
+            self.assertTrue(history["consistent"])
+            self.assertEqual(history["ownership"], {"owner": "local"})
+            self.assertEqual([item["direction"] for item in history["transfers"]], ["in"])
+            with self.assertRaisesRegex(RuntimeError, "confirmation failed"):
+                fixture.confirm(("transfer", "import", "--store", other, "--from", bundle), "transfer")
+            shown = report("request", "show", "--store", other, "--request-id", opened_request["request_id"])
+            self.assertEqual(shown["run_id"], run)
 
     def test_a_format_1_store_is_upgraded_and_backed_up_for_inspection(self):
         run = "9746617b-e80f-4c14-9cc5-5f646985707e"
@@ -1024,7 +1124,7 @@ exit "$failed"
             self.assertIn("store upgrade", refused.stderr)
 
             upgraded = json.loads(store("upgrade").stdout)
-            self.assertEqual((upgraded["from_format"], upgraded["to_format"]), (1, 2))
+            self.assertEqual((upgraded["from_format"], upgraded["to_format"]), (1, 3))
             self.assertEqual(upgraded["records"], {"runs": 2, "requests": 6, "events": 6})
             self.assertEqual(inspect(fixture.store), before)
             status = json.loads(store("status").stdout)
@@ -1047,7 +1147,7 @@ exit "$failed"
             self.assertNotEqual(fixture.cli("store", "upgrade", "--store", copy, check=False).returncode, 0)
 
             with sqlite3.connect(fixture.store) as connection:
-                connection.execute("PRAGMA user_version=3")
+                connection.execute("PRAGMA user_version=4")
             connection.close()
             newer = fixture.store.read_bytes()
             self.assertEqual(json.loads(store("status").stdout)["compatibility"], "newer")
