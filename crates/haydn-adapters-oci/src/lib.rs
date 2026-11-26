@@ -18,7 +18,7 @@ use haydn_core::Result;
 use haydn_core::coordinator::ports::{
     Container as Named, ContainerRuntime, ExecutionBackend, Observation, RunnerOptions,
 };
-use haydn_core::isolation::Isolation;
+use haydn_core::isolation::{ContainerProbe, Isolation};
 
 #[derive(Debug)]
 pub struct OciCli {
@@ -487,6 +487,57 @@ impl ContainerRuntime for OciRuntime {
     }
 }
 
+impl ContainerProbe for OciRuntime {
+    fn respond(&self) -> std::result::Result<(), String> {
+        self.cli
+            .control(&["version"])
+            .and_then(|output| check(&output, "version"))
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// Looks for a `docker` or `podman` client on a search path that answers `version`.
+pub struct PathProbe {
+    path: Option<OsString>,
+}
+
+impl PathProbe {
+    pub fn from_env() -> Self {
+        Self {
+            path: std::env::var_os("PATH"),
+        }
+    }
+}
+
+impl ContainerProbe for PathProbe {
+    fn respond(&self) -> std::result::Result<(), String> {
+        let path = self.path.as_deref().unwrap_or_default();
+        for name in ["docker", "podman"] {
+            for candidate in std::env::split_paths(path).map(|directory| directory.join(name)) {
+                if !candidate.is_file() {
+                    continue;
+                }
+                let mut command = Command::new(&candidate);
+                command
+                    .arg("version")
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .envs(
+                        ["HOME", "DOCKER_HOST", "XDG_RUNTIME_DIR"]
+                            .into_iter()
+                            .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+                    );
+                if capture(command, Duration::from_secs(8), 64 * 1024, 64 * 1024)
+                    .is_ok_and(|output| output.exit_code == Some(0) && !output.timed_out)
+                {
+                    return Ok(());
+                }
+            }
+        }
+        Err("neither docker nor podman responded on PATH".to_owned())
+    }
+}
+
 fn is_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -529,5 +580,18 @@ mod tests {
         ] {
             assert_eq!(OciRunnerOptions.arguments(&foreign), None, "{foreign}");
         }
+    }
+
+    #[test]
+    fn a_path_without_a_container_client_does_not_respond() -> Result<()> {
+        let empty = tempfile::tempdir()?;
+        let probe = PathProbe {
+            path: Some(empty.path().as_os_str().to_owned()),
+        };
+        assert_eq!(
+            probe.respond(),
+            Err("neither docker nor podman responded on PATH".to_owned())
+        );
+        Ok(())
     }
 }

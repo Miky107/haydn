@@ -5,24 +5,32 @@ use std::sync::OnceLock;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use haydn_adapters_analysis::{self as analysis, lsp};
 use haydn_adapters_git as git;
-use haydn_adapters_oci::{OciBackend, OciCli, OciRunnerOptions, OciRuntime};
+use haydn_adapters_oci::{OciBackend, OciCli, OciRunnerOptions, OciRuntime, PathProbe};
 use haydn_adapters_sqlite::{self as sqlite, SqliteRunStore, default_path};
 use haydn_adapters_system::{
-    artifacts::FsArtifactStore, catalogs, grouping, staging::TempDirStager,
-    supervisor::ProcessSupervisor, system, terminal::TerminalOperator, trials,
+    artifacts::FsArtifactStore,
+    catalogs, grouping,
+    host::{ProcessBackend, ProcessRunnerOptions},
+    staging::TempDirStager,
+    supervisor::ProcessSupervisor,
+    system,
+    terminal::TerminalOperator,
+    trials,
 };
 use haydn_analysis::definitions::{self, DefinitionSide, Occurrence};
 use haydn_core::analysis::units;
 use haydn_core::catalog::{self, report};
 use haydn_core::coordinator::{
-    ports::{Clock, Executor, Operator, RunContext, RunnerOptions as _, TrialRunner},
+    ports::{
+        Clock, ExecutionBackend, Executor, Operator, RunContext, RunnerOptions as _, TrialRunner,
+    },
     respond,
 };
 use serde::Serialize;
 
 use haydn_core::repository::{self, RepositoryView};
 use haydn_core::subject::Selection;
-use haydn_core::{Result, checkpoint, commands, contract, coordinator, review};
+use haydn_core::{Result, checkpoint, commands, contract, coordinator, isolation, review};
 
 #[derive(Parser)]
 #[command(name = "haydn", version, about = "Repository engineering workflows")]
@@ -902,19 +910,19 @@ enum EvaluationAction {
 
 /// The local execution adapters, wired once per invocation.
 struct LocalExecution {
-    backend: OciBackend,
+    backend: Backend,
     stager: TempDirStager,
     supervisor: ProcessSupervisor,
     inputs: FsArtifactStore,
 }
 
 impl LocalExecution {
-    fn new(store: &SqliteRunStore, cli: OciCli) -> Result<Self> {
+    fn new(store: &SqliteRunStore, backend: Backend) -> Result<Self> {
         let forwarded = std::env::var_os(TEST_CLOCK).map(|value| (TEST_CLOCK.into(), value));
-        let supervisor = ProcessSupervisor::new(store.path(), cli.cli_args(), forwarded);
+        let supervisor = ProcessSupervisor::new(store.path(), backend.cli_args(), forwarded);
         Ok(Self {
             stager: TempDirStager::beside(store.path())?,
-            backend: OciBackend::new(cli),
+            backend,
             supervisor,
             inputs: FsArtifactStore::beside(store.path())?,
         })
@@ -922,13 +930,79 @@ impl LocalExecution {
 
     fn executor(&self) -> Executor<'_> {
         Executor {
-            backend: &self.backend,
+            backend: self.backend.port(),
             stager: &self.stager,
             supervisor: &self.supervisor,
             inputs: &self.inputs,
         }
     }
 }
+
+enum Backend {
+    Container(OciBackend),
+    Process(ProcessBackend),
+}
+
+impl Backend {
+    fn port(&self) -> &dyn ExecutionBackend {
+        match self {
+            Self::Container(backend) => backend,
+            Self::Process(backend) => backend,
+        }
+    }
+
+    /// The flags that select this backend again in a re-executed process.
+    fn cli_args(&self) -> Vec<std::ffi::OsString> {
+        match self {
+            Self::Container(backend) => backend.cli().cli_args(),
+            Self::Process(_) => vec!["--runtime".into(), "process".into()],
+        }
+    }
+
+    fn process(store: &SqliteRunStore) -> Result<Self> {
+        Ok(Self::Process(ProcessBackend::beside(store.path())?))
+    }
+}
+
+/// Recovers the flags of either local runner from its approved identity.
+struct LocalRunnerOptions;
+
+impl coordinator::ports::RunnerOptions for LocalRunnerOptions {
+    fn arguments(&self, identity: &str) -> Option<Vec<String>> {
+        ProcessRunnerOptions
+            .arguments(identity)
+            .or_else(|| OciRunnerOptions.arguments(identity))
+    }
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RuntimeChoice {
+    Container,
+    Process,
+    Auto,
+}
+
+impl From<RuntimeChoice> for isolation::Runtime {
+    fn from(choice: RuntimeChoice) -> Self {
+        match choice {
+            RuntimeChoice::Container => Self::Container,
+            RuntimeChoice::Process => Self::Process,
+            RuntimeChoice::Auto => Self::Auto,
+        }
+    }
+}
+
+/// Answers every probe with the reason the named container runtime is unusable.
+struct Unusable(String);
+
+impl isolation::ContainerProbe for Unusable {
+    fn respond(&self) -> std::result::Result<(), String> {
+        Err(self.0.clone())
+    }
+}
+
+const CONTAINER_FLAGS: &str = "container isolation requires --docker-bin, --docker-socket and \
+    --runner-image; pass --runtime process to run as a host process instead";
 
 #[derive(Args)]
 struct RunnerOptions {
@@ -938,17 +1012,34 @@ struct RunnerOptions {
     docker_socket: Option<PathBuf>,
     #[arg(long, requires_all = ["docker_bin", "docker_socket"])]
     runner_image: Option<String>,
+    /// Where approved verification runs. A container is recommended; `auto` uses one when a
+    /// container client responds and otherwise falls back to a host process with a warning.
+    /// Approval defaults to `container` with the Docker flags and to `auto` without them.
+    #[arg(long, value_enum)]
+    runtime: Option<RuntimeChoice>,
 }
 
 impl RunnerOptions {
     fn resolve(self, store: &SqliteRunStore) -> Result<Option<LocalExecution>> {
-        self.runtime()?
-            .map(|cli| LocalExecution::new(store, cli))
+        self.backend(store)?
+            .map(|backend| LocalExecution::new(store, backend))
             .transpose()
     }
 
+    fn backend(self, store: &SqliteRunStore) -> Result<Option<Backend>> {
+        if let Some(RuntimeChoice::Process) = self.runtime {
+            return Backend::process(store).map(Some);
+        }
+        Ok(self
+            .oci()?
+            .map(|cli| Backend::Container(OciBackend::new(cli))))
+    }
+
     /// The runner an approval recorded, when its identity names one.
-    fn approved(identity: &str) -> Result<Option<OciCli>> {
+    fn approved(store: &SqliteRunStore, identity: &str) -> Result<Option<Backend>> {
+        if ProcessRunnerOptions.arguments(identity).is_some() {
+            return Backend::process(store).map(Some);
+        }
         let Some([_, bin, _, socket, _, image]) = OciRunnerOptions
             .arguments(identity)
             .and_then(|arguments| <[String; 6]>::try_from(arguments).ok())
@@ -959,11 +1050,40 @@ impl RunnerOptions {
             docker_bin: Some(bin.into()),
             docker_socket: Some(socket.into()),
             runner_image: Some(image),
+            runtime: None,
         }
-        .runtime()
+        .backend(store)
     }
 
-    fn runtime(self) -> Result<Option<OciCli>> {
+    /// Selects the runtime an approval names. Only `auto` probes for a container client.
+    fn approval(self, store: &SqliteRunStore) -> Result<(Backend, isolation::Selection)> {
+        let requested = self.runtime.map_or(
+            if self.docker_bin.is_some() {
+                isolation::Runtime::Container
+            } else {
+                isolation::Runtime::Auto
+            },
+            Into::into,
+        );
+        let probe: Box<dyn isolation::ContainerProbe> =
+            match (&self.docker_bin, &self.docker_socket) {
+                (Some(bin), Some(socket)) => match OciRuntime::local(bin, socket) {
+                    Ok(runtime) => Box::new(runtime),
+                    Err(error) => Box::new(Unusable(error.to_string())),
+                },
+                _ => Box::new(PathProbe::from_env()),
+            };
+        let selection = isolation::select(requested, probe.as_ref());
+        let backend = match selection.isolation {
+            isolation::Isolation::Process => Backend::process(store)?,
+            isolation::Isolation::Container => {
+                Backend::Container(OciBackend::new(self.oci()?.ok_or(CONTAINER_FLAGS)?))
+            }
+        };
+        Ok((backend, selection))
+    }
+
+    fn oci(self) -> Result<Option<OciCli>> {
         match (self.docker_bin, self.docker_socket, self.runner_image) {
             (Some(bin), Some(socket), Some(image)) => {
                 Ok(Some(OciCli::local(&bin, &socket, image)?))
@@ -1140,7 +1260,7 @@ fn run(cli: Cli) -> Result<()> {
                 repository::validate_path(path)?;
             }
             let runtime = runner
-                .runtime()?
+                .oci()?
                 .ok_or("definition comparison requires a local runner image")?;
             let scratch = scratch_dir
                 .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
@@ -1509,7 +1629,7 @@ fn run(cli: Cli) -> Result<()> {
             let records = run_store(store.clone())?;
             emit(&coordinator::status(
                 run_context(&records)?,
-                &OciRunnerOptions,
+                &LocalRunnerOptions,
                 store.as_deref(),
                 &run,
             )?)
@@ -1522,17 +1642,19 @@ fn run(cli: Cli) -> Result<()> {
             runner,
         } => {
             let records = run_store(store.clone())?;
-            let runner = match runner.runtime()? {
-                Some(cli) => Some(cli),
+            let runner = match runner.backend(&records)? {
+                Some(backend) => Some(backend),
                 None => coordinator::approved_runner(run_context(&records)?, &run)?
-                    .map_or(Ok(None), |identity| RunnerOptions::approved(&identity))?,
+                    .map_or(Ok(None), |identity| {
+                        RunnerOptions::approved(&records, &identity)
+                    })?,
             };
             let execution = runner
-                .map(|cli| LocalExecution::new(&records, cli))
+                .map(|backend| LocalExecution::new(&records, backend))
                 .transpose()?;
             emit(&coordinator::continue_run(
                 run_context(&records)?,
-                &OciRunnerOptions,
+                &LocalRunnerOptions,
                 execution.as_ref().map(LocalExecution::executor),
                 store.as_deref(),
                 &run,
@@ -1689,19 +1811,15 @@ fn run(cli: Cli) -> Result<()> {
             runner,
         } => {
             let store = run_store(store)?;
-            let backend = OciBackend::new(
-                runner
-                    .runtime()?
-                    .ok_or("approval requires a local runner")?,
-            );
+            let (backend, selection) = runner.approval(&store)?;
             emit(&coordinator::approve(
                 &store,
                 clock()?,
                 &TerminalOperator,
                 &run,
                 &attempt,
-                &backend,
-                None,
+                backend.port(),
+                selection.warning,
             )?)
         }
         Command::Pause {

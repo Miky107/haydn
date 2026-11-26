@@ -1,0 +1,300 @@
+//! Execution adapter that runs an approved attempt as a host process.
+//!
+//! The command runs in the scratch checkout the coordinator staged, never in the working tree,
+//! in its own process group, with a scrubbed environment and the same deadline as a container.
+//! Its state lives in a directory beside the run store so any later invocation can observe it.
+
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use haydn_core::Result;
+use haydn_core::coordinator::ports::{ExecutionBackend, Observation, RunnerOptions};
+use haydn_core::isolation::Isolation;
+use haydn_core::output::Output;
+
+/// The runner identity an approval records for a host process.
+pub const IDENTITY: &str = "process:host";
+const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+const LOG_LIMIT: u64 = 256 * 1024;
+/// Records the command's exit status once it ends, atomically.
+const WRAPPER: &str = "d=$1; shift; \"$@\"; s=$?; printf %s \"$s\" > \"$d/exit.tmp\" && mv \"$d/exit.tmp\" \"$d/exit\"";
+
+pub struct ProcessBackend {
+    root: PathBuf,
+    deadline: Duration,
+}
+
+impl ProcessBackend {
+    pub fn beside(store: &Path) -> Result<Self> {
+        let parent = store
+            .parent()
+            .ok_or("store path requires a containing directory")?;
+        Ok(Self {
+            root: parent.join("executions"),
+            deadline: Duration::from_secs(60),
+        })
+    }
+
+    fn directory(&self, id: &str) -> Result<PathBuf> {
+        let parsed = uuid::Uuid::parse_str(id).map_err(|_| "invalid recorded process ID")?;
+        if parsed.hyphenated().to_string() != id {
+            return Err("invalid recorded process ID".into());
+        }
+        Ok(self.root.join(id))
+    }
+}
+
+fn read_text(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn bounded(path: &Path) -> Result<Output> {
+    let file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut bytes = Vec::new();
+    file.take(LOG_LIMIT).read_to_end(&mut bytes)?;
+    Ok(Output {
+        bytes,
+        truncated: length > LOG_LIMIT,
+    })
+}
+
+fn kill_group(pid: &str) -> Result<()> {
+    let pid: u32 = pid
+        .trim()
+        .parse()
+        .map_err(|_| "invalid recorded process group")?;
+    Command::new("/bin/kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    Ok(())
+}
+
+impl ExecutionBackend for ProcessBackend {
+    fn identity(&self) -> String {
+        IDENTITY.to_owned()
+    }
+
+    fn isolation(&self) -> Isolation {
+        Isolation::Process
+    }
+
+    fn create(
+        &self,
+        attempt: &str,
+        snapshot: &Path,
+        input: Option<&Path>,
+        argv: &[String],
+    ) -> Result<String> {
+        if argv.is_empty() || argv.iter().any(|argument| argument.contains('\0')) {
+            return Err("invalid verifier command".into());
+        }
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.root)?;
+        let id = uuid::Uuid::new_v4().hyphenated().to_string();
+        let directory = self.root.join(&id);
+        fs::DirBuilder::new().mode(0o700).create(&directory)?;
+        for name in ["home", "tmp"] {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(directory.join(name))?;
+        }
+        fs::write(directory.join("attempt"), attempt)?;
+        fs::write(directory.join("snapshot"), snapshot.as_os_str().as_bytes())?;
+        if let Some(input) = input {
+            fs::write(directory.join("input"), input.as_os_str().as_bytes())?;
+        }
+        fs::write(directory.join("argv"), argv.join("\0"))?;
+        Ok(id)
+    }
+
+    fn start(&self, id: &str) -> Result<()> {
+        let directory = self.directory(id)?;
+        let argv = fs::read_to_string(directory.join("argv"))?;
+        let snapshot = PathBuf::from(std::ffi::OsStr::from_bytes(&fs::read(
+            directory.join("snapshot"),
+        )?));
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(WRAPPER)
+            .arg("sh")
+            .arg(&directory)
+            .args(argv.split('\0'))
+            .env_clear()
+            .env("PATH", PATH)
+            .env("HOME", directory.join("home"))
+            .env("TMPDIR", directory.join("tmp"))
+            .env("LANG", "C")
+            .current_dir(snapshot)
+            .stdin(Stdio::null())
+            .stdout(File::create(directory.join("stdout"))?)
+            .stderr(File::create(directory.join("stderr"))?)
+            .process_group(0);
+        if let Ok(input) = fs::read(directory.join("input")) {
+            command.env("HAYDN_INPUT", std::ffi::OsStr::from_bytes(&input));
+        }
+        let child = command.spawn()?;
+        fs::write(directory.join("pid"), child.id().to_string())?;
+        Ok(())
+    }
+
+    fn wait_for_deadline(&self, id: &str) -> Result<bool> {
+        let exit = self.directory(id)?.join("exit");
+        let start = Instant::now();
+        while !exit.exists() {
+            if start.elapsed() >= self.deadline {
+                return Ok(true);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        Ok(false)
+    }
+
+    fn stop_after_timeout(&self, id: &str) -> Result<()> {
+        let directory = self.directory(id)?;
+        let pid = read_text(&directory.join("pid"))?.ok_or("the process was not started")?;
+        kill_group(&pid)?;
+        let killed = directory.join("exit.killed");
+        fs::write(&killed, "137")?;
+        // Keeps the status the command recorded if it ended first.
+        match fs::hard_link(&killed, directory.join("exit")) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn observe(&self, id: &str, attempt: &str) -> Result<Observation> {
+        let directory = self.directory(id)?;
+        if read_text(&directory.join("attempt"))?.as_deref() != Some(attempt) {
+            return Err("process observation does not match the recorded attempt".into());
+        }
+        let Some(status) = read_text(&directory.join("exit"))? else {
+            let state = if directory.join("pid").exists() {
+                "running"
+            } else {
+                "created"
+            };
+            return Ok(Observation::Pending(format!("process status: {state}")));
+        };
+        let exit_code = status
+            .trim()
+            .parse()
+            .map_err(|_| "invalid recorded process exit status")?;
+        let logs = bounded(&directory.join("stdout"))
+            .and_then(|stdout| Ok((stdout, bounded(&directory.join("stderr"))?)))
+            .ok();
+        Ok(Observation::Exited {
+            source: "process_exit_status",
+            exit_code,
+            logs,
+        })
+    }
+
+    fn remove(&self, id: &str) -> Result<()> {
+        match fs::remove_dir_all(self.directory(id)?) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Recovers `--runtime process` from a host-process runner identity.
+pub struct ProcessRunnerOptions;
+
+impl RunnerOptions for ProcessRunnerOptions {
+    fn arguments(&self, identity: &str) -> Option<Vec<String>> {
+        (identity == IDENTITY).then(|| vec!["--runtime".to_owned(), "process".to_owned()])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(backend: &ProcessBackend, snapshot: &Path, script: &str) -> Result<String> {
+        let argv = ["/bin/sh", "-c", script].map(str::to_owned);
+        let id = backend.create("attempt-1", snapshot, None, &argv)?;
+        backend.start(&id)?;
+        Ok(id)
+    }
+
+    #[test]
+    fn a_process_runs_in_its_checkout_with_a_scrubbed_environment() -> Result<()> {
+        let parent = tempfile::tempdir()?;
+        let snapshot = tempfile::tempdir_in(parent.path())?;
+        let backend = ProcessBackend::beside(&parent.path().join("runs.sqlite"))?;
+        let id = run(
+            &backend,
+            snapshot.path(),
+            "pwd; env | cut -d= -f1 | sort; exit 3",
+        )?;
+        assert!(!backend.wait_for_deadline(&id)?);
+        assert!(backend.observe(&id, "another").is_err());
+        let Observation::Exited {
+            exit_code, logs, ..
+        } = backend.observe(&id, "attempt-1")?
+        else {
+            panic!("the process did not exit");
+        };
+        assert_eq!(exit_code, 3);
+        let (stdout, _) = logs.ok_or("missing logs")?;
+        let checkout = fs::canonicalize(snapshot.path())?;
+        let text = stdout.text();
+        let mut lines = text.lines();
+        assert_eq!(lines.next().map(PathBuf::from), Some(checkout));
+        // The shell itself sets these.
+        let names: Vec<&str> = lines
+            .filter(|name| !["PWD", "OLDPWD", "SHLVL", "_"].contains(name))
+            .collect();
+        assert_eq!(names, ["HOME", "LANG", "PATH", "TMPDIR"]);
+        backend.remove(&id)?;
+        assert!(!backend.root.join(&id).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_process_past_its_deadline_is_killed() -> Result<()> {
+        let parent = tempfile::tempdir()?;
+        let snapshot = tempfile::tempdir_in(parent.path())?;
+        let mut backend = ProcessBackend::beside(&parent.path().join("runs.sqlite"))?;
+        backend.deadline = Duration::from_millis(100);
+        let id = run(&backend, snapshot.path(), "sleep 30")?;
+        assert!(matches!(
+            backend.observe(&id, "attempt-1")?,
+            Observation::Pending(_)
+        ));
+        assert!(backend.wait_for_deadline(&id)?);
+        backend.stop_after_timeout(&id)?;
+        assert!(matches!(
+            backend.observe(&id, "attempt-1")?,
+            Observation::Exited { exit_code: 137, .. }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_host_identity_maps_to_process_options() {
+        assert_eq!(
+            ProcessRunnerOptions.arguments(IDENTITY),
+            Some(vec!["--runtime".to_owned(), "process".to_owned()])
+        );
+        assert_eq!(ProcessRunnerOptions.arguments("/bin/docker:/s:sha"), None);
+    }
+}
