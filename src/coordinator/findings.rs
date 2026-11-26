@@ -126,6 +126,11 @@ pub(super) fn dispose(
                     "the evidence does not check the correction on its candidate",
                 ));
             }
+            if let Evidence::Attempt { attempt_id } = &verified_by
+                && let Err(reason) = distinguishes(run, attempt_id, &finding_subject, found.finding)
+            {
+                return Ok(reject(reason));
+            }
             FindingDisposition::Corrected {
                 subject,
                 verified_by,
@@ -187,6 +192,36 @@ fn supports(run: &Run, evidence: &Evidence, subject: &str, finding: &Finding) ->
             })
         }
     }
+}
+
+/// Whether the attempt's verifier covers the finding's path and failed on
+/// the reviewed candidate, so that its success shows the correction.
+fn distinguishes(
+    run: &Run,
+    attempt_id: &str,
+    reviewed: &str,
+    finding: &Finding,
+) -> std::result::Result<(), &'static str> {
+    let Some(attempt) = run.attempts.iter().find(|attempt| attempt.id == attempt_id) else {
+        return Err("the run records no such attempt");
+    };
+    if !attempt.binding.applies_to(&[finding.path().to_owned()]) {
+        return Err("the verifier does not cover the finding's path");
+    }
+    let failed = run.attempts.iter().any(|before| {
+        before.binding.id == attempt.binding.id
+            && before.subject == reviewed
+            && before.input.is_none()
+            && before.disposition == AttemptState::Finished
+            && before
+                .receipt
+                .as_ref()
+                .is_some_and(|receipt| receipt.outcome == Outcome::CommandFailed)
+    });
+    if !failed {
+        return Err("the verifier must fail on the reviewed candidate to show the correction");
+    }
+    Ok(())
 }
 
 /// The latest disposition of each finding.

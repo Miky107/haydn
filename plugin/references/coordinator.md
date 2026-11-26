@@ -78,7 +78,7 @@ Delivery stays pending while the candidate changes a path outside the run's scop
 
 Revert the run's out-of-scope changes, or ask the operator to `revise-scope`. Never revert or rewrite the user's existing work.
 
-Each finding of an observed review is held as `finding:FINDING_ID` until it is settled. `scripts/haydn findings --run RUN_UUID` lists them with their criteria. Record a correction on a later candidate, checked by a successful attempt or a clean review of that candidate, or leave the finding unresolved:
+Each finding of an observed review is held as `finding:FINDING_ID` until it is settled. `scripts/haydn findings --run RUN_UUID` lists them with their criteria. Record a correction on a later candidate, checked by a successful attempt or a clean review of that candidate, or leave the finding unresolved. An attempt counts only when its verifier covers the finding's path and failed on the reviewed candidate:
 
 ```json
 {"kind":"dispose_finding","finding_id":"FINDING_ID","criterion":"CRITERION_PATH","disposition":{"kind":"corrected","subject":"FIXED_TREE","verified_by":{"kind":"evaluation","evaluation_id":"EVALUATION_UUID"}}}

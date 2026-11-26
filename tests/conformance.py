@@ -271,6 +271,9 @@ class Conformance(unittest.TestCase):
                     'required_verifiers = ["export"]\nindependent_review = true\n'
                     '[[verifications]]\nid = "smoke"\nstage = "verify"\n'
                     'argv = ["/bin/sh", "-c", "test -f src/export.csv"]\ncriterion = "CONTRIBUTING.md"\n'
+                    '[[verifications]]\nid = "totals"\nstage = "verify"\n'
+                    'argv = ["/bin/sh", "-c", "test \\"$(tail -n 1 src/export.csv)\\" = 1,3"]\n'
+                    'criterion = "CONTRIBUTING.md"\n'
                     '[[verifications]]\nid = "export"\nstage = "verify"\n'
                     'argv = ["/bin/sh", "verify.sh"]\ncriterion = "CONTRIBUTING.md"\n'
                     '[verifications.case_report]\nformat = "tap13"\n'
@@ -350,13 +353,20 @@ class Conformance(unittest.TestCase):
             self.assertEqual(reasons(with_finding), open_finding)
             attempt = run_verifier("export", candidate)
             self.assertEqual(reasons(), {**open_finding, "independent_review": "review_missing"})
-            corrected = fixture.request(request(
-                "submit", run_id=run, expected_revision=inspect()["revision"],
-                input={"kind": "dispose_finding", "finding_id": finding, "criterion": "CONTRIBUTING.md",
-                       "disposition": {"kind": "corrected", "subject": candidate,
-                                       "verified_by": {"kind": "attempt", "attempt_id": attempt}}},
-            ))
-            self.assertEqual(corrected["disposition"], "finding_disposed")
+
+            def correct(attempt):
+                return fixture.request(request(
+                    "submit", run_id=run, expected_revision=inspect()["revision"],
+                    input={"kind": "dispose_finding", "finding_id": finding, "criterion": "CONTRIBUTING.md",
+                           "disposition": {"kind": "corrected", "subject": candidate,
+                                           "verified_by": {"kind": "attempt", "attempt_id": attempt}}},
+                ))
+
+            # export also passed on the reviewed tree, so it cannot show the correction.
+            self.assertEqual(correct(attempt)["disposition"], "rejected")
+            run_verifier("totals", with_finding)
+            corrected = correct(run_verifier("totals", candidate))
+            self.assertEqual(corrected["disposition"], "finding_disposed", corrected)
             self.assertEqual(reasons(), {"independent_review": "review_missing"})
             draft["coverage_gaps"] = ["Review of an affected caller is still pending."]
             evaluate(candidate)
