@@ -56,6 +56,10 @@ pub enum Dialect {
     TypeScript,
     Tsx,
     Julia,
+    #[serde(rename = "csharp")]
+    CSharp,
+    Kotlin,
+    Swift,
 }
 
 impl Dialect {
@@ -68,6 +72,9 @@ impl Dialect {
             Self::JavaScript => ("tree-sitter-javascript", "0.25.0"),
             Self::TypeScript | Self::Tsx => ("tree-sitter-typescript", "0.23.2"),
             Self::Julia => ("tree-sitter-julia", "0.23.1"),
+            Self::CSharp => ("tree-sitter-c-sharp", "0.24.0"),
+            Self::Kotlin => ("tree-sitter-kotlin-ng", "1.1.0"),
+            Self::Swift => ("tree-sitter-swift", "0.7.4"),
         }
     }
 
@@ -81,6 +88,9 @@ impl Dialect {
             "ts" | "mts" | "cts" => Some(Self::TypeScript),
             "tsx" => Some(Self::Tsx),
             "jl" => Some(Self::Julia),
+            "cs" => Some(Self::CSharp),
+            "kt" | "kts" => Some(Self::Kotlin),
+            "swift" => Some(Self::Swift),
             _ => None,
         }
     }

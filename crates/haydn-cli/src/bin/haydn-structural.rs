@@ -155,6 +155,9 @@ fn grammar(dialect: Dialect) -> Language {
         Dialect::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
         Dialect::Tsx => tree_sitter_typescript::LANGUAGE_TSX,
         Dialect::Julia => tree_sitter_julia::LANGUAGE,
+        Dialect::CSharp => tree_sitter_c_sharp::LANGUAGE,
+        Dialect::Kotlin => tree_sitter_kotlin_ng::LANGUAGE,
+        Dialect::Swift => tree_sitter_swift::LANGUAGE,
     }
     .into()
 }
@@ -250,6 +253,25 @@ fn function_kind(node: Node<'_>, dialect: Dialect) -> bool {
             "assignment" => node.child(0).and_then(called).is_some(),
             _ => false,
         },
+        Dialect::CSharp => matches!(
+            node.kind(),
+            "method_declaration"
+                | "constructor_declaration"
+                | "local_function_statement"
+                | "lambda_expression"
+                | "anonymous_method_expression"
+        ),
+        Dialect::Kotlin => matches!(
+            node.kind(),
+            "function_declaration" | "anonymous_function" | "lambda_literal"
+        ),
+        Dialect::Swift => matches!(
+            node.kind(),
+            "function_declaration"
+                | "init_declaration"
+                | "protocol_function_declaration"
+                | "lambda_literal"
+        ),
     }
 }
 
@@ -287,6 +309,14 @@ fn assigned_name(node: Node<'_>) -> Option<Node<'_>> {
         "pair" => "key",
         "field_definition" => "property",
         "assignment" | "assignment_expression" => "left",
+        "property_declaration" => {
+            return match parent.child_by_field_name("name") {
+                Some(pattern) => pattern.child_by_field_name("bound_identifier"),
+                None => children(parent)
+                    .find(|child| child.kind() == "variable_declaration")
+                    .and_then(|binding| binding.named_child(0)),
+            };
+        }
         _ => return None,
     };
     parent
@@ -340,6 +370,9 @@ fn lexical_symbol(
                 | "interface_declaration"
                 | "enum_declaration"
                 | "record_declaration"
+                | "struct_declaration"
+                | "object_declaration"
+                | "protocol_declaration"
                 | "mod_item"
                 | "trait_item"
                 | "internal_module"
@@ -378,7 +411,7 @@ fn inspect_function(
         }
         if matches!(
             descendant.kind(),
-            "call" | "call_expression" | "method_invocation"
+            "call" | "call_expression" | "method_invocation" | "invocation_expression"
         ) {
             info.direct_calls += 1;
             calls
@@ -408,7 +441,15 @@ fn body_nodes(node: Node<'_>) -> Vec<Node<'_>> {
         "assignment" | "arrow_function_expression" => {
             children(node).skip(1).filter(Node::is_named).collect()
         }
-        _ => Vec::new(),
+        "lambda_literal" => children(node)
+            .filter(|child| {
+                child.is_named()
+                    && !matches!(child.kind(), "lambda_parameters" | "lambda_function_type")
+            })
+            .collect(),
+        _ => children(node)
+            .filter(|child| child.kind() == "function_body")
+            .collect(),
     }
 }
 
@@ -436,6 +477,15 @@ fn control_construct(node: Node<'_>) -> bool {
                 | "type_case"
                 | "catch_clause"
                 | "except_clause"
+                | "foreach_statement"
+                | "switch_section"
+                | "switch_expression_arm"
+                | "do_while_statement"
+                | "when_entry"
+                | "catch_block"
+                | "guard_statement"
+                | "repeat_while_statement"
+                | "switch_entry"
         )
 }
 
@@ -698,6 +748,23 @@ fn type_name(node: Node<'_>, dialect: Dialect, text: &str) -> Option<String> {
                 | "annotation_type_declaration"
         ),
         Dialect::Python => node.kind() == "class_definition",
+        Dialect::CSharp => matches!(
+            node.kind(),
+            "class_declaration"
+                | "struct_declaration"
+                | "interface_declaration"
+                | "enum_declaration"
+                | "record_declaration"
+                | "delegate_declaration"
+        ),
+        Dialect::Kotlin => matches!(node.kind(), "class_declaration" | "object_declaration"),
+        Dialect::Swift => {
+            node.kind() == "protocol_declaration"
+                || (node.kind() == "class_declaration"
+                    && node
+                        .child_by_field_name("declaration_kind")
+                        .is_some_and(|kind| kind.kind() != "extension"))
+        }
         Dialect::Julia => {
             let declared = matches!(
                 node.kind(),
@@ -800,13 +867,17 @@ fn exported(
             child.kind() == "visibility_modifier" && &text[child.byte_range()] == "pub"
         }),
         Dialect::Go => name.starts_with(char::is_uppercase),
-        Dialect::Java => {
-            node.parent()
-                .is_some_and(|parent| parent.kind() == "interface_body")
-                || children(node).any(|child| {
-                    child.kind() == "modifiers"
-                        && children(child).any(|modifier| modifier.kind() == "public")
-                })
+        Dialect::Java | Dialect::CSharp | Dialect::Kotlin | Dialect::Swift => {
+            let mut scope = Some(node);
+            while let Some(current) = scope {
+                if (current == node || type_name(current, dialect, text).is_some())
+                    && !declared_public(current, dialect, text)
+                {
+                    return false;
+                }
+                scope = current.parent();
+            }
+            true
         }
         Dialect::Python => {
             let public = |part: &String| {
@@ -824,6 +895,40 @@ fn exported(
             script_exported(node, text)
                 || (symbol.len() == 1 && exports.listed.contains(name) && top_level(node))
         }
+    }
+}
+
+/// Whether a declaration's own modifiers, or its interface, make it public.
+fn declared_public(node: Node<'_>, dialect: Dialect, text: &str) -> bool {
+    let interface = node.parent().is_some_and(|parent| {
+        matches!(parent.kind(), "interface_body" | "protocol_body")
+            || parent.parent().is_some_and(|owner| {
+                parent.kind() == "declaration_list" && owner.kind() == "interface_declaration"
+            })
+    });
+    let modifiers: Vec<&str> = children(node)
+        .filter(|child| matches!(child.kind(), "modifiers" | "modifier"))
+        .flat_map(|child| {
+            let nested: Vec<_> = children(child).collect();
+            if nested.is_empty() {
+                vec![child]
+            } else {
+                nested
+            }
+        })
+        .map(|modifier| &text[modifier.byte_range()])
+        .collect();
+    match dialect {
+        Dialect::Kotlin => !modifiers
+            .iter()
+            .any(|modifier| matches!(*modifier, "private" | "internal" | "protected")),
+        Dialect::Swift => {
+            interface
+                || modifiers
+                    .iter()
+                    .any(|modifier| modifier.starts_with("public") || modifier.starts_with("open"))
+        }
+        _ => interface || modifiers.contains(&"public"),
     }
 }
 
@@ -880,7 +985,10 @@ fn script_exported(node: Node<'_>, text: &str) -> bool {
 fn signature(node: Node<'_>, dialect: Dialect, text: &str, budget: &mut Budget) -> Option<String> {
     let class = matches!(
         node.kind(),
-        "class_definition" | "class_declaration" | "abstract_class_declaration"
+        "class_definition"
+            | "class_declaration"
+            | "abstract_class_declaration"
+            | "object_declaration"
     );
     let mut signature = String::new();
     let mut end = None;
@@ -889,7 +997,10 @@ fn signature(node: Node<'_>, dialect: Dialect, text: &str, budget: &mut Budget) 
         budget.spend(16)?;
         let body = current.parent().is_some_and(|parent| {
             (function_kind(parent, dialect) && body_nodes(parent).contains(&current))
-                || (class && parent == node && parent.child_by_field_name("body") == Some(current))
+                || (class
+                    && parent == node
+                    && (parent.child_by_field_name("body") == Some(current)
+                        || current.kind() == "class_body"))
         });
         if current.is_extra() || body {
             continue;

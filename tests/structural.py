@@ -68,6 +68,21 @@ class StructuralTests(unittest.TestCase):
                 "function export_rows(ready)\n    BODY\nend\n",
                 "if ready\n        flush()\n    end", "flush()",
             ),
+            "Exporter.cs": (
+                "csharp", "tree-sitter-c-sharp", "ExportRows",
+                "class Exporter { void ExportRows(bool ready) { BODY } }\n",
+                "if (ready) { flush(); }", "flush();",
+            ),
+            "export.kt": (
+                "kotlin", "tree-sitter-kotlin-ng", "exportRows",
+                "fun exportRows(ready: Boolean) {\n    BODY\n}\n",
+                "if (ready) { flush() }", "flush()",
+            ),
+            "export.swift": (
+                "swift", "tree-sitter-swift", "exportRows",
+                "func exportRows(ready: Bool) {\n    BODY\n}\n",
+                "if ready { flush() }", "flush()",
+            ),
         }
         before = {path: template.replace("BODY", guarded) for path, (_, _, _, template, guarded, _) in cases.items()}
         after = {path: template.replace("BODY", direct) for path, (_, _, _, template, _, direct) in cases.items()}
@@ -93,7 +108,7 @@ class StructuralTests(unittest.TestCase):
                 facts = {fact["kind"]: fact for fact in report["facts"]}
                 self.assertEqual(set(facts), {"function_syntax_changed", "call_context_changed"})
                 function = facts["function_syntax_changed"]
-                symbol = ["Exporter", name] if dialect == "java" else [name]
+                symbol = ["Exporter", name] if path.startswith("Exporter") else [name]
                 self.assertEqual(function["before"]["symbol"], symbol)
                 self.assertEqual(function["after"]["symbol"], symbol)
                 self.assertEqual((function["before"]["direct_calls"], function["after"]["direct_calls"]), (1, 1))

@@ -131,6 +131,52 @@ class ResponsibilityTests(unittest.TestCase):
         [coverage] = report["files"]
         self.assertEqual((coverage["dialect"], coverage["after"]), ("julia", "parsed"))
 
+    def test_surface_follows_declared_visibility(self):
+        baseline = self.fixture.tree({
+            "Api.cs": "namespace N {\npublic class Api {\n  public int Load(string p) { return 1; }\n  public void Keep() {}\n}\n}\n",
+            "Api.kt": "class Api {\n  fun load(p: String): Int = 1\n}\n",
+            "Api.swift": "public class Api {\n  public func load(p: String) -> Int { return 1 }\n}\n",
+        })
+        candidate = self.fixture.tree({
+            "Api.cs": (
+                "namespace N {\npublic class Api {\n  public int Load(string p, int n) { return 1; }\n"
+                "  void Keep() {}\n  public Api() {}\n  int Hidden() { return 1; }\n}\n"
+                "public interface IShape {\n  int Area();\n}\n"
+                "internal class Inner {\n  public void Run() {}\n}\n}\n"
+            ),
+            "Api.kt": (
+                "class Api {\n  fun load(p: String, n: Int): Int = 1\n  private fun hidden() = 1\n"
+                "  val sq = { v: Int -> v * v }\n}\n"
+                "internal interface Shape {\n  fun area(): Int\n}\nobject Reg {\n  fun get() {}\n}\n"
+            ),
+            "Api.swift": (
+                "public class Api {\n  public func load(p: String, n: Int) -> Int { return 1 }\n"
+                "  func hidden() {}\n  public init() {}\n}\n"
+                "public protocol Shape {\n  func area() -> Int\n}\n"
+                "extension Api {\n  public func more() {}\n}\nstruct S {}\n"
+            ),
+        })
+        report = self.run_command("surface", baseline, candidate)
+        changes = {(change["path"], ".".join(change["symbol"]), change["change"]) for change in report["changes"]}
+        self.assertEqual(changes, {
+            ("Api.cs", "Api.Load", "signature_changed"),
+            ("Api.cs", "Api.Keep", "unexported"),
+            ("Api.cs", "Api.Api", "added"),
+            ("Api.cs", "IShape", "added"),
+            ("Api.cs", "IShape.Area", "added"),
+            ("Api.kt", "Api.load", "signature_changed"),
+            ("Api.kt", "Api.sq", "added"),
+            ("Api.kt", "Reg", "added"),
+            ("Api.kt", "Reg.get", "added"),
+            ("Api.swift", "Api.load", "signature_changed"),
+            ("Api.swift", "Api.init", "added"),
+            ("Api.swift", "Shape", "added"),
+            ("Api.swift", "Shape.area", "added"),
+            ("Api.swift", "Api.more", "added"),
+        })
+        dialects = {entry["path"]: entry["dialect"] for entry in report["files"]}
+        self.assertEqual(dialects, {"Api.cs": "csharp", "Api.kt": "kotlin", "Api.swift": "swift"})
+
     def test_standalone_utility_is_matched_to_the_existing_owner(self):
         baseline = self.fixture.tree({"export/csv.py": OWNER, "export/writer.py": "def write(rows):\n    return rows\n"})
         candidate = self.fixture.tree({"util/text.py": COPY})
