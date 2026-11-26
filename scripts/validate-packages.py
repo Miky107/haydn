@@ -44,8 +44,9 @@ CORE_DENY = re.compile(
 # roots (main.rs and the bin/ entry points) may name adapters or touch the
 # filesystem, processes, the database, the environment, or a clock. The core
 # reaches all of them through ports in coordinator/ports.rs,
-# analysis/ports.rs, and repository.rs.
-COMPOSITION = {"adapters", "bin", "main.rs"}
+# haydn-analysis's ports.rs, and repository.rs. Each core source root lists
+# the composition paths inside it that are exempt.
+CORE_ROOTS = {"src": {"adapters", "bin", "main.rs"}, "crates/haydn-analysis/src": set()}
 INFRASTRUCTURE = re.compile(
     r"\badapters::|\bstd::(process|fs|env|net)\b|\bCommand::new\b|\brusqlite\b|"
     r"\btempfile\b|\bSystemTime\b|\bInstant::now\b|\bthread::sleep\b")
@@ -91,27 +92,29 @@ def cli_commands(binary):
 
 def check_core():
     hits = []
-    for path in sorted((ROOT / "src").rglob("*.rs")):
+    sources = sorted((ROOT / "src").rglob("*.rs")) + sorted(ROOT.glob("crates/*/src/**/*.rs"))
+    for path in sources:
         for number, line in enumerate(path.read_text().splitlines(), 1):
             if CORE_DENY.search(line):
                 hits.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()}")
     require(not hits, "Core names a host or AI concept (ADR 0051):\n  " + "\n  ".join(hits))
 
     crossings = []
-    for path in sorted((ROOT / "src").rglob("*.rs")):
-        relative = path.relative_to(ROOT / "src")
-        if relative.parts[0] in COMPOSITION or relative.as_posix() in COMPOSITION:
-            continue
-        for number, line in enumerate(path.read_text().splitlines(), 1):
-            if INFRASTRUCTURE.search(line):
-                crossings.append(f"src/{relative}:{number}: {line.strip()}")
+    for root, composition in CORE_ROOTS.items():
+        for path in sorted((ROOT / root).rglob("*.rs")):
+            relative = path.relative_to(ROOT / root)
+            if relative.parts[0] in composition or relative.as_posix() in composition:
+                continue
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                if INFRASTRUCTURE.search(line):
+                    crossings.append(f"{root}/{relative}:{number}: {line.strip()}")
     require(not crossings,
             "Core reaches past its ports (ADR 0052); move this into src/adapters:\n  "
             + "\n  ".join(crossings))
 
 
 def check_source(binary):
-    version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
     for manifest in MANIFESTS:
         data = json.loads((SOURCE / manifest).read_text())
         require(data.get("version") == version, f"{manifest} version {data.get('version')} != {version}")

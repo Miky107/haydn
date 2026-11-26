@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use sha2::Digest;
 
-use crate::analysis::ports::SnapshotReader;
+use haydn_analysis::ports::SnapshotReader;
 
 use crate::{
     Result,

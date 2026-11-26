@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use crate::{source::SourceLines, syntax_protocol::Span};
+use haydn_analysis::{source::SourceLines, syntax_protocol::Span};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

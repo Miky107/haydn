@@ -12,14 +12,11 @@ use super::{
     DidOpenTextDocumentParams, GeneralCapabilities, InitializedParams, Location, ROOT, ServerInfo,
     TextDocumentIdentifier, TextDocumentItem, file_uri, local_path,
 };
-use crate::{
-    Result,
-    analysis::{
-        definitions::{Encoding, Range},
-        ports::SymbolLister,
-        symbols::{MAX_SYMBOLS, ServerSymbol, SymbolInput, SymbolObservation},
-    },
-    repository::validate_path,
+use crate::{Result, repository::validate_path};
+use haydn_analysis::{
+    definitions::{Encoding, Range},
+    ports::SymbolLister,
+    symbols::{MAX_SYMBOLS, ServerSymbol, SymbolInput, SymbolObservation},
 };
 
 const MAX_DEPTH: usize = 32;
@@ -241,8 +238,8 @@ fn flatten(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::ports::SnapshotReader;
-    use crate::analysis::symbols::{ListCoverage, list};
+    use haydn_analysis::ports::SnapshotReader;
+    use haydn_analysis::symbols::{ListCoverage, list};
 
     const SOURCE: &str = "class Store:\n    def save(self, row):\n        return \"\u{e9}\u{1f600}\"\n\ndef load(path):\n    return 1\n";
 

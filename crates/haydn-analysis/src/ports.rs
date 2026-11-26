@@ -5,8 +5,8 @@ use crate::{
     Result, complexity_protocol as metrics, syntax_protocol as syntax, unit_protocol as units,
 };
 
-use super::definitions::{DefinitionInput, DefinitionObservation};
-use super::symbols::{SymbolInput, SymbolObservation};
+use crate::definitions::{DefinitionInput, DefinitionObservation};
+use crate::symbols::{SymbolInput, SymbolObservation};
 
 pub trait SnapshotReader {
     fn text_sources(&self, tree: &str, paths: &[&str]) -> Result<Vec<(String, Option<String>)>>;

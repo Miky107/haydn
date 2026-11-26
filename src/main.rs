@@ -11,12 +11,12 @@ use haydn::adapters::{
     staging::TempDirStager,
     supervisor::ProcessSupervisor,
 };
-use haydn::analysis::definitions::{self, DefinitionSide, Occurrence};
 use haydn::analysis::units;
 use haydn::coordinator::{
     ports::{Clock, Executor, Operator, RunContext, RunnerOptions as _, TrialRunner},
     respond,
 };
+use haydn_analysis::definitions::{self, DefinitionSide, Occurrence};
 use serde::Serialize;
 
 use haydn::repository::{self, RepositoryView};

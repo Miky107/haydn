@@ -1,10 +1,11 @@
 use std::{fs, process::Command, time::Duration};
 
-use crate::{
-    analysis::ports::{
+use haydn_analysis::{
+    complexity_protocol as metrics,
+    ports::{
         MetricIdentity, MetricLocation, MetricProvider, Providers, SyntaxProvider, UnitProvider,
     },
-    complexity_protocol as metrics, syntax_protocol as syntax, unit_protocol as units,
+    syntax_protocol as syntax, unit_protocol as units,
 };
 use serde::{Serialize, de::DeserializeOwned};
 

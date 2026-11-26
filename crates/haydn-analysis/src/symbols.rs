@@ -5,8 +5,8 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::definitions::{Encoding, Range, offset_at};
-use super::ports::{SnapshotReader, SymbolLister};
+use crate::definitions::{Encoding, Range, offset_at};
+use crate::ports::{SnapshotReader, SymbolLister};
 use crate::{Result, source::SourceLines, syntax_protocol::Span};
 
 pub const VERSION: u32 = 1;
@@ -198,7 +198,7 @@ fn span(text: &str, lines: &SourceLines<'_>, range: Range, encoding: Encoding) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::definitions::Position;
+    use crate::definitions::Position;
 
     const SOURCE: &str = "class Store:\n    def save(self, row):\n        return \"\u{e9}\u{1f600}\"\n\ndef load(path):\n    return 1\n";
 

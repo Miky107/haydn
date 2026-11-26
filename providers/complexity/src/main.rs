@@ -6,9 +6,9 @@ use rust_code_analysis::{
     TypescriptParser, metrics,
 };
 
-#[path = "../../../src/complexity_protocol.rs"]
+#[path = "../../../crates/haydn-analysis/src/complexity_protocol.rs"]
 pub mod complexity_protocol;
-#[path = "../../../src/syntax_protocol.rs"]
+#[path = "../../../crates/haydn-analysis/src/syntax_protocol.rs"]
 pub mod syntax_protocol;
 
 use complexity_protocol::{

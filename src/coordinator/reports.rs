@@ -3,15 +3,15 @@ use std::path::Path;
 
 use crate::{
     Result,
-    analysis::{
-        self, Comparison,
-        ports::{Providers, UnitProvider},
-        reconcile::{Inventory, Observer, ObserverSource, reconcile},
-    },
+    analysis::{self, Comparison},
     cases::CaseState,
     dependencies, provider_report,
     repository::{Binding, Change, RepositoryView, verifiers_outside_scope},
     repository_metrics as metrics, repository_syntax as syntax,
+};
+use haydn_analysis::{
+    ports::{Providers, UnitProvider},
+    reconcile::{Inventory, Observer, ObserverSource, reconcile},
 };
 
 use super::{

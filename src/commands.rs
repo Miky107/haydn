@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-use crate::source::SourceLines;
+use haydn_analysis::source::SourceLines;
 
 use crate::{
     Result,

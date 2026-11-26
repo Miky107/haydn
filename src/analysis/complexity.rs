@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use crate::{
+use crate::repository_metrics::{FileEvidence, MetricProvider as RepositoryProvider};
+use haydn_analysis::{
     complexity_protocol::{
         Contribution, FileInput, FileOutput, Observation, Request, Response, Scores, Unit, VERSION,
     },
-    repository_metrics::{FileEvidence, MetricProvider as RepositoryProvider},
     syntax_protocol::{
         Coverage, Dialect, Fact, FileReport, Function, Request as SyntaxRequest,
         Response as SyntaxResponse, Source, Span,
@@ -13,11 +13,9 @@ use crate::{
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::ports::{MetricIdentity, MetricLocation, MetricProvider};
-use crate::{
-    Result,
-    source::{Change, SourceLines},
-};
+use crate::Result;
+use haydn_analysis::ports::{MetricIdentity, MetricLocation, MetricProvider};
+use haydn_analysis::source::{Change, SourceLines};
 
 /// The complexity section of a `complexity` report.
 #[derive(Serialize, JsonSchema)]

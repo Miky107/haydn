@@ -1,11 +1,15 @@
-[package]
-name = "haydn"
+[workspace]
+members = ["crates/*"]
+exclude = ["providers/complexity"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 publish = false
-default-run = "haydn"
 
-[dependencies]
+[workspace.dependencies]
+haydn-analysis = { path = "crates/haydn-analysis" }
 clap = { version = "4.6", features = ["derive"] }
 marked-yaml = { version = "=0.8.0", features = ["serde"] }
 percent-encoding = "=2.3.2"
@@ -29,5 +33,40 @@ tree-sitter-rust = "=0.24.2"
 tree-sitter-typescript = "=0.23.2"
 uuid = { version = "1", features = ["v4"] }
 
-[lints.rust]
+[workspace.lints.rust]
 unsafe_code = "forbid"
+
+[package]
+name = "haydn"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+default-run = "haydn"
+
+[dependencies]
+haydn-analysis.workspace = true
+clap.workspace = true
+marked-yaml.workspace = true
+percent-encoding.workspace = true
+pulldown-cmark.workspace = true
+rusqlite.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+shlex.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+tree-sitter.workspace = true
+tree-sitter-go.workspace = true
+tree-sitter-java.workspace = true
+tree-sitter-javascript.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-typescript.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

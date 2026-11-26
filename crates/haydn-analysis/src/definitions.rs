@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 
-use super::ports::{DefinitionProvider, SnapshotReader};
+use crate::ports::{DefinitionProvider, SnapshotReader};
 
 pub const MAX_CONTEXT_FILES: usize = 16;
 

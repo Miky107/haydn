@@ -11,10 +11,9 @@ use serde::Serialize;
 
 use super::Comparison;
 use super::ownership::{self, Registry};
-use super::ports::{SnapshotReader, UnitProvider};
-use crate::{
-    Result,
-    repository::RepositoryView,
+use crate::{Result, repository::RepositoryView};
+use haydn_analysis::{
+    ports::{SnapshotReader, UnitProvider},
     source::{Change, SourceLines},
     syntax_protocol::{Coverage, Dialect, Provider, Source, Span, VERSION},
     unit_protocol::{self as units, FileUnits, Unit, UnitKind},

@@ -355,6 +355,7 @@ name = "haydn"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "haydn-analysis",
  "marked-yaml",
  "percent-encoding",
  "pulldown-cmark",
@@ -376,6 +377,14 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-typescript",
  "uuid",
+]
+
+[[package]]
+name = "haydn-analysis"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
 ]
 
 [[package]]

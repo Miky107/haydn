@@ -4,12 +4,12 @@ use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
-use haydn::syntax_protocol::{
+use haydn_analysis::syntax_protocol::{
     Call, Context, Coverage, Dialect, Fact, FilePair, FileReport, Function, Grammar,
     MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MAX_SOURCE_BYTES, METHOD, PARSER, PROVIDER_ID, Provider,
     Request, Response, Source, Span, VERSION,
 };
-use haydn::unit_protocol as units;
+use haydn_analysis::unit_protocol as units;
 use serde::Deserialize;
 use tree_sitter::{Language, Node, ParseOptions, ParseState, Parser, Tree};
 

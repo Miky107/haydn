@@ -1,11 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{
-    analysis::{Delta, Inspected, delta},
-    complexity_protocol::Scores,
-    source::SourceLines,
-    syntax_protocol::Span,
-};
+use crate::analysis::{Delta, Inspected, delta};
+use haydn_analysis::{complexity_protocol::Scores, source::SourceLines, syntax_protocol::Span};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

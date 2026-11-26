@@ -26,7 +26,6 @@ use super::{
     show_artifact, supervise,
 };
 use crate::Result;
-use crate::analysis::ports::SnapshotReader;
 use crate::artifacts::{
     ArchiveRecord, ArtifactRecord, ArtifactReference, Availability, CleanupDisposition,
     CleanupRecord, Role,
@@ -34,6 +33,7 @@ use crate::artifacts::{
 use crate::limits::{Budget, Deadline, Governs, Kind, Limit, Unit};
 use crate::output::Output;
 use crate::repository::{Change, EntryKind, POLICY, RepositoryProvider, RepositoryView, TreeEntry};
+use haydn_analysis::ports::SnapshotReader;
 
 const ROOT: &str = "/repository";
 const POLICY_TEXT: &str = r#"

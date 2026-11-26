@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::{ownership, ports::SnapshotReader};
+use crate::analysis::ownership;
 use crate::artifacts::RetentionPolicy;
 use crate::{Result, cases, commands, dependencies, generated, limits, provider_report};
+use haydn_analysis::ports::SnapshotReader;
 
 mod workflow;
 pub use workflow::{BoundWorkflow, Stage, Workflow};
@@ -895,7 +896,7 @@ pub struct PolicyConflict {
     pub sources: Vec<String>,
 }
 
-pub use crate::source::Change;
+pub use haydn_analysis::source::Change;
 
 impl Binding {
     pub fn covers_path(&self, path: &str) -> bool {
@@ -944,7 +945,7 @@ impl Binding {
         if self
             .syntax_report
             .as_ref()
-            .is_some_and(|report| report.schema_version != crate::syntax_protocol::VERSION)
+            .is_some_and(|report| report.schema_version != haydn_analysis::syntax_protocol::VERSION)
         {
             return Err("unsupported syntax report protocol version".into());
         }

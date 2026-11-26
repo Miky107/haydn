@@ -9,11 +9,13 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::ports::UnitProvider;
 use super::units::extract;
 use crate::{
     Result,
     repository::{RepositoryView, owner_registry, validate_path},
+};
+use haydn_analysis::{
+    ports::UnitProvider,
     syntax_protocol::{Coverage, Span},
 };
 

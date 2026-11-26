@@ -8,10 +8,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Result,
-    analysis::reconcile::{self, Inventory, Observer, ObserverSource},
     provider_report::{Binding, Provider},
     repository::{Binding as Verifier, Change, RepositoryView, text_sources, validate_path},
     repository_metrics::{BindingDiagnostic, ProposalDiagnostic},
+};
+use haydn_analysis::{
+    reconcile::{self, Inventory, Observer, ObserverSource},
     source::SourceLines,
     syntax_protocol::{Coverage, Span, VERSION},
 };

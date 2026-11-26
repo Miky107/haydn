@@ -259,7 +259,7 @@ mod tests {
 
     struct Tree(Vec<TreeEntry>);
 
-    impl crate::analysis::ports::SnapshotReader for Tree {
+    impl haydn_analysis::ports::SnapshotReader for Tree {
         fn text_sources(&self, _: &str, _: &[&str]) -> Result<Vec<(String, Option<String>)>> {
             unimplemented!()
         }

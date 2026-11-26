@@ -126,7 +126,7 @@ pub fn schema(name: &str) -> Result<Schema> {
         "checkpoint-step-output" => output::<coordinator::Response>(),
         "structural-output" => output::<crate::analysis::StructuralReport>(),
         "complexity-output" => output::<crate::analysis::ComplexityReport>(),
-        "definitions-output" => output::<crate::analysis::definitions::DefinitionReport<'static>>(),
+        "definitions-output" => output::<haydn_analysis::definitions::DefinitionReport<'static>>(),
         "store-status-output" => output::<crate::store::StoreStatus>(),
         "store-upgrade-output" => output::<crate::store::StoreUpgrade>(),
         "store-backup-output" => output::<crate::store::StoreBackup>(),

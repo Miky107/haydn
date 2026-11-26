@@ -1,9 +1,5 @@
 mod complexity;
-pub mod definitions;
 pub mod ownership;
-pub mod ports;
-pub mod reconcile;
-pub mod symbols;
 pub mod units;
 
 use std::collections::BTreeMap;
@@ -12,16 +8,16 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::Result;
 use crate::repository_metrics::{FileEvidence, Selection};
-use crate::{
-    Result,
+pub use complexity::{Delta, Inspected, delta};
+use haydn_analysis::ports::{Providers, SnapshotReader, SyntaxProvider};
+use haydn_analysis::{
     source::{Change, SourceLines},
     syntax_protocol::{
         Call, Coverage, Fact, FilePair, Operation, Request, Response, Source, Span, VERSION,
     },
 };
-pub use complexity::{Delta, Inspected, delta};
-use ports::{Providers, SnapshotReader, SyntaxProvider};
 
 pub struct Comparison<'a> {
     pub repository: &'a Path,
@@ -274,7 +270,7 @@ fn valid_call(source: &SourceLines<'_>, call: &Call) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syntax_protocol::{Dialect, FileReport, Grammar, Provider};
+    use haydn_analysis::syntax_protocol::{Dialect, FileReport, Grammar, Provider};
 
     struct InMemory;
 

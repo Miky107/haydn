@@ -1,5 +1,5 @@
 use super::*;
-use crate::syntax_protocol::Grammar;
+use haydn_analysis::syntax_protocol::Grammar;
 
 /// Each source line `kind name digest exported shape signature` declares one unit;
 /// `.rs` files are supported, the text `broken` fails to parse.

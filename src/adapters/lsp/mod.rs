@@ -8,7 +8,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::analysis::{
+use haydn_analysis::{
     definitions::{
         ConfigurationProfile, DefinitionIdentity, DefinitionInput, DefinitionLocation,
         DefinitionObservation, Encoding, Occurrence, Position, Range, ServerConfiguration,
