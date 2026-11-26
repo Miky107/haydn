@@ -25,6 +25,7 @@ mod restrictions;
 mod retention;
 mod runs;
 mod scope;
+mod scope_review;
 mod status;
 mod task;
 #[cfg(test)]
@@ -99,6 +100,7 @@ pub use runs::{
 };
 pub use scope::revise_scope;
 use scope::{ScopeRevision, apply_scope_change, in_scope, scope_exclusions};
+pub use scope_review::{ChangeGroup, GroupingRequest, ScopeReviewPacket, scope_review};
 pub use status::{NextAction, StatusReport, status};
 use task::{Decision, TaskRevision};
 pub use task::{decide, revise_task};

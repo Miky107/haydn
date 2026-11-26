@@ -76,7 +76,7 @@ Delivery stays pending while the candidate changes a path outside the run's scop
 {"kind":"reconcile_scope","subject":"SUBJECT_TREE"}
 ```
 
-Revert the run's out-of-scope changes, or ask the operator to `revise-scope`. Never revert or rewrite the user's existing work.
+Revert the run's out-of-scope changes, or ask the operator to `revise-scope`. Never revert or rewrite the user's existing work. `haydn scope-review --run R [--subject TREE]` groups the out-of-scope changes into a packet with the resolutions for each group, including the operator's `revise-scope` command.
 
 Each finding of an observed review is held as `finding:FINDING_ID` until it is settled. `scripts/haydn findings --run RUN_UUID` lists them with their criteria. Record a correction on a later candidate, checked by a successful attempt or a clean review of that candidate, or leave the finding unresolved. An attempt counts only when its verifier covers the finding's path and failed on the reviewed candidate:
 

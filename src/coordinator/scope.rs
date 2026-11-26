@@ -110,7 +110,7 @@ pub fn revise_scope(
     dispatch(context, request, None, true)
 }
 
-fn normalized_scope(mut paths: Vec<String>) -> Result<Vec<String>> {
+pub(super) fn normalized_scope(mut paths: Vec<String>) -> Result<Vec<String>> {
     for path in &paths {
         validate_path(path)?;
     }
@@ -136,9 +136,11 @@ pub(super) fn in_scope(path: &str, scope: &[String]) -> bool {
 
 /// Who made a changed path: the run, the work that existed when the run
 /// opened, or both.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum ChangeOwner {
+pub enum ChangeOwner {
     Run,
     ExistingWork,
     /// The existing work and the candidate both changed the path.

@@ -4,6 +4,7 @@
 pub mod analysis;
 pub mod artifacts;
 pub mod git;
+pub mod grouping;
 pub mod lsp;
 pub mod oci;
 pub mod process;

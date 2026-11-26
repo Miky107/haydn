@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::{FactCase, TrialGrade};
+use super::{ChangeGroup, FactCase, GroupingRequest, TrialGrade};
 use crate::artifacts::{
     ArchiveRecord, ArtifactRecord, ArtifactReference, CleanupObligation, CleanupRecord, Expiration,
     RetiredRequest,
@@ -59,6 +59,15 @@ pub trait Refs {
 pub trait TrialRunner {
     /// At most `budget` graded trials, or `None` when no runner is configured.
     fn run(&self, case: &FactCase, budget: u32) -> Result<Option<Vec<TrialGrade>>>;
+}
+
+/// Groups a candidate's changes outside the run's scope for review
+/// (ADR 0017). A model adapter can also explain how a group relates to the
+/// requested outcome; the groups must cover each path exactly once.
+pub trait ChangeGrouper {
+    /// The grouping method, shown in the packet.
+    fn basis(&self) -> String;
+    fn group(&self, request: &GroupingRequest<'_>) -> Result<Vec<ChangeGroup>>;
 }
 
 pub trait Operator {

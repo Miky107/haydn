@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use haydn::adapters::{analysis, git, lsp, system, terminal::TerminalOperator, trials};
+use haydn::adapters::{analysis, git, grouping, lsp, system, terminal::TerminalOperator, trials};
 use haydn::adapters::{
     artifacts::FsArtifactStore,
     oci::{OciBackend, OciCli, OciRunnerOptions, OciRuntime},
@@ -294,6 +294,16 @@ enum Command {
         store: Option<PathBuf>,
         #[arg(long)]
         run: String,
+    },
+    /// Group a candidate's changes outside the run's scope for review.
+    ScopeReview {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        /// Defaults to the candidate of the latest scope reconciliation.
+        #[arg(long)]
+        subject: Option<String>,
     },
     /// Read a versioned JSON request from stdin.
     Coordinator {
@@ -1296,6 +1306,20 @@ fn run(cli: Cli) -> Result<()> {
         Command::Findings { store, run } => {
             let store = run_store(store)?;
             emit(&coordinator::finding_report(run_context(&store)?, &run)?)
+        }
+        Command::ScopeReview {
+            store,
+            run,
+            subject,
+        } => {
+            let records = run_store(store.clone())?;
+            emit(&coordinator::scope_review(
+                run_context(&records)?,
+                &grouping::ByDirectory,
+                store.as_deref(),
+                &run,
+                subject.as_deref(),
+            )?)
         }
         Command::Coordinator { store, runner } => {
             let store = run_store(store)?;

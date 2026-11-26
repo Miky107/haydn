@@ -118,6 +118,12 @@ struct BasisAttempt<'a> {
     held: bool,
 }
 
+pub(super) fn outcome(run: &Run) -> Option<&str> {
+    run.task_revisions
+        .last()
+        .map(|revision| revision.outcome.as_str())
+}
+
 pub(super) fn current(run: &Run) -> u32 {
     run.task_revisions
         .last()

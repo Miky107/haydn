@@ -99,6 +99,16 @@ pub struct Invocation {
     pub(super) stdin: Option<Request>,
 }
 
+impl Invocation {
+    pub(super) fn operator(argv: Vec<String>) -> Self {
+        Self {
+            actor: Actor::Operator,
+            argv,
+            stdin: None,
+        }
+    }
+}
+
 /// The step the run's records call for, with the command that takes it.
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case")]

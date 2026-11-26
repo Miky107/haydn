@@ -143,6 +143,43 @@ class FindingTests(unittest.TestCase):
         reverted = self.fixture.tree({"docs/guide.md": GUIDE})
         self.assertEqual(self.reasons(reverted), {"scope": "candidate_outside_run_scope"})
 
+    def scope_review(self, *subject):
+        report = json.loads(self.fixture.cli("scope-review", "--store", self.fixture.store, "--run", self.run,
+                                             *subject).stdout)
+        schema = json.loads(self.fixture.cli("schema", "scope-review-output").stdout)
+        self.assertEqual(schema_errors(report, schema), [], "scope-review-output")
+        return report
+
+    def test_a_scope_review_groups_the_changes_outside_the_scope(self):
+        user_edit = self.fixture.tree({"docs/guide.md": "# Guide\n\nUser notes.\n"})
+        self.open(existing_work=user_edit)
+        missing = self.fixture.cli("scope-review", "--store", self.fixture.store, "--run", self.run, check=False)
+        self.assertNotEqual(missing.returncode, 0)
+
+        candidate = self.fixture.tree({"src/export.csv": "id,total\n1,4\n", "notes/a.md": "a\n",
+                                       "notes/b.md": "b\n", "README.md": "r\n"})
+        packet = self.scope_review("--subject", candidate)
+        self.assertEqual((packet["subject"], packet["basis"], packet["preserved"]),
+                         (candidate, "directory", ["docs/guide.md"]))
+        self.assertEqual([(group["id"], group["paths"], group["owners"]) for group in packet["groups"]],
+                         [("group-1", ["README.md"], ["run"]), ("group-2", ["notes/a.md", "notes/b.md"], ["run"])])
+        resolutions = packet["groups"][1]["resolutions"]
+        self.assertEqual([resolution["kind"] for resolution in resolutions], ["remove_change", "expand_scope"])
+        self.assertEqual(resolutions[1]["scope"], ["notes/a.md", "notes/b.md", "src"])
+        self.assertEqual(resolutions[1]["command"]["actor"], "operator")
+        argv = [argument.replace("REQUEST_UUID", str(uuid.uuid4())).replace("REASON", "The notes explain it")
+                for argument in resolutions[1]["command"]["argv"][1:]]
+        self.assertEqual(self.fixture.confirm(argv, "revise")["disposition"], "scope_revised")
+
+        overlapping = self.fixture.tree({"docs/guide.md": "# Guide\n\nUser notes, reworded.\n"})
+        self.submit("reconcile_scope", subject=overlapping)
+        packet = self.scope_review()
+        self.assertEqual((packet["subject"], packet["preserved"]), (overlapping, []))
+        self.assertEqual([(group["paths"], group["owners"], group["resolutions"][0]["kind"])
+                          for group in packet["groups"]],
+                         [(["README.md"], ["run"], "remove_change"),
+                          (["docs/guide.md"], ["ambiguous"], "resolve_ownership")])
+
     def test_an_undisposed_finding_holds_delivery_and_names_its_commands(self):
         finding = self.raised()
         self.assertEqual(self.reasons(self.candidate), {f"finding:{finding}": "finding_undisposed"})
