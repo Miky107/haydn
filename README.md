@@ -78,6 +78,11 @@ for your platform (macOS or Linux, arm64 or x86-64) from the GitHub release
 that matches the plugin version. It checks the archive against the SHA256SUMS
 published with the plugin and keeps it in `~/.local/share/haydn/VERSION/`.
 
+The repository is private, so installing needs an account with access to it.
+Sign in with the GitHub CLI (`gh auth login`, then `gh auth setup-git` so that
+`git` can clone over HTTPS). The commands below and the first download use that
+sign-in.
+
 ### Claude Code
 
 ```sh
@@ -120,7 +125,7 @@ cp -R /tmp/haydn/plugins/cursor ~/.cursor/plugins/local/haydn
 ### OpenCode
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/miguelcsx/haydn/main/plugin/scripts/install.sh | sh -s -- --opencode
+gh api -H 'Accept: application/vnd.github.raw' repos/miguelcsx/haydn/contents/plugin/scripts/install.sh | sh -s -- --opencode
 ```
 
 This installs the executables and puts the skills and the `haydn-reviewer`
@@ -129,7 +134,7 @@ agent in `~/.config/opencode`.
 ### Any agent with Agent Skills
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/miguelcsx/haydn/main/plugin/scripts/install.sh | sh -s -- --agents
+gh api -H 'Accept: application/vnd.github.raw' repos/miguelcsx/haydn/contents/plugin/scripts/install.sh | sh -s -- --agents
 ```
 
 The skills land in `~/.agents/skills`.
@@ -141,7 +146,7 @@ executables with `--link` (below) and add Haydn's section to the
 repository's `AGENTS.md`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/miguelcsx/haydn/main/plugin/AGENTS.md >> AGENTS.md
+gh api -H 'Accept: application/vnd.github.raw' repos/miguelcsx/haydn/contents/plugin/AGENTS.md >> AGENTS.md
 ```
 
 The section names the read-only commands, points the agent at
@@ -154,7 +159,7 @@ The same script installs just the executables, and with `--link` puts `haydn`
 on your `PATH`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/miguelcsx/haydn/main/plugin/scripts/install.sh | sh -s -- --link ~/.local/bin
+gh api -H 'Accept: application/vnd.github.raw' repos/miguelcsx/haydn/contents/plugin/scripts/install.sh | sh -s -- --link ~/.local/bin
 ```
 
 Set `HAYDN_BIN` to make every skill use another `haydn` executable.

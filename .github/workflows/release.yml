@@ -3,6 +3,8 @@ name: Release
 # On a vX.Y.Z tag: build the executables for every platform, publish them as a
 # GitHub release with SHA256SUMS, prove the skill wrapper downloads and runs
 # them, then publish the `marketplace` branch that the root catalogs point at.
+# The archives travel between jobs on a draft release, so a release does not
+# depend on the Actions artifact storage quota.
 
 on:
   push:
@@ -21,9 +23,18 @@ env:
 jobs:
   identity:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - run: sh scripts/release/check-version.sh "$GITHUB_REF_NAME"
+      - name: Open the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Haydn $GITHUB_REF_NAME" \
+              --notes "Executables for the Haydn plugin. The skill wrapper downloads the archive for its platform on first use and checks it against SHA256SUMS."
 
   build:
     needs: identity
@@ -36,6 +47,8 @@ jobs:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -55,11 +68,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/unpacked"
           tar -xzf release/*.tar.gz -C "$RUNNER_TEMP/unpacked"
           test "$("$RUNNER_TEMP"/unpacked/*/bin/haydn --version)" = "haydn ${GITHUB_REF_NAME#v}"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: archive-${{ matrix.target }}
-          path: release/*.tar.gz
-          retention-days: 7
+      - name: Upload the archive to the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" --clobber release/*.tar.gz
 
   publish:
     needs: build
@@ -70,11 +82,8 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: archive-*
-          path: release
-          merge-multiple: true
+      - name: Download the executable archives
+        run: gh release download "$GITHUB_REF_NAME" --pattern 'haydn_*.tar.gz' --dir release
       - name: Pack the skills for OpenCode and .agents
         env:
           SOURCE_DATE_EPOCH: "0"
@@ -99,10 +108,8 @@ jobs:
             --marketplace "$RUNNER_TEMP/marketplace"
       - name: Publish the GitHub release
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Haydn $GITHUB_REF_NAME" \
-              --notes "Executables for the Haydn plugin. The skill wrapper downloads the archive for its platform on first use and checks it against SHA256SUMS."
           gh release upload "$GITHUB_REF_NAME" --clobber release/SHA256SUMS release/*.tar.gz
+          gh release edit "$GITHUB_REF_NAME" --draft=false
       - name: Prove the published plugin downloads, checks and runs the release
         run: |
           export HAYDN_HOME="$RUNNER_TEMP/haydn-home"
