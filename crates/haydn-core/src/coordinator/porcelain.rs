@@ -3,7 +3,7 @@
 //! identifiers and the current revision, then takes the same path as the
 //! request it stands for.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::transfer::Ownership;
@@ -42,7 +42,8 @@ pub fn current_run(
     let mut bound = Vec::new();
     for run in hook::eligible_runs(records.as_ref())? {
         let delivered = unmet::delivered(&run);
-        if !delivered && session::binds(&run, &here) {
+        let worked = super::assignments::worked_in(&run, &here).is_some();
+        if !delivered && (session::binds(&run, &here) || worked) {
             bound.push(run.id);
         }
     }
@@ -106,6 +107,74 @@ pub fn start_run(
         },
     };
     dispatch(context, request, None, false)
+}
+
+/// Admit one slice of parallel work.
+pub fn assign(
+    context: RunContext<'_>,
+    run_id: &str,
+    target: String,
+    work_branch: String,
+    writes: Vec<String>,
+    prerequisites: Vec<String>,
+) -> Result<Response> {
+    submit_now(
+        context,
+        run_id,
+        Input::Assign {
+            target_ref: full_ref(target),
+            writes,
+            resources: Vec::new(),
+            prerequisites,
+            work_branch: Some(work_branch),
+        },
+    )
+}
+
+pub fn retire_assignment(
+    context: RunContext<'_>,
+    run_id: &str,
+    assignment_id: String,
+    reason: String,
+) -> Result<Response> {
+    submit_now(
+        context,
+        run_id,
+        Input::RetireAssignment {
+            assignment_id,
+            reason,
+        },
+    )
+}
+
+/// A branch name as the ref it names.
+fn full_ref(name: String) -> String {
+    if name.starts_with("refs/") {
+        name
+    } else {
+        format!("refs/heads/{name}")
+    }
+}
+
+/// The checkout of `run`'s repository that holds `directory`, whose working
+/// copy a check there is about; the run's own checkout otherwise.
+pub fn working_checkout(
+    context: RunContext<'_>,
+    run_id: &str,
+    directory: &Path,
+) -> Result<PathBuf> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    let here = context
+        .repositories
+        .open(directory)
+        .and_then(|repository| repository.checkout())
+        .ok()
+        .flatten();
+    Ok(match (here, &run.checkout) {
+        (Some(here), Some(bound)) if here.common_dir == bound.common_dir => here.path,
+        _ => run.repository,
+    })
 }
 
 pub fn add_criterion(

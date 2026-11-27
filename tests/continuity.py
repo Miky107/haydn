@@ -10,7 +10,7 @@ import tempfile
 import unittest
 import uuid
 
-from conformance import Fixture, docker_argv, opening, request
+from conformance import BINARY, Fixture, docker_argv, opening, request
 
 TARGET = "refs/haydn-test/target"
 RUNNER = os.environ.get("HAYDN_TEST_RUNNER")
@@ -139,6 +139,39 @@ class SessionStartTests(ContinuityCase):
         self.assertEqual(added["disposition"], "criterion_recorded", added)
         report = json.loads(self.fixture.cli("status", *store).stdout)
         self.assertEqual(report["run_id"], started["run_id"])
+
+    def test_an_assignment_worktree_edits_its_writes_and_finds_the_run(self):
+        # The strict worktree gate is the one that denies a sibling checkout.
+        self.commit(policy(extra='[gates]\nworktree = "error"\n'))
+        self.branch("task/whole")
+        self.fixture.cli("start", "--store", self.fixture.store)
+        self.fixture.git("branch", "slice/queue")
+        admitted = json.loads(self.fixture.cli(
+            "assignment", "add", "--store", self.fixture.store, "--into", "task/whole",
+            "--branch", "slice/queue", "--writes", "queue").stdout)
+        self.assertEqual(admitted["disposition"], "assignment_admitted", admitted)
+        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-slice-")
+        self.addCleanup(folder.cleanup)
+        worktree = Path(folder.name) / "queue"
+        self.fixture.git("worktree", "add", "-q", str(worktree), "slice/queue")
+
+        def edit(path):
+            payload = {"cwd": str(worktree), "hook_event_name": "PreToolUse",
+                       "tool_name": "Write", "tool_input": {"file_path": str(worktree / path)}}
+            return self.fixture.cli("hook", "pre-tool-use", "--store", self.fixture.store,
+                                    payload=json.dumps(payload)).stdout
+
+        self.assertNotIn("deny", edit("queue/retry.py"))
+        self.assertIn("does not write other.py", edit("other.py"))
+        found = subprocess.run(
+            [BINARY, "status", "--store", self.fixture.store], cwd=worktree,
+            capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(found.stdout)["run_id"], admitted["run_id"])
+        advice = self.fixture.cli(
+            "hook", "session-start", "--store", self.fixture.store,
+            payload=json.dumps({"cwd": str(worktree), "hook_event_name": "SessionStart",
+                                "source": "startup"})).stdout
+        self.assertIn("works assignment", advice)
 
     def test_two_runs_of_a_branch_are_the_users_choice(self):
         self.commit()

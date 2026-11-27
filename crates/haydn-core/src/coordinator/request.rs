@@ -243,6 +243,9 @@ pub(super) enum Input {
         resources: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         prerequisites: Vec<String>,
+        /// The branch it is worked on; its worktree may edit `writes`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        work_branch: Option<String>,
     },
     /// Retire an active assignment; it can no longer integrate.
     RetireAssignment {

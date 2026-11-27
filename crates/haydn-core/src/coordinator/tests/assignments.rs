@@ -29,6 +29,7 @@ pub(super) fn assign(
             writes: writes.iter().map(|path| (*path).into()).collect(),
             resources: Vec::new(),
             prerequisites: prerequisites.iter().map(|id| (*id).into()).collect(),
+            work_branch: None,
         },
     )
 }

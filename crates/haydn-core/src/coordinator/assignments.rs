@@ -15,6 +15,9 @@ pub(super) struct WorkAssignment {
     /// The task revision the assignment was admitted under.
     pub task_revision: u32,
     pub target_ref: String,
+    /// The branch the assignment is worked on, usually in its own worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_branch: Option<String>,
     /// Repository paths the assignment may change.
     pub writes: Vec<String>,
     /// Shared mutable resources, such as fixtures or generated outputs.
@@ -87,15 +90,28 @@ fn validate_list(items: &[String], what: &str) -> std::result::Result<(), String
     Ok(())
 }
 
+/// The work one assignment asks to be admitted for.
+pub(super) struct Slice {
+    pub target_ref: String,
+    pub writes: Vec<String>,
+    pub resources: Vec<String>,
+    pub prerequisites: Vec<String>,
+    pub work_branch: Option<String>,
+}
+
 pub(super) fn admit(
     context: RunContext<'_>,
     tx: &dyn Transaction,
     run: &mut Run,
-    target_ref: String,
-    writes: Vec<String>,
-    resources: Vec<String>,
-    prerequisites: Vec<String>,
+    slice: Slice,
 ) -> Result<Response> {
+    let Slice {
+        target_ref,
+        writes,
+        resources,
+        prerequisites,
+        work_branch,
+    } = slice;
     if let Some(held) = control::admission_hold(run) {
         return Ok(held);
     }
@@ -135,6 +151,20 @@ pub(super) fn admit(
     let repository = context.repositories.open(&run.repository)?;
     repository.check_ref_name(&target_ref)?;
     repository.tree(&target_ref)?;
+    if let Some(branch) = &work_branch {
+        repository.check_ref_name(&format!("refs/heads/{branch}"))?;
+        let bound = run.checkout.as_ref();
+        let reserved = bound.is_some_and(|bound| {
+            [&bound.branch, &bound.default_branch]
+                .into_iter()
+                .any(|own| own.as_deref() == Some(branch.as_str()))
+        });
+        if reserved || active_on(run, branch).is_some() {
+            return Ok(reject(
+                "the work branch is the run's, the default or another active assignment's",
+            ));
+        }
+    }
     let mut pending_prerequisites = Vec::new();
     for id in &prerequisites {
         match run
@@ -187,6 +217,7 @@ pub(super) fn admit(
         id: context.ids.new_id(),
         task_revision: task::current(run),
         target_ref,
+        work_branch,
         writes,
         resources,
         prerequisites,
@@ -202,6 +233,27 @@ pub(super) fn admit(
     run.assignments.push(assignment.clone());
     record_run(tx, context.clock, run, "assignment_admitted")?;
     Ok(Disposition::AssignmentAdmitted(decision(run)).into())
+}
+
+/// The active assignment worked on `branch`.
+pub(super) fn active_on<'a>(run: &'a Run, branch: &str) -> Option<&'a WorkAssignment> {
+    run.assignments.iter().find(|assignment| {
+        assignment.state == AssignmentState::Active
+            && assignment.work_branch.as_deref() == Some(branch)
+    })
+}
+
+/// The assignment `here` is working: a checkout other than the run's, on the
+/// work branch of an active assignment.
+pub(super) fn worked_in<'a>(
+    run: &'a Run,
+    here: &crate::worktree::Checkout,
+) -> Option<&'a WorkAssignment> {
+    let bound = run.checkout.as_ref()?;
+    if !bound.sibling_of(here) {
+        return None;
+    }
+    active_on(run, here.branch.as_deref()?)
 }
 
 pub(super) fn retire(

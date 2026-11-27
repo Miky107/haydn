@@ -601,6 +601,11 @@ enum Command {
         #[command(subcommand)]
         action: ChangeAction,
     },
+    /// Split work into slices that do not write the same paths.
+    Assignment {
+        #[command(subcommand)]
+        action: AssignmentAction,
+    },
     /// Run one check on the working copy and wait for its result: reserve,
     /// launch and report in one step.
     Check(CheckArguments),
@@ -1013,6 +1018,39 @@ enum ReceiptAction {
         /// Trust the fake test signer under this key, and refuse an unsigned receipt.
         #[arg(long)]
         fake_signing_key: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AssignmentAction {
+    /// Admit a slice: the branch it is worked on, the paths it writes and
+    /// the branch it integrates into.
+    Add {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        /// The branch `integrate` moves.
+        #[arg(long)]
+        into: String,
+        /// The branch the slice is worked on.
+        #[arg(long)]
+        branch: String,
+        #[arg(long, required = true)]
+        writes: Vec<String>,
+        /// An assignment whose integrated result this one needs.
+        #[arg(long)]
+        after: Vec<String>,
+    },
+    /// Retire an assignment that will not integrate.
+    Retire {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        assignment: String,
+        reason: String,
     },
 }
 
@@ -1609,7 +1647,7 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
     let run = coordinator::current_run(context, &here, check.run)?;
     let subject = match check.subject {
         Some(subject) => subject,
-        None => git::snapshot_working_tree(&coordinator::run_repository(&records, &run)?)?,
+        None => git::snapshot_working_tree(&coordinator::working_checkout(context, &run, &here)?)?,
     };
     let choice = match check.source {
         Some(source) => coordinator::CheckChoice::Documented {
@@ -2616,6 +2654,39 @@ fn run(cli: Cli) -> Result<()> {
             )?)
         }
         Command::Check(check) => emit(&run_check(check)?),
+        Command::Assignment { action } => {
+            let here = std::env::current_dir()?;
+            match action {
+                AssignmentAction::Add {
+                    store,
+                    run,
+                    into,
+                    branch,
+                    writes,
+                    after,
+                } => {
+                    let records = run_store(store)?;
+                    let context = run_context(&records)?;
+                    let run = coordinator::current_run(context, &here, run)?;
+                    emit(&coordinator::assign(
+                        context, &run, into, branch, writes, after,
+                    )?)
+                }
+                AssignmentAction::Retire {
+                    store,
+                    run,
+                    assignment,
+                    reason,
+                } => {
+                    let records = run_store(store)?;
+                    let context = run_context(&records)?;
+                    let run = coordinator::current_run(context, &here, run)?;
+                    emit(&coordinator::retire_assignment(
+                        context, &run, assignment, reason,
+                    )?)
+                }
+            }
+        }
         Command::Change {
             action: ChangeAction::Status { repo, change },
         } => {

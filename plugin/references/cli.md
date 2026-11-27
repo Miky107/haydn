@@ -61,6 +61,7 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Open a run for this checkout on its committed policy | `start [--store PATH] [--repo PATH] [--scope PATH]... [--instruction-file NAME]...` |
 | Record a behavior delivery must wait for | `criterion add [--store PATH] [--run RUN_UUID] --id ID (--check VERIFIER [--case NAME] \| --attest WHO) [--existing] STATEMENT` |
 | Run one check on the working copy and wait for the result | `check [--store PATH] [--run RUN_UUID] VERIFIER [--subject TREE_ID] [--source FILE -- COMMAND ARGS...]` |
+| Admit a slice of parallel work, or retire it | `assignment add [--run RUN_UUID] --into BRANCH --branch WORK_BRANCH --writes PATH... [--after ID]...`; `assignment retire [--run RUN_UUID] --assignment ID REASON` |
 | Where does a run stand, and what runs next? | `status [--store PATH] [--run RUN_UUID]` |
 | Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] [--run RUN_UUID] [--request-id ID] [--max-transitions N]` |
 | Which review findings does a run hold, and how was each settled? | `findings [--store PATH] --run RUN_UUID` |

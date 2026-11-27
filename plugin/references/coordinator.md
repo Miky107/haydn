@@ -216,6 +216,8 @@ Arm a checkpoint on a transition instead with `"transition":"delivery"` or `"tra
 
 ## Parallel assignments
 
+`assignment add --into BRANCH --branch WORK_BRANCH --writes PATH...` and `assignment retire --assignment ID REASON` do this without a request. A sibling worktree on an active assignment's work branch may edit that assignment's writes when the `worktree` gate is `error`, which otherwise denies every sibling, and `check` and `status` there find the run.
+
 Split parallel work into assignments that declare the paths they write, inside the run's scope. An assignment is admitted only when its writes overlap no active assignment and every prerequisite assignment has integrated; otherwise `assignment_not_admitted` lists the overlaps and pending prerequisites, and nothing is recorded.
 
 ```json

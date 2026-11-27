@@ -226,12 +226,38 @@ fn worktree_block(
         _ => return None,
     };
     places.dedup();
+    let edited = match event {
+        HookEvent::Edit { paths } => paths.as_slice(),
+        _ => &[],
+    };
+    let mut outside = Vec::new();
     let issues: Vec<_> = places
         .into_iter()
         .filter_map(|place| checkout_of(repositories, place))
         .filter(|now| now.common_dir == bound.common_dir)
+        .filter(|now| {
+            // An assignment's worktree may write what the assignment declares.
+            let Some(assignment) = super::assignments::worked_in(run, now) else {
+                return true;
+            };
+            outside.extend(
+                edited
+                    .iter()
+                    .filter_map(|path| path.strip_prefix(&now.path).ok())
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .filter(|path| !scope::in_scope(path, &assignment.writes)),
+            );
+            false
+        })
         .flat_map(|now| crate::worktree::assess(bound, Some(&now)))
         .collect();
+    if !outside.is_empty() {
+        return Some(format!(
+            "haydn run {}: this worktree's assignment does not write {}. Keep to its writes, or retire it and assign the work again.",
+            run.id,
+            outside.join(", ")
+        ));
+    }
     let first = issues.first()?;
     let branch = bound.branch.as_deref().unwrap_or("a detached head");
     Some(format!(

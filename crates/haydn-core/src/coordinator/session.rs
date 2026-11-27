@@ -44,6 +44,18 @@ pub(super) fn advice(
         }
     }
     let flag = store.map_or_else(String::new, |path| format!(" --store {}", path.display()));
+    if let Some((run, assignment)) = open
+        .iter()
+        .find_map(|run| Some((run, super::assignments::worked_in(run, &here)?)))
+    {
+        return Ok(Some(format!(
+            "This worktree ({branch}) works assignment {assignment} of Haydn run {run}. Change only {writes}; run its checks here with `check{flag} VERIFIER`, commit on this branch, and leave integration to the run's checkout.",
+            branch = branch(&here),
+            assignment = assignment.id,
+            run = run.id,
+            writes = assignment.writes.join(", "),
+        )));
+    }
     let bound: Vec<&Run> = open.iter().filter(|run| binds(run, &here)).collect();
     if let (Some(records), [run]) = (records, bound.as_slice()) {
         let ownership = Ownership::from_records(&records.transfers(&run.id)?);

@@ -31,6 +31,7 @@ Before choosing, run `scripts/haydn extension list --repo . --policy-ref HEAD`; 
 | Something fails, regressed or behaves wrongly | [bug fix](references/playbook-bugfix.md) |
 | New or changed behavior | [feature](references/playbook-feature.md) |
 | Restructure without changing behavior | [refactor](references/playbook-refactor.md) |
+| Several tickets or slices, in parallel or unattended | [several slices](references/playbook-orchestrate.md) |
 | The same mistake again, or a correction to remember | [prevent it](references/playbook-prevent.md) |
 
 Follow the matching playbook before you act: it is a section of this skill (also a file under `references/`). Copy its steps into your task list, and mark each with its evidence or why it does not apply. [Principles](references/principles.md) apply to all of them; [roles](references/roles.md) say when to delegate.

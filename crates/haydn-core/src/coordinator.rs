@@ -101,7 +101,8 @@ pub use performance::{
 use policy::{PolicyRevision, apply_policy_change, workflow_step};
 pub use policy::{WorkflowStep, revise_policy};
 pub use porcelain::{
-    CheckChoice, add_criterion, current_run, latest_observation, reserve_check, start_run,
+    CheckChoice, add_criterion, assign, current_run, latest_observation, reserve_check,
+    retire_assignment, start_run, working_checkout,
 };
 pub use preview::{PreviewReport, preview};
 pub use receipt::Outcome;
@@ -1393,14 +1394,18 @@ fn submit(
                         writes,
                         resources,
                         prerequisites,
+                        work_branch,
                     } => assignments::admit(
                         context,
                         tx.as_ref(),
                         &mut run,
-                        target_ref,
-                        writes,
-                        resources,
-                        prerequisites,
+                        assignments::Slice {
+                            target_ref,
+                            writes,
+                            resources,
+                            prerequisites,
+                            work_branch,
+                        },
                     )?,
                     Input::RetireAssignment {
                         assignment_id,

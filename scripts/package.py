@@ -141,6 +141,7 @@ def render_roles(host):
 # carries its method in its body; the files stay for reading on their own.
 INCLUDED = {
     "build": ["playbook-bugfix", "playbook-feature", "playbook-refactor", "playbook-prevent",
+              "playbook-orchestrate",
               "principles", "environment"],
     "plan": ["playbook-investigate", "playbook-ticket", "principles"],
     "review": ["playbook-review", "playbook-security", "playbook-performance", "principles"],
