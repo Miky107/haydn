@@ -182,6 +182,30 @@ with `--binaries DIR`.
 `python3 scripts/package.py marketplace` writes the tree that the release
 workflow publishes on the `marketplace` branch.
 
+### Everyday use
+
+Set up the runner once, at your terminal:
+
+```sh
+haydn setup runner --image YOUR_RUNNER_IMAGE        # a local container image with your toolchain
+haydn setup runner --tool npm --tool cargo          # or: directories a host process searches
+```
+
+Then ask for work in a repository that declares verifiers in `.haydn.toml`:
+
+1. At session start the agent is told to open a run before it changes files.
+2. It works on a task branch. The first time a verifier needs approval, it shows
+   `haydn approve ... --standing 10`. With a container runner, that one
+   confirmation also covers up to ten later candidates of the run.
+3. Close the session whenever you like. A new session on the same checkout and
+   branch is told which run is open and continues it when you ask.
+4. You confirm delivery. `haydn revoke-standing --run RUN_UUID` withdraws a
+   standing approval at any time.
+
+A rustup or nvm shim needs files under your home directory, which a host
+process does not see. Name the toolchain's own `bin` directory with `--path`,
+or use a container.
+
 ### Operator commands
 
 Approvals, resumes and checkpoints run in your terminal, and the agent shows
@@ -192,7 +216,7 @@ uses one.
 
 ### Requirements at run time
 
-Verification runs best in a local Docker or Podman container with an approved runner image that already contains the repository's toolchain. Docker is recommended, not required: `approve --runtime process` (or `auto` when no container client responds) runs the verifier as a host process in a scratch checkout, with a warning, and the receipt records that weaker isolation. A host process also runs under what limits the platform can apply: CPU time up to the deadline, open files, a process allowance, memory (`memory_mib`, 256 MiB by default; Linux only, because macOS does not enforce it) and no network (`unshare` on Linux, `sandbox-exec` on macOS). The receipt lists each as `enforcement` and says `not enforced`, with the reason, for any it could not apply. A host process gets a scratch `HOME` and only `PATH=/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin`, so a verifier whose program is installed elsewhere, such as under nvm or rustup, exits 127; the approval prompt shows that `PATH`. A root policy can demand containers with `[verification] isolation = "container"`. Run state lives in `~/.local/state/haydn/runs.sqlite3` unless you pass `--store FILE.sqlite3`. After installing a release that changes the store format, run `haydn store upgrade`; `haydn store backup --to PATH` writes an inspection-only copy. The core calls no network service and needs no API key; only the plugin wrapper downloads the release, once per version, and `external approvals` runs the GitHub CLI (`gh`, with its own sign-in) to read a pull request's reviews. Haydn never reads a token and never writes to GitHub.
+Verification runs best in a local Docker or Podman container with an approved runner image that already contains the repository's toolchain. Docker is recommended, not required: `approve --runtime process` (or `auto` when no container client responds) runs the verifier as a host process in a scratch checkout, with a warning, and the receipt records that weaker isolation. A host process also runs under what limits the platform can apply: CPU time up to the deadline, open files, a process allowance, memory (`memory_mib`, 256 MiB by default; Linux only, because macOS does not enforce it) and no network (`unshare` on Linux, `sandbox-exec` on macOS). The receipt lists each as `enforcement` and says `not enforced`, with the reason, for any it could not apply. A host process gets a scratch `HOME` and only `PATH=/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin`, after the directories you name with `setup runner --tool` or `--path`; a verifier whose program is elsewhere exits 127, and the approval prompt shows the `PATH`. A root policy can demand containers with `[verification] isolation = "container"`. Run state lives in `~/.local/state/haydn/runs.sqlite3` unless you pass `--store FILE.sqlite3`. After installing a release that changes the store format, run `haydn store upgrade`; `haydn store backup --to PATH` writes an inspection-only copy. The core calls no network service and needs no API key; only the plugin wrapper downloads the release, once per version, and `external approvals` runs the GitHub CLI (`gh`, with its own sign-in) to read a pull request's reviews. Haydn never reads a token and never writes to GitHub.
 
 ## What's inside
 
