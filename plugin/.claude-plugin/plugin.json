@@ -1,6 +1,6 @@
 {
   "name": "haydn",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Deterministic engineering facts for coding agents: discover a repository's own rules and verifiers, pin exact Git trees, and record verification, review, and delivery evidence.",
   "icon": "assets/icon.png"
 }
