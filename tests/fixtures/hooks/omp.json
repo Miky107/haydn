@@ -12,8 +12,8 @@
   {"name": "push of an undelivered candidate", "event": "pre-tool-use", "expect": "deny",
    "payload": {"cwd": "$REPO", "hook_event_name": "PreToolUse", "session_id": "omp-1", "tool_name": "Bash",
                "tool_input": {"command": "git push"}}},
-  {"name": "session starts", "event": "session-start", "expect": "silent",
+  {"name": "session starts", "event": "session-start", "expect": "advise",
    "payload": {"cwd": "$REPO", "hook_event_name": "SessionStart", "session_id": "omp-1", "source": "startup"}},
-  {"name": "session continues after a compaction", "event": "session-start", "expect": "silent",
+  {"name": "session continues after a compaction", "event": "session-start", "expect": "advise",
    "payload": {"cwd": "$REPO", "hook_event_name": "SessionStart", "session_id": "omp-1", "source": "compact"}}
 ]

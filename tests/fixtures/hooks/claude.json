@@ -35,7 +35,7 @@
   {"name": "a tool no policy reads", "event": "pre-tool-use", "expect": "silent",
    "payload": {"session_id": "s1", "transcript_path": "/tmp/s1.jsonl", "cwd": "$REPO", "hook_event_name": "PreToolUse",
                "tool_name": "Read", "tool_use_id": "t7", "tool_input": {"file_path": "$REPO/docs/notes.md"}}},
-  {"name": "session continues after a compaction", "event": "session-start", "expect": "silent",
+  {"name": "session continues after a compaction", "event": "session-start", "expect": "advise",
    "payload": {"session_id": "s1", "transcript_path": "/tmp/s1.jsonl", "cwd": "$REPO", "hook_event_name": "SessionStart",
                "source": "compact", "model": "m"}}
 ]

@@ -57,6 +57,8 @@ class HookTests(unittest.TestCase):
         self.assertEqual(schema_errors(reply, self.schema), [], reply)
         if reply.get("decision") == "block":
             return "hold", reply["reason"]
+        if reply.get("hookSpecificOutput", {}).get("hookEventName") == "SessionStart":
+            return "advise", reply["hookSpecificOutput"]["additionalContext"]
         if "hookSpecificOutput" in reply:
             self.assertEqual(reply["hookSpecificOutput"]["permissionDecision"], "deny")
             return "deny", reply["hookSpecificOutput"]["permissionDecisionReason"]
@@ -89,7 +91,7 @@ class HookTests(unittest.TestCase):
                 with self.subTest(host=host, case=case["name"]):
                     decision, reason = self.hook(case["event"], case["payload"], self.fixture.store)
                     self.assertEqual(decision, case["expect"])
-                    if decision in ("hold", "deny"):
+                    if decision in ("hold", "deny", "advise"):
                         self.assertIn(self.run, reason)
 
     def test_a_hold_names_the_agent_next_action(self):
@@ -117,6 +119,7 @@ class HookTests(unittest.TestCase):
         cases = self.cases("claude")
         missing = str(self.fixture.repo.parent / "missing" / "runs.sqlite3")
         for case in cases:
+            # The repository has no commit yet, so there is nothing to advise.
             expected = "proceed" if case["event"] == "stop" else "silent"
             self.assertEqual(self.hook(case["event"], case["payload"], missing)[0], expected)
             self.assertEqual(self.hook(case["event"], case["payload"],

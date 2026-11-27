@@ -16,7 +16,7 @@
   {"name": "push of an undelivered candidate", "event": "pre-tool-use", "expect": "deny",
    "payload": {"session_id": "s1", "turn_id": "u1", "transcript_path": null, "cwd": "$REPO", "hook_event_name": "PreToolUse",
                "model": "m", "tool_name": "Bash", "tool_use_id": "c3", "tool_input": {"command": "git push origin HEAD"}}},
-  {"name": "session starts", "event": "session-start", "expect": "silent",
+  {"name": "session starts", "event": "session-start", "expect": "advise",
    "payload": {"session_id": "s1", "transcript_path": null, "cwd": "$REPO", "hook_event_name": "SessionStart",
                "model": "m", "permission_mode": "default", "source": "startup"}}
 ]
