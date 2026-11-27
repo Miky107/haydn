@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Understands code and decides what to build - investigates how and why something works, designs changes, and writes or splits technical tickets with observable acceptance criteria. Use when asked how or why something works, how we should design or add support for something, to plan, specify, estimate scope, write or review a ticket or issue (investiga, diseña, planifica, ticket, historia), or before a change whose approach is open. Changes no product code; use build for that.
+description: Understands code and decides what to build - investigates how and why something works, designs changes, and writes or splits technical tickets with observable acceptance criteria. Use when asked how or why something works, how we should design or add support for something, to plan, specify, estimate scope, write or review a ticket or issue or to settle a vague idea about what to build (investiga, diseña, planifica, define una idea, ticket, historia), or before a change whose approach is open. Changes no product code; use build for that.
 ---
 
 # Understand and plan
@@ -14,6 +14,7 @@ These steps are yours to follow with or without the tool. Where a step names a `
 | The request | Playbook |
 | --- | --- |
 | How or why something works | [investigation](references/playbook-investigate.md) |
+| A vague idea, "what should we build", requirements to settle | [shape](references/playbook-shape.md) |
 | Design, plan, specify, split or write tickets | [design and tickets](references/playbook-ticket.md) |
 
 Follow the matching playbook before you act: it is a section of this skill (also a file under `references/`). Copy its steps into your task list, and mark each with its evidence or why it does not apply. [Principles](references/principles.md) apply to all of them; [roles](references/roles.md) say when to delegate.

@@ -197,6 +197,17 @@ class SessionStartTests(ContinuityCase):
         self.branch("task/other")
         self.assertNotIn("deny", shell("git reset --hard HEAD"))
 
+    def test_a_run_on_a_branch_ahead_of_the_target_starts_from_the_target(self):
+        base = self.commit()
+        self.branch("task/ahead")
+        ahead = self.fixture.tree({"more.txt": "x\n"})
+        self.fixture.git("update-ref", "HEAD", self.fixture.git(
+            "commit-tree", ahead, "-p", "HEAD", "-m", "work").strip())
+        run = json.loads(self.fixture.cli("start", "--store", self.fixture.store).stdout)["run_id"]
+        inspected = self.fixture.request(request("inspect", run_id=run))
+        self.assertEqual(inspected["baseline"], base, inspected)
+        self.assertEqual(inspected["delivery_policy"]["target_ref"], TARGET)
+
     def test_two_runs_of_a_branch_are_the_users_choice(self):
         self.commit()
         self.branch("task/one")

@@ -1,0 +1,1 @@
+../../../references/playbook-shape.md

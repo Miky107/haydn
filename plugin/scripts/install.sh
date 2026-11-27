@@ -79,8 +79,9 @@ platform() {
 
 fetch() {
     # fetch ASSET FILE
+    # Each client's failure stays quiet while another may still succeed.
     if command -v curl >/dev/null 2>&1 &&
-        curl -fsSL --connect-timeout 10 --retry 2 -o "$2" "$base/v$version/$1"; then
+        curl -fsSL --connect-timeout 10 --retry 2 -o "$2" "$base/v$version/$1" 2>/dev/null; then
         return 0
     fi
     if command -v wget >/dev/null 2>&1 && wget -q -O "$2" "$base/v$version/$1"; then

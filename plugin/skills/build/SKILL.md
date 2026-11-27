@@ -1,6 +1,6 @@
 ---
 name: build
-description: Changes code through evidence-first playbooks - features, bug fixes, refactors and stopping repeated mistakes - with a failing check before the change and acceptance criteria that hold delivery. Use when asked to implement, add, change, fix, debug, refactor or clean up code, open a pull request or fix its CI and review comments, or to stop a mistake from happening again (implementa, agrega, arregla, corrige, refactoriza).
+description: Changes code through evidence-first playbooks - features, bug fixes, refactors and stopping repeated mistakes - with a failing check before the change and acceptance criteria that hold delivery. Use when asked to implement, add, change, fix, debug, refactor or clean up code, open a pull request or fix its CI and review comments, or to stop a mistake from happening again or to work several tickets in parallel (implementa, agrega, arregla, corrige, refactoriza, responde los comentarios del PR, tickets en paralelo, parallel).
 ---
 
 # Build and fix
@@ -21,6 +21,10 @@ In a Git repository with a commit, whether or not it configures Haydn, do this b
 4. Write the failing check and run it: `scripts/haydn check VERIFIER`. Without a declared verifier: `scripts/haydn check NAME --source FILE -- COMMAND ARGS`, with a command the repository documents in FILE.
 
 When `check` reports `no_runner`, writing [the environment](references/environment.md) is your step; do it and check again. When the user corrects you, record it with `scripts/haydn notes add --kind correction`; when it names `earlier_corrections`, follow prevent it. Run the same `check` after the change; its output is your evidence, so do not also run the command by hand. The haydn skill covers delivery and every refusal.
+
+## Prove it as its user sees it
+
+When a criterion is about a request, a command or a screen, [check the running application](references/app-checks.md).
 
 ## Choose a playbook
 

@@ -90,6 +90,7 @@ pub fn start_run(
             format!("run {open} is already open for this checkout and branch"),
         ));
     }
+    let base = starting_point(context, repository)?;
     let request = Request::Submit {
         schema_version: 1,
         run_id: None,
@@ -97,8 +98,8 @@ pub fn start_run(
         expected_revision: None,
         input: Input::Open {
             repository: repository.to_owned(),
-            baseline: "HEAD".to_owned(),
-            policy_ref: "HEAD".to_owned(),
+            baseline: base.clone(),
+            policy_ref: base,
             scope,
             instruction_files,
             budgets: Vec::new(),
@@ -174,6 +175,30 @@ pub fn working_checkout(
     Ok(match (here, &run.checkout) {
         (Some(here), Some(bound)) if here.common_dir == bound.common_dir => here.path,
         _ => run.repository,
+    })
+}
+
+/// The ref a new run starts from: the delivery target when the checkout is
+/// already ahead of it, as on a branch with an open change, so the whole
+/// change is measured and the target's policy governs it. `HEAD` otherwise.
+fn starting_point(context: RunContext<'_>, directory: &Path) -> Result<String> {
+    let head = "HEAD".to_owned();
+    let repository = context.repositories.open(directory)?;
+    let Ok(tree) = repository.tree(&head) else {
+        return Ok(head);
+    };
+    let delivery = |tree: &str| {
+        crate::repository::policy_on_tree(repository.as_ref(), tree, &[], &[])
+            .ok()
+            .and_then(|policy| policy.delivery)
+    };
+    let Some(policy) = delivery(&tree) else {
+        return Ok(head);
+    };
+    let target = policy.target_ref;
+    Ok(match repository.tree(&target) {
+        Ok(there) if there != tree && delivery(&there).is_some() => target,
+        _ => head,
     })
 }
 

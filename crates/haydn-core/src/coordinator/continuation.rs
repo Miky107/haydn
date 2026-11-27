@@ -101,9 +101,10 @@ pub(super) struct ContinuationSummary {
 
 impl ContinueReport {
     /// The last step left an observation outstanding, so asking again later
-    /// can move the run.
+    /// can move the run. A delivery that stayed refused is not one.
     pub fn waiting(&self) -> bool {
         matches!(self.stop, Stop::Repeated { .. })
+            && matches!(self.next_action, NextAction::ReconcileAttempt { .. })
     }
 }
 

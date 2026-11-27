@@ -143,9 +143,10 @@ INCLUDED = {
     "build": ["playbook-bugfix", "playbook-feature", "playbook-refactor", "playbook-prevent",
               "playbook-orchestrate",
               "playbook-ship",
-              "principles", "environment"],
-    "plan": ["playbook-investigate", "playbook-ticket", "principles"],
-    "review": ["playbook-review", "playbook-security", "playbook-performance", "principles"],
+              "principles", "environment", "app-checks"],
+    "plan": ["playbook-investigate", "playbook-shape", "playbook-ticket", "principles"],
+    "review": ["playbook-review", "playbook-security", "playbook-performance", "principles",
+               "app-checks"],
 }
 LINK = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
 

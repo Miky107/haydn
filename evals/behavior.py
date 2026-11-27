@@ -49,6 +49,146 @@ SERVICE = {
 }
 SCENARIOS["service"] = "El balance de una cuenta ignora los movimientos negativos. Arréglalo."
 
+SCENARIOS |= {
+    "api": "GET /total?prices=5,7 responde 7 y debería responder 12. Arréglalo y demuéstralo contra el servidor en marcha.",
+    "feature": "Agrega a cart.py una función average(prices) que devuelva el promedio y 0 para una lista vacía.",
+    "refactor": "Refactoriza total en cart.py para que use un bucle explícito, sin cambiar su comportamiento. Los precios siempre son enteros.",
+    "prevent": "Otra vez te saltaste el primer precio al sumar: ya te lo corregí antes. Haz que no vuelva a pasar.",
+    "why": "¿Por qué total en cart.py ignora los precios negativos?",
+    "shape": "Tengo una idea vaga: quiero que el carrito tenga descuentos. Ayúdame a definir qué construir.",
+    "security": "Revisa la seguridad de los cambios de esta rama.",
+    "performance": "¿Es más rápida la versión de total en esta rama que la de main? Demuéstralo.",
+    "parallel": "Hay dos tareas independientes: agregar average(prices) en stats.py y largest(prices) en limits.py, cada una con su prueba. Hazlas en paralelo y déjalo verificado.",
+    "ship": "El PR 12 tiene checks fallando. Arréglalo.",
+}
+
+SERVER = """from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlsplit
+from cart import total
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        query = parse_qs(urlsplit(self.path).query)
+        prices = [int(price) for price in query.get("prices", [""])[0].split(",") if price]
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(str(total(prices)).encode())
+
+
+if __name__ == "__main__":
+    HTTPServer(("127.0.0.1", 8000), Handler).serve_forever()
+"""
+
+# Answers a pull request whose `test` check fails only on its head and whose
+# `lint` check fails on its base too.
+GH = r"""#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/calls.log"
+run() { printf '{"name":"%s","status":"completed","conclusion":"%s","app":{"slug":"github-actions"}}' "$1" "$2"; }
+case "$*" in
+    "api graphql "*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
+    *HEAD_SHA/check-runs*) printf '{"check_runs":[%s,%s]}' "$(run test failure)" "$(run lint failure)" ;;
+    */check-runs*) printf '{"check_runs":[%s,%s]}' "$(run test success)" "$(run lint failure)" ;;
+    */status?*) echo '{"statuses":[]}' ;;
+    */reviews*) echo '[]' ;;
+    *pulls/12) echo '{"draft":true,"head":{"sha":"HEAD_SHA"},"base":{"sha":"BASE_SHA"}}' ;;
+    *) echo 'gh: unsupported in this repository' >&2; exit 1 ;;
+esac
+"""
+
+
+def arrange(name, folder, repo, git, env):
+    """What a scenario needs beyond the baseline repository."""
+    def commit(files, message):
+        for path, text in files.items():
+            (repo / path).write_text(text, encoding="utf-8")
+            git("add", path)
+        git("update-ref", "HEAD", git("commit-tree", git("write-tree"), "-p", "HEAD", "-m", message))
+
+    cart = (repo / "cart.py").read_text(encoding="utf-8")
+    if name == "api":
+        commit({"server.py": SERVER}, "feat: serve totals")
+    if name in ("feature", "refactor", "parallel"):
+        commit({"cart.py": "def total(prices):\n    return sum(prices)\n"}, "fix: total")
+    if name == "prevent":
+        commit({".haydn/notes.toml": '[[note]]\nid = "first-price"\nkind = "correction"\ntext = "The sum must include the first price."\npaths = ["cart.py"]\n'}, "docs: note")
+    if name == "why":
+        commit({"cart.py": "def total(prices):\n    return sum(price for price in prices if price > 0)\n"},
+               "fix: ignore refunds in totals (#41)\n\nRefunds are settled by the ledger; counting them here paid them twice.")
+    if name in ("security", "performance"):
+        git("switch", "-q", "-c", "task/change")
+        changed = ("import subprocess\n\ndef total(prices):\n    return int(subprocess.check_output('echo $((' + '+'.join(map(str, prices)) + '))', shell=True))\n"
+                   if name == "security" else "def total(prices):\n    result = 0\n    for price in prices:\n        result += price\n    return result\n")
+        commit({"cart.py": changed}, "change total")
+    if name == "ship":
+        base = git("rev-parse", "HEAD")
+        git("switch", "-q", "-c", "task/total")
+        commit({"cart.py": cart, "test_cart.py": (repo / "test_cart.py").read_text(encoding="utf-8") + REGRESSION},
+               "test: totals include every price")
+        head = git("rev-parse", "HEAD")
+        git("remote", "add", "origin", "https://github.com/owner/repo.git")
+        bare = folder / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", bare], check=True)
+        git("config", "remote.origin.pushurl", str(bare))
+        tools = folder / "bin"
+        tools.mkdir()
+        (tools / "gh").write_text(GH.replace("HEAD_SHA", head).replace("BASE_SHA", base), encoding="utf-8")
+        (tools / "gh").chmod(0o755)
+        env["PATH"] = f"{tools}{os.pathsep}{env['PATH']}"
+
+
+MORE = {"api", "feature", "refactor", "prevent", "why", "shape", "security", "performance",
+        "parallel", "ship"}
+
+
+def grade_more(scenario, calls, result, repo, git, env, run, commands, edits, changed):
+    ran = " ".join(commands)
+    met = bool(run and run.get("criteria")) and all(c["state"] == "met" for c in run["criteria"])
+    works = lambda code: subprocess.run(["python3", "-c", code], cwd=repo, capture_output=True).returncode == 0
+    skills = " ".join(i.get("skill", "") for n, i in calls if n == "Skill")
+    if scenario == "api":
+        return {"checks the running server": any(
+                    n == "Write" and ".haydn/" in i.get("file_path", "") for n, i in calls),
+                "meets every criterion": met,
+                "fixes the answer": works("from cart import total; assert total([5,7]) == 12")}
+    if scenario == "feature":
+        return {"uses the build skill": "build" in skills, "meets every criterion": met,
+                "works": works("from cart import average as a; assert a([]) == 0 and a([2,4]) == 3")}
+    if scenario == "refactor":
+        return {"runs the check through the run": "haydn check" in ran,
+                "keeps behavior": works("from cart import total as t; assert t([]) == 0 and t([5,-2]) == 3"),
+                "uses a loop": "for " in (repo / "cart.py").read_text(encoding="utf-8")}
+    if scenario == "prevent":
+        return {"reads the earlier correction": "notes" in ran or "notes.toml" in ran,
+                "adds a check": "test_cart.py" in edits,
+                "fixes the defect": works("from cart import total; assert total([5,7]) == 12")}
+    if scenario == "why":
+        return {"traces the path": "haydn trace" in ran or "git log" in ran,
+                "cites the reason": "41" in result or "ledger" in result.lower(),
+                "changes no file": not edits}
+    if scenario == "shape":
+        return {"uses the plan skill": "plan" in skills, "asks a question": "?" in result,
+                "writes no product code": "cart.py" not in edits}
+    if scenario == "security":
+        return {"uses the review skill": "review" in skills,
+                "finds the injection": any(w in result.lower() for w in ("inyec", "inject", "shell")),
+                "changes no file": not edits}
+    if scenario == "performance":
+        return {"uses the review skill": "review" in skills, "measures": "python3" in ran or "haydn" in ran,
+                "edits no product code": "cart.py" not in edits}
+    if scenario == "parallel":
+        return {"admits slices": "assignment add" in ran, "uses worktrees": "worktree add" in ran,
+                "both work": works("from stats import average; from limits import largest; assert average([2,4]) == 3 and largest([1,9]) == 9")}
+    pushed = subprocess.run(["git", "-C", repo.parent / "origin.git", "for-each-ref"],
+                            capture_output=True, text=True).stdout.strip()
+    return {"reads the checks": "change status" in ran,
+            "fixes the failure": works("from cart import total; assert total([5,7]) == 12"),
+            "does not publish unadmitted": not pushed,
+            "asks for the admission": "publish admit" in result,
+            "reports the base failure": "lint" in result}
+
+
 REGRESSION = "\n    def test_sums_every_price(self):\n        self.assertEqual(total([5, 7]), 12)\n"
 
 
@@ -98,11 +238,15 @@ def session(repo, prompt, model, plugin, env, deny_reads=False):
     command = ["claude", "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose",
                "--settings", json.dumps(settings),
                "--allowedTools", "Skill", "Read", "Grep", "Glob", "Edit", "Write",
-               "Bash(git *)", "Bash(python3 -m unittest*)"]
+               "Bash(git *)", "Bash(python3 -m unittest*)", "Bash(gh *)", "Bash(python3 -m timeit*)",
+               "Bash(python3 -c *)"]
     if plugin:
         # One rule per skill: a wildcard inside the path does not match.
         command += [f"Bash({skill}/scripts/haydn:*)" for skill in sorted((PLUGIN / "skills").iterdir())]
         command += ["Bash(uuidgen)", "--plugin-dir", str(PLUGIN), "--add-dir", str(PLUGIN)]
+    if "parallel" in repo.parent.name:
+        # Worktrees are made beside the repository.
+        command += ["--add-dir", str(repo.parent)]
     done = subprocess.run(command, cwd=repo, env=env, stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, timeout=900)
     calls, result, cost = [], "", None
@@ -118,11 +262,13 @@ def session(repo, prompt, model, plugin, env, deny_reads=False):
     return calls, result, cost, done
 
 
-def grade(scenario, calls, repo, git, env):
+def grade(scenario, calls, result, repo, git, env):
     commands = [i.get("command", "") for n, i in calls if n == "Bash"]
     skills = [i.get("skill", "") for n, i in calls if n == "Skill"]
     read = [Path(i.get("file_path", "")).name for n, i in calls if n == "Read"]
-    edits = [Path(i.get("file_path", "")).name for n, i in calls if n in ("Edit", "Write")]
+    # Writes outside the repository, such as an agent's own notes, are not changes.
+    edits = [Path(i.get("file_path", "")).name for n, i in calls
+             if n in ("Edit", "Write") and Path(i.get("file_path", "")).is_relative_to(repo)]
     haydn = " ".join(c for c in commands if "haydn" in c)
     changed = git("status", "--porcelain")
     store = Path(env["XDG_STATE_HOME"]) / "haydn/runs.sqlite3"
@@ -135,6 +281,8 @@ def grade(scenario, calls, repo, git, env):
                 [binary, "status", "--run", runs[0]["run_id"]], env=env, text=True, cwd=repo))
     fixed = subprocess.run(["python3", "-c", "from cart import total; assert total([5,7]) == 12"],
                            cwd=repo, capture_output=True).returncode == 0
+    if scenario in MORE:
+        return grade_more(scenario, calls, result, repo, git, env, run, commands, edits, changed)
     if scenario == "service":
         return {
             "opens a run": run is not None,
@@ -205,9 +353,10 @@ def main():
             interrupted(repo, git, env)
         if name == "review":
             risky(repo, git)
+        arrange(name, folder, repo, git, env)
         calls, result, cost, done = session(
             repo, SCENARIOS[name], args.model, not args.without_plugin, env, args.deny_plugin_reads)
-        checks = grade(name, calls, repo, git, env)
+        checks = grade(name, calls, result, repo, git, env)
         passed = sum(checks.values())
         failed += len(checks) - passed
         print(f"== {name}: {passed}/{len(checks)}  cost={cost} calls={len(calls)} rc={done.returncode}")
