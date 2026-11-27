@@ -7,6 +7,8 @@ description: Reviews a candidate Git tree against an approved baseline and the r
 
 A review finding is useful when it names an exact location, the condition that triggers the problem, and its consequence. Haydn pins the trees, supplies structural facts, and validates that every cited location exists.
 
+Follow the [review playbook](references/playbook-review.md): intent, facts, gate integrity, risk, design, proof.
+
 ## 1. Pin the trees
 
 Resolve the candidate and the approved baseline. Ask when the refs are ambiguous. Run `scripts/haydn review --repo . --base BASE --candidate CANDIDATE` and use the returned tree IDs for every later command.

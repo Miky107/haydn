@@ -1,6 +1,6 @@
 ---
 name: haydn
-description: Starts, continues and inspects Haydn engineering runs, and answers repository questions with Haydn's deterministic commands. Use before editing files in a repository that has a .haydn.toml, when the session start names an open Haydn run, when the user says continue or resume (continúa, retoma), names a run, or asks what changed, what applies, or what is verified for a Git tree.
+description: Routes engineering work through a verified playbook (feature, bug fix, refactor, investigation, technical tickets, review, performance, security) and starts, continues and inspects Haydn runs. Use before editing files in a repository that has a .haydn.toml, when asked to build, fix, refactor, plan or ticket a change, when the session start names an open Haydn run, when the user says continue or resume (continúa, retoma), names a run, or asks what changed, what applies, or what is verified for a Git tree.
 ---
 
 # Start or continue a Haydn run
@@ -17,6 +17,24 @@ Do this before you read code, plan or edit. The user should never have to give y
 4. When the session start said nothing and the request refers to earlier work, run `scripts/haydn runs list` and ask the user to choose.
 
 After each step, keep going while the next action is yours. Stop only for the operator, a refusal, or a finished task.
+
+## Choose the playbook
+
+Read the one that matches before you act, copy its steps into your task list, and mark each with its evidence or why it does not apply. A task that fits several starts with the first row that matches.
+
+| The request | Playbook |
+| --- | --- |
+| Something fails, regressed or behaves wrongly | [bug fix](references/playbook-bugfix.md) |
+| Plan, specify, split or write tickets; "how should we build" | [design and tickets](references/playbook-ticket.md) |
+| New or changed behavior | [feature](references/playbook-feature.md) |
+| Restructure without changing behavior | [refactor](references/playbook-refactor.md) |
+| How or why something works | [investigation](references/playbook-investigate.md) |
+| Review a branch, diff or pull request | [review](references/playbook-review.md) |
+| Faster, cheaper, or a performance claim | [performance](references/playbook-performance.md) |
+| Authentication, authorization, secrets, input handling, dependencies | [security](references/playbook-security.md) |
+| The same mistake again, or a correction to remember | [prevent it](references/playbook-prevent.md) |
+
+[Principles](references/principles.md) apply to every playbook. [Roles](references/roles.md) say when to delegate and what each helper returns. A question that needs no change needs no run.
 
 ## Use a command before you reason
 

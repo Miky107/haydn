@@ -7,6 +7,8 @@ description: Explains unfamiliar code and finds the cause of failures using fact
 
 Investigation goes wrong when a guess is treated as a finding. Pin the content, collect facts with Haydn, and keep hypotheses separate from observations.
 
+For a failure, follow the [bug fix playbook](references/playbook-bugfix.md); for how or why, the [investigation playbook](references/playbook-investigate.md).
+
 ## Start with these commands
 
 Run them before you read source files or delegate. Without them nothing ties your answer to a version of the code.

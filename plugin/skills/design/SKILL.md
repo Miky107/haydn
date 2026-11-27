@@ -7,6 +7,8 @@ description: Develops a design decision for a repository change from its existin
 
 A design is only as good as the facts it rests on. Establish the facts with Haydn first, then reason about the options.
 
+Follow the [design and tickets playbook](references/playbook-ticket.md) when the outcome is a decision or tickets.
+
 ## 1. Establish what applies
 
 Run these commands first, once for each repository the change touches. A new repository with no commit has no tree to pin: say so, take the rules from the repositories it must fit with, and run `discover` on it after its first commit.
