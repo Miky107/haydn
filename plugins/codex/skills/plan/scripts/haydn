@@ -1,0 +1,71 @@
+#!/bin/sh
+# Run the Haydn executable that belongs to this installed plugin.
+#
+# Every skill carries a copy of this wrapper at scripts/haydn. It resolves the
+# executable in this order:
+#
+#   1. $HAYDN_BIN;
+#   2. the plugin's bundled libexec/haydn (packages built with binaries);
+#   3. the release cache, $HAYDN_HOME/VERSION/bin/haydn, where HAYDN_HOME
+#      defaults to ${XDG_DATA_HOME:-$HOME/.local/share}/haydn;
+#   4. `haydn` on PATH, when it reports this plugin's version;
+#   5. otherwise install.sh downloads this version's release into the cache,
+#      verifying its checksum, and the wrapper runs it.
+#
+# It adds nothing to the arguments except, for `discover`, the instruction file
+# names below, and for `doctor`, the host executables below. The core
+# recognizes only tool-neutral sources (README.md, CONTRIBUTING.md, build
+# files, CI workflows); coding-agent instruction files and hosts are a plugin
+# concern, so the plugin names them here.
+set -eu
+
+HAYDN_VERSION="0.3.0"
+INSTRUCTION_FILES="AGENTS.md CLAUDE.md CLAUDE.local.md GEMINI.md"
+HOSTS="claude codex cursor-agent opencode omp"
+
+here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+root="$(CDPATH= cd -- "$here/../../.." && pwd)"
+cache="${HAYDN_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/haydn}/$HAYDN_VERSION/bin/haydn"
+
+if [ -n "${HAYDN_BIN:-}" ]; then
+    haydn="$HAYDN_BIN"
+elif [ -x "$root/libexec/haydn" ]; then
+    haydn="$root/libexec/haydn"
+elif [ -x "$cache" ]; then
+    haydn="$cache"
+elif command -v haydn >/dev/null 2>&1 &&
+    [ "$(haydn --version 2>/dev/null || true)" = "haydn $HAYDN_VERSION" ]; then
+    haydn="$(command -v haydn)"
+elif [ "${1:-}" = hook ]; then
+    # A host hook never downloads; without an executable it allows.
+    [ "${2:-}" = stop ] && printf '%s\n' '{"continue":true}'
+    exit 0
+elif [ -f "$here/install.sh" ] && haydn="$(sh "$here/install.sh" --quiet)"; then
+    :
+else
+    printf '%s\n' "haydn: no executable for $HAYDN_VERSION. Run $here/install.sh, or set HAYDN_BIN." >&2
+    exit 127
+fi
+
+if [ "${1:-}" = discover ]; then
+    shift
+    for name in $INSTRUCTION_FILES; do
+        set -- "$@" --instruction-file "$name"
+    done
+    exec "$haydn" discover "$@"
+fi
+if [ "${1:-}" = start ]; then
+    shift
+    for name in $INSTRUCTION_FILES; do
+        set -- "$@" --instruction-file "$name"
+    done
+    exec "$haydn" start "$@"
+fi
+if [ "${1:-}" = doctor ]; then
+    shift
+    for name in $HOSTS; do
+        set -- "$@" --host "$name"
+    done
+    exec "$haydn" doctor "$@"
+fi
+exec "$haydn" "$@"

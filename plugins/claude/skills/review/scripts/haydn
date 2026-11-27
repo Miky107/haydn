@@ -19,7 +19,7 @@
 # concern, so the plugin names them here.
 set -eu
 
-HAYDN_VERSION="0.2.0"
+HAYDN_VERSION="0.3.0"
 INSTRUCTION_FILES="AGENTS.md CLAUDE.md CLAUDE.local.md GEMINI.md"
 HOSTS="claude codex cursor-agent opencode omp"
 
@@ -53,6 +53,13 @@ if [ "${1:-}" = discover ]; then
         set -- "$@" --instruction-file "$name"
     done
     exec "$haydn" discover "$@"
+fi
+if [ "${1:-}" = start ]; then
+    shift
+    for name in $INSTRUCTION_FILES; do
+        set -- "$@" --instruction-file "$name"
+    done
+    exec "$haydn" start "$@"
 fi
 if [ "${1:-}" = doctor ]; then
     shift

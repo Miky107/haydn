@@ -10,6 +10,8 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | --- | --- |
 | Can this machine run haydn and the repository's verifiers? | `doctor [--repo PATH] [--store PATH]`; each item is `ok`, `warning` or `missing` with a `fix` |
 | Which rules, verifiers, and instruction sources apply to a tree? | `discover --repo . --policy-ref REF [--scope PATH]... [--intent TERM] [--instruction-source PATH]...` |
+| Did the change touch anything that verifies it? | `integrity --repo . --base TREE_ID --candidate TREE_ID`: leads such as removed or changed tests, rewritten expectations, policy, pipeline, verifier inputs and `.haydn/` |
+| What has the team written down about this code, and is it still current? | `notes --repo . [--ref REF] [--query WORDS] [--path PATH]` |
 | What exactly is this source on that tree? | `read-source --repo . --tree TREE_ID --path PATH` |
 | What changed between two trees, pinned to tree IDs? | `review --repo . --base REF --candidate REF` |
 | Which functions and calls changed? | `structural --repo . --base TREE_ID --candidate TREE_ID [--run RUN_UUID --store PATH]` |
@@ -54,8 +56,11 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Move an assignment's target ref to its commit | `integrate [--store PATH] --run RUN_UUID --assignment ASSIGNMENT_UUID --commit COMMIT --request-id UUID` |
 | Stop one attempt: retire a reservation or stop its execution | `cancel [--store PATH] --run RUN_UUID --attempt ATTEMPT_UUID --request-id UUID [runner options]` |
 | How did a run reach its current state? | `history [--store PATH] --run RUN_UUID` |
-| Where does a run stand, and what runs next? | `status [--store PATH] --run RUN_UUID` |
-| Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] --run RUN_UUID --request-id ID --max-transitions N` |
+| Open a run for this checkout on its committed policy | `start [--store PATH] [--repo PATH] [--scope PATH]... [--instruction-file NAME]...` |
+| Record a behavior delivery must wait for | `criterion add [--store PATH] [--run RUN_UUID] --id ID (--check VERIFIER [--case NAME] \| --attest WHO) [--existing] STATEMENT` |
+| Run one check on the working copy and wait for the result | `check [--store PATH] [--run RUN_UUID] VERIFIER [--subject TREE_ID] [--source FILE -- COMMAND ARGS...]` |
+| Where does a run stand, and what runs next? | `status [--store PATH] [--run RUN_UUID]` |
+| Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] [--run RUN_UUID] [--request-id ID] [--max-transitions N]` |
 | Which review findings does a run hold, and how was each settled? | `findings [--store PATH] --run RUN_UUID` |
 | Which changes fall outside the run's scope, and how can each be resolved? | `scope-review [--store PATH] --run RUN_UUID [--subject TREE_ID]` |
 | Propose a restriction that would prevent a recurring error | `propose-restriction [--store PATH] --run RUN_UUID --revision REV --request-id UUID < proposal.json` |
@@ -71,6 +76,8 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | What would a commit, the index, the working tree or a patch need before delivery? | `preview [--store PATH] --run RUN_UUID --request-id UUID (--subject TREE_ID \| --staged \| --working-tree [--include PATH]... \| --patch FILE --base TREE_ID)` |
 
 A refusal naming `store upgrade` means the store predates this build: report it and upgrade only when the operator asks. A store under maintenance keeps state changes pending; retry after it ends. A backup passed as `--store` answers reads but never admits or launches work.
+
+`start`, `criterion add`, `check`, `status` and `continue` take the only run bound to this checkout and branch when `--run` is omitted. `check` snapshots the working copy (tracked changes and untracked files Git does not ignore) without touching the index, reuses an unsettled attempt for the same command and tree, and prints the outcome, the end of each output stream, the criteria and the next action. A criterion proved by a check needs the same command to have failed on another tree, unless it is `--existing`; when the policy declares no verifier, `--check NAME` names the documented command you then run under that name.
 
 `status` reports a run's holds, current attempt, lease and `next_action`. The next action comes from the stored run alone, so the same records give the same action. It names who runs it (`agent` or `operator`), the exact `argv`, and the request for standard input. Its request ID derives from the run, its revision and the step, so run the command exactly as written; running it again replays the recorded response. Run `status` or `continue` instead of sleeping or polling. The lease is renewed by every recorded change and reads `expired` after 30 minutes without one. It is advisory and never moves ownership.
 
@@ -126,6 +133,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 
 | Decision | Command |
 | --- | --- |
+| Attest a criterion a person judges, or drop one | `criterion attest --run RUN_UUID --criterion ID --subject TREE_ID --revision REV --request-id UUID`; `criterion drop --run RUN_UUID --criterion ID --revision REV --request-id UUID --reason TEXT` |
 | Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID [--standing USES] [--docker-bin PATH --docker-socket PATH --runner-image sha256:ID] [--runtime container\|process\|auto] [--process-path DIRS]` |
 | Remember the runner, so approving needs no runner flags | `setup runner [--repo PATH] [--image IMAGE] [--docker-bin PATH] [--docker-socket PATH] [--tool NAME]... [--path DIR]...` |
 | Change the run's allowed paths | `revise-scope --run RUN_UUID --revision REV --request-id UUID (--scope PATH... \| --all) --reason TEXT` |
@@ -146,6 +154,10 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 `--standing USES` (1 to 100) also approves that many later attempts of the same verifier in the same run, on the same container runner, without another confirmation: such an attempt is reserved already `approved` and `status` names its `standing_approval` and the uses left. It ends when the verifier, policy tree, run paths or task change; a paused run uses none; a host process never gets one. `revoke-standing --run RUN_UUID` withdraws every one of them. It only narrows authority, so you may run it.
 
 `setup runner` writes the `[runner]` table of the operator's user config (`~/.config/haydn/config.toml`): the container client, socket and image ID, and the directories a host process searches before the system ones (`--tool npm` saves where `npm` is on the operator's `PATH`). `--repo` limits the image and directories to one repository. Flags on `approve` override it.
+
+## Automatic decisions
+
+`continue` approves a reserved attempt for a container runner and records a delivery that meets its policy, without a confirmation. It builds the runner from the candidate's `.haydn/Dockerfile` ([environment](environment.md)), or uses the image of `setup runner`. A host process is always approved by the operator. Delivery waits for the operator when the candidate added or changed any file under `.haydn/`. Either decision becomes manual with `approval = "manual"` under the root `[verification]` table, `confirmation = "manual"` under `[delivery]`, or `approval` or `delivery = "manual"` under `[automation]` in the operator's user config.
 
 ## Gates and host hooks
 

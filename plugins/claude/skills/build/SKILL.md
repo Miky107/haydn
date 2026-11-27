@@ -1,0 +1,36 @@
+---
+name: build
+description: Changes code through evidence-first playbooks - features, bug fixes, refactors and stopping repeated mistakes - with a failing check before the change and acceptance criteria that hold delivery. Use when asked to implement, add, change, fix, debug, refactor or clean up code, or to stop a mistake from happening again (implementa, agrega, arregla, corrige, refactoriza).
+---
+
+# Build and fix
+
+Make the smallest change that meets every criterion, and prove it.
+
+These steps are yours to follow with or without the tool. Where a step names a `scripts/haydn` command and it cannot run (not a Git repository, no commit, no executable), do the step with your own tools and mark that evidence as unrecorded.
+
+`scripts/haydn` is in this skill's own directory.
+
+## Record before you edit
+
+In a Git repository with a commit, whether or not it configures Haydn, do this before the first edit:
+
+1. On the default branch, `git switch -c task/NAME`.
+2. `scripts/haydn start`, unless the session start names an open run.
+3. `scripts/haydn criterion add --id ID --check VERIFIER "behavior"` for each required behavior.
+4. Write the failing check and run it: `scripts/haydn check VERIFIER`. Without a declared verifier: `scripts/haydn check NAME --source FILE -- COMMAND ARGS`, with a command the repository documents in FILE.
+
+When `check` reports `no_runner`, writing [the environment](references/environment.md) is your step; do it and check again. Run the same `check` after the change; its output is your evidence, so do not also run the command by hand. The haydn skill covers delivery and every refusal.
+
+## Choose a playbook
+
+Before choosing, run `scripts/haydn extension list --repo . --policy-ref HEAD`; a team playbook that covers the request comes first, read with `extension show`.
+
+| The request | Playbook |
+| --- | --- |
+| Something fails, regressed or behaves wrongly | [bug fix](references/playbook-bugfix.md) |
+| New or changed behavior | [feature](references/playbook-feature.md) |
+| Restructure without changing behavior | [refactor](references/playbook-refactor.md) |
+| The same mistake again, or a correction to remember | [prevent it](references/playbook-prevent.md) |
+
+Read the matching playbook before you act, copy its steps into your task list, and mark each with its evidence or why it does not apply. [Principles](references/principles.md) apply to all of them; [roles](references/roles.md) say when to delegate.
