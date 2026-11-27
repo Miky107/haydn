@@ -1,5 +1,5 @@
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -25,7 +25,7 @@ use haydn_core::analysis::units;
 use haydn_core::catalog::{self, report};
 use haydn_core::coordinator::{
     ports::{
-        Clock, ExecutionBackend, Executor, Operator, ProviderApprovals, RunContext,
+        Clock, ExecutionBackend, Executor, Ids as _, Operator, ProviderApprovals, RunContext,
         RunnerOptions as _, TrialRunner,
     },
     respond,
@@ -35,6 +35,7 @@ use serde::Serialize;
 use haydn_core::receipts::{self, Signer, SignerTrust, Trust};
 use haydn_core::repository::{self, RepositoryView};
 use haydn_core::subject::Selection;
+use haydn_core::user_config::{RepositoryRunner, RunnerChoice, RunnerSettings, UserConfig};
 use haydn_core::{Result, checkpoint, commands, contract, coordinator, isolation, review};
 
 #[derive(Parser)]
@@ -527,8 +528,24 @@ enum Command {
         run: String,
         #[arg(long)]
         attempt: String,
+        /// Also approve up to this many later attempts of the same verifier in this run,
+        /// on the same container runner.
+        #[arg(long, value_name = "USES")]
+        standing: Option<u32>,
         #[command(flatten)]
         runner: RunnerOptions,
+    },
+    /// Withdraw every standing approval of a run. Attempts already approved keep theirs.
+    RevokeStanding {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+    },
+    /// Save settings in the operator's own config, confirmed at an interactive terminal.
+    Setup {
+        #[command(subcommand)]
+        action: SetupAction,
     },
     /// Pause a run before its next admission, launch or delivery. Only the local operator
     /// continues it, with `checkpoint continue --hold <pause id>`.
@@ -1139,12 +1156,19 @@ impl Backend {
     fn cli_args(&self) -> Vec<std::ffi::OsString> {
         match self {
             Self::Container(backend) => backend.cli().cli_args(),
-            Self::Process(_) => vec!["--runtime".into(), "process".into()],
+            Self::Process(backend) => ProcessRunnerOptions
+                .arguments(&backend.identity())
+                .unwrap_or_default()
+                .into_iter()
+                .map(Into::into)
+                .collect(),
         }
     }
 
-    fn process(store: &SqliteRunStore) -> Result<Self> {
-        Ok(Self::Process(ProcessBackend::beside(store.path())?))
+    fn process(store: &SqliteRunStore, toolchain: Vec<PathBuf>) -> Result<Self> {
+        Ok(Self::Process(
+            ProcessBackend::beside(store.path())?.with_toolchain(toolchain)?,
+        ))
     }
 }
 
@@ -1160,7 +1184,14 @@ impl coordinator::ports::RunnerOptions for LocalRunnerOptions {
             .or_else(|| OciRunnerOptions.arguments(identity))
     }
 
-    fn unapproved(&self) -> Vec<String> {
+    fn unapproved(&self, repository: &Path) -> Vec<String> {
+        // A configured runner needs no flags. A config that cannot be read
+        // is reported when `approve` loads it.
+        if config::load_default()
+            .is_ok_and(|config| config.runner.choose(repository).container.is_some())
+        {
+            return Vec::new();
+        }
         let container = *self.0.get_or_init(|| {
             isolation::RuntimeReadiness::probe(&PathProbe::from_env()).container_runtime_responded
         });
@@ -1214,6 +1245,9 @@ struct RunnerOptions {
     /// Approval defaults to `container` with the Docker flags and to `auto` without them.
     #[arg(long, value_enum)]
     runtime: Option<RuntimeChoice>,
+    /// Directories, separated by ':', a host process searches before the system ones.
+    #[arg(long, conflicts_with = "docker_bin")]
+    process_path: Option<String>,
 }
 
 impl RunnerOptions {
@@ -1225,17 +1259,59 @@ impl RunnerOptions {
 
     fn backend(self, store: &SqliteRunStore) -> Result<Option<Backend>> {
         if let Some(RuntimeChoice::Process) = self.runtime {
-            return Backend::process(store).map(Some);
+            return Backend::process(store, self.toolchain()).map(Some);
         }
         Ok(self
             .oci()?
             .map(|cli| Backend::Container(OciBackend::new(cli))))
     }
 
+    fn toolchain(&self) -> Vec<PathBuf> {
+        self.process_path
+            .iter()
+            .flat_map(|path| path.split(':'))
+            .map(PathBuf::from)
+            .collect()
+    }
+
+    /// Fill what the flags leave open from the operator's `[runner]`
+    /// config for this repository. Flags always win.
+    fn configured(mut self, choice: RunnerChoice) -> Self {
+        let process = matches!(self.runtime, Some(RuntimeChoice::Process));
+        if !process
+            && self.docker_bin.is_none()
+            && let Some((bin, socket, image)) = choice.container
+        {
+            self.docker_bin = Some(bin);
+            self.docker_socket = Some(socket);
+            self.runner_image = Some(image);
+        }
+        if self.docker_bin.is_none() && self.process_path.is_none() && !choice.toolchain.is_empty()
+        {
+            self.process_path = Some(
+                choice
+                    .toolchain
+                    .iter()
+                    .map(|directory| directory.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(":"),
+            );
+        }
+        self
+    }
+
     /// The runner an approval recorded, when its identity names one.
     fn approved(store: &SqliteRunStore, identity: &str) -> Result<Option<Backend>> {
-        if ProcessRunnerOptions.arguments(identity).is_some() {
-            return Backend::process(store).map(Some);
+        if let Some(arguments) = ProcessRunnerOptions.arguments(identity) {
+            let process_path = arguments.get(3).cloned();
+            return Self {
+                docker_bin: None,
+                docker_socket: None,
+                runner_image: None,
+                runtime: Some(RuntimeChoice::Process),
+                process_path,
+            }
+            .backend(store);
         }
         let Some([_, bin, _, socket, _, image]) = OciRunnerOptions
             .arguments(identity)
@@ -1248,6 +1324,7 @@ impl RunnerOptions {
             docker_socket: Some(socket.into()),
             runner_image: Some(image),
             runtime: None,
+            process_path: None,
         }
         .backend(store)
     }
@@ -1272,7 +1349,7 @@ impl RunnerOptions {
             };
         let selection = isolation::select(requested, probe.as_ref());
         let backend = match selection.isolation {
-            isolation::Isolation::Process => Backend::process(store)?,
+            isolation::Isolation::Process => Backend::process(store, self.toolchain())?,
             isolation::Isolation::Container => {
                 Backend::Container(OciBackend::new(self.oci()?.ok_or(CONTAINER_FLAGS)?))
             }
@@ -1289,6 +1366,139 @@ impl RunnerOptions {
             _ => Err("runner requires a Docker executable, socket, and image ID".into()),
         }
     }
+}
+
+#[derive(Subcommand)]
+enum SetupAction {
+    /// Remember the verification runner, so approving needs no runner flags.
+    Runner(RunnerSetup),
+}
+
+#[derive(Args)]
+struct RunnerSetup {
+    /// Apply the image and tools to this repository only.
+    #[arg(long)]
+    repo: Option<PathBuf>,
+    /// A local runner image, by tag or ID; its full ID is saved.
+    #[arg(long)]
+    image: Option<String>,
+    /// The Docker-compatible client; found on PATH when omitted.
+    #[arg(long)]
+    docker_bin: Option<PathBuf>,
+    /// Its Unix socket; taken from the active context when omitted.
+    #[arg(long)]
+    docker_socket: Option<PathBuf>,
+    /// A program a host process must find, such as npm; its directory on your PATH is saved.
+    #[arg(long)]
+    tool: Vec<String>,
+    /// A directory a host process searches before the system ones.
+    #[arg(long = "path")]
+    directory: Vec<PathBuf>,
+}
+
+/// What `setup runner` saved.
+#[derive(Serialize)]
+struct RunnerSaved {
+    schema_version: u32,
+    config: PathBuf,
+    runner: RunnerSettings,
+}
+
+fn setup_runner(setup: RunnerSetup) -> Result<RunnerSaved> {
+    let operator = TerminalOperator;
+    operator.require_available()?;
+    if setup.image.is_none() && setup.tool.is_empty() && setup.directory.is_empty() {
+        return Err("name a runner image with --image, or tools with --tool or --path".into());
+    }
+    let path = config::default_path()?.ok_or("no config directory; set HOME")?;
+    let mut runner = config::load(&path)?.runner;
+    let image = match &setup.image {
+        Some(reference) => {
+            let bin = match setup.docker_bin.or_else(|| runner.docker_bin.clone()) {
+                Some(bin) => bin,
+                None => on_path("docker")?,
+            };
+            let socket = match setup.docker_socket.or_else(|| runner.docker_socket.clone()) {
+                Some(socket) => socket,
+                None => haydn_adapters_oci::active_socket(&bin)?,
+            };
+            let image = haydn_adapters_oci::image_id(&bin, &socket, reference)?;
+            runner.docker_bin = Some(bin);
+            runner.docker_socket = Some(socket);
+            Some(image)
+        }
+        None => None,
+    };
+    let mut directories = setup.directory;
+    for tool in &setup.tool {
+        let found = on_path(tool)?;
+        let directory = found.parent().ok_or("a program has no directory")?;
+        directories.push(directory.to_owned());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    directories.retain(|directory| seen.insert(directory.clone()));
+    match setup.repo {
+        Some(repository) => {
+            let root = repository.canonicalize()?;
+            let index = runner
+                .repository
+                .iter()
+                .position(|entry| entry.root == root);
+            let index = index.unwrap_or_else(|| {
+                runner.repository.push(RepositoryRunner {
+                    root,
+                    image: None,
+                    path: Vec::new(),
+                });
+                runner.repository.len() - 1
+            });
+            let entry = &mut runner.repository[index];
+            entry.image = image.or_else(|| entry.image.take());
+            if !directories.is_empty() {
+                entry.path = directories;
+            }
+        }
+        None => {
+            runner.image = image.or_else(|| runner.image.take());
+            if !directories.is_empty() {
+                runner.path = directories;
+            }
+        }
+    }
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let updated = UserConfig::with_runner(&text, &runner)?;
+    let question = format!(
+        "Save these verification runner settings?\nConfig: {}\n{}",
+        path.display(),
+        serde_json::to_string_pretty(&runner)?
+    );
+    if !operator.confirm(&question, "save")? {
+        return Err("runner settings were not saved".into());
+    }
+    config::write(&path, &updated)?;
+    Ok(RunnerSaved {
+        schema_version: 1,
+        config: path,
+        runner,
+    })
+}
+
+/// The program a shell would run for `name`.
+fn on_path(name: &str) -> Result<PathBuf> {
+    if name.contains('/') {
+        return Err(format!("name the program {name} without a directory").into());
+    }
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(name))
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(|| format!("{name} is not on your PATH").into())
 }
 
 fn run_store(path: Option<PathBuf>) -> Result<SqliteRunStore> {
@@ -2098,20 +2308,33 @@ fn run(cli: Cli) -> Result<()> {
             store,
             run,
             attempt,
+            standing,
             runner,
         } => {
             let store = run_store(store)?;
-            let (backend, selection) = runner.approval(&store)?;
+            let repository = coordinator::run_repository(&store, &run)?;
+            let choice = config::load_default()?.runner.choose(&repository);
+            let (backend, selection) = runner.configured(choice).approval(&store)?;
             emit(&coordinator::approve(
                 &store,
                 clock()?,
                 &TerminalOperator,
-                &run,
-                &attempt,
+                coordinator::ApprovalTarget {
+                    run_id: &run,
+                    attempt_id: &attempt,
+                    standing: standing.map(|uses| (uses, system::RandomIds.new_id())),
+                },
                 backend.port(),
                 selection.warning,
             )?)
         }
+        Command::RevokeStanding { store, run } => {
+            let store = run_store(store)?;
+            emit(&coordinator::revoke_standing(run_context(&store)?, &run)?)
+        }
+        Command::Setup {
+            action: SetupAction::Runner(setup),
+        } => emit(&setup_runner(setup)?),
         Command::Pause {
             store,
             run,

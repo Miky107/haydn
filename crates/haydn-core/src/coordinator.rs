@@ -30,6 +30,8 @@ mod retention;
 mod runs;
 mod scope;
 mod scope_review;
+mod session;
+mod standing;
 mod status;
 mod task;
 #[cfg(test)]
@@ -115,6 +117,8 @@ pub use runs::{
 pub use scope::revise_scope;
 use scope::{ScopeRevision, apply_scope_change, in_scope, scope_exclusions};
 pub use scope_review::{ChangeGroup, GroupingRequest, ScopeReviewPacket, scope_review};
+use standing::StandingApproval;
+pub use standing::{Revocation, revoke_standing};
 pub use status::{NextAction, StatusReport, status};
 use task::{Decision, TaskRevision};
 pub use task::{decide, revise_task};
@@ -208,6 +212,9 @@ struct Run {
     /// Provider review states, oldest first; the latest one counts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     provider_approvals: Vec<approvals::ApprovalRecord>,
+    /// Confirmations that also cover later attempts (ADR 0056).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    standing_approvals: Vec<StandingApproval>,
     /// The checkout and branch the run opened in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checkout: Option<crate::worktree::Checkout>,
@@ -246,6 +253,10 @@ struct Attempt {
     /// Recorded with the approved runner. Older approvals only had containers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     isolation: Option<crate::isolation::Isolation>,
+    /// The standing approval that approved this attempt, when no
+    /// confirmation was asked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    standing_approval: Option<String>,
 }
 
 impl Attempt {
@@ -447,15 +458,28 @@ fn dispatch(
     }
 }
 
+/// What the operator is asked to approve.
+pub struct ApprovalTarget<'a> {
+    pub run_id: &'a str,
+    pub attempt_id: &'a str,
+    /// Also approve this many later attempts of the same verifier, with
+    /// the identifier the approval is recorded under.
+    pub standing: Option<(u32, String)>,
+}
+
 pub fn approve(
     store: &dyn RunStore,
     clock: &dyn Clock,
     operator: &dyn Operator,
-    run_id: &str,
-    attempt_id: &str,
+    target: ApprovalTarget<'_>,
     backend: &dyn ExecutionBackend,
     warning: Option<IsolationWarning>,
 ) -> Result<Response> {
+    let ApprovalTarget {
+        run_id,
+        attempt_id,
+        standing,
+    } = target;
     operator.require_available()?;
     let conn = store.read()?;
     let run = load_run(conn.as_ref(), run_id)?.ok_or("unknown run")?;
@@ -525,6 +549,15 @@ pub fn approve(
     if let Some(input) = &attempt.input {
         write!(presentation, "\nInput: {input} at $HAYDN_INPUT")?;
     }
+    if let Some((uses, _)) = &standing {
+        if let Some(reason) = standing::refusal(&run, attempt, isolation, *uses) {
+            return Err(reason.into());
+        }
+        write!(
+            presentation,
+            "\nStanding approval: also run this verifier, on this runner, for up to {uses} later candidates of this run without asking again. It ends if the verifier, policy, run paths or task change, and `haydn revoke-standing` withdraws it"
+        )?;
+    }
     if let Some(report) = &attempt.binding.metric_report {
         write!(
             presentation,
@@ -556,6 +589,9 @@ pub fn approve(
     attempt.runner = Some(approved_runner.clone());
     attempt.isolation = Some(isolation);
     attempt.disposition = AttemptState::Approved;
+    if let Some((uses, id)) = standing {
+        standing::grant(&mut current, id, attempt_id, &approved_runner, uses)?;
+    }
     record_run(tx.as_ref(), clock, &mut current, "approved")?;
     tx.commit()?;
     Ok(Response::from(Disposition::Approved(Approval {
@@ -568,6 +604,18 @@ pub fn approve(
         isolation,
         warning,
     })))
+}
+
+/// The repository a recorded run belongs to.
+pub fn run_repository(store: &dyn RunStore, run_id: &str) -> Result<PathBuf> {
+    let missing = || format!("run {run_id} is not recorded in this store");
+    if !store.exists() {
+        return Err(missing().into());
+    }
+    let records = store.read()?;
+    Ok(load_run(records.as_ref(), run_id)?
+        .ok_or_else(missing)?
+        .repository)
 }
 
 pub fn control_checkpoint(
@@ -1088,6 +1136,7 @@ fn submit(
                 hooks: discovery.hooks,
                 external_drafts: Vec::new(),
                 provider_approvals: Vec::new(),
+                standing_approvals: Vec::new(),
                 checkout: repo.checkout().ok().flatten(),
                 handoff: discovery.handoff,
             };
@@ -1633,8 +1682,12 @@ fn reserve(
         task_revision: task::current(run),
         input: replay,
         isolation: None,
+        standing_approval: None,
     });
     record_run(tx, context.clock, run, "reserved")?;
+    if standing::consume(run).is_some() {
+        record_run(tx, context.clock, run, "approved_standing")?;
+    }
     Ok(Disposition::Reserved(AttemptDecision {
         run_id: run.id.clone(),
         attempt_id,

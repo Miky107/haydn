@@ -370,6 +370,48 @@ impl ExecutionBackend for OciBackend {
     }
 }
 
+/// The full image ID a local reference names, such as a tag.
+pub fn image_id(docker: &Path, socket: &Path, reference: &str) -> Result<String> {
+    if reference.starts_with('-') {
+        return Err("an image reference cannot start with '-'".into());
+    }
+    let (docker, socket) = local_paths(docker, socket)?;
+    let mut command = Command::new(docker);
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .arg("--host")
+        .arg(format!("unix://{}", socket.display()))
+        .args(["image", "inspect", "--format", "{{.Id}}", reference]);
+    let inspected = capture(command, Duration::from_secs(8), 4096, 8192)?;
+    check(&inspected, "image inspect")?;
+    let id = inspected.stdout.text().trim().to_owned();
+    if !id.strip_prefix("sha256:").is_some_and(is_digest) {
+        return Err(format!("image {reference} has no usable ID").into());
+    }
+    Ok(id)
+}
+
+/// The Unix socket of the client's active context.
+pub fn active_socket(docker: &Path) -> Result<PathBuf> {
+    let mut command = Command::new(docker);
+    command.args([
+        "context",
+        "inspect",
+        "--format",
+        "{{.Endpoints.docker.Host}}",
+    ]);
+    let inspected = capture(command, Duration::from_secs(8), 4096, 8192)?;
+    check(&inspected, "context inspect")?;
+    inspected
+        .stdout
+        .text()
+        .trim()
+        .strip_prefix("unix://")
+        .map(PathBuf::from)
+        .ok_or_else(|| "the active Docker context is not a local Unix socket".into())
+}
+
 /// Reads the `--docker-bin`, `--docker-socket` and `--runner-image` options
 /// back from an [`OciBackend`] identity. An identity whose paths cannot be
 /// told apart yields none.

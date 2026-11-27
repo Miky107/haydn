@@ -1,7 +1,7 @@
 //! Reads the operator's own config file, which lives outside every repository.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use haydn_core::Result;
@@ -31,6 +31,17 @@ pub fn load_default() -> Result<UserConfig> {
         Some(path) => load(&path),
         None => Ok(UserConfig::default()),
     }
+}
+
+/// Replace the config at `path` atomically, readable by its owner only.
+pub fn write(path: &Path, text: &str) -> Result<()> {
+    let parent = path.parent().ok_or("config path has no directory")?;
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }
 
 /// The user's home directory, when `HOME` names one.

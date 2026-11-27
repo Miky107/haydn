@@ -52,6 +52,9 @@ pub struct StatusReport {
     /// it to a fresh session.
     #[serde(skip_serializing_if = "Option::is_none")]
     handoff: Option<crate::relay::HandoffAdvice>,
+    /// Confirmations that still approve later attempts (ADR 0056).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    standing_approvals: Vec<super::standing::StandingSummary>,
     /// The latest recorded `continue` and why it stopped.
     last_continuation: Option<super::continuation::ContinuationSummary>,
     next_action: NextAction,
@@ -111,6 +114,9 @@ struct CurrentAttempt {
     runner: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     isolation: Option<crate::isolation::Isolation>,
+    /// The standing approval that approved it without a new confirmation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    standing_approval: Option<String>,
     outcome: Option<Outcome>,
 }
 
@@ -330,6 +336,7 @@ pub fn status(
             disposition: attempt.disposition,
             runner: attempt.runner.clone(),
             isolation: attempt.isolation(),
+            standing_approval: attempt.standing_approval.clone(),
             outcome: attempt.receipt.as_ref().map(|receipt| receipt.outcome),
         }),
         lease: LeaseStatus::observe(run.lease, &ownership, context.clock),
@@ -362,6 +369,7 @@ pub fn status(
             .map(|delivery| delivery.waivers().to_vec())
             .unwrap_or_default(),
         handoff: handoff_advice(records.as_ref(), &run, store)?,
+        standing_approvals: super::standing::summaries(&run),
         last_continuation: super::continuation::continuations(records.as_ref(), run_id)?.pop(),
         next_action: next_action(records.as_ref(), &run, &ownership, runner, store)?,
         ownership,
@@ -502,7 +510,7 @@ pub(super) fn next_action(
     Ok(match step {
         Next::SelectVerifier => line.select_verifier(records)?,
         Next::AwaitApproval => {
-            let flags = runner.unapproved();
+            let flags = runner.unapproved(&run.repository);
             let mut arguments = vec!["--attempt", &attempt.id];
             arguments.extend(flags.iter().map(String::as_str));
             NextAction::AwaitApproval {
@@ -567,7 +575,7 @@ pub(super) fn next_action(
         Next::Paused => line.paused(records, crate::checkpoint::pauses(&run.checkpoints))?,
         Next::Launch => NextAction::Launch {
             command: line.coordinator(
-                runner_flags(runner, attempt),
+                runner_flags(runner, &run.repository, attempt),
                 Request::Launch {
                     schema_version: 1,
                     run_id: run.id.clone(),
@@ -579,7 +587,7 @@ pub(super) fn next_action(
         },
         Next::ReconcileAttempt => NextAction::ReconcileAttempt {
             command: line.coordinator(
-                runner_flags(runner, attempt),
+                runner_flags(runner, &run.repository, attempt),
                 Request::Reconcile {
                     schema_version: 1,
                     run_id: run.id.clone(),
@@ -638,12 +646,12 @@ fn request_id(records: &dyn Records, run: &Run, step: &str) -> Result<String> {
 
 /// The approved runner's options, or the unapproved offer when its
 /// identity does not name them.
-fn runner_flags(runner: &dyn RunnerOptions, attempt: &Attempt) -> Vec<String> {
+fn runner_flags(runner: &dyn RunnerOptions, repository: &Path, attempt: &Attempt) -> Vec<String> {
     attempt
         .runner
         .as_deref()
         .and_then(|identity| runner.arguments(identity))
-        .unwrap_or_else(|| runner.unapproved())
+        .unwrap_or_else(|| runner.unapproved(repository))
 }
 
 /// The `[handoff]` limit the run has reached, with the command that

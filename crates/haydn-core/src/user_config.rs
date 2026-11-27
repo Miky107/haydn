@@ -7,7 +7,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Result;
 
@@ -18,6 +18,98 @@ use crate::Result;
 pub struct UserConfig {
     #[serde(default)]
     pub receipts: ReceiptSettings,
+    #[serde(default)]
+    pub runner: RunnerSettings,
+}
+
+/// The `[runner]` table: the verification runner the operator uses, so
+/// that approving needs no runner flags.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerSettings {
+    /// The Docker-compatible client executable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker_bin: Option<PathBuf>,
+    /// The local Unix socket the client connects to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker_socket: Option<PathBuf>,
+    /// The runner image, as a full `sha256:` image ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Directories a host process searches before the system ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<PathBuf>,
+    /// Settings for one repository, replacing the image or directories above.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repository: Vec<RepositoryRunner>,
+}
+
+/// One `[[runner.repository]]` entry.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryRunner {
+    /// The entry applies to this directory and everything under it.
+    pub root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<PathBuf>,
+}
+
+/// The settings that apply to one repository.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RunnerChoice {
+    /// The client, socket and image, when all three are set.
+    pub container: Option<(PathBuf, PathBuf, String)>,
+    pub toolchain: Vec<PathBuf>,
+}
+
+impl RunnerSettings {
+    /// What applies to `repository`: the innermost matching entry over
+    /// the defaults.
+    pub fn choose(&self, repository: &Path) -> RunnerChoice {
+        let entry = self
+            .repository
+            .iter()
+            .filter(|entry| repository.starts_with(&entry.root))
+            .max_by_key(|entry| entry.root.components().count());
+        let image = entry
+            .and_then(|entry| entry.image.clone())
+            .or_else(|| self.image.clone());
+        let toolchain = entry
+            .map(|entry| &entry.path)
+            .filter(|path| !path.is_empty())
+            .unwrap_or(&self.path)
+            .clone();
+        RunnerChoice {
+            container: match (&self.docker_bin, &self.docker_socket, image) {
+                (Some(bin), Some(socket), Some(image)) => {
+                    Some((bin.clone(), socket.clone(), image))
+                }
+                _ => None,
+            },
+            toolchain,
+        }
+    }
+
+    fn validate(&self) -> std::result::Result<(), String> {
+        let paths = self
+            .docker_bin
+            .iter()
+            .chain(&self.docker_socket)
+            .chain(&self.path)
+            .chain(
+                self.repository
+                    .iter()
+                    .flat_map(|entry| std::iter::once(&entry.root).chain(&entry.path)),
+            );
+        for path in paths {
+            if !path.is_absolute() {
+                return Err(format!("runner path {path:?} must be absolute"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The `[receipts]` table.
@@ -33,7 +125,26 @@ pub struct ReceiptSettings {
 
 impl UserConfig {
     pub fn parse(text: &str) -> Result<Self> {
-        toml::from_str(text).map_err(|error| format!("invalid Haydn user config: {error}").into())
+        let invalid = |error: String| format!("invalid Haydn user config: {error}");
+        let config: Self = toml::from_str(text).map_err(|error| invalid(error.to_string()))?;
+        config.runner.validate().map_err(invalid)?;
+        Ok(config)
+    }
+
+    /// `text` with its `[runner]` table replaced by `runner`. A file with
+    /// comments is refused, because rewriting it would drop them.
+    pub fn with_runner(text: &str, runner: &RunnerSettings) -> Result<String> {
+        Self::parse(text)?;
+        if text.lines().any(|line| line.trim_start().starts_with('#')) {
+            return Err(
+                "the user config has comments, which a rewrite would drop; edit its [runner] table by hand"
+                    .into(),
+            );
+        }
+        runner.validate()?;
+        let mut table: toml::Table = toml::from_str(text)?;
+        table.insert("runner".to_owned(), toml::Value::try_from(runner)?);
+        Ok(toml::to_string(&table)?)
     }
 }
 
@@ -129,6 +240,38 @@ mod tests {
         );
         assert!(key.resolve(None).is_err());
         assert!(key.resolve(Some(Path::new("relative"))).is_err());
+    }
+
+    #[test]
+    fn the_innermost_repository_entry_replaces_the_default_runner() {
+        let config = UserConfig::parse(
+            "[runner]\ndocker_bin = \"/bin/docker\"\ndocker_socket = \"/run/docker.sock\"\nimage = \"sha256:base\"\npath = [\"/tools\"]\n[[runner.repository]]\nroot = \"/work\"\nimage = \"sha256:work\"\n[[runner.repository]]\nroot = \"/work/app\"\npath = [\"/node\"]\n",
+        )
+        .unwrap();
+        let app = config.runner.choose(Path::new("/work/app"));
+        assert_eq!(app.container.unwrap().2, "sha256:base");
+        assert_eq!(app.toolchain, [PathBuf::from("/node")]);
+        let other = config.runner.choose(Path::new("/work/lib"));
+        assert_eq!(other.container.unwrap().2, "sha256:work");
+        assert_eq!(other.toolchain, [PathBuf::from("/tools")]);
+        assert!(UserConfig::parse("[runner]\npath = [\"bin\"]\n").is_err());
+    }
+
+    #[test]
+    fn the_runner_table_is_replaced_and_the_rest_kept() {
+        let runner = RunnerSettings {
+            path: vec!["/tools".into()],
+            ..RunnerSettings::default()
+        };
+        let text = UserConfig::with_runner(
+            "[receipts]\nsigning_key = \"/key\"\n[runner]\npath = [\"/old\"]\n",
+            &runner,
+        )
+        .unwrap();
+        let config = UserConfig::parse(&text).unwrap();
+        assert_eq!(config.runner, runner);
+        assert!(config.receipts.signing_key.is_some());
+        assert!(UserConfig::with_runner("# mine\n", &runner).is_err());
     }
 
     #[test]

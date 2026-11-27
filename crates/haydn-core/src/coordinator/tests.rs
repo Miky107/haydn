@@ -5,6 +5,7 @@ mod assignments;
 mod integration;
 mod replay;
 mod retention;
+mod standing;
 mod usage;
 
 use std::cell::{Cell, RefCell};
@@ -22,8 +23,8 @@ use super::receipt::{Outcome, Receipt};
 use super::request::{Input, Request};
 use super::response::{AttemptDecision, Disposition, Response};
 use super::{
-    Archival, AttemptState, BudgetReport, Run, approve, archive_run, budget_report, respond,
-    show_artifact, supervise,
+    ApprovalTarget, Archival, AttemptState, BudgetReport, Run, approve, archive_run, budget_report,
+    respond, revoke_standing, show_artifact, supervise,
 };
 use crate::Result;
 use crate::artifacts::{
@@ -713,8 +714,11 @@ impl World {
             &self.store,
             &self.clock,
             &Confirm,
-            &run,
-            &attempt_id,
+            ApprovalTarget {
+                run_id: &run,
+                attempt_id: &attempt_id,
+                standing: None,
+            },
             &self.backend,
             None,
         )
@@ -933,8 +937,11 @@ fn a_host_process_approval_shows_the_path_the_command_sees() {
         &world.store,
         &world.clock,
         &operator,
-        &run,
-        &attempt_id,
+        ApprovalTarget {
+            run_id: &run,
+            attempt_id: &attempt_id,
+            standing: None,
+        },
         &world.backend,
         None,
     )
@@ -982,8 +989,11 @@ fn declared_resources_are_approved_applied_and_recorded() {
         &world.store,
         &world.clock,
         &operator,
-        &run,
-        &attempt_id,
+        ApprovalTarget {
+            run_id: &run,
+            attempt_id: &attempt_id,
+            standing: None,
+        },
         &world.backend,
         None,
     )
@@ -1121,8 +1131,11 @@ fn a_declined_approval_says_declined_and_names_the_container() {
         &world.store,
         &world.clock,
         &operator,
-        &run,
-        &attempt_id,
+        ApprovalTarget {
+            run_id: &run,
+            attempt_id: &attempt_id,
+            standing: None,
+        },
         &world.backend,
         None,
     )
@@ -1633,8 +1646,11 @@ fn status_names_the_next_action_from_the_records_alone() {
         &world.store,
         &world.clock,
         &Confirm,
-        &run,
-        &attempt_id,
+        ApprovalTarget {
+            run_id: &run,
+            attempt_id: &attempt_id,
+            standing: None,
+        },
         &world.backend,
         None,
     )
@@ -1722,8 +1738,11 @@ fn a_clean_exit_satisfies_a_verifier_without_a_case_report() {
         &world.store,
         &world.clock,
         &Confirm,
-        &run,
-        &attempt_id,
+        ApprovalTarget {
+            run_id: &run,
+            attempt_id: &attempt_id,
+            standing: None,
+        },
         &world.backend,
         None,
     )
@@ -1790,8 +1809,11 @@ fn a_failed_exit_without_a_case_report_still_holds_delivery() {
         &world.store,
         &world.clock,
         &Confirm,
-        &run,
-        &attempt_id,
+        ApprovalTarget {
+            run_id: &run,
+            attempt_id: &attempt_id,
+            standing: None,
+        },
         &world.backend,
         None,
     )
@@ -1848,8 +1870,11 @@ fn an_unmet_check_says_whether_its_receipt_is_missing_pending_or_failed() {
         &world.store,
         &world.clock,
         &Confirm,
-        &run,
-        &attempt_id,
+        ApprovalTarget {
+            run_id: &run,
+            attempt_id: &attempt_id,
+            standing: None,
+        },
         &world.backend,
         None,
     )

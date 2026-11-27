@@ -47,6 +47,17 @@ pub fn hook(
     cwd: &Path,
     event: &HookEvent,
 ) -> Result<HookVerdict> {
+    if let HookEvent::SessionStart { compacted } = event {
+        return session_start(
+            store,
+            repositories,
+            runner,
+            clock,
+            store_path,
+            cwd,
+            *compacted,
+        );
+    }
     if !store.exists() {
         return Ok(HookVerdict::Allow);
     }
@@ -59,25 +70,6 @@ pub fn hook(
     };
     if !run.hooks.enabled {
         return Ok(HookVerdict::Allow);
-    }
-    if let HookEvent::SessionStart { compacted } = event {
-        drop(records);
-        if *compacted {
-            let now = clock.now_ms();
-            let tx = store.begin()?;
-            let repeated = tx
-                .last_compaction_ms(&run.id)?
-                .is_some_and(|last| now.saturating_sub(last) < COMPACTION_DEBOUNCE_MS);
-            if !repeated {
-                tx.save_compaction(&run.id, now)?;
-            }
-            tx.commit()?;
-        }
-        let records = store.read()?;
-        return Ok(handoff_advice(records.as_ref(), &run, store_path)?
-            .map_or(HookVerdict::Allow, |advice| {
-                HookVerdict::Advise(advice.message(&run.id))
-            }));
     }
     if let Some(reason) = worktree_block(repositories, &run, cwd, event) {
         return Ok(HookVerdict::Block(reason));
@@ -146,6 +138,61 @@ pub fn hook(
             ))
         }
         _ => HookVerdict::Allow,
+    })
+}
+
+/// A session starts: record a compaction against the active run, then say
+/// which work is open here and whether that run asks for a handoff.
+fn session_start(
+    store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
+    runner: &dyn RunnerOptions,
+    clock: &dyn Clock,
+    store_path: Option<&Path>,
+    cwd: &Path,
+    compacted: bool,
+) -> Result<HookVerdict> {
+    let mut messages = Vec::new();
+    if !store.exists() {
+        messages.extend(session::advice(
+            None,
+            repositories,
+            runner,
+            store_path,
+            cwd,
+        )?);
+    } else {
+        let active = active_run(store.read()?.as_ref(), cwd)?.filter(|run| run.hooks.enabled);
+        if let Some(run) = active.as_ref().filter(|_| compacted) {
+            let now = clock.now_ms();
+            let tx = store.begin()?;
+            let repeated = tx
+                .last_compaction_ms(&run.id)?
+                .is_some_and(|last| now.saturating_sub(last) < COMPACTION_DEBOUNCE_MS);
+            if !repeated {
+                tx.save_compaction(&run.id, now)?;
+            }
+            tx.commit()?;
+        }
+        let records = store.read()?;
+        messages.extend(session::advice(
+            Some(records.as_ref()),
+            repositories,
+            runner,
+            store_path,
+            cwd,
+        )?);
+        if let Some(run) = &active {
+            messages.extend(
+                handoff_advice(records.as_ref(), run, store_path)?
+                    .map(|advice| advice.message(&run.id)),
+            );
+        }
+    }
+    Ok(if messages.is_empty() {
+        HookVerdict::Allow
+    } else {
+        HookVerdict::Advise(messages.join("\n"))
     })
 }
 
@@ -231,7 +278,7 @@ fn bound_elsewhere(
 }
 
 /// Runs neither archived nor transferred away.
-fn eligible_runs(records: &dyn Records) -> Result<Vec<Run>> {
+pub(super) fn eligible_runs(records: &dyn Records) -> Result<Vec<Run>> {
     let mut runs = Vec::new();
     for (id, state) in records.runs()? {
         let run: Run = serde_json::from_str(&state)

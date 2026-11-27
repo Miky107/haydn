@@ -34,6 +34,8 @@ const WRAPPER: &str = "d=$1; shift; \"$@\"; s=$?; printf %s \"$s\" > \"$d/exit.t
 pub struct ProcessBackend {
     root: PathBuf,
     deadline: Duration,
+    /// Directories searched before the system ones.
+    toolchain: Vec<PathBuf>,
 }
 
 impl ProcessBackend {
@@ -44,7 +46,38 @@ impl ProcessBackend {
         Ok(Self {
             root: parent.join("executions"),
             deadline: Duration::from_secs(60),
+            toolchain: Vec::new(),
         })
+    }
+
+    /// Search these directories before the system ones, so a verifier
+    /// finds a toolchain the operator named. They become part of the
+    /// runner identity an approval records.
+    pub fn with_toolchain(mut self, directories: Vec<PathBuf>) -> Result<Self> {
+        for directory in &directories {
+            let usable = directory.to_str().is_some_and(|text| {
+                directory.is_absolute()
+                    && !text.contains(':')
+                    && !text.chars().any(char::is_control)
+            });
+            if !usable {
+                return Err(format!(
+                    "toolchain directory {directory:?} must be an absolute UTF-8 path without ':'"
+                )
+                .into());
+            }
+        }
+        self.toolchain = directories;
+        Ok(self)
+    }
+
+    fn path(&self) -> String {
+        let mut path = joined(&self.toolchain);
+        if !path.is_empty() {
+            path.push(':');
+        }
+        path.push_str(PATH);
+        path
     }
 
     fn directory(&self, id: &str) -> Result<PathBuf> {
@@ -96,7 +129,11 @@ fn kill_group(pid: &str) -> Result<()> {
 
 impl ExecutionBackend for ProcessBackend {
     fn identity(&self) -> String {
-        IDENTITY.to_owned()
+        if self.toolchain.is_empty() {
+            IDENTITY.to_owned()
+        } else {
+            format!("{IDENTITY}+{}", joined(&self.toolchain))
+        }
     }
 
     fn isolation(&self) -> Isolation {
@@ -104,7 +141,7 @@ impl ExecutionBackend for ProcessBackend {
     }
 
     fn search_path(&self) -> Option<String> {
-        Some(PATH.into())
+        Some(self.path())
     }
 
     fn create(
@@ -172,7 +209,7 @@ impl ExecutionBackend for ProcessBackend {
             .arg(&directory)
             .args(argv.split('\0'))
             .env_clear()
-            .env("PATH", PATH)
+            .env("PATH", self.path())
             .env("HOME", directory.join("home"))
             .env("TMPDIR", directory.join("tmp"))
             .env("LANG", "C")
@@ -251,12 +288,27 @@ impl ExecutionBackend for ProcessBackend {
     }
 }
 
-/// Recovers `--runtime process` from a host-process runner identity.
+fn joined(directories: &[PathBuf]) -> String {
+    directories
+        .iter()
+        .map(|directory| directory.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// Recovers `--runtime process`, and any toolchain directories, from a
+/// host-process runner identity.
 pub struct ProcessRunnerOptions;
 
 impl RunnerOptions for ProcessRunnerOptions {
     fn arguments(&self, identity: &str) -> Option<Vec<String>> {
-        (identity == IDENTITY).then(|| vec!["--runtime".to_owned(), "process".to_owned()])
+        let rest = identity.strip_prefix(IDENTITY)?;
+        let mut arguments = vec!["--runtime".to_owned(), "process".to_owned()];
+        if !rest.is_empty() {
+            let toolchain = rest.strip_prefix('+').filter(|path| !path.is_empty())?;
+            arguments.extend(["--process-path".to_owned(), toolchain.to_owned()]);
+        }
+        Some(arguments)
     }
 }
 

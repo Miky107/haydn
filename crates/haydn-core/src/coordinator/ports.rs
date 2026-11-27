@@ -34,8 +34,10 @@ pub trait RunnerOptions {
     fn arguments(&self, identity: &str) -> Option<Vec<String>>;
     /// The flags to offer before a runner is approved: container
     /// placeholders, or `--runtime process` where no container runtime
-    /// responds.
-    fn unapproved(&self) -> Vec<String> {
+    /// responds. Empty when the operator's own config names the runner
+    /// for this repository.
+    fn unapproved(&self, repository: &Path) -> Vec<String> {
+        let _ = repository;
         container_placeholders()
     }
 }
