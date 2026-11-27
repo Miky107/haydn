@@ -18,7 +18,13 @@ use haydn_core::Result;
 use haydn_core::coordinator::ports::{
     Container as Named, ContainerRuntime, ExecutionBackend, Observation, RunnerOptions,
 };
+use haydn_core::environment::Recipe;
 use haydn_core::isolation::{ContainerProbe, Isolation, Limits};
+
+/// Records a declared time limit on the container that runs under it.
+const DEADLINE_LABEL: &str = "org.haydn.deadline";
+/// The longest a runner image may take to build.
+const BUILD_LIMIT: Duration = Duration::from_secs(900);
 
 #[derive(Debug)]
 pub struct OciCli {
@@ -215,6 +221,9 @@ impl OciCli {
             "--log-opt=max-file=2",
             "--workdir=/repo",
         ]);
+        if let Some(seconds) = limits.timeout_seconds {
+            command.arg(format!("--label={DEADLINE_LABEL}={seconds}"));
+        }
         command.args(limit_flags(limits)).args([
             "--name",
             &name,
@@ -308,9 +317,24 @@ impl ExecutionBackend for OciBackend {
     }
 
     fn wait_for_deadline(&self, id: &str) -> Result<bool> {
+        let labelled = self.cli.control(&[
+            "container",
+            "inspect",
+            "--format",
+            &format!("{{{{index .Config.Labels \"{DEADLINE_LABEL}\"}}}}"),
+            id,
+        ])?;
+        check(&labelled, "inspect")?;
+        // A container without the label runs under the default limit.
+        let seconds = labelled
+            .stdout
+            .text()
+            .trim()
+            .parse()
+            .unwrap_or(Limits::TIMEOUT_SECONDS);
         let mut command = self.cli.command();
         command.args(["container", "wait", id]);
-        let waited = capture(command, Duration::from_secs(60), 4096, 8192)?;
+        let waited = capture(command, Duration::from_secs(seconds.into()), 4096, 8192)?;
         if waited.timed_out {
             return Ok(true);
         }
@@ -390,6 +414,65 @@ pub fn image_id(docker: &Path, socket: &Path, reference: &str) -> Result<String>
         return Err(format!("image {reference} has no usable ID").into());
     }
     Ok(id)
+}
+
+/// The directory the client was found in, then the caller's own search path.
+fn build_path(docker: &Path, inherited: Option<OsString>) -> Result<OsString> {
+    let mut directories: Vec<PathBuf> = docker.parent().map(Path::to_owned).into_iter().collect();
+    directories.extend(
+        inherited
+            .iter()
+            .flat_map(std::env::split_paths)
+            .filter(|directory| directory.is_absolute()),
+    );
+    directories.extend(["/usr/bin".into(), "/bin".into()]);
+    Ok(std::env::join_paths(directories)?)
+}
+
+/// The ID of the image `recipe` describes, building it when this machine
+/// has none yet. Only the build reaches the network.
+pub fn build_image(docker: &Path, socket: &Path, recipe: &Recipe) -> Result<String> {
+    let tag = recipe.tag();
+    if let Ok(existing) = image_id(docker, socket, &tag) {
+        return Ok(existing);
+    }
+    let context = tempfile::tempdir()?;
+    // Kept apart from the context, so a repository file cannot replace it.
+    let definition = tempfile::NamedTempFile::new()?;
+    fs::write(definition.path(), &recipe.dockerfile)?;
+    for file in &recipe.files {
+        let target = context.path().join(&file.path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&target, &file.bytes)?;
+        // Build scripts keep the permission the tree records.
+        let mode = if file.executable { 0o755 } else { 0o644 };
+        fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
+    }
+    let (client, socket_path) = local_paths(docker, socket)?;
+    let search = build_path(docker, std::env::var_os("PATH"))?;
+    let mut command = Command::new(client);
+    // The client finds its build plugin and registry settings under HOME,
+    // and the credential helper those settings name on PATH.
+    command.env_clear().env("PATH", search);
+    if let Some(home) = std::env::var_os("HOME") {
+        command.env("HOME", home);
+    }
+    command
+        .arg("--host")
+        .arg(format!("unix://{}", socket_path.display()))
+        .args(["build", "--quiet", "--tag", &tag, "--file"])
+        .arg(definition.path())
+        .arg(context.path());
+    let built = capture(command, BUILD_LIMIT, 64 * 1024, 1024 * 1024)?;
+    if built.timed_out || built.exit_code != Some(0) {
+        let log = built.stderr.text();
+        let mut tail: Vec<&str> = log.trim().lines().rev().take(15).collect();
+        tail.reverse();
+        return Err(format!("building the runner image failed: {}", tail.join("\n")).into());
+    }
+    image_id(docker, socket, &tag)
 }
 
 /// The Unix socket of the client's active context.
@@ -671,6 +754,7 @@ mod tests {
             processes: 512,
             tmp_mib: 256,
             work_mib: Some(1024),
+            timeout_seconds: None,
         };
         let flags = limit_flags(&limits);
         for expected in [

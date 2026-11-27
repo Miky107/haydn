@@ -137,7 +137,7 @@ pub(super) fn launch(
     let repository = run.repository.clone();
     let subject = attempt.subject.clone();
     let argv = attempt.binding.argv.clone();
-    let limits = attempt.binding.resources.unwrap_or_default().limits();
+    let limits = attempt.declared_resources().unwrap_or_default().limits();
     let input = attempt.input.clone();
     attempt.disposition = AttemptState::Running;
     run.limits
@@ -736,8 +736,7 @@ fn exit_receipt(
             coverage: Coverage::CommandExecution,
             case_report,
             limits: attempt
-                .binding
-                .resources
+                .declared_resources()
                 .filter(|_| attempt.isolation() == Some(crate::isolation::Isolation::Container))
                 .map(|resources| resources.limits()),
             enforcement,

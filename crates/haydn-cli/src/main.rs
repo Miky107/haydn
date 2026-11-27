@@ -22,6 +22,7 @@ use haydn_adapters_system::{
 };
 use haydn_analysis::definitions::{self, DefinitionSide, Occurrence};
 use haydn_core::analysis::units;
+use haydn_core::automation::{Automation, Mode};
 use haydn_core::catalog::{self, report};
 use haydn_core::coordinator::{
     ports::{
@@ -32,8 +33,9 @@ use haydn_core::coordinator::{
 };
 use serde::Serialize;
 
+use haydn_core::environment;
 use haydn_core::receipts::{self, Signer, SignerTrust, Trust};
-use haydn_core::repository::{self, RepositoryView};
+use haydn_core::repository::{self, RepositoryProvider as _, RepositoryView};
 use haydn_core::subject::Selection;
 use haydn_core::user_config::{RepositoryRunner, RunnerChoice, RunnerSettings, UserConfig};
 use haydn_core::{Result, checkpoint, commands, contract, coordinator, isolation, review};
@@ -1175,13 +1177,36 @@ impl Backend {
 /// Recovers the flags of either local runner from its approved identity,
 /// and probes once for a container runtime before any is approved.
 #[derive(Default)]
-struct LocalRunnerOptions(OnceLock<bool>);
+struct LocalRunnerOptions {
+    container: OnceLock<bool>,
+}
+
+impl LocalRunnerOptions {
+    fn container(&self) -> bool {
+        *self.container.get_or_init(|| {
+            isolation::RuntimeReadiness::probe(&PathProbe::from_env()).container_runtime_responded
+        })
+    }
+}
 
 impl coordinator::ports::RunnerOptions for LocalRunnerOptions {
     fn arguments(&self, identity: &str) -> Option<Vec<String>> {
         ProcessRunnerOptions
             .arguments(identity)
             .or_else(|| OciRunnerOptions.arguments(identity))
+    }
+
+    fn automation(&self, repository: &Path) -> Automation {
+        // A config that cannot be read allows nothing.
+        let Ok(config) = config::load_default() else {
+            return Automation::MANUAL;
+        };
+        let mut automation = config.automation;
+        let configured = config.runner.choose(repository).container.is_some();
+        if !(configured || self.container()) {
+            automation.approval = Mode::Manual;
+        }
+        automation
     }
 
     fn unapproved(&self, repository: &Path) -> Vec<String> {
@@ -1192,10 +1217,7 @@ impl coordinator::ports::RunnerOptions for LocalRunnerOptions {
         {
             return Vec::new();
         }
-        let container = *self.0.get_or_init(|| {
-            isolation::RuntimeReadiness::probe(&PathProbe::from_env()).container_runtime_responded
-        });
-        if container {
+        if self.container() {
             coordinator::ports::container_placeholders()
         } else {
             vec!["--runtime".into(), "process".into()]
@@ -1485,6 +1507,46 @@ fn setup_runner(setup: RunnerSetup) -> Result<RunnerSaved> {
         config: path,
         runner,
     })
+}
+
+/// The container runner an automatic approval uses: one built from the
+/// environment the candidate defines, else the configured image.
+fn automatic_runner(
+    pending: &coordinator::PendingApproval,
+) -> Result<(OciBackend, Option<coordinator::AttemptEnvironment>)> {
+    let settings = config::load_default()?.runner;
+    let choice = settings.choose(&pending.repository);
+    let view = git::GitRepositories.open(&pending.repository)?;
+    let defined = environment::environment(view.as_ref(), &pending.policy_tree, &pending.subject)?;
+    let Some(defined) = defined else {
+        let Some((bin, socket, image)) = choice.container else {
+            return Err(format!(
+                "the candidate defines no environment; write {} (and {} for the files it copies and the limits it needs), commit it, cancel this attempt and reserve the new tree",
+                environment::DOCKERFILE,
+                environment::SETTINGS
+            )
+            .into());
+        };
+        return Ok((OciBackend::new(OciCli::local(&bin, &socket, image)?), None));
+    };
+    let bin = match settings.docker_bin {
+        Some(bin) => bin,
+        None => on_path("docker")?,
+    };
+    let socket = match settings.docker_socket {
+        Some(socket) => socket,
+        None => haydn_adapters_oci::active_socket(&bin)?,
+    };
+    eprintln!("haydn: preparing the runner image {}", defined.recipe.tag());
+    let image = haydn_adapters_oci::build_image(&bin, &socket, &defined.recipe)?;
+    Ok((
+        OciBackend::new(OciCli::local(&bin, &socket, image)?),
+        Some(coordinator::AttemptEnvironment {
+            definition: defined.definition,
+            approved: defined.approved,
+            resources: defined.resources,
+        }),
+    ))
 }
 
 /// The program a shell would run for `name`.
@@ -2113,6 +2175,25 @@ fn run(cli: Cli) -> Result<()> {
             runner,
         } => {
             let records = run_store(store.clone())?;
+            let options = LocalRunnerOptions::default();
+            if let Some(pending) =
+                coordinator::awaiting_approval(run_context(&records)?, &options, &run)?
+            {
+                // A runner that cannot be prepared is the agent's to fix: the
+                // attempt stays reserved and `continue` says what is missing.
+                match automatic_runner(&pending) {
+                    Ok((backend, environment)) => {
+                        coordinator::approve_automatically(
+                            run_context(&records)?,
+                            &options,
+                            &run,
+                            &backend,
+                            environment,
+                        )?;
+                    }
+                    Err(error) => eprintln!("haydn: no runner for this attempt: {error}"),
+                }
+            }
             let runner = match runner.backend(&records)? {
                 Some(backend) => Some(backend),
                 None => coordinator::approved_runner(run_context(&records)?, &run)?
@@ -2125,7 +2206,7 @@ fn run(cli: Cli) -> Result<()> {
                 .transpose()?;
             emit(&coordinator::continue_run(
                 run_context(&records)?,
-                &LocalRunnerOptions::default(),
+                &options,
                 execution.as_ref().map(LocalExecution::executor),
                 store.as_deref(),
                 &run,

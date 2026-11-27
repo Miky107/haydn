@@ -144,6 +144,17 @@ pub struct Report {
     pub coverage_gaps: Vec<Gap>,
 }
 
+impl Report {
+    /// The commands the build files and CI workflows run, in rank order;
+    /// prose examples are left out.
+    pub fn documented(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.candidates
+            .iter()
+            .filter(|item| matches!(item.kind, "package_script" | "ci_run_step"))
+            .filter_map(|item| Some((item.path.as_str(), item.command.as_deref()?)))
+    }
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct Gap {
     path: String,

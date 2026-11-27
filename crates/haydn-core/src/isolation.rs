@@ -4,6 +4,8 @@
 //! unless the root policy asks for more.
 
 use schemars::JsonSchema;
+
+use crate::automation::Mode;
 use serde::{Deserialize, Serialize};
 
 /// Ordered from weakest to strongest.
@@ -35,6 +37,13 @@ pub struct VerificationPolicy {
     /// The weakest isolation a delivery gate accepts. Defaults to `process`.
     #[serde(default)]
     pub isolation: Isolation,
+    /// `manual` has the operator approve every attempt.
+    #[serde(default, skip_serializing_if = "is_automatic")]
+    pub approval: Mode,
+}
+
+fn is_automatic(mode: &Mode) -> bool {
+    *mode == Mode::Automatic
 }
 
 /// The runtime an approval asks for.
@@ -166,6 +175,9 @@ pub struct Resources {
     /// as build output. Without it the container has no `/work`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_mib: Option<u32>,
+    /// Seconds one run may take; 60 without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u32>,
 }
 
 impl Resources {
@@ -176,6 +188,11 @@ impl Resources {
             (self.processes, max.processes, "processes"),
             (self.tmp_mib, max.tmp_mib, "tmp_mib"),
             (self.work_mib, max.work_mib.unwrap_or(0), "work_mib"),
+            (
+                self.timeout_seconds,
+                max.timeout_seconds.unwrap_or(0),
+                "timeout_seconds",
+            ),
         ] {
             if let Some(value) = value
                 && !(1..=bound).contains(&value)
@@ -194,6 +211,7 @@ impl Resources {
             processes: self.processes.unwrap_or(default.processes),
             tmp_mib: self.tmp_mib.unwrap_or(default.tmp_mib),
             work_mib: self.work_mib,
+            timeout_seconds: self.timeout_seconds,
         }
     }
 }
@@ -208,15 +226,22 @@ pub struct Limits {
     /// The executable `/work` directory, when one is mounted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_mib: Option<u32>,
+    /// The declared time limit; [`Limits::TIMEOUT_SECONDS`] without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u32>,
 }
 
 impl Limits {
+    /// How long a run may take when nothing declares otherwise.
+    pub const TIMEOUT_SECONDS: u32 = 60;
+
     /// What a verifier gets without `[verifications.resources]`.
     pub const DEFAULT: Self = Self {
         memory_mib: 256,
         processes: 64,
         tmp_mib: 64,
         work_mib: None,
+        timeout_seconds: None,
     };
     /// The most any declaration can ask for.
     pub const MAX: Self = Self {
@@ -224,6 +249,7 @@ impl Limits {
         processes: 4096,
         tmp_mib: 4096,
         work_mib: Some(16384),
+        timeout_seconds: Some(3600),
     };
 
     pub fn describe(&self) -> String {
@@ -233,6 +259,9 @@ impl Limits {
         );
         if let Some(work) = self.work_mib {
             text.push_str(&format!(", a {work} MiB executable /work"));
+        }
+        if let Some(seconds) = self.timeout_seconds {
+            text.push_str(&format!(", {seconds} seconds"));
         }
         text
     }
@@ -416,6 +445,7 @@ mod tests {
         let declared = Resources {
             memory_mib: Some(2048),
             work_mib: Some(1024),
+            timeout_seconds: None,
             ..Resources::default()
         };
         declared.validate().unwrap();
@@ -435,6 +465,7 @@ mod tests {
             },
             Resources {
                 work_mib: Some(Limits::MAX.work_mib.unwrap() + 1),
+                timeout_seconds: None,
                 ..Resources::default()
             },
         ] {

@@ -8,7 +8,8 @@ use std::path::Path;
 use super::ports::RunnerOptions;
 use super::status::next_action;
 use super::*;
-use crate::repository::policy_on_tree;
+use crate::commands::Query;
+use crate::repository::discover;
 use crate::transfer::Ownership;
 use crate::worktree::Checkout;
 
@@ -78,13 +79,28 @@ pub(super) fn advice(
             listed.join(", "),
         )));
     }
-    let verifiers = declared(repository.as_ref())?;
-    Ok((!verifiers.is_empty()).then(|| {
+    Ok(checks(repository.as_ref())?.map(|checks| {
+        let found = match checks {
+            Checks::Declared(ids) => {
+                format!("This repository declares Haydn verifiers ({})", ids.join(", "))
+            }
+            Checks::Documented(commands) => format!(
+                "This repository documents how it is tested ({}) and declares no Haydn verifier, so propose that documented command as the verifier",
+                commands.join("; "),
+            ),
+        };
         format!(
-            "This repository declares Haydn verifiers ({}) and no run is open for it. Before you edit files for a task that changes the repository, open a run: use the `haydn` skill and follow \"Start a run\". Questions and read-only work need no run.",
-            verifiers.join(", "),
+            "{found}. No run is open for it. Before you edit files for a task that changes the repository, open a run: use the `haydn` skill and follow \"Start a run\". Questions and read-only work need no run."
         )
     }))
+}
+
+/// How a repository says it is checked.
+enum Checks {
+    /// Verifier IDs its committed policy declares.
+    Declared(Vec<String>),
+    /// Test commands its build files and workflows already run.
+    Documented(Vec<String>),
 }
 
 /// The run opened in this checkout on the branch it has checked out. A
@@ -98,21 +114,43 @@ fn binds(run: &Run, here: &Checkout) -> bool {
     })
 }
 
-/// The verifier IDs the committed policy declares, unless it turns hooks off.
-fn declared(repository: &dyn RepositoryView) -> Result<Vec<String>> {
+/// The most documented commands one message quotes.
+const QUOTED: usize = 3;
+/// A longer command is left for `discover` to show.
+const COMMAND: usize = 120;
+
+/// The checks the committed tree names, unless its policy turns hooks off.
+fn checks(repository: &dyn RepositoryView) -> Result<Option<Checks>> {
     // An unborn branch has no policy yet.
     let Ok(tree) = repository.tree("HEAD") else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
-    let policy = policy_on_tree(repository, &tree, &[], &[])?;
-    if !policy.hooks.enabled {
-        return Ok(Vec::new());
+    let query = Query::new(Some("test".to_owned()), Vec::new(), Vec::new())?;
+    let discovery = discover(repository, &tree, &[], query)?;
+    if !discovery.policy.hooks.enabled {
+        return Ok(None);
     }
-    Ok(policy
+    let declared: Vec<String> = discovery
+        .policy
         .verifications
         .into_iter()
         .map(|binding| binding.id)
-        .collect())
+        .collect();
+    if !declared.is_empty() {
+        return Ok(Some(Checks::Declared(declared)));
+    }
+    let mut documented: Vec<String> = Vec::new();
+    for (path, command) in discovery
+        .command_discovery
+        .iter()
+        .flat_map(|report| report.documented())
+    {
+        let usable = command.len() <= COMMAND && !command.chars().any(char::is_control);
+        if usable && documented.len() < QUOTED {
+            documented.push(format!("`{command}` in {path}"));
+        }
+    }
+    Ok((!documented.is_empty()).then_some(Checks::Documented(documented)))
 }
 
 fn branch(checkout: &Checkout) -> &str {

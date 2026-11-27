@@ -8,6 +8,7 @@
 
 pub mod analysis;
 pub mod artifacts;
+pub mod automation;
 pub mod cases;
 pub mod catalog;
 pub mod checkpoint;
@@ -16,6 +17,7 @@ pub mod contract;
 pub mod coordinator;
 pub mod dependencies;
 pub mod doctor;
+pub mod environment;
 pub mod gates;
 pub mod generated;
 pub mod hooks;

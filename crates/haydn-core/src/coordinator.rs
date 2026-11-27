@@ -2,6 +2,7 @@ mod approvals;
 mod archive;
 mod assignments;
 mod attribution;
+mod automatic;
 mod continuation;
 mod control;
 mod delivery;
@@ -66,6 +67,9 @@ pub use approvals::{
 pub use archive::{Archival, archive_run, show_artifact};
 pub use assignments::integrate;
 pub use attribution::{Attribution, CaseHistory, attribute, case_history};
+pub use automatic::{
+    AttemptEnvironment, PendingApproval, approve_automatically, awaiting_approval,
+};
 pub use continuation::{ContinueReport, approved_runner, continue_run};
 pub use delivery::deliver;
 use delivery::{
@@ -257,9 +261,24 @@ struct Attempt {
     /// confirmation was asked for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     standing_approval: Option<String>,
+    /// Approved for a container runner without a confirmation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    automatic: bool,
+    /// The repository environment the runner image was built from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    environment: Option<AttemptEnvironment>,
 }
 
 impl Attempt {
+    /// The limits declared for this attempt: its environment's, else the
+    /// verifier's.
+    fn declared_resources(&self) -> Option<crate::isolation::Resources> {
+        self.environment
+            .as_ref()
+            .and_then(|environment| environment.resources)
+            .or(self.binding.resources)
+    }
+
     fn isolation(&self) -> Option<crate::isolation::Isolation> {
         self.isolation.or(self
             .runner
@@ -1683,6 +1702,8 @@ fn reserve(
         input: replay,
         isolation: None,
         standing_approval: None,
+        automatic: false,
+        environment: None,
     });
     record_run(tx, context.clock, run, "reserved")?;
     if standing::consume(run).is_some() {

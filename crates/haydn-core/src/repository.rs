@@ -952,6 +952,9 @@ pub struct DeliveryPolicy {
     pub independent_review: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_approvals: Option<ExternalApprovals>,
+    /// `manual` has the operator confirm every delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<crate::automation::Mode>,
 }
 
 /// `[delivery.external_approvals]`: what the provider must record for the

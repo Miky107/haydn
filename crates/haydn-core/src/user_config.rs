@@ -20,6 +20,9 @@ pub struct UserConfig {
     pub receipts: ReceiptSettings,
     #[serde(default)]
     pub runner: RunnerSettings,
+    /// The `[automation]` table: `manual` brings back a confirmation.
+    #[serde(default)]
+    pub automation: crate::automation::Automation,
 }
 
 /// The `[runner]` table: the verification runner the operator uses, so

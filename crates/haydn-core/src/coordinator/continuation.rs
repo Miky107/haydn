@@ -15,6 +15,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
+use super::delivery::record_delivery;
 use super::ports::RunnerOptions;
 use super::status::next_action;
 use super::*;
@@ -53,6 +54,8 @@ pub(super) struct Transition {
 enum Step {
     Launch,
     ReconcileAttempt,
+    /// Record delivery without a confirmation, where the run allows it.
+    Deliver,
 }
 
 /// Why the continuation handed control back.
@@ -169,8 +172,13 @@ pub fn continue_run(
             NextAction::ReconcileAttempt { attempt_id, .. } => {
                 (Step::ReconcileAttempt, attempt_id.clone())
             }
+            NextAction::Deliver { .. } if super::automatic::delivers(&run, runner) => {
+                let latest = run.attempts.last().ok_or("a delivery follows an attempt")?;
+                (Step::Deliver, latest.id.clone())
+            }
             NextAction::SelectVerifier { .. }
             | NextAction::InterpretReceipt { .. }
+            | NextAction::ApproveAutomatically { .. }
             | NextAction::Deliver { .. }
             | NextAction::ResolveScope { .. }
             | NextAction::DisposeFindings { .. }
@@ -207,21 +215,27 @@ pub fn continue_run(
             return stop(Stop::TransitionLimit, transitions, action);
         }
         seen.push(fingerprint);
-        let (NextAction::Launch { command, .. } | NextAction::ReconcileAttempt { command, .. }) =
-            action
-        else {
-            unreachable!("only launch and reconcile reach here");
+        let (step_request, response) = match action {
+            NextAction::Deliver { subject, .. } => {
+                let ordinal = u32::try_from(transitions.len())?;
+                let id = step_id(&format!("{request_id}-deliver"), ordinal);
+                let response = record_delivery(context, None, run_id, &subject, &id)?;
+                (id, response)
+            }
+            NextAction::Launch { command, .. } | NextAction::ReconcileAttempt { command, .. } => {
+                let request = command
+                    .stdin
+                    .ok_or("a coordinator step carries its request")?;
+                let (Request::Launch { request_id: id, .. }
+                | Request::Reconcile { request_id: id, .. }) = &request
+                else {
+                    return Err("a coordinator step is a launch or a reconcile".into());
+                };
+                let id = id.clone();
+                (id, dispatch(context, request, executor, false)?)
+            }
+            _ => unreachable!("only launch, reconcile and delivery reach here"),
         };
-        let request = command
-            .stdin
-            .ok_or("a coordinator step carries its request")?;
-        let (Request::Launch { request_id: id, .. } | Request::Reconcile { request_id: id, .. }) =
-            &request
-        else {
-            return Err("a coordinator step is a launch or a reconcile".into());
-        };
-        let step_request = id.clone();
-        let response = dispatch(context, request, executor, false)?;
         let ordinal = u32::try_from(transitions.len())?;
         let stepped = Response::from(Disposition::ContinuationStepped {
             run_id: run_id.to_owned(),

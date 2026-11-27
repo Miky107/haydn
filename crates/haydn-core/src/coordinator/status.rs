@@ -144,6 +144,7 @@ impl NextAction {
             Self::SelectVerifier { command, .. }
             | Self::AwaitApproval { command, .. }
             | Self::Launch { command, .. }
+            | Self::ApproveAutomatically { command, .. }
             | Self::ReconcileAttempt { command, .. }
             | Self::InterpretReceipt { command, .. } => vec![command],
             Self::CheckpointHeld { commands, .. }
@@ -201,6 +202,12 @@ pub enum NextAction {
         decision_id: Option<String>,
         digest: Option<String>,
         commands: Vec<Invocation>,
+    },
+    /// A container runner needs no confirmation: `continue` prepares it,
+    /// approves the attempt and runs it.
+    ApproveAutomatically {
+        attempt_id: String,
+        command: Invocation,
     },
     Launch {
         attempt_id: String,
@@ -509,6 +516,12 @@ pub(super) fn next_action(
     let attempt_id = attempt.id.clone();
     Ok(match step {
         Next::SelectVerifier => line.select_verifier(records)?,
+        Next::AwaitApproval if super::automatic::approves(run, runner) => {
+            NextAction::ApproveAutomatically {
+                command: line.continuation(records)?,
+                attempt_id,
+            }
+        }
         Next::AwaitApproval => {
             let flags = runner.unapproved(&run.repository);
             let mut arguments = vec!["--attempt", &attempt.id];
@@ -610,7 +623,11 @@ pub(super) fn next_action(
             ),
             attempt_id,
         },
-        Next::Deliver => line.deliver(records, &attempt.subject)?,
+        Next::Deliver => line.deliver(
+            records,
+            &attempt.subject,
+            super::automatic::delivers(run, runner),
+        )?,
         Next::Delivered => NextAction::Delivered {
             subject: attempt.subject.clone(),
             delivery_id: run
@@ -692,6 +709,28 @@ struct Line<'a> {
 }
 
 impl Line<'_> {
+    /// The `continue` the agent runs to take the coordinator's own steps.
+    fn continuation(&self, records: &dyn Records) -> Result<Invocation> {
+        let mut argv = self.base("continue");
+        let id = request_id(records, self.run, "continue")?;
+        argv_extend(
+            &mut argv,
+            &[
+                "--run",
+                &self.run.id,
+                "--request-id",
+                &id,
+                "--max-transitions",
+                "10",
+            ],
+        );
+        Ok(Invocation {
+            actor: Actor::Agent,
+            argv,
+            stdin: None,
+        })
+    }
+
     fn base(&self, command: &str) -> Vec<String> {
         let mut argv = vec!["haydn".to_owned(), command.to_owned()];
         if let Some(store) = self.store {
@@ -916,7 +955,7 @@ impl Line<'_> {
         }))
     }
 
-    fn deliver(&self, records: &dyn Records, subject: &str) -> Result<NextAction> {
+    fn deliver(&self, records: &dyn Records, subject: &str, automatic: bool) -> Result<NextAction> {
         let mut handoff = self.base("handoff");
         let repository = self.run.repository.display().to_string();
         argv_extend(
@@ -925,6 +964,11 @@ impl Line<'_> {
         );
         argv_extend(&mut handoff, &["--subject", subject]);
         let id = request_id(records, self.run, &format!("deliver {subject}"))?;
+        let record = if automatic {
+            self.continuation(records)?
+        } else {
+            self.operator("deliver", &["--subject", subject, "--request-id", &id])
+        };
         Ok(NextAction::Deliver {
             subject: subject.to_owned(),
             commands: vec![
@@ -933,7 +977,7 @@ impl Line<'_> {
                     argv: handoff,
                     stdin: None,
                 },
-                self.operator("deliver", &["--subject", subject, "--request-id", &id]),
+                record,
             ],
         })
     }

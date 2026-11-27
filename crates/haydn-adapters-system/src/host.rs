@@ -71,6 +71,13 @@ impl ProcessBackend {
         Ok(self)
     }
 
+    /// A run's declared time limit, else the backend's.
+    fn limit_of(&self, limits: &Limits) -> Duration {
+        limits
+            .timeout_seconds
+            .map_or(self.deadline, |seconds| Duration::from_secs(seconds.into()))
+    }
+
     fn path(&self) -> String {
         let mut path = joined(&self.toolchain);
         if !path.is_empty() {
@@ -189,7 +196,7 @@ impl ExecutionBackend for ProcessBackend {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Limits::DEFAULT,
             Err(error) => return Err(error.into()),
         };
-        let plan = confine::plan(&limits, self.deadline);
+        let plan = confine::plan(&limits, self.limit_of(&limits));
         fs::write(
             directory.join("enforcement.json"),
             serde_json::to_vec(&plan.enforcement)?,
@@ -228,10 +235,16 @@ impl ExecutionBackend for ProcessBackend {
     }
 
     fn wait_for_deadline(&self, id: &str) -> Result<bool> {
-        let exit = self.directory(id)?.join("exit");
+        let directory = self.directory(id)?;
+        let deadline = match fs::read(directory.join("limits.json")) {
+            Ok(bytes) => self.limit_of(&serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => self.deadline,
+            Err(error) => return Err(error.into()),
+        };
+        let exit = directory.join("exit");
         let start = Instant::now();
         while !exit.exists() {
-            if start.elapsed() >= self.deadline {
+            if start.elapsed() >= deadline {
                 return Ok(true);
             }
             thread::sleep(Duration::from_millis(20));

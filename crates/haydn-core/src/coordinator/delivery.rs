@@ -14,6 +14,9 @@ use std::collections::BTreeMap;
 pub(super) struct Delivery {
     pub(super) id: String,
     pub(super) evidence: DeliveryEvidence,
+    /// Recorded without an operator confirmation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    automatic: bool,
 }
 
 impl Delivery {
@@ -338,6 +341,7 @@ pub(super) fn unmet_criteria(
         required_verifiers: Vec::new(),
         independent_review: false,
         external_approvals: None,
+        confirmation: None,
     });
     acceptance(repository, run, &policy, &mut evidence)?;
     evidence.apply_gates(run);
@@ -425,6 +429,18 @@ pub fn deliver(
     subject: &str,
     request_id: &str,
 ) -> Result<Response> {
+    record_delivery(context, Some(operator), run_id, subject, request_id)
+}
+
+/// Record delivery of a candidate that meets every requirement. Without
+/// an operator the record is automatic (ADR 0057); holds apply either way.
+pub(super) fn record_delivery(
+    context: RunContext<'_>,
+    operator: Option<&dyn Operator>,
+    run_id: &str,
+    subject: &str,
+    request_id: &str,
+) -> Result<Response> {
     let store = context.store;
     validate_id(request_id)?;
     let payload = serde_json::to_string(&Request::Deliver {
@@ -469,14 +485,27 @@ pub fn deliver(
         tx.commit()?;
         return Ok(result);
     }
-    operator.require_available()?;
-    let presentation = format!(
-        "Confirm the local delivery record after comparing the applicable evidence.\nRepository: {:?}\nEvidence: {}",
-        run.repository,
-        serde_json::to_string(&preview)?
-    );
-    if !operator.confirm(&presentation, "deliver")? {
-        return Ok(refuse(Disposition::Declined, "local delivery declined"));
+    if let Some(operator) = operator {
+        operator.require_available()?;
+        let mut presentation = format!(
+            "Confirm the local delivery record after comparing the applicable evidence.\nRepository: {:?}\nEvidence: {}",
+            run.repository,
+            serde_json::to_string(&preview)?
+        );
+        if run.attempts.iter().any(|attempt| {
+            attempt.subject == preview.subject
+                && attempt
+                    .environment
+                    .as_ref()
+                    .is_some_and(|environment| !environment.approved)
+        }) {
+            presentation.push_str(
+                "\nThis candidate writes or changes the environment that verified it: review .haydn/ before you confirm.",
+            );
+        }
+        if !operator.confirm(&presentation, "deliver")? {
+            return Ok(refuse(Disposition::Declined, "local delivery declined"));
+        }
     }
     drop(conn);
     let tx = store.begin()?;
@@ -510,6 +539,7 @@ pub fn deliver(
             current.deliveries.push(Delivery {
                 id: id.clone(),
                 evidence,
+                automatic: operator.is_none(),
             });
             record_run(
                 tx.as_ref(),

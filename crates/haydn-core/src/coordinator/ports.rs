@@ -32,6 +32,12 @@ pub trait Clock {
 /// so a next action can repeat them.
 pub trait RunnerOptions {
     fn arguments(&self, identity: &str) -> Option<Vec<String>>;
+    /// The decisions the operator lets Haydn record for this repository
+    /// without asking (ADR 0057). None unless a runner says otherwise.
+    fn automation(&self, repository: &Path) -> crate::automation::Automation {
+        let _ = repository;
+        crate::automation::Automation::MANUAL
+    }
     /// The flags to offer before a runner is approved: container
     /// placeholders, or `--runtime process` where no container runtime
     /// responds. Empty when the operator's own config names the runner
