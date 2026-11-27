@@ -1,0 +1,84 @@
+{
+  "$comment": "Each role is one Markdown file here. A read role reads and searches files and changes nothing, on every host: no editor, no network, and no shell except Codex's, whose read-only sandbox cannot write. A write role keeps the host's own limits. The agents host has no subagent files; the skills carry the roles as references.",
+  "access": {
+    "reviewer": "read",
+    "investigator": "read",
+    "designer": "read",
+    "evaluator": "read",
+    "implementer": "write"
+  },
+  "hosts": {
+    "claude": {
+      "file": "agents/{name}.md",
+      "read": {
+        "frontmatter": {
+          "tools": "Read, Grep, Glob"
+        }
+      },
+      "write": {
+        "frontmatter": {}
+      }
+    },
+    "cursor": {
+      "file": "agents/{name}.md",
+      "read": {
+        "frontmatter": {
+          "readonly": true
+        }
+      },
+      "write": {
+        "frontmatter": {}
+      }
+    },
+    "opencode": {
+      "file": "agents/{name}.md",
+      "read": {
+        "frontmatter": {
+          "mode": "subagent",
+          "permission": {
+            "edit": "deny",
+            "bash": "deny",
+            "webfetch": "deny"
+          }
+        }
+      },
+      "write": {
+        "frontmatter": {
+          "mode": "subagent"
+        }
+      }
+    },
+    "omp": {
+      "file": "agents/{name}.md",
+      "read": {
+        "frontmatter": {
+          "tools": [
+            "read",
+            "grep",
+            "find",
+            "ls"
+          ],
+          "spawns": []
+        }
+      },
+      "write": {
+        "frontmatter": {
+          "spawns": []
+        }
+      }
+    },
+    "codex": {
+      "file": "adapters/codex/agents/{name}.toml",
+      "read": {
+        "toml": {
+          "sandbox_mode": "read-only"
+        }
+      },
+      "write": {
+        "toml": {
+          "sandbox_mode": "workspace-write"
+        }
+      }
+    }
+  }
+}

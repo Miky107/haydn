@@ -62,8 +62,8 @@ SKILL_FIELDS = {"name", "description"}
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 FLAG = re.compile(r"(?<![\w-])--([a-z][a-z0-9-]*)")
 WORD = re.compile(r"[a-z][a-z-]*")
-# Frontmatter keys each host reads from the reviewer role, and the check that
-# keeps the reviewer read-only there (ADR 0051).
+# Frontmatter keys each host reads from a read role, and the check that keeps
+# it read-only there (ADR 0051).
 ROLE_KEYS = {"claude": {"tools"}, "cursor": {"readonly"}, "opencode": {"mode", "permission"},
              "omp": {"tools", "spawns"}, "codex": {"sandbox_mode"}}
 ROLE_READ_ONLY = {
@@ -172,14 +172,30 @@ def check_commands(path, text, tree):
             require(flag in allowed, f"{path}: `haydn {' '.join(chain)}` has no --{flag}")
 
 
+def role_bodies():
+    """Each shared role's name and body, checking its frontmatter."""
+    shared = json.loads((SOURCE / "agents/roles.hosts.json").read_text())
+    files = sorted(p.stem for p in (SOURCE / "agents").glob("*.md"))
+    require(files == sorted(shared["access"]), "roles.hosts.json must give every role file an access, and no other")
+    roles = {}
+    for stem in files:
+        fields, body = frontmatter(SOURCE / f"agents/{stem}.md")
+        require(set(fields) == SKILL_FIELDS, f"{stem}.md frontmatter must be exactly name and description")
+        require(fields["name"] == f"haydn-{stem}", f"{stem}.md must be named haydn-{stem}")
+        roles[fields["name"]] = body
+    return roles
+
+
 def check_role_hosts():
-    hosts = json.loads((SOURCE / "agents/reviewer.hosts.json").read_text())
-    hosts.pop("$comment", None)
-    require(set(hosts) == set(ROLE_KEYS), f"reviewer.hosts.json must cover exactly {sorted(ROLE_KEYS)}")
-    for host, spec in hosts.items():
-        fields = spec.get("toml", spec.get("frontmatter", {}))
-        require(set(fields) == ROLE_KEYS[host], f"reviewer.hosts.json: {host} keys must be {sorted(ROLE_KEYS[host])}")
-        require(ROLE_READ_ONLY[host](fields), f"reviewer.hosts.json: {host} reviewer is not read-only")
+    shared = json.loads((SOURCE / "agents/roles.hosts.json").read_text())
+    require(shared["access"].get("reviewer") == "read", "the reviewer must be read-only")
+    require(shared["access"].get("evaluator") == "read", "the evaluator must be read-only")
+    hosts = shared["hosts"]
+    require(set(hosts) == set(ROLE_KEYS), f"roles.hosts.json must cover exactly {sorted(ROLE_KEYS)}")
+    for host, layout in hosts.items():
+        fields = layout["read"].get("toml", layout["read"].get("frontmatter", {}))
+        require(set(fields) == ROLE_KEYS[host], f"roles.hosts.json: {host} keys must be {sorted(ROLE_KEYS[host])}")
+        require(ROLE_READ_ONLY[host](fields), f"roles.hosts.json: {host} read roles are not read-only")
 
 
 def check_core():
@@ -274,26 +290,25 @@ def check_source(binary):
         check_commands(SOURCE / "AGENTS.md", fallback, tree)
     require("`haydn version --json`" in fallback, "plugin/AGENTS.md must point at `haydn version --json`")
 
-    fields, body = frontmatter(SOURCE / "agents/reviewer.md")
-    require(set(fields) == SKILL_FIELDS, "reviewer.md frontmatter must be exactly name and description")
+    roles = role_bodies()
     require((SOURCE / "skills/review/references/reviewer.md").resolve() == (SOURCE / "agents/reviewer.md").resolve(),
             "skills/review/references/reviewer.md must be the shared reviewer role")
     check_role_hosts()
-    return version, body
+    return version, roles
 
 
-def check_packages(dist, version, role):
+def check_packages(dist, version, roles):
     identities, found = {}, []
     for host, relative in PACKAGES.items():
         package = dist / relative
         if not package.is_dir():
             continue
         found.append(host)
-        check_package(host, package, version, role, identities)
+        check_package(host, package, version, roles, identities)
     return found
 
 
-def check_package(host, package, version, role, identities):
+def check_package(host, package, version, roles, identities):
     bundled = (package / "libexec").is_dir()
     for name in BINARIES if bundled else ():
         binary = package / "libexec" / name
@@ -324,15 +339,19 @@ def check_package(host, package, version, role, identities):
                                   env={k: v for k, v in os.environ.items() if k != "HAYDN_BIN"}).stdout.strip()
         require(observed == f"haydn {version}", f"{host}: {skill.name} wrapper runs {observed!r}")
     references = [p for p in skills if p.name.endswith("review")]
-    require(len(references) == 1 and frontmatter(references[0] / "references/reviewer.md")[1] == role,
+    require(len(references) == 1 and frontmatter(references[0] / "references/reviewer.md")[1] == roles["haydn-reviewer"],
             f"{host}: the review skill lacks the reviewer role")
     if host in HOOK_FILES:
         check_hooks(host, package, package / HOOK_FILES[host])
-    for path in package.rglob("agents/haydn-reviewer.md"):
-        require(frontmatter(path)[1] == role, f"{host}: reviewer role differs from agents/reviewer.md")
-    for path in package.rglob("haydn-reviewer.toml"):
-        instructions = tomllib.loads(path.read_text())["developer_instructions"]
-        require(instructions.strip() == role, f"{host}: Codex reviewer role differs")
+    if host == "agents":
+        return
+    for name, body in roles.items():
+        found = list(package.rglob(f"agents/{name}.md")) + list(package.rglob(f"{name}.toml"))
+        require(found, f"{host}: missing the {name} role")
+        for path in found:
+            text = (tomllib.loads(path.read_text())["developer_instructions"] if path.suffix == ".toml"
+                    else frontmatter(path)[1])
+            require(text.strip() == body.strip(), f"{host}: {name} differs from the shared role")
 
 
 def check_hooks(host, package, path):
@@ -361,7 +380,7 @@ def load(path):
     return json.loads(path.read_text())
 
 
-def check_marketplace(tree, version, role):
+def check_marketplace(tree, version, roles):
     """The marketplace branch tree, and the root catalogs that point into it."""
     identities = {}
     for family, catalog in (("claude", ".claude-plugin/marketplace.json"),
@@ -378,7 +397,7 @@ def check_marketplace(tree, version, role):
                     "codex": ".codex-plugin/plugin.json"}[family]
         require(load(package / manifest)["version"] == version, f"{family}: {manifest} version != {version}")
         require(not (package / "libexec").exists(), f"{family}: marketplace packages carry no executables")
-        check_package(family, package, version, role, identities)
+        check_package(family, package, version, roles, identities)
     omp = tree / "plugins/claude"
     for name in ("plugin.json", "package.json", "index.ts"):
         require((omp / name).is_file(), f"plugins/claude lacks {name} for Oh My Pi")
@@ -403,10 +422,10 @@ def main():
     args = parser.parse_args()
     binary = args.binary if Path(args.binary).is_file() else None
     check_core()
-    version, role = check_source(binary)
-    found = check_packages(Path(args.dist), version, role)
+    version, roles = check_source(binary)
+    found = check_packages(Path(args.dist), version, roles)
     if args.marketplace:
-        check_marketplace(Path(args.marketplace), version, role)
+        check_marketplace(Path(args.marketplace), version, roles)
         found.append("marketplace")
     print(f"Verified the core boundary, the plugin source, and {len(found)} package(s): {', '.join(found) or 'none'}.")
 

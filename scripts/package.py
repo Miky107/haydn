@@ -110,22 +110,29 @@ def yaml_value(value, indent=0):
     return json.dumps(value)
 
 
-def render_role(host):
-    hosts = json.loads((SOURCE / "agents/reviewer.hosts.json").read_text())
-    spec = hosts.get(host)
-    if spec is None:
-        return None
-    fields, body = split_frontmatter((SOURCE / "agents/reviewer.md").read_text())
-    if "toml" in spec:
-        if "'''" in body:
-            raise ValueError("reviewer.md cannot contain ''' for the TOML role")
-        lines = [f"name = {json.dumps(fields['name'])}", f"description = {json.dumps(fields['description'])}"]
-        lines += [f"{k} = {json.dumps(v)}" for k, v in spec["toml"].items()]
-        lines.append(f"developer_instructions = '''\n{body}'''")
-        return spec["file"], "\n".join(lines) + "\n"
-    header = {"name": fields["name"], "description": fields["description"], **spec.get("frontmatter", {})}
-    rendered = "\n".join(f"{k}:{yaml_value(v) if isinstance(v, dict) else ' ' + yaml_value(v)}" for k, v in header.items())
-    return spec["file"], f"---\n{rendered}\n---\n\n{body}"
+def render_roles(host):
+    """Every role file a host package carries, as (path, text) pairs."""
+    shared = json.loads((SOURCE / "agents/roles.hosts.json").read_text())
+    layout = shared["hosts"].get(host)
+    if layout is None:
+        return []
+    roles = []
+    for role, access in sorted(shared["access"].items()):
+        fields, body = split_frontmatter((SOURCE / f"agents/{role}.md").read_text())
+        spec = layout[access]
+        path = layout["file"].format(name=fields["name"])
+        if "toml" in spec:
+            if "'''" in body:
+                raise ValueError(f"{role}.md cannot contain ''' for the TOML role")
+            lines = [f"name = {json.dumps(fields['name'])}", f"description = {json.dumps(fields['description'])}"]
+            lines += [f"{k} = {json.dumps(v)}" for k, v in spec["toml"].items()]
+            lines.append(f"developer_instructions = '''\n{body}'''")
+            roles.append((path, "\n".join(lines) + "\n"))
+            continue
+        header = {"name": fields["name"], "description": fields["description"], **spec["frontmatter"]}
+        rendered = "\n".join(f"{k}:{yaml_value(v) if isinstance(v, dict) else ' ' + yaml_value(v)}" for k, v in header.items())
+        roles.append((path, f"---\n{rendered}\n---\n\n{body}"))
+    return roles
 
 
 def copy_skill(source, destination, name):
@@ -260,9 +267,8 @@ def package(host, output, binaries, cargo_options, bundle=True, checksums=None):
         shutil.copytree(SOURCE / "assets", destination / "assets", symlinks=False)
         shutil.copy2(SOURCE / "README.md", destination / "README.md")
 
-    role = render_role(spec.get("role", host)) if spec.get("role", host) else None
-    if role:
-        path, text = role
+    role_host = spec.get("role", host)
+    for path, text in render_roles(role_host) if role_host else []:
         (content / path).parent.mkdir(parents=True, exist_ok=True)
         (content / path).write_text(text)
 
