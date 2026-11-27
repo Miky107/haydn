@@ -61,6 +61,7 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Open a run for this checkout on its committed policy | `start [--store PATH] [--repo PATH] [--scope PATH]... [--instruction-file NAME]...` |
 | Record a behavior delivery must wait for | `criterion add [--store PATH] [--run RUN_UUID] --id ID (--check VERIFIER [--case NAME] \| --attest WHO) [--existing] STATEMENT` |
 | Run one check on the working copy and wait for the result | `check [--store PATH] [--run RUN_UUID] VERIFIER [--subject TREE_ID] [--source FILE -- COMMAND ARGS...]` |
+| Withdraw a publication admission | `publish revoke [--run RUN_UUID]` |
 | Admit a slice of parallel work, or retire it | `assignment add [--run RUN_UUID] --into BRANCH --branch WORK_BRANCH --writes PATH... [--after ID]...`; `assignment retire [--run RUN_UUID] --assignment ID REASON` |
 | Where does a run stand, and what runs next? | `status [--store PATH] [--run RUN_UUID]` |
 | Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] [--run RUN_UUID] [--request-id ID] [--max-transitions N]` |
@@ -139,6 +140,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 
 | Decision | Command |
 | --- | --- |
+| Admit the agent publishing the run's branch and its draft pull request | `publish admit [--run RUN_UUID]` |
 | Attest a criterion a person judges, or drop one | `criterion attest --run RUN_UUID --criterion ID --subject TREE_ID --revision REV --request-id UUID`; `criterion drop --run RUN_UUID --criterion ID --revision REV --request-id UUID --reason TEXT` |
 | Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID [--standing USES] [--docker-bin PATH --docker-socket PATH --runner-image sha256:ID] [--runtime container\|process\|auto] [--process-path DIRS]` |
 | Remember the runner, so approving needs no runner flags | `setup runner [--repo PATH] [--image IMAGE] [--docker-bin PATH] [--docker-socket PATH] [--tool NAME]... [--path DIR]...` |
@@ -171,7 +173,7 @@ The root `.haydn.toml` sets each delivery gate under `[gates]` (`verification`, 
 
 A run is bound to the checkout and branch it opened in; open it on a branch of its own, and on the default branch run `git switch -c task/NAME` first. A run that did open on the default branch may still switch that checkout to a branch of its own: that is not drift and clears `default_branch`, so do not wave it through at delivery. From any other branch, leaving it (another branch or a detached head) reports `branch_changed`; switch back. The `worktree` gate (default `warning`) covers work on another branch, in another checkout of the repository, or on its default branch; `status` lists it under `worktree`. At `error` it holds delivery, and the pre-tool-use hook denies edits and commits made outside the bound checkout and branch.
 
-The plugin installs host hooks that run `hook stop`, `hook pre-tool-use` and, where the host has it, `hook session-start` with the host's hook JSON on standard input. A stop is held while an `error` gate you can act on is unmet, and the reason names the next action: take it rather than stopping. When the root `[hooks]` table sets `scope_edits` or `undelivered_commits`, an edit outside the run's scope or a `git commit`/`git push` of an undelivered candidate is denied. Without a store, an active run or `[hooks] enabled`, every hook allows. Never work around a denial; report it.
+The plugin installs host hooks that run `hook stop`, `hook pre-tool-use` and, where the host has it, `hook session-start` with the host's hook JSON on standard input. A stop is held while an `error` gate you can act on is unmet, and the reason names the next action: take it rather than stopping. When the root `[hooks]` table sets `scope_edits` or `undelivered_commits`, an edit outside the run's scope or a `git commit`/`git push` of an undelivered candidate is denied. In the checkout and branch a run is bound to, `destructive_commands` (on by default) denies commands that discard work, such as `git reset --hard`, `git clean -f`, a forced push or `git branch -D`, and `publish_admission` (on by default) denies a push or a `gh pr` change the operator has not admitted with `publish admit`; marking ready, merging, closing and reopening are always denied. Both read the command's words, so they catch slips and are no security boundary. Without a store, an active run or `[hooks] enabled`, every hook allows. Never work around a denial; report it.
 
 At session start the hook also says what is open: the one run bound to this checkout and branch, with its next action, to continue; otherwise the open runs, for the user to choose; or, in a repository that declares verifiers and has no open run, that a task that changes files starts one. A run is bound only on a branch other than the default one.
 

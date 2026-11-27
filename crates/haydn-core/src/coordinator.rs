@@ -24,6 +24,7 @@ mod policy;
 mod porcelain;
 pub mod ports;
 mod preview;
+mod publish;
 mod receipt;
 mod reports;
 mod request;
@@ -34,6 +35,7 @@ mod runs;
 mod scope;
 mod scope_review;
 mod session;
+mod shell;
 mod standing;
 mod status;
 mod task;
@@ -105,6 +107,7 @@ pub use porcelain::{
     retire_assignment, start_run, working_checkout,
 };
 pub use preview::{PreviewReport, preview};
+pub use publish::{PublishDecision, admit_publication, revoke_publication};
 pub use receipt::Outcome;
 use receipt::Receipt;
 pub use reports::{
@@ -225,6 +228,9 @@ struct Run {
     /// Provider review states, oldest first; the latest one counts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     provider_approvals: Vec<approvals::ApprovalRecord>,
+    /// The operator's admission to publish the run's branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publication: Option<publish::PublishAdmission>,
     /// Confirmations that also cover later attempts (ADR 0056).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     standing_approvals: Vec<StandingApproval>,
@@ -1172,6 +1178,7 @@ fn submit(
                 hooks: discovery.hooks,
                 external_drafts: Vec::new(),
                 provider_approvals: Vec::new(),
+                publication: None,
                 standing_approvals: Vec::new(),
                 criteria: Vec::new(),
                 checkout: repo.checkout().ok().flatten(),

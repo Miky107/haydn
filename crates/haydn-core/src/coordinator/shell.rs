@@ -1,0 +1,285 @@
+//! What a shell command a host is about to run would do to Git and to a
+//! change request. It reads the command's words, not the shell's meaning, so
+//! it catches slips; it is no boundary against a command written to evade it.
+
+/// The simple commands of a line: words split on separators outside quotes,
+/// with leading variable assignments dropped.
+fn commands(line: &str) -> Vec<Vec<String>> {
+    let mut commands = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut characters = line.chars();
+    while let Some(character) = characters.next() {
+        match (quote, character) {
+            (Some(open), close) if open == close => quote = None,
+            (Some('"') | None, '\\') => {
+                if let Some(next) = characters.next() {
+                    word.get_or_insert_default().push(next);
+                }
+            }
+            (Some(_), other) => word.get_or_insert_default().push(other),
+            (None, '\'' | '"') => {
+                quote = Some(character);
+                word.get_or_insert_default();
+            }
+            (None, ';' | '&' | '|' | '\n' | '(' | ')' | '`') => {
+                words.extend(word.take());
+                commands.push(std::mem::take(&mut words));
+            }
+            (None, space) if space.is_whitespace() => words.extend(word.take()),
+            (None, other) => word.get_or_insert_default().push(other),
+        }
+    }
+    words.extend(word);
+    commands.push(words);
+    for command in &mut commands {
+        let assignments = command
+            .iter()
+            .take_while(|word| word.contains('=') && !word.starts_with('-'))
+            .count();
+        command.drain(..assignments);
+    }
+    commands.retain(|command| !command.is_empty());
+    commands
+}
+
+fn program(command: &[String]) -> &str {
+    command
+        .first()
+        .and_then(|word| word.rsplit('/').next())
+        .unwrap_or_default()
+}
+
+/// Each `git` invocation as its subcommand and the words after it.
+fn git(line: &str) -> Vec<(String, Vec<String>)> {
+    commands(line)
+        .into_iter()
+        .filter(|command| program(command) == "git")
+        .filter_map(|command| {
+            let mut words = command.into_iter().skip(1);
+            while let Some(word) = words.next() {
+                match word.as_str() {
+                    "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+                        words.next();
+                    }
+                    option if option.starts_with('-') => {}
+                    _ => return Some((word, words.collect())),
+                }
+            }
+            None
+        })
+        .collect()
+}
+
+pub(super) fn commits_or_pushes(line: &str) -> bool {
+    git(line)
+        .iter()
+        .any(|(subcommand, _)| matches!(subcommand.as_str(), "commit" | "push"))
+}
+
+/// A short option group such as `-fd` carries `letter`.
+fn short(arguments: &[String], letter: char) -> bool {
+    arguments.iter().any(|argument| {
+        argument.starts_with('-') && !argument.starts_with("--") && argument.contains(letter)
+    })
+}
+
+fn long(arguments: &[String], option: &str) -> bool {
+    arguments
+        .iter()
+        .any(|argument| argument == option || argument.starts_with(&format!("{option}=")))
+}
+
+/// The first command that discards work, and what to do instead.
+pub(super) fn destructive(line: &str) -> Option<(&'static str, &'static str)> {
+    git(line).into_iter().find_map(|(subcommand, arguments)| {
+        let everything = arguments.iter().any(|argument| argument == ".");
+        match subcommand.as_str() {
+            "reset" if long(&arguments, "--hard") => Some((
+                "git reset --hard",
+                "Keep the changes: `git stash`, or `git reset --keep`.",
+            )),
+            "clean" if short(&arguments, 'f') || long(&arguments, "--force") => Some((
+                "git clean -f",
+                "List them with `git clean -n` and remove only files you created.",
+            )),
+            "push"
+                if short(&arguments, 'f')
+                    || long(&arguments, "--force")
+                    || long(&arguments, "--force-with-lease")
+                    || long(&arguments, "--mirror")
+                    || arguments.iter().any(|argument| argument.starts_with('+')) =>
+            {
+                Some(("a forced push", "Add a commit and push it without force."))
+            }
+            "push"
+                if long(&arguments, "--delete")
+                    || short(&arguments, 'd')
+                    || arguments.iter().any(|argument| argument.starts_with(':')) =>
+            {
+                Some(("deleting a remote branch", "Ask the user to delete it."))
+            }
+            "branch"
+                if short(&arguments, 'D')
+                    || (long(&arguments, "--delete") && long(&arguments, "--force")) =>
+            {
+                Some(("git branch -D", "`git branch -d` refuses unmerged work."))
+            }
+            "worktree"
+                if arguments.first().is_some_and(|word| word == "remove")
+                    && (short(&arguments, 'f') || long(&arguments, "--force")) =>
+            {
+                Some((
+                    "git worktree remove --force",
+                    "Commit or move its changes, then remove it without force.",
+                ))
+            }
+            "checkout" | "restore" if everything && !long(&arguments, "--staged") => Some((
+                "discarding every change",
+                "Name only the files you changed, or `git stash`.",
+            )),
+            _ => None,
+        }
+    })
+}
+
+/// A step that makes a change visible to others.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Publication {
+    /// A push that only sends the named branch to `origin`, or the current one.
+    Push { branch: Option<String> },
+    /// Any other push.
+    OtherPush,
+    /// Opening a draft change request, or editing one.
+    Change,
+    /// Opening a change request that is ready for review.
+    ReadyChange,
+    /// Marking ready, merging, closing or reopening: the user's decisions.
+    Decision,
+}
+
+pub(super) fn publications(line: &str) -> Vec<Publication> {
+    let mut found: Vec<Publication> = git(line)
+        .into_iter()
+        .filter(|(subcommand, _)| subcommand == "push")
+        .map(|(_, arguments)| push(&arguments))
+        .collect();
+    for command in commands(line) {
+        if program(&command) != "gh" {
+            continue;
+        }
+        let words: Vec<&str> = command.iter().skip(1).map(String::as_str).collect();
+        let draft = words.iter().any(|word| matches!(*word, "--draft" | "-d"));
+        match words.as_slice() {
+            ["pr", "create", ..] if draft => found.push(Publication::Change),
+            ["pr", "create", ..] => found.push(Publication::ReadyChange),
+            ["pr", "edit", ..] => found.push(Publication::Change),
+            ["pr", "merge" | "ready" | "close" | "reopen", ..] => {
+                found.push(Publication::Decision);
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn push(arguments: &[String]) -> Publication {
+    let mut positional = Vec::new();
+    for argument in arguments {
+        match argument.as_str() {
+            "-u" | "--set-upstream" => {}
+            option if option.starts_with('-') => return Publication::OtherPush,
+            word => positional.push(word),
+        }
+    }
+    match positional.as_slice() {
+        [] | ["origin"] | ["origin", "HEAD"] => Publication::Push { branch: None },
+        ["origin", branch] if !branch.contains([':', '+']) => Publication::Push {
+            branch: Some((*branch).to_owned()),
+        },
+        _ => Publication::OtherPush,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_commit_and_push_are_found_in_any_segment() {
+        for command in [
+            "git commit -m x",
+            "git -C repo push origin main",
+            "cargo test && git commit -am 'x'",
+            "GIT_EDITOR=true /usr/bin/git -c core.x=y commit",
+            "echo ok; git push",
+        ] {
+            assert!(commits_or_pushes(command), "{command}");
+        }
+        for command in [
+            "git status",
+            "git log --grep commit",
+            "echo git commit",
+            "echo 'then; git push'",
+            "gitk",
+        ] {
+            assert!(!commits_or_pushes(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn commands_that_discard_work_are_named() {
+        for command in [
+            "git reset --hard HEAD~1",
+            "git clean -fd",
+            "git push -f",
+            "git push origin +main",
+            "git push --force-with-lease",
+            "git push origin :old",
+            "git branch -D old",
+            "git worktree remove --force ../x",
+            "git checkout -- .",
+            "git restore .",
+            "true && git -C a reset --hard",
+        ] {
+            assert!(destructive(command).is_some(), "{command}");
+        }
+        for command in [
+            "git reset --keep HEAD~1",
+            "git clean -n",
+            "git push -u origin task/x",
+            "git branch -d old",
+            "git checkout main",
+            "git restore --staged .",
+            "git restore src/a.rs",
+            "git commit -m 'never git reset --hard'",
+            "rm -r build",
+        ] {
+            assert!(destructive(command).is_none(), "{command}");
+        }
+    }
+
+    #[test]
+    fn publishing_is_told_apart() {
+        let only = |command: &str| publications(command).pop();
+        assert_eq!(only("git push"), Some(Publication::Push { branch: None }));
+        assert_eq!(
+            only("git push -u origin task/x"),
+            Some(Publication::Push {
+                branch: Some("task/x".into())
+            })
+        );
+        for command in [
+            "git push upstream x",
+            "git push origin a:main",
+            "git push --tags",
+        ] {
+            assert_eq!(only(command), Some(Publication::OtherPush), "{command}");
+        }
+        assert_eq!(only("gh pr create --draft -t x"), Some(Publication::Change));
+        assert_eq!(only("gh pr create -t x"), Some(Publication::ReadyChange));
+        assert_eq!(only("gh pr merge 3 --squash"), Some(Publication::Decision));
+        assert_eq!(only("gh pr view 3"), None);
+    }
+}

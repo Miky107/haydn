@@ -601,6 +601,11 @@ enum Command {
         #[command(subcommand)]
         action: ChangeAction,
     },
+    /// Admit or revoke the agent publishing a run's own branch.
+    Publish {
+        #[command(subcommand)]
+        action: PublishAction,
+    },
     /// Split work into slices that do not write the same paths.
     Assignment {
         #[command(subcommand)]
@@ -1018,6 +1023,25 @@ enum ReceiptAction {
         /// Trust the fake test signer under this key, and refuse an unsigned receipt.
         #[arg(long)]
         fake_signing_key: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum PublishAction {
+    /// Confirm at an interactive terminal that the agent may push the run's
+    /// branch to origin and open or edit its draft pull request.
+    Admit {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// Withdraw that admission.
+    Revoke {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
     },
 }
 
@@ -2654,6 +2678,24 @@ fn run(cli: Cli) -> Result<()> {
             )?)
         }
         Command::Check(check) => emit(&run_check(check)?),
+        Command::Publish { action } => match action {
+            PublishAction::Admit { store, run } => {
+                let records = run_store(store)?;
+                let context = run_context(&records)?;
+                let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
+                emit(&coordinator::admit_publication(
+                    context,
+                    &TerminalOperator,
+                    &run,
+                )?)
+            }
+            PublishAction::Revoke { store, run } => {
+                let records = run_store(store)?;
+                let context = run_context(&records)?;
+                let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
+                emit(&coordinator::revoke_publication(context, &run)?)
+            }
+        },
         Command::Assignment { action } => {
             let here = std::env::current_dir()?;
             match action {

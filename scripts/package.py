@@ -142,6 +142,7 @@ def render_roles(host):
 INCLUDED = {
     "build": ["playbook-bugfix", "playbook-feature", "playbook-refactor", "playbook-prevent",
               "playbook-orchestrate",
+              "playbook-ship",
               "principles", "environment"],
     "plan": ["playbook-investigate", "playbook-ticket", "principles"],
     "review": ["playbook-review", "playbook-security", "playbook-performance", "principles"],

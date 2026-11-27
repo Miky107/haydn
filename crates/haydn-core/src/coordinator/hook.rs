@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use super::ports::{Clock, RunnerOptions};
+use super::shell::{commits_or_pushes, destructive};
 use super::status::{Actor, handoff_advice, next_action};
 use super::*;
 use crate::gates::{GateClass, GateMode};
@@ -75,6 +76,11 @@ pub fn hook(
         return Ok(HookVerdict::Block(reason));
     }
     let id = &run.id;
+    if let HookEvent::Shell { command } = event
+        && let Some(reason) = shell_block(repositories, &run, cwd, command)
+    {
+        return Ok(HookVerdict::Block(reason));
+    }
     Ok(match event {
         HookEvent::Stop { active } => {
             let holding = unmet::holding(&run);
@@ -147,6 +153,36 @@ pub fn hook(
         }
         _ => HookVerdict::Allow,
     })
+}
+
+/// Deny a command that discards work, or publishes what was not admitted,
+/// in the checkout and branch `run` is bound to. Elsewhere the run says
+/// nothing.
+fn shell_block(
+    repositories: &dyn RepositoryProvider,
+    run: &Run,
+    cwd: &Path,
+    command: &str,
+) -> Option<String> {
+    if !(run.hooks.destructive_commands || run.hooks.publish_admission) {
+        return None;
+    }
+    let here = checkout_of(repositories, cwd)?;
+    if !session::binds(run, &here) {
+        return None;
+    }
+    if run.hooks.destructive_commands
+        && let Some((what, instead)) = destructive(command)
+    {
+        return Some(format!(
+            "haydn run {}: {what} can lose work. {instead} The user can run it themselves.",
+            run.id
+        ));
+    }
+    run.hooks
+        .publish_admission
+        .then(|| super::publish::denial(run, &here, command))
+        .flatten()
 }
 
 /// A session starts: record a compaction against the active run, then say
@@ -345,58 +381,4 @@ fn active_run(records: &dyn Records, cwd: &Path) -> Result<Option<Run>> {
         }
     }
     Ok(best)
-}
-
-/// The shell command runs `git commit` or `git push` in any of its
-/// pipeline or list segments.
-fn commits_or_pushes(command: &str) -> bool {
-    command
-        .split([';', '&', '|', '\n', '(', ')', '`'])
-        .any(|segment| {
-            let mut words = segment
-                .split_whitespace()
-                .skip_while(|word| word.contains('=') && !word.starts_with('-'));
-            if !words
-                .next()
-                .is_some_and(|word| word.rsplit('/').next() == Some("git"))
-            {
-                return false;
-            }
-            while let Some(word) = words.next() {
-                match word {
-                    "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
-                        words.next();
-                    }
-                    _ if word.starts_with('-') => {}
-                    _ => return matches!(word, "commit" | "push"),
-                }
-            }
-            false
-        })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::commits_or_pushes;
-
-    #[test]
-    fn git_commit_and_push_are_found_in_any_segment() {
-        for command in [
-            "git commit -m x",
-            "git -C repo push origin main",
-            "cargo test && git commit -am 'x'",
-            "GIT_EDITOR=true /usr/bin/git -c core.x=y commit",
-            "echo ok; git push",
-        ] {
-            assert!(commits_or_pushes(command), "{command}");
-        }
-        for command in [
-            "git status",
-            "git log --grep commit",
-            "echo git commit",
-            "gitk",
-        ] {
-            assert!(!commits_or_pushes(command), "{command}");
-        }
-    }
 }

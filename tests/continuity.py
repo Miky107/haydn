@@ -173,6 +173,30 @@ class SessionStartTests(ContinuityCase):
                                 "source": "startup"})).stdout
         self.assertIn("works assignment", advice)
 
+    def test_publishing_waits_for_an_admission_and_work_is_not_discarded(self):
+        self.commit()
+        self.branch("task/ship")
+        run = json.loads(self.fixture.cli("start", "--store", self.fixture.store).stdout)["run_id"]
+
+        def shell(command):
+            payload = {"cwd": str(self.fixture.repo), "hook_event_name": "PreToolUse",
+                       "tool_name": "Bash", "tool_input": {"command": command}}
+            return self.fixture.cli("hook", "pre-tool-use", "--store", self.fixture.store,
+                                    payload=json.dumps(payload)).stdout
+
+        self.assertIn("publish admit", shell("git push -u origin task/ship"))
+        self.assertIn("can lose work", shell("git reset --hard HEAD"))
+        self.assertNotIn("deny", shell("git commit -m 'mention git push'"))
+        self.fixture.confirm(("publish", "admit", "--store", self.fixture.store, "--run", run), "publish")
+        self.assertNotIn("deny", shell("git push -u origin task/ship"))
+        self.assertNotIn("deny", shell("gh pr create --draft --title x --body y"))
+        for refused in ("git push origin main", "git push -f", "gh pr merge 1", "gh pr create -t x"):
+            self.assertIn("deny", shell(refused), refused)
+        self.fixture.cli("publish", "revoke", "--store", self.fixture.store, "--run", run)
+        self.assertIn("deny", shell("git push"))
+        self.branch("task/other")
+        self.assertNotIn("deny", shell("git reset --hard HEAD"))
+
     def test_two_runs_of_a_branch_are_the_users_choice(self):
         self.commit()
         self.branch("task/one")

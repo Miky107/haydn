@@ -393,6 +393,12 @@ pub struct HookPolicy {
     /// Deny `git commit` and `git push` while the candidate is undelivered.
     #[serde(default)]
     pub undelivered_commits: bool,
+    /// Deny Git commands that discard work on the run's branch.
+    #[serde(default = "yes")]
+    pub destructive_commands: bool,
+    /// Deny pushes and pull request changes the operator has not admitted.
+    #[serde(default = "yes")]
+    pub publish_admission: bool,
 }
 
 fn yes() -> bool {
@@ -406,6 +412,8 @@ impl Default for HookPolicy {
             stop: true,
             scope_edits: false,
             undelivered_commits: false,
+            destructive_commands: true,
+            publish_admission: true,
         }
     }
 }

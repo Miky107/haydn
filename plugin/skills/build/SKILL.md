@@ -1,6 +1,6 @@
 ---
 name: build
-description: Changes code through evidence-first playbooks - features, bug fixes, refactors and stopping repeated mistakes - with a failing check before the change and acceptance criteria that hold delivery. Use when asked to implement, add, change, fix, debug, refactor or clean up code, or to stop a mistake from happening again (implementa, agrega, arregla, corrige, refactoriza).
+description: Changes code through evidence-first playbooks - features, bug fixes, refactors and stopping repeated mistakes - with a failing check before the change and acceptance criteria that hold delivery. Use when asked to implement, add, change, fix, debug, refactor or clean up code, open a pull request or fix its CI and review comments, or to stop a mistake from happening again (implementa, agrega, arregla, corrige, refactoriza).
 ---
 
 # Build and fix
@@ -31,6 +31,7 @@ Before choosing, run `scripts/haydn extension list --repo . --policy-ref HEAD`; 
 | Something fails, regressed or behaves wrongly | [bug fix](references/playbook-bugfix.md) |
 | New or changed behavior | [feature](references/playbook-feature.md) |
 | Restructure without changing behavior | [refactor](references/playbook-refactor.md) |
+| Open a pull request, fix its CI, answer review comments | [ship](references/playbook-ship.md) |
 | Several tickets or slices, in parallel or unattended | [several slices](references/playbook-orchestrate.md) |
 | The same mistake again, or a correction to remember | [prevent it](references/playbook-prevent.md) |
 
