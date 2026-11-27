@@ -10,4 +10,6 @@ Delegate when a separate context improves the evidence, or work is independent. 
 | `haydn-evaluator` | criteria and candidate | a verdict per criterion with evidence and gaps | the implementer's report before its own first pass; edit files |
 | `haydn-reviewer` | a packet from `evaluate prepare` | findings against the packet | anything outside the packet |
 
+Each role's instructions are in `role-investigator.md`, `role-designer.md`, `role-evaluator.md`, `role-implementer.md` and `reviewer.md` beside this file, for hosts without subagent files.
+
 A role's return is a claim until Haydn or you check it. For parallel writers, declare [assignments](coordinator.md#parallel-assignments) first. A host without subagents performs a role itself and reports that independence is missing.

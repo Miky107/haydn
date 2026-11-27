@@ -1,1 +1,1 @@
-../../../references/reviewer.md
+../../../agents/reviewer.md

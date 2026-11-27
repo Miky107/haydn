@@ -37,5 +37,15 @@ Tickets or contracts that must exist first.
 Chosen design, rejected options, rollback.
 ```
 
+    When the ticket is picked up, each acceptance line becomes a [run criterion](coordinator.md#acceptance-criteria) with the same identifier.
+
 11. Check each criterion can fail: say what observation would show it unmet. A criterion no check or person can settle is rewritten.
 12. **Publish** through a [draft](cli.md#run-state) the operator approves. When tickets are implemented in parallel, declare each one's written paths as an [assignment](coordinator.md#parallel-assignments).
+
+## Pin before you design
+
+Run these commands first, once for each repository the change touches. A new repository with no commit has no tree to pin: say so, take the rules from the repositories it must fit with, and run `discover` on it after its first commit.
+
+1. Pin the baseline: `scripts/haydn review --repo . --base BASE_REF --candidate BASE_REF` returns its tree ID. Use that tree ID from here on.
+2. Run `scripts/haydn discover --repo . --policy-ref BASE_TREE --scope PATH` for each area the change touches. Add `--intent TERM` (for example `test`, `lint`, `build`) to narrow the search.
+3. Read each cited rule and instruction with `scripts/haydn read-source --repo . --tree BASE_TREE --path PATH`. Quote the rule you rely on. A rule you did not read does not constrain the design, and a rule you only remember is not evidence.

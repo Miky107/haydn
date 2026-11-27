@@ -59,6 +59,11 @@ CORE_ALLOWED_HAYDN = {"haydn-analysis": set(), "haydn-core": {"haydn-analysis"}}
 CORE_DENIED_CRATES = {"rusqlite", "tempfile", "sha1", "clap"}
 CORE_DENIED_FEATURES = {"uuid": {"v4", "fast-rng"}}
 SKILL_FIELDS = {"name", "description"}
+# A skill exists only for a trigger of its own that works alone: operating the
+# tool, planning, building and reviewing. Everything else is a reference or a
+# team extension, so the set stays small enough to maintain and to route.
+SKILLS = ("haydn", "plan", "build", "review")
+SKILL_WORDS = 600
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 FLAG = re.compile(r"(?<![\w-])--([a-z][a-z0-9-]*)")
 WORD = re.compile(r"[a-z][a-z-]*")
@@ -291,8 +296,18 @@ def check_source(binary):
     require("`haydn version --json`" in fallback, "plugin/AGENTS.md must point at `haydn version --json`")
 
     roles = role_bodies()
-    require((SOURCE / "skills/review/references/reviewer.md").resolve() == (SOURCE / "agents/reviewer.md").resolve(),
-            "skills/review/references/reviewer.md must be the shared reviewer role")
+    shipped = sorted(path.name for path in (SOURCE / "skills").iterdir())
+    require(shipped == sorted(SKILLS),
+            f"the plugin ships exactly {sorted(SKILLS)}; add a playbook reference or a team extension, not a skill")
+    for skill in shipped:
+        words = len((SOURCE / f"skills/{skill}/SKILL.md").read_text().split())
+        require(words <= SKILL_WORDS, f"{skill}: SKILL.md has {words} words; keep it under {SKILL_WORDS} and move detail to references")
+    for stem in role_bodies():
+        stem = stem.removeprefix("haydn-")
+        name = "reviewer.md" if stem == "reviewer" else f"role-{stem}.md"
+        carried = [path for path in SOURCE.glob(f"skills/*/references/{name}")]
+        require(carried and all(path.resolve() == (SOURCE / f"agents/{stem}.md").resolve() for path in carried),
+                f"a skill must carry the shared {stem} role as references/{name}")
     check_role_hosts()
     return version, roles
 
@@ -338,8 +353,8 @@ def check_package(host, package, version, roles, identities):
         observed = subprocess.run([wrapper, "--version"], capture_output=True, text=True,
                                   env={k: v for k, v in os.environ.items() if k != "HAYDN_BIN"}).stdout.strip()
         require(observed == f"haydn {version}", f"{host}: {skill.name} wrapper runs {observed!r}")
-    references = [p for p in skills if p.name.endswith("review")]
-    require(len(references) == 1 and frontmatter(references[0] / "references/reviewer.md")[1] == roles["haydn-reviewer"],
+    carried = [path for path in (package / "skills").glob("*review/references/reviewer.md")]
+    require(len(carried) == 1 and frontmatter(carried[0])[1] == roles["haydn-reviewer"],
             f"{host}: the review skill lacks the reviewer role")
     if host in HOOK_FILES:
         check_hooks(host, package, package / HOOK_FILES[host])

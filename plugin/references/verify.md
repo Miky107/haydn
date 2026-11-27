@@ -1,13 +1,8 @@
----
-name: verify
-description: Finds the repository's own verifier for an exact Git tree, reserves it in a Haydn run, and reads its isolated execution receipt. Use when the user asks to test, check, lint or verify a change, or when a run is missing a verification.
----
-
-# Verify a Git tree
+# Verify a candidate
 
 A verification is evidence only when it names the command, the exact tree, and the observed result. Haydn runs the repository's own command in an isolated container (recommended) or a host process in a scratch checkout, and records that receipt with its isolation level. Do not report a check as passed from a local run.
 
-Keep the same store for the whole run. Exact request shapes are in [coordinator requests](references/coordinator.md); flags are in [the command reference](references/cli.md).
+Keep the same store for the whole run. Exact request shapes are in [coordinator requests](coordinator.md); flags are in [the command reference](cli.md).
 
 ## 1. Pin the inputs
 
@@ -27,9 +22,9 @@ Use the run the user named. Otherwise open one with an `open` request to `script
 
 1. Reserve the declared verifier by ID, or submit a `propose` request with the exact argument vector and criterion.
 2. Inspect the run and show the operator the subject tree, verifier, policy source, and command.
-3. Read `status`. On `approve_automatically`, run its `continue` command: Haydn builds the runner, approves the attempt, launches it and records the receipt. If `continue` says there is no runner, follow [the environment guide](references/environment.md). If the attempt is already `approved`, go to launch. Only on `await_approval` does the operator approve the attempt and runner in a terminal with `approve` ([operator-only](references/cli.md#operator-only-commands)). With a container runner, add `--standing 10` to the command you show, and say that it also covers up to ten later candidates of this run and that `revoke-standing` withdraws it. Wait for the operator to report it. If no container runtime or runner image is available, the operator may approve with `--runtime process`; report the isolation warning to the user, and any control the receipt's `enforcement` marks `not enforced`. `--runtime` takes only `container`, `process` or `auto`. A host process sees only `/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin`: if a receipt shows exit 127 and `command not found`, report that the program is outside that `PATH`; it is not a failure of the change. Show the operator `setup runner --tool NAME` once, so that program's directory is searched from the next approval on.
+3. Read `status`. On `approve_automatically`, run its `continue` command: Haydn builds the runner, approves the attempt, launches it and records the receipt. If `continue` says there is no runner, follow [the environment guide](environment.md). If the attempt is already `approved`, go to launch. Only on `await_approval` does the operator approve the attempt and runner in a terminal with `approve` ([operator-only](cli.md#operator-only-commands)). With a container runner, add `--standing 10` to the command you show, and say that it also covers up to ten later candidates of this run and that `revoke-standing` withdraws it. Wait for the operator to report it. If no container runtime or runner image is available, the operator may approve with `--runtime process`; report the isolation warning to the user, and any control the receipt's `enforcement` marks `not enforced`. `--runtime` takes only `container`, `process` or `auto`. A host process sees only `/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin`: if a receipt shows exit 127 and `command not found`, report that the program is outside that `PATH`; it is not a failure of the change. Show the operator `setup runner --tool NAME` once, so that program's directory is searched from the next approval on.
 
-Each reservation charges the run's `attempts` budgets. Report the tokens or cost you observed with a `report_usage` request, and read the state with `scripts/haydn budget --run RUN_UUID`. On `budget_exhausted`, `deadline_expired` or `budget_held`, stop and report it; raising a limit is the operator's decision ([budgets and deadlines](references/coordinator.md#budgets-and-deadlines)).
+Each reservation charges the run's `attempts` budgets. Report the tokens or cost you observed with a `report_usage` request, and read the state with `scripts/haydn budget --run RUN_UUID`. On `budget_exhausted`, `deadline_expired` or `budget_held`, stop and report it; raising a limit is the operator's decision ([budgets and deadlines](coordinator.md#budgets-and-deadlines)).
 
 ## 5. Launch and read the receipt
 
@@ -41,7 +36,7 @@ Each reservation charges the run's `attempts` budgets. Report the tokens or cost
 
 ## 6. Compare performance
 
-When the task asks whether a change is faster, slower, or no worse, declare the comparison with `scripts/haydn performance protocol --run RUN_UUID` before taking any measurement. Publish each measured set with `scripts/haydn performance record --run RUN_UUID --comparison ID`, then quote `scripts/haydn performance report --run RUN_UUID --comparison ID`. Keep the baseline and candidates under the same declared conditions. Report pending criteria with their reasons, and state no stronger result than the report's `claim`. See [performance comparisons](references/cli.md#performance-comparisons).
+When the task asks whether a change is faster, slower, or no worse, declare the comparison with `scripts/haydn performance protocol --run RUN_UUID` before taking any measurement. Publish each measured set with `scripts/haydn performance record --run RUN_UUID --comparison ID`, then quote `scripts/haydn performance report --run RUN_UUID --comparison ID`. Keep the baseline and candidates under the same declared conditions. Report pending criteria with their reasons, and state no stronger result than the report's `claim`. See [performance comparisons](cli.md#performance-comparisons).
 
 ## 7. Report
 

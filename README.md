@@ -60,7 +60,7 @@ Every command prints one JSON document. A refusal is evidence, not an obstacle: 
 | **`review`** | Review a candidate tree with validated source locations. |
 | **`deliver`** | Check delivery requirements and have the operator record delivery. |
 
-Hosts that install all skills into one shared directory (OpenCode and `.agents/skills`) name them `haydn-design`, `haydn-verify`, and so on. The `haydn-reviewer` role runs independent reviews and can only read.
+There are four skills, and the number stays small: `haydn` operates the tool, `plan` investigates, designs and writes tickets, `build` makes changes, and `review` reviews them. Each method lives in a playbook the skill loads; a team adds its own as a pinned extension, not as a new skill. Hosts that install all skills into one directory (OpenCode and `.agents/skills`) name them `haydn`, `haydn-plan`, `haydn-build` and `haydn-review`.
 
 ### Try asking
 
@@ -90,7 +90,7 @@ claude plugin marketplace add miguelcsx/haydn
 claude plugin install haydn@haydn
 ```
 
-Invoke `/haydn:haydn`, `/haydn:review`, and the other skills, or ask in plain language.
+Invoke `/haydn:haydn`, `/haydn:plan`, `/haydn:build` or `/haydn:review`, or ask in plain language.
 
 ### Codex
 
@@ -99,7 +99,7 @@ codex plugin marketplace add miguelcsx/haydn --ref marketplace
 codex plugin add haydn@haydn
 ```
 
-Start a new chat and invoke `$haydn` or `$review`.
+Start a new chat and invoke `$haydn`, `$plan`, `$build` or `$review`.
 
 ### Oh My Pi
 
