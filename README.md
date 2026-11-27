@@ -184,27 +184,22 @@ workflow publishes on the `marketplace` branch.
 
 ### Everyday use
 
-Set up the runner once, at your terminal:
+There is nothing to configure when a container runtime is running. Ask for
+work in a repository:
 
-```sh
-haydn setup runner --image YOUR_RUNNER_IMAGE        # a local container image with your toolchain
-haydn setup runner --tool npm --tool cargo          # or: directories a host process searches
-```
+1. At session start the agent is told which run is open, or to open one before
+   it changes files.
+2. It runs the repository's check in an image built from `.haydn/Dockerfile`.
+   When the repository has none, the agent writes it from the repository's own
+   build setup.
+3. Haydn approves the container run and records delivery by itself. It asks you
+   when the check would run on your machine, when the change writes or modifies
+   `.haydn/`, or when it leaves the run's scope. Merging and pushing stay yours.
+4. A new session on the same checkout and branch continues the run.
 
-Then ask for work in a repository that declares verifiers in `.haydn.toml`:
-
-1. At session start the agent is told to open a run before it changes files.
-2. It works on a task branch. The first time a verifier needs approval, it shows
-   `haydn approve ... --standing 10`. With a container runner, that one
-   confirmation also covers up to ten later candidates of the run.
-3. Close the session whenever you like. A new session on the same checkout and
-   branch is told which run is open and continues it when you ask.
-4. You confirm delivery. `haydn revoke-standing --run RUN_UUID` withdraws a
-   standing approval at any time.
-
-A rustup or nvm shim needs files under your home directory, which a host
-process does not see. Name the toolchain's own `bin` directory with `--path`,
-or use a container.
+To confirm things yourself, set `approval = "manual"` under `[verification]`,
+`confirmation = "manual"` under `[delivery]`, or `[automation]` in
+`~/.config/haydn/config.toml`.
 
 ### Operator commands
 

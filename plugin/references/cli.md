@@ -147,6 +147,10 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 
 `setup runner` writes the `[runner]` table of the operator's user config (`~/.config/haydn/config.toml`): the container client, socket and image ID, and the directories a host process searches before the system ones (`--tool npm` saves where `npm` is on the operator's `PATH`). `--repo` limits the image and directories to one repository. Flags on `approve` override it.
 
+## Automatic decisions
+
+`continue` approves a reserved attempt for a container runner and records a delivery that meets its policy, without a confirmation. It builds the runner from the candidate's `.haydn/Dockerfile` ([environment](environment.md)), or uses the image of `setup runner`. A host process is always approved by the operator. Delivery waits for the operator when the candidate added or changed any file under `.haydn/`. Either decision becomes manual with `approval = "manual"` under the root `[verification]` table, `confirmation = "manual"` under `[delivery]`, or `approval` or `delivery = "manual"` under `[automation]` in the operator's user config.
+
 ## Gates and host hooks
 
 The root `.haydn.toml` sets each delivery gate under `[gates]` (`verification`, `generated`, `findings`, `scope`, `review`, `budgets`, `external_approvals`) to `error` (the default; it blocks), `warning` (reported in `gate_warnings`, preview and deliver, never blocking) or `off`. A `[[gates.verifiers]]` entry (`verifier`, `mode`) sets one verifier's mode; otherwise the pinned preset's gate for a verifier it supplies applies, then the class mode. A nested policy may only tighten a gate. `deliver` records each warning it passed in `delivery_waivers`; report them.

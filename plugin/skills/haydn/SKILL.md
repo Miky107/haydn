@@ -46,12 +46,18 @@ When the user asks you to make or check a change with Haydn and names no run, st
 3. Open the run with an `open` request to `scripts/haydn coordinator` ([coordinator requests](references/coordinator.md)). Scope it to the paths the task needs. Keep the returned run ID.
 4. Make the change, then follow the `verify` skill and the run's `next_action` below. Report the change as verified only from a receipt, and commit only when the run allows it.
 
-## Ask the operator once
+## Do not make the user set things up
 
-Every request for the operator costs the user attention, so batch what one confirmation can cover:
+With a container runtime, Haydn approves a reserved attempt and records a delivery by itself. After you reserve a verifier, run `continue`; do not ask the operator to approve.
 
-- When `approve` would need Docker flags, or a receipt shows a program missing, show the [runner setup](references/cli.md#operator-only-commands) command once: `setup runner --image IMAGE` for containers, `setup runner --tool NAME` for host processes. Later approvals then need no runner flags.
-- With a container runner, show `approve ... --standing 10` the first time you need a verifier approved. Later candidates of this run then arrive `approved`, and you launch them with `continue`. Say what the number means and that `revoke-standing` withdraws it. Never suggest it for a host process.
+When `continue` says the attempt has no runner, [write the environment](references/environment.md) yourself and try again. Ask the operator only when `next_action` names them, which happens when:
+
+- no container runtime responds, so the check would run on their machine;
+- the policy or their config keeps approval or delivery manual;
+- the candidate wrote or changed `.haydn/`, so they confirm delivery after reviewing it;
+- the change leaves the run's scope, or needs a policy change.
+
+Then show the command once, say why it is theirs, and wait. Merging and pushing stay theirs.
 
 ## Resume a run
 
