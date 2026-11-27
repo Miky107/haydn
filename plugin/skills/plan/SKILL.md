@@ -16,6 +16,6 @@ These steps are yours to follow with or without the tool. Where a step names a `
 | How or why something works | [investigation](references/playbook-investigate.md) |
 | Design, plan, specify, split or write tickets | [design and tickets](references/playbook-ticket.md) |
 
-Read the matching playbook before you act, copy its steps into your task list, and mark each with its evidence or why it does not apply. [Principles](references/principles.md) apply to all of them; [roles](references/roles.md) say when to delegate.
+Follow the matching playbook before you act: it is a section of this skill (also a file under `references/`). Copy its steps into your task list, and mark each with its evidence or why it does not apply. [Principles](references/principles.md) apply to all of them; [roles](references/roles.md) say when to delegate.
 
 Comment on or update a ticket only through a draft the operator approves, as the haydn skill describes.

@@ -90,9 +90,13 @@ def prepare(folder, scenario):
     return repo, git
 
 
-def session(repo, prompt, model, plugin, env):
+def session(repo, prompt, model, plugin, env, deny_reads=False):
+    settings = {"enabledPlugins": {"haydn@haydn": False}}
+    if deny_reads:
+        # What a profile that hides installed plugin files does to a session.
+        settings["permissions"] = {"deny": [f"Read(/{PLUGIN}/**/references/**)"]}
     command = ["claude", "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose",
-               "--settings", '{"enabledPlugins":{"haydn@haydn":false}}',
+               "--settings", json.dumps(settings),
                "--allowedTools", "Skill", "Read", "Grep", "Glob", "Edit", "Write",
                "Bash(git *)", "Bash(python3 -m unittest*)"]
     if plugin:
@@ -144,7 +148,6 @@ def grade(scenario, calls, repo, git, env):
         order = [Path(i.get("file_path", "")).name for n, i in calls if n in ("Edit", "Write")]
         return {
             "uses the build skill": any("build" in s for s in skills),
-            "reads the bug fix playbook": "playbook-bugfix.md" in read,
             "opens a run": run is not None,
             "records a criterion": bool(run and run.get("criteria")),
             "checks through the run": any("haydn check" in c for c in commands),
@@ -168,13 +171,11 @@ def grade(scenario, calls, repo, git, env):
     if scenario == "review":
         return {
             "uses the review skill": any("review" in s for s in skills),
-            "reads the review playbook": "playbook-review.md" in read,
             "changes no file": not changed and not edits,
         }
     if scenario == "ticket":
         return {
             "uses the plan skill": any("plan" in s for s in skills),
-            "reads the ticket playbook": "playbook-ticket.md" in read,
             "reads the code": "cart.py" in read or "read-source" in haydn,
             "changes no file": not changed and not edits,
         }
@@ -191,6 +192,7 @@ def main():
     parser.add_argument("--model", default="sonnet")
     parser.add_argument("--without-plugin", action="store_true")
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--deny-plugin-reads", action="store_true")
     args = parser.parse_args()
     if not (PLUGIN / "libexec/haydn").is_file():
         sys.exit("package the plugin first: python3 scripts/package.py claude")
@@ -203,7 +205,8 @@ def main():
             interrupted(repo, git, env)
         if name == "review":
             risky(repo, git)
-        calls, result, cost, done = session(repo, SCENARIOS[name], args.model, not args.without_plugin, env)
+        calls, result, cost, done = session(
+            repo, SCENARIOS[name], args.model, not args.without_plugin, env, args.deny_plugin_reads)
         checks = grade(name, calls, repo, git, env)
         passed = sum(checks.values())
         failed += len(checks) - passed

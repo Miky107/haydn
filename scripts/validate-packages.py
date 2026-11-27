@@ -64,6 +64,8 @@ SKILL_FIELDS = {"name", "description"}
 # team extension, so the set stays small enough to maintain and to route.
 SKILLS = ("haydn", "plan", "build", "review")
 SKILL_WORDS = 600
+# What a host should load at once, with a method skill's playbooks included.
+PACKAGED_LINES = 500
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 FLAG = re.compile(r"(?<![\w-])--([a-z][a-z0-9-]*)")
 WORD = re.compile(r"[a-z][a-z-]*")
@@ -339,6 +341,13 @@ def check_package(host, package, version, roles, identities):
     for skill in skills:
         fields, _ = frontmatter(skill / "SKILL.md")
         require(fields["name"] == skill.name, f"{host}: {skill.name} name differs from its directory")
+        body = (skill / "SKILL.md").read_text()
+        lines = len(body.splitlines())
+        require(lines <= PACKAGED_LINES, f"{host}: {skill.name}/SKILL.md has {lines} lines; keep it under {PACKAGED_LINES}")
+        # Each playbook a method skill routes to is readable from its body.
+        for playbook in re.findall(r"references/(playbook-[a-z]+)\.md\)", (SOURCE / "skills" / skill.name.removeprefix("haydn-") / "SKILL.md").read_text()):
+            title = (SOURCE / "references" / f"{playbook}.md").read_text().splitlines()[0]
+            require(f"#{title}" in body.splitlines(), f"{host}: {skill.name}/SKILL.md lacks {playbook}")
         for script in ("haydn", "install.sh"):
             path = skill / "scripts" / script
             require(os.access(path, os.X_OK), f"{host}: {skill.name}/scripts/{script} is not executable")
