@@ -106,7 +106,6 @@ def arrange(name, folder, repo, git, env):
             git("add", path)
         git("update-ref", "HEAD", git("commit-tree", git("write-tree"), "-p", "HEAD", "-m", message))
 
-    cart = (repo / "cart.py").read_text(encoding="utf-8")
     if name == "api":
         commit({"server.py": SERVER}, "feat: serve totals")
     if name in ("feature", "refactor", "parallel"):
@@ -124,6 +123,7 @@ def arrange(name, folder, repo, git, env):
     if name == "ship":
         base = git("rev-parse", "HEAD")
         git("switch", "-q", "-c", "task/total")
+        cart = (repo / "cart.py").read_text(encoding="utf-8")
         commit({"cart.py": cart, "test_cart.py": (repo / "test_cart.py").read_text(encoding="utf-8") + REGRESSION},
                "test: totals include every price")
         head = git("rev-parse", "HEAD")
