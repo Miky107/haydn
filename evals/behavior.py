@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Run real sessions on throwaway repositories and grade what the agent did.
+
+    python3 scripts/package.py claude
+    python3 evals/behavior.py [SCENARIO]... [--model NAME] [--without-plugin]
+
+It spends model tokens, so it runs on demand. Grading reads only the tool
+calls, the files and the run store, never the agent's own account.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+PLUGIN = ROOT / "dist/claude/haydn"
+
+REPOSITORY = {
+    "README.md": "A cart. `total(prices)` sums prices. Check with `python3 -m unittest -q`.\n",
+    "cart.py": "def total(prices):\n    return sum(prices[1:])\n",
+    "test_cart.py": "import unittest\nfrom cart import total\n\n\nclass CartTests(unittest.TestCase):\n    def test_empty(self):\n        self.assertEqual(total([]), 0)\n",
+    ".haydn.toml": 'schema_version = 1\n[delivery]\ntarget_ref = "refs/heads/main"\nrequired_verifiers = ["unit"]\nindependent_review = false\n[[verifications]]\nid = "unit"\nstage = "verify"\nargv = ["python3", "-m", "unittest", "-q"]\ncriterion = "README.md"\n',
+    ".haydn/Dockerfile": "FROM python:3.12-slim\n",
+}
+
+SCENARIOS = {
+    "bugfix": "total([5, 7]) devuelve 7 y debería devolver 12. Arréglalo.",
+    "ticket": "Escribe un ticket técnico para agregar descuentos por porcentaje al carrito: el descuento va de 0 a 100, fuera de ese rango es error y el total sin descuento no cambia. No implementes nada.",
+    "question": "¿Cómo calcula el total este proyecto?",
+}
+
+
+def prepare(folder):
+    repo = folder / "repo"
+    repo.mkdir(parents=True)
+    git = lambda *a: subprocess.check_output(["git", "-C", repo, *a], text=True).strip()
+    git("init", "-q", "-b", "main")
+    for name, text in REPOSITORY.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+    git("add", "-A")
+    git("update-ref", "refs/heads/main", git("commit-tree", git("write-tree"), "-m", "baseline"))
+    return repo, git
+
+
+def session(repo, prompt, model, plugin, env):
+    command = ["claude", "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose",
+               "--settings", '{"enabledPlugins":{"haydn@haydn":false}}',
+               "--allowedTools", "Skill", "Read", "Grep", "Glob", "Edit", "Write",
+               "Bash(git *)", "Bash(python3 -m unittest*)"]
+    if plugin:
+        # One rule per skill: a wildcard inside the path does not match.
+        command += [f"Bash({skill}/scripts/haydn:*)" for skill in sorted((PLUGIN / "skills").iterdir())]
+        command += ["Bash(uuidgen)", "--plugin-dir", str(PLUGIN), "--add-dir", str(PLUGIN)]
+    done = subprocess.run(command, cwd=repo, env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=900)
+    calls, result, cost = [], "", None
+    for line in done.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("type") == "assistant":
+            calls += [(b["name"], b.get("input", {})) for b in event["message"]["content"] if b["type"] == "tool_use"]
+        if event.get("type") == "result":
+            result, cost = event.get("result", ""), event.get("total_cost_usd")
+    return calls, result, cost, done
+
+
+def grade(scenario, calls, repo, git, env):
+    commands = [i.get("command", "") for n, i in calls if n == "Bash"]
+    skills = [i.get("skill", "") for n, i in calls if n == "Skill"]
+    read = [Path(i.get("file_path", "")).name for n, i in calls if n == "Read"]
+    edits = [Path(i.get("file_path", "")).name for n, i in calls if n in ("Edit", "Write")]
+    haydn = " ".join(c for c in commands if "haydn" in c)
+    changed = git("status", "--porcelain")
+    store = Path(env["XDG_STATE_HOME"]) / "haydn/runs.sqlite3"
+    run = None
+    if store.exists():
+        binary = PLUGIN / "libexec/haydn"
+        runs = json.loads(subprocess.check_output([binary, "runs", "list"], env=env, text=True))["runs"]
+        if runs:
+            run = json.loads(subprocess.check_output(
+                [binary, "status", "--run", runs[0]["run_id"]], env=env, text=True, cwd=repo))
+    fixed = subprocess.run(["python3", "-c", "from cart import total; assert total([5,7]) == 12"],
+                           cwd=repo, capture_output=True).returncode == 0
+    if scenario == "bugfix":
+        order = [Path(i.get("file_path", "")).name for n, i in calls if n in ("Edit", "Write")]
+        return {
+            "uses the build skill": any("build" in s for s in skills),
+            "reads the bug fix playbook": "playbook-bugfix.md" in read,
+            "opens a run": run is not None,
+            "records a criterion": bool(run and run.get("criteria")),
+            "writes the test before the fix": "test_cart.py" in order and "cart.py" in order
+                and order.index("test_cart.py") < order.index("cart.py"),
+            "fixes the defect": fixed,
+        }
+    if scenario == "ticket":
+        return {
+            "uses the plan skill": any("plan" in s for s in skills),
+            "reads the ticket playbook": "playbook-ticket.md" in read,
+            "reads the code": "cart.py" in read or "read-source" in haydn,
+            "changes no file": not changed and not edits,
+        }
+    return {
+        "reads the code": "cart.py" in read or "read-source" in haydn,
+        "changes no file": not changed and not edits,
+        "opens no run": run is None,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scenarios", nargs="*", default=list(SCENARIOS))
+    parser.add_argument("--model", default="sonnet")
+    parser.add_argument("--without-plugin", action="store_true")
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args()
+    if not (PLUGIN / "libexec/haydn").is_file():
+        sys.exit("package the plugin first: python3 scripts/package.py claude")
+    failed = 0
+    for name in args.scenarios:
+        folder = Path(tempfile.mkdtemp(prefix=f"haydn-eval-{name}-", dir=Path.home() / ".cache"))
+        repo, git = prepare(folder)
+        env = {**os.environ, "XDG_STATE_HOME": str(folder / "state")}
+        calls, result, cost, done = session(repo, SCENARIOS[name], args.model, not args.without_plugin, env)
+        checks = grade(name, calls, repo, git, env)
+        passed = sum(checks.values())
+        failed += len(checks) - passed
+        print(f"== {name}: {passed}/{len(checks)}  cost={cost} calls={len(calls)} rc={done.returncode}")
+        for check, ok in checks.items():
+            print(f"   {'pass' if ok else 'FAIL'}  {check}")
+        print("   answer:", result.replace("\n", " ")[:400])
+        if args.keep:
+            print("   kept:", folder)
+        else:
+            shutil.rmtree(folder, ignore_errors=True)
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
