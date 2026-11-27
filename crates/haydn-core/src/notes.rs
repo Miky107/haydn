@@ -22,17 +22,91 @@ struct File {
     note: Vec<Note>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Note {
     id: String,
+    /// Why it was written down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<Kind>,
     text: String,
     /// The files or directories the note is about.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     paths: Vec<String>,
     /// The tree the note was observed on.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     tree: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A choice and its reason.
+    Decision,
+    /// Something that cost time and the code does not show.
+    Trap,
+    /// A mistake the user corrected; a second one on the same paths calls
+    /// for a check.
+    Correction,
+}
+
+/// A note to append.
+pub struct NewNote {
+    pub id: String,
+    pub kind: Kind,
+    pub text: String,
+    pub paths: Vec<String>,
+}
+
+/// The notes file with `note` appended, anchored to `tree`, and the earlier
+/// corrections that share one of its paths.
+pub fn add(existing: &str, note: NewNote, tree: String) -> Result<(String, Vec<String>)> {
+    let file: File = toml::from_str(existing).map_err(|error| format!("{NOTES}: {error}"))?;
+    if note.id.trim().is_empty() || note.text.trim().is_empty() {
+        return Err("a note needs an id and a text".into());
+    }
+    if file.note.iter().any(|own| own.id == note.id) {
+        return Err(format!("a note named {} exists; correct it in {NOTES}", note.id).into());
+    }
+    for path in &note.paths {
+        validate_path(path)?;
+    }
+    let related = file
+        .note
+        .iter()
+        .filter(|own| {
+            own.kind == Some(Kind::Correction)
+                && own.paths.iter().any(|own| overlaps(own, &note.paths))
+        })
+        .map(|own| own.id.clone())
+        .collect();
+    let entry = toml::to_string(&BTreeMap::from([(
+        "note",
+        vec![Note {
+            id: note.id,
+            kind: Some(note.kind),
+            text: note.text,
+            paths: note.paths,
+            tree: Some(tree),
+        }],
+    )]))?;
+    let mut written = existing.trim_end().to_owned();
+    if !written.is_empty() {
+        written.push_str("\n\n");
+    }
+    written.push_str(&entry);
+    if written.len() > LIMIT {
+        return Err(
+            format!("{NOTES} would exceed 256 KiB; remove notes that no longer hold").into(),
+        );
+    }
+    Ok((written, related))
+}
+
+fn overlaps(own: &str, paths: &[String]) -> bool {
+    paths
+        .iter()
+        .any(|path| Path::new(path).starts_with(own) || Path::new(own).starts_with(path))
 }
 
 /// Whether a note's anchored files are as they were when it was written.
@@ -50,6 +124,8 @@ pub enum Freshness {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Entry {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Kind>,
     pub text: String,
     pub paths: Vec<String>,
     pub freshness: Freshness,
@@ -144,6 +220,7 @@ pub fn notes(
         };
         entries.push(Entry {
             id: note.id,
+            kind: note.kind,
             text: note.text,
             paths: note.paths,
             freshness,
@@ -166,4 +243,36 @@ fn files(repository: &dyn RepositoryView, reference: &str) -> Result<BTreeMap<St
         .filter(TreeEntry::is_regular)
         .map(|entry| (entry.path, entry.object))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn correction(id: &str, path: &str) -> NewNote {
+        NewNote {
+            id: id.into(),
+            kind: Kind::Correction,
+            text: "Say \"why\" here.".into(),
+            paths: vec![path.into()],
+        }
+    }
+
+    #[test]
+    fn a_note_appends_as_written_and_names_earlier_corrections() {
+        let (first, related) = add("", correction("one", "src/queue"), "tree".into()).unwrap();
+        assert!(related.is_empty());
+        let (second, related) = add(
+            &first,
+            correction("two", "src/queue/retry.rs"),
+            "tree".into(),
+        )
+        .unwrap();
+        assert_eq!(related, ["one"]);
+        let file: File = toml::from_str(&second).unwrap();
+        assert_eq!(file.note.len(), 2);
+        assert_eq!(file.note[0].text, "Say \"why\" here.");
+        assert!(add(&second, correction("one", "src"), "tree".into()).is_err());
+        assert!(add("", correction("three", "../outside"), "tree".into()).is_err());
+    }
 }

@@ -18,7 +18,8 @@ use haydn_core::{
     Result,
     coordinator::ports::Refs,
     repository::{
-        Change, EntryKind, Listing, RepositoryProvider, RepositoryView, TreeEntry, Unresolved,
+        Change, Commit, EntryKind, Listing, RepositoryProvider, RepositoryView, TreeEntry,
+        Unresolved,
         UnresolvedReason::{self, *},
         text_sources, validate_path,
     },
@@ -116,6 +117,62 @@ impl RepositoryView for Repository {
     fn blob(&self, object: &str, limit: usize) -> Result<Vec<u8>> {
         validate_object(object)?;
         git(&self.root, &["cat-file", "blob", object], limit)
+    }
+
+    fn history(
+        &self,
+        reference: &str,
+        path: &str,
+        lines: Option<(u32, u32)>,
+        limit: usize,
+    ) -> Result<Vec<Commit>> {
+        validate_path(path)?;
+        if reference.is_empty() || reference.starts_with('-') || reference.len() > 512 {
+            return Err("invalid Git reference".into());
+        }
+        let revision = format!("{reference}^{{commit}}");
+        let commit = git(
+            &self.root,
+            &["rev-parse", "--verify", "--end-of-options", &revision],
+            4096,
+        )?;
+        let commit = String::from_utf8(commit)?.trim().to_owned();
+        validate_object(&commit)?;
+        let count = format!("--max-count={limit}");
+        let mut arguments = vec![
+            "log",
+            "-z",
+            "--no-show-signature",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--format=%H%x1f%cI%x1f%B",
+            &count,
+        ];
+        let range = lines.map(|(first, last)| format!("-L{first},{last}:{path}"));
+        match &range {
+            Some(range) => arguments.extend(["--no-patch", range, &commit]),
+            None => arguments.extend([commit.as_str(), "--", path]),
+        }
+        let output = git(&self.root, &arguments, 4 * 1024 * 1024)?;
+        output
+            .split(|byte| *byte == 0)
+            .filter(|record| !record.is_empty())
+            .map(|record| {
+                let record = String::from_utf8_lossy(record);
+                let mut fields = record.trim_start_matches('\n').splitn(3, '\u{1f}');
+                let (Some(id), Some(date), Some(message)) =
+                    (fields.next(), fields.next(), fields.next())
+                else {
+                    return Err("invalid Git log record".into());
+                };
+                validate_object(id)?;
+                Ok(Commit {
+                    id: id.to_owned(),
+                    date: date.to_owned(),
+                    message: message.trim_end().to_owned(),
+                })
+            })
+            .collect()
     }
 
     fn check_ref_name(&self, reference: &str) -> Result<()> {

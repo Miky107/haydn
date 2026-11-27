@@ -39,7 +39,7 @@ use haydn_core::repository::{self, RepositoryProvider as _, RepositoryView};
 use haydn_core::subject::Selection;
 use haydn_core::user_config::{RepositoryRunner, RunnerChoice, RunnerSettings, UserConfig};
 use haydn_core::{Result, checkpoint, commands, contract, coordinator, isolation, review};
-use haydn_core::{integrity, notes};
+use haydn_core::{integrity, notes, trace};
 
 #[derive(Parser)]
 #[command(name = "haydn", version, about = "Repository engineering workflows")]
@@ -188,7 +188,10 @@ enum Command {
         candidate: String,
     },
     /// Read the repository's notes and say whether the files each is about changed since.
+    #[command(args_conflicts_with_subcommands = true)]
     Notes {
+        #[command(subcommand)]
+        action: Option<NotesAction>,
         #[arg(long, default_value = ".")]
         repo: PathBuf,
         #[arg(long = "ref", default_value = "HEAD")]
@@ -199,6 +202,19 @@ enum Command {
         /// Keep notes about this file or directory.
         #[arg(long)]
         path: Option<String>,
+    },
+    /// Report the commits that changed a path, the change requests they name,
+    /// the notes about it and the documents that mention it.
+    Trace {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long = "ref", default_value = "HEAD")]
+        reference: String,
+        #[arg(long)]
+        path: String,
+        /// Follow only these lines, as FIRST,LAST.
+        #[arg(long, value_delimiter = ',')]
+        lines: Vec<u32>,
     },
     /// Classify generated outputs a change touches and compare recorded regenerations.
     Generated {
@@ -1011,6 +1027,30 @@ enum ChangeAction {
         #[arg(long)]
         change: String,
     },
+}
+
+#[derive(Subcommand)]
+enum NotesAction {
+    /// Append a note to `.haydn/notes.toml`, anchored to the current commit.
+    Add {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        id: String,
+        #[arg(long, value_enum)]
+        kind: NoteKind,
+        /// A file or directory the note is about.
+        #[arg(long)]
+        path: Vec<String>,
+        text: String,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum NoteKind {
+    Decision,
+    Trap,
+    Correction,
 }
 
 #[derive(Subcommand)]
@@ -2176,6 +2216,63 @@ fn run(cli: Cli) -> Result<()> {
             emit(&integrity::integrity(view.as_ref(), &base, &candidate)?)
         }
         Command::Notes {
+            action:
+                Some(NotesAction::Add {
+                    repo,
+                    id,
+                    kind,
+                    path,
+                    text,
+                }),
+            ..
+        } => {
+            let view = git::GitRepositories.open(&repo)?;
+            let tree = view.tree("HEAD")?;
+            let file = view.root().join(notes::NOTES);
+            let existing = match std::fs::read_to_string(&file) {
+                Ok(text) => text,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => return Err(error.into()),
+            };
+            let kind = match kind {
+                NoteKind::Decision => notes::Kind::Decision,
+                NoteKind::Trap => notes::Kind::Trap,
+                NoteKind::Correction => notes::Kind::Correction,
+            };
+            let added = notes::NewNote {
+                id: id.clone(),
+                kind,
+                text,
+                paths: path,
+            };
+            let (written, related) = notes::add(&existing, added, tree)?;
+            if let Some(directory) = file.parent() {
+                std::fs::create_dir_all(directory)?;
+            }
+            std::fs::write(&file, written)?;
+            emit(&serde_json::json!({
+                "schema_version": 1,
+                "note": id,
+                "file": notes::NOTES,
+                "earlier_corrections": related,
+            }))
+        }
+        Command::Trace {
+            repo,
+            reference,
+            path,
+            lines,
+        } => {
+            let lines = match lines.as_slice() {
+                [] => None,
+                [first, last] => Some((*first, *last)),
+                _ => return Err("give --lines FIRST,LAST".into()),
+            };
+            let view = git::GitRepositories.open(&repo)?;
+            emit(&trace::trace(view.as_ref(), &reference, &path, lines)?)
+        }
+        Command::Notes {
+            action: None,
             repo,
             reference,
             query,

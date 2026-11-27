@@ -40,6 +40,7 @@ pub mod review;
 pub mod store;
 pub mod strict_json;
 pub mod subject;
+pub mod trace;
 pub mod transfer;
 pub mod user_config;
 pub mod worktree;

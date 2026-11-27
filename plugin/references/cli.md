@@ -12,6 +12,8 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Which rules, verifiers, and instruction sources apply to a tree? | `discover --repo . --policy-ref REF [--scope PATH]... [--intent TERM] [--instruction-source PATH]...` |
 | Did the change touch anything that verifies it? | `integrity --repo . --base TREE_ID --candidate TREE_ID`: leads such as removed or changed tests, rewritten expectations, policy, pipeline, verifier inputs and `.haydn/` |
 | What has the team written down about this code, and is it still current? | `notes --repo . [--ref REF] [--query WORDS] [--path PATH]` |
+| Record a decision, a trap or the user's correction, anchored to the current commit | `notes add [--repo PATH] --id ID --kind decision\|trap\|correction [--path PATH]... TEXT` |
+| Why is a path the way it is: commits, change requests, notes and citing documents | `trace [--repo PATH] [--ref REF] --path PATH [--lines FIRST,LAST]` |
 | What exactly is this source on that tree? | `read-source --repo . --tree TREE_ID --path PATH` |
 | What changed between two trees, pinned to tree IDs? | `review --repo . --base REF --candidate REF` |
 | Which functions and calls changed? | `structural --repo . --base TREE_ID --candidate TREE_ID [--run RUN_UUID --store PATH]` |

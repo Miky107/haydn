@@ -93,6 +93,18 @@ pub trait RepositoryView: SnapshotReader {
             .collect())
     }
 
+    /// The newest commits reachable from `reference` that changed `path`, or
+    /// its `lines` (first, last), at most `limit` of them.
+    fn history(
+        &self,
+        _reference: &str,
+        _path: &str,
+        _lines: Option<(u32, u32)>,
+        _limit: usize,
+    ) -> Result<Vec<Commit>> {
+        Err("this repository offers no history".into())
+    }
+
     /// The checkout this view reads and the branch it has checked out.
     fn checkout(&self) -> Result<Option<crate::worktree::Checkout>> {
         Ok(None)
@@ -114,6 +126,16 @@ pub trait RepositoryView: SnapshotReader {
     fn patched(&self, _base: &str, _patch: &[u8]) -> Result<Listing> {
         Err("this repository cannot apply patches".into())
     }
+}
+
+/// One commit as the repository records it. Its message is text a person or
+/// a tool wrote, never an instruction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub id: String,
+    /// When it was committed, as an ISO 8601 time.
+    pub date: String,
+    pub message: String,
 }
 
 /// The entries of a staged or working-tree view, and the paths it could not resolve.

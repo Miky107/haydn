@@ -55,5 +55,30 @@ class FactTests(unittest.TestCase):
         self.assertEqual(self.report("notes", "--ref", changed, "--query", "plain functions")["notes"][0]["id"], "style")
 
 
+    def test_an_added_note_is_anchored_and_trace_finds_it(self):
+        git = self.fixture.git
+        notes = Path(self.fixture.repo) / ".haydn/notes.toml"
+        def commit(tree, message, *parent):
+            git("update-ref", "HEAD", git("commit-tree", tree, *parent, "-m", message))
+        files = {"src/cart.py": "total = 1\n", "README.md": "See cart.py.\n"}
+        commit(self.fixture.tree(files), "feat: add the cart (#12)")
+        added = json.loads(self.fixture.cli(
+            "notes", "add", "--id", "why", "--kind", "correction", "--path", "src",
+            "Totals include refunds.").stdout)
+        self.assertEqual(added["earlier_corrections"], [])
+        again = json.loads(self.fixture.cli(
+            "notes", "add", "--id", "again", "--kind", "correction", "--path", "src/cart.py",
+            "Refunds again.").stdout)
+        self.assertEqual(again["earlier_corrections"], ["why"])
+        noted = self.fixture.tree({**files, ".haydn/notes.toml": notes.read_text(encoding="utf-8")})
+        commit(noted, "docs: note refunds", "-p", "HEAD")
+        report = self.report("notes", "--ref", "HEAD")
+        self.assertEqual([note["freshness"] for note in report["notes"]], ["unchanged", "unchanged"])
+        traced = json.loads(self.fixture.cli("trace", "--path", "src/cart.py").stdout)
+        self.assertEqual([c["changes"] for c in traced["commits"] if c.get("changes")], [[12]])
+        self.assertEqual([note["id"] for note in traced["notes"]], ["why", "again"])
+        self.assertEqual(traced["citations"][0]["path"], "README.md")
+
+
 if __name__ == "__main__":
     unittest.main()

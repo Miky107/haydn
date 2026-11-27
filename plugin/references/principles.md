@@ -2,6 +2,10 @@
 
 Apply the one that can change a decision, and say what it changed. A principle never replaces a repository rule: rules come from the pinned policy tree.
 
+## Understand
+
+- **Say what you assume.** When a request admits more than one reading, name the readings and the one you take before editing. Ask only when they lead to different outcomes that the repository and its documents do not settle. Push back when a simpler way gives the same outcome.
+
 ## Design
 
 - **Subtract first.** Before adding a file, module, interface or dependency, show that an existing owner cannot do it. `similar` finds code with the same shape; it is a lead, not proof.
