@@ -3027,6 +3027,12 @@ fn review_of(head: &str) -> super::ProviderReview {
             reviewer: "ana".into(),
             commit: head.into(),
         }],
+        base: None,
+        draft: false,
+        mergeable: None,
+        checks: Vec::new(),
+        base_checks: Vec::new(),
+        threads: Vec::new(),
     }
 }
 

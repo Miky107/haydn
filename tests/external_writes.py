@@ -248,6 +248,9 @@ if [ -f "$dir/exit" ]; then
     exit "$(cat "$dir/exit")"
 fi
 case "$*" in
+    "api graphql "*) cat "$dir/threads.json" ;;
+    */check-runs*) cat "$dir/runs.json" ;;
+    */status?*) cat "$dir/status.json" ;;
     */reviews*) cat "$dir/reviews.json" ;;
     *) cat "$dir/pull.json" ;;
 esac
@@ -279,7 +282,13 @@ class GitHubApprovalTests(ApprovalsCase):
         self.open()
         self.fixture.git("remote", "add", "origin", ORIGIN)
 
-    def answer(self, reviews, requested=(), teams=(), head=None):
+    def answer(self, reviews, requested=(), teams=(), head=None, runs=(), threads=()):
+        for name, value in (
+            ("runs", {"check_runs": list(runs)}),
+            ("status", {"statuses": []}),
+            ("threads", {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": list(threads)}}}}}),
+        ):
+            (self.bin / f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
         (self.bin / "pull.json").write_text(json.dumps({
             "number": 12, "state": "open", "head": {"sha": head or self.head, "ref": "topic"},
             "requested_reviewers": [{"login": login} for login in requested],
@@ -330,14 +339,30 @@ class GitHubApprovalTests(ApprovalsCase):
         self.observe("https://github.com/owner/repo/pull/12")
         self.assertEqual(self.preview()[0]["external_approvals"], "provider_head_differs")
 
+    def test_change_status_reports_checks_and_open_threads_without_a_run(self):
+        run = {"name": "test", "status": "completed", "conclusion": "failure", "app": {"slug": "actions"}}
+        thread = {"isResolved": False, "path": "a.py", "line": 3,
+                  "comments": {"nodes": [{"author": {"login": "ana"}, "body": "why?"}]}}
+        self.answer([], runs=[run], threads=[thread])
+        report = json.loads(self.fixture.cli(
+            "change", "status", "--change", "12", env=self.env).stdout)
+        review = report["review"]
+        self.assertEqual([(c["name"], c["producer"], c["state"]) for c in review["checks"]],
+                         [("test", "actions", "failed")])
+        self.assertEqual(review["threads"][0]["opening"], "why?")
+
     def test_gh_is_only_asked_to_read(self):
         self.answer([review("ana", "APPROVED", self.head, "10:00")])
         self.observe()
         calls = self.calls()
-        self.assertEqual(len(calls), 2, calls)
+        self.assertEqual(len(calls), 5, calls)
         self.assertTrue(calls[0].endswith("repos/owner/repo/pulls/12"), calls)
         self.assertIn("repos/owner/repo/pulls/12/reviews", calls[1])
         for call in calls:
+            if call.startswith("api graphql "):
+                self.assertIn("query=query(", call)
+                self.assertNotIn("mutation", call)
+                continue
             self.assertTrue(call.startswith("api --method GET --hostname github.com "), call)
             for write in ("-X", "--input", "-f", "-F", "--field", "--raw-field"):
                 self.assertNotIn(write, call.split(), call)

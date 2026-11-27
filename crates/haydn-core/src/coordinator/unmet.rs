@@ -141,6 +141,22 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
             );
         }
     }
+    if let Some(required) = &policy.external_checks {
+        let reason = match subject {
+            Some(subject) => approvals::checks_shortfall(required, run, subject),
+            None => Some(approvals::MISSING),
+        };
+        if let Some(reason) = reason {
+            // A pending check is the provider's to finish.
+            let agent = reason != approvals::CHECK_PENDING;
+            push(
+                GateClass::ExternalApprovals,
+                "external_checks",
+                reason,
+                agent,
+            );
+        }
+    }
     unmet
 }
 

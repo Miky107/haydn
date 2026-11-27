@@ -169,7 +169,7 @@ pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
         "scope" => Some(GateClass::Scope),
         "worktree" => Some(GateClass::Worktree),
         "independent_review" => Some(GateClass::Review),
-        "external_approvals" => Some(GateClass::ExternalApprovals),
+        "external_approvals" | "external_checks" => Some(GateClass::ExternalApprovals),
         "delivery_policy" | "target" | "policy" | "task_revision" => None,
         _ if requirement.starts_with("finding:") => Some(GateClass::Findings),
         _ if requirement.starts_with("criterion:") => Some(GateClass::Criteria),
@@ -342,6 +342,7 @@ pub(super) fn unmet_criteria(
         required_verifiers: Vec::new(),
         independent_review: false,
         external_approvals: None,
+        external_checks: None,
         confirmation: None,
     });
     acceptance(repository, run, &policy, &mut evidence)?;
@@ -423,6 +424,11 @@ fn acceptance(
         && let Some(reason) = approvals::shortfall(required, run, &evidence.subject)
     {
         evidence.block("external_approvals", reason);
+    }
+    if let Some(required) = &policy.external_checks
+        && let Some(reason) = approvals::checks_shortfall(required, run, &evidence.subject)
+    {
+        evidence.block("external_checks", reason);
     }
     Ok(())
 }

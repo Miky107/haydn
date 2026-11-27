@@ -344,6 +344,13 @@ pub fn hint(reason: &str) -> &'static str {
         "approvals_missing" => {
             "Required reviewers have not approved the current head; only they can approve."
         }
+        "external_check_missing" => {
+            "A required check has no passing result from its producer on this head; run it and observe again."
+        }
+        "external_check_failed" => {
+            "A required check failed on this head; compare it with the base, fix what the change caused, push and observe again."
+        }
+        "external_check_pending" => "A required check is still running; observe again later.",
         "operator_decision_pending" => "A task revision awaits the operator's decision.",
         "approved_policy_unavailable" => {
             "The run has no approved delivery policy; the operator must revise the policy."
@@ -440,6 +447,9 @@ mod tests {
             "provider_head_differs",
             "reviewers_unassigned",
             "approvals_missing",
+            "external_check_missing",
+            "external_check_failed",
+            "external_check_pending",
             "operator_decision_pending",
             "approved_policy_unavailable",
             "target_unavailable",

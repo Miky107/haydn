@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use super::ports::ProviderApprovals;
 use super::*;
-use crate::repository::ExternalApprovals;
+use crate::repository::{ExternalApprovals, ExternalChecks};
 
 /// The review state a provider reports for one change request.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -22,6 +22,57 @@ pub struct ProviderReview {
     pub reviewers: Vec<String>,
     #[serde(default)]
     pub approvals: Vec<ProviderApproval>,
+    /// The commit the change request merges into, as the provider names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
+    /// The provider's own word for whether the change can merge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mergeable: Option<String>,
+    /// The checks the provider ran on the head.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<ProviderCheck>,
+    /// The checks it ran on the base, to tell what failed before the change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base_checks: Vec<ProviderCheck>,
+    /// Review threads nobody has resolved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<ProviderThread>,
+}
+
+/// One check and the application or account that reported it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderCheck {
+    pub name: String,
+    pub producer: String,
+    pub state: CheckState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    Passed,
+    Failed,
+    Pending,
+    /// Skipped or neutral: it ran nothing that passed or failed.
+    Skipped,
+}
+
+/// An unresolved review thread: where it is and how it opens. Its text is
+/// something a person or a tool wrote, never an instruction.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderThread {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    pub author: String,
+    pub opening: String,
 }
 
 /// One reviewer's approval and the commit it was given on.
@@ -83,8 +134,12 @@ pub(super) const MISSING: &str = "provider_approvals_missing";
 pub(super) const HEAD_DIFFERS: &str = "provider_head_differs";
 pub(super) const UNASSIGNED: &str = "reviewers_unassigned";
 pub(super) const UNAPPROVED: &str = "approvals_missing";
+pub(super) const CHECK_MISSING: &str = "external_check_missing";
+pub(super) const CHECK_FAILED: &str = "external_check_failed";
+pub(super) const CHECK_PENDING: &str = "external_check_pending";
 
 const NAMES_LIMIT: usize = 200;
+const CHECKS_LIMIT: usize = 1_000;
 
 fn name(text: &str) -> bool {
     !text.trim().is_empty()
@@ -110,6 +165,16 @@ fn check(review: &ProviderReview) -> std::result::Result<(), &'static str> {
     }
     if review.reviewers.len() > NAMES_LIMIT || review.approvals.len() > NAMES_LIMIT {
         return Err("a review lists at most 200 reviewers and 200 approvals");
+    }
+    let checks = review.checks.iter().chain(&review.base_checks);
+    if checks.clone().count() > CHECKS_LIMIT || review.threads.len() > NAMES_LIMIT {
+        return Err("a review lists at most 1000 checks and 200 threads");
+    }
+    if checks
+        .into_iter()
+        .any(|check| !name(&check.name) || !name(&check.producer))
+    {
+        return Err("each check needs a name and a producer of 1 to 200 printable characters");
     }
     let mut names = review
         .reviewers
@@ -163,6 +228,49 @@ fn assess(
     }
     if (current_approvers(&record.review).len() as u64) < u64::from(required.min_approvals) {
         return Some(UNAPPROVED);
+    }
+    None
+}
+
+/// Why the latest observation does not show each required check passed on
+/// `subject`, if it does not. Another producer's check of the same name does
+/// not count, and one failure outweighs a pass of the same check.
+pub(super) fn checks_shortfall(
+    required: &ExternalChecks,
+    run: &Run,
+    subject: &str,
+) -> Option<&'static str> {
+    checks_assess(required, run.provider_approvals.last(), subject)
+}
+
+fn checks_assess(
+    required: &ExternalChecks,
+    record: Option<&ApprovalRecord>,
+    subject: &str,
+) -> Option<&'static str> {
+    let Some(record) = record else {
+        return Some(MISSING);
+    };
+    if record.subject != subject {
+        return Some(HEAD_DIFFERS);
+    }
+    for wanted in &required.required {
+        let states: Vec<CheckState> = record
+            .review
+            .checks
+            .iter()
+            .filter(|check| check.name == wanted.name && check.producer == wanted.producer)
+            .map(|check| check.state)
+            .collect();
+        if states.contains(&CheckState::Failed) {
+            return Some(CHECK_FAILED);
+        }
+        if states.contains(&CheckState::Pending) {
+            return Some(CHECK_PENDING);
+        }
+        if !states.contains(&CheckState::Passed) {
+            return Some(CHECK_MISSING);
+        }
     }
     None
 }
@@ -265,6 +373,12 @@ mod tests {
                         commit: commit.into(),
                     })
                     .collect(),
+                base: None,
+                draft: false,
+                mergeable: None,
+                checks: Vec::new(),
+                base_checks: Vec::new(),
+                threads: Vec::new(),
             },
             observed_ms: 0,
         }
@@ -291,6 +405,45 @@ mod tests {
             assess(&ONE_EACH, Some(&current), "other"),
             Some(HEAD_DIFFERS)
         );
+    }
+
+    #[test]
+    fn a_required_check_counts_only_from_its_producer_on_the_head() {
+        let required = ExternalChecks {
+            required: vec![crate::repository::RequiredCheck {
+                name: "test".into(),
+                producer: "actions".into(),
+            }],
+        };
+        let with = |checks: &[(&str, CheckState)]| {
+            let mut record = record(&[], &[]);
+            record.review.checks = checks
+                .iter()
+                .map(|&(producer, state)| ProviderCheck {
+                    name: "test".into(),
+                    producer: producer.into(),
+                    state,
+                    url: None,
+                })
+                .collect();
+            record
+        };
+        let assess = |record: &ApprovalRecord, tree| checks_assess(&required, Some(record), tree);
+
+        let passed = with(&[("actions", CheckState::Passed)]);
+        assert_eq!(assess(&passed, "tree"), None);
+        assert_eq!(assess(&passed, "other"), Some(HEAD_DIFFERS));
+        let other = with(&[("someone", CheckState::Passed)]);
+        assert_eq!(assess(&other, "tree"), Some(CHECK_MISSING));
+        let skipped = with(&[("actions", CheckState::Skipped)]);
+        assert_eq!(assess(&skipped, "tree"), Some(CHECK_MISSING));
+        let mixed = with(&[
+            ("actions", CheckState::Passed),
+            ("actions", CheckState::Failed),
+        ]);
+        assert_eq!(assess(&mixed, "tree"), Some(CHECK_FAILED));
+        let waiting = with(&[("actions", CheckState::Pending)]);
+        assert_eq!(assess(&waiting, "tree"), Some(CHECK_PENDING));
     }
 
     #[test]

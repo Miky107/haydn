@@ -56,7 +56,9 @@ impl Repository {
             provider_approvals: policy
                 .delivery
                 .as_ref()
-                .is_some_and(|delivery| delivery.external_approvals.is_some())
+                .is_some_and(|delivery| {
+                    delivery.external_approvals.is_some() || delivery.external_checks.is_some()
+                })
                 .then(|| policy.gates.mode(GateClass::ExternalApprovals))
                 .filter(|mode| *mode != GateMode::Off),
         }

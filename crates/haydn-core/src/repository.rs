@@ -876,6 +876,17 @@ fn validate_delivery(repository: &dyn RepositoryView, delivery: &DeliveryPolicy)
     {
         return Err("external_approvals requires min_reviewers or min_approvals".into());
     }
+    if delivery.external_checks.as_ref().is_some_and(|checks| {
+        checks.required.is_empty()
+            || checks
+                .required
+                .iter()
+                .any(|check| check.name.trim().is_empty() || check.producer.trim().is_empty())
+    }) {
+        return Err(
+            "external_checks requires at least one check with a name and a producer".into(),
+        );
+    }
     Ok(())
 }
 
@@ -952,9 +963,27 @@ pub struct DeliveryPolicy {
     pub independent_review: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_approvals: Option<ExternalApprovals>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_checks: Option<ExternalChecks>,
     /// `manual` has the operator confirm every delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmation: Option<crate::automation::Mode>,
+}
+
+/// `[delivery.external_checks]`: the checks the provider must report passed
+/// on the change request's current head before delivery (ADR 0040).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalChecks {
+    pub required: Vec<RequiredCheck>,
+}
+
+/// A check by name and by who reports it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RequiredCheck {
+    pub name: String,
+    pub producer: String,
 }
 
 /// `[delivery.external_approvals]`: what the provider must record for the

@@ -580,6 +580,11 @@ enum Command {
         #[arg(long)]
         instruction_file: Vec<String>,
     },
+    /// Read a change request at its provider.
+    Change {
+        #[command(subcommand)]
+        action: ChangeAction,
+    },
     /// Run one check on the working copy and wait for its result: reserve,
     /// launch and report in one step.
     Check(CheckArguments),
@@ -992,6 +997,19 @@ enum ReceiptAction {
         /// Trust the fake test signer under this key, and refuse an unsigned receipt.
         #[arg(long)]
         fake_signing_key: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ChangeAction {
+    /// Report a pull request's head, checks, base checks, reviews and
+    /// unresolved threads, read with `gh`. Nothing is written or recorded.
+    Status {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// The pull request: `OWNER/REPO#N`, `#N`, `N` or its URL.
+        #[arg(long)]
+        change: String,
     },
 }
 
@@ -1509,6 +1527,17 @@ struct CheckArguments {
     /// A documented command, when the policy declares no verifier.
     #[arg(last = true, requires = "source")]
     command: Vec<String>,
+}
+
+/// What `change status` reports.
+#[derive(Serialize)]
+struct ChangeReport {
+    schema_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<coordinator::ProviderReview>,
+    /// Why the provider could not report, for the operator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unavailable: Option<serde_json::Value>,
 }
 
 /// What `check` reports.
@@ -2490,6 +2519,25 @@ fn run(cli: Cli) -> Result<()> {
             )?)
         }
         Command::Check(check) => emit(&run_check(check)?),
+        Command::Change {
+            action: ChangeAction::Status { repo, change },
+        } => {
+            let repository = repo.canonicalize()?;
+            match provider_approvals(Some(change)).review(&repository) {
+                Ok(review) => emit(&ChangeReport {
+                    schema_version: 1,
+                    review: Some(review),
+                    unavailable: None,
+                }),
+                Err(error) => emit(&ChangeReport {
+                    schema_version: 1,
+                    review: None,
+                    unavailable: Some(
+                        serde_json::json!({"reason": error.reason, "detail": error.detail}),
+                    ),
+                }),
+            }
+        }
         Command::Run {
             action:
                 RunAction::Archive {

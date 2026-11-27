@@ -64,7 +64,8 @@ use ports::{
 };
 
 pub use approvals::{
-    ProviderApproval, ProviderError, ProviderFailure, ProviderReview, observe_approvals,
+    CheckState, ProviderApproval, ProviderCheck, ProviderError, ProviderFailure, ProviderReview,
+    ProviderThread, observe_approvals,
 };
 pub use archive::{Archival, archive_run, show_artifact};
 pub use assignments::integrate;

@@ -352,6 +352,9 @@ fn obligations(run: &Run) -> Vec<String> {
     if policy.external_approvals.is_some() {
         kept.push("external_approvals".to_owned());
     }
+    if policy.external_checks.is_some() {
+        kept.push("external_checks".to_owned());
+    }
     kept
 }
 

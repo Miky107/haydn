@@ -1,6 +1,7 @@
-//! GitHub as the provider of approvals (ADR 0040), read through the `gh`
-//! CLI. `gh` owns the sign-in: haydn passes no credential and reads none.
-//! Only GET requests run, so this adapter cannot change a pull request.
+//! GitHub as the provider of a change's reviews and checks (ADR 0040), read
+//! through the `gh` CLI. `gh` owns the sign-in: haydn passes no credential
+//! and reads none. Only GET requests and one fixed GraphQL query run, so this
+//! adapter cannot change a pull request.
 //!
 //! The pull request must live in the repository the run's `origin` remote
 //! names. An agent can choose which pull request to name but not which
@@ -17,7 +18,8 @@ use serde::Deserialize;
 
 use haydn_core::Result;
 use haydn_core::coordinator::{
-    ProviderApproval, ProviderError, ProviderFailure, ProviderReview, ports::ProviderApprovals,
+    CheckState, ProviderApproval, ProviderCheck, ProviderError, ProviderFailure, ProviderReview,
+    ProviderThread, ports::ProviderApprovals,
 };
 
 use crate::process::{Capture, capture};
@@ -103,7 +105,12 @@ impl GitHub {
         command
             .args(["api", "--method", "GET", "--hostname", &remote.host])
             .args(paginate.then_some("--paginate"))
-            .arg(endpoint)
+            .arg(endpoint);
+        self.answer(command)
+    }
+
+    fn answer(&self, mut command: Command) -> Outcome<Vec<u8>> {
+        command
             .env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1");
         let output = match capture(command, DEADLINE, ANSWER_LIMIT, DIAGNOSTIC_LIMIT) {
@@ -128,6 +135,194 @@ impl GitHub {
     }
 }
 
+/// Review threads with the comment that opens each. Nothing in it writes.
+const THREADS: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved path line comments(first:1){nodes{author{login} body}}}}}}}";
+const OPENING_LIMIT: usize = 500;
+
+impl GitHub {
+    /// Check runs and commit statuses of one commit.
+    fn checks(&self, remote: &Remote, commit: &str) -> Outcome<Vec<ProviderCheck>> {
+        if !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ProviderError::new(
+                ProviderFailure::Malformed,
+                "gh returned a commit id that is not one",
+            ));
+        }
+        let commits = format!("repos/{}/{}/commits/{commit}", remote.owner, remote.name);
+        let runs = self.api(remote, &format!("{commits}/check-runs?per_page=100"), true)?;
+        let status = self.api(remote, &format!("{commits}/status?per_page=100"), false)?;
+        let mut checks = Vec::new();
+        for page in serde_json::Deserializer::from_slice(&runs).into_iter::<CheckRuns>() {
+            let page = page.map_err(|error| malformed("the check runs", error))?;
+            checks.extend(page.check_runs.into_iter().map(CheckRun::observed));
+        }
+        let status: CombinedStatus =
+            serde_json::from_slice(&status).map_err(|error| malformed("the statuses", error))?;
+        checks.extend(status.statuses.into_iter().map(Status::observed));
+        Ok(checks)
+    }
+
+    fn threads(&self, remote: &Remote, number: u64) -> Outcome<Vec<ProviderThread>> {
+        let mut command = Command::new(&self.program);
+        command
+            .args(["api", "graphql", "--hostname", &remote.host])
+            .arg("-f")
+            .arg(format!("query={THREADS}"))
+            .arg("-f")
+            .arg(format!("owner={}", remote.owner))
+            .arg("-f")
+            .arg(format!("name={}", remote.name))
+            .arg("-F")
+            .arg(format!("number={number}"));
+        let bytes = self.answer(command)?;
+        let answer: ThreadAnswer = serde_json::from_slice(&bytes)
+            .map_err(|error| malformed("the review threads", error))?;
+        Ok(open_threads(answer))
+    }
+}
+
+fn malformed(what: &str, error: serde_json::Error) -> ProviderError {
+    ProviderError::new(
+        ProviderFailure::Malformed,
+        format!("gh returned {what} in an unexpected shape: {error}"),
+    )
+}
+
+fn open_threads(answer: ThreadAnswer) -> Vec<ProviderThread> {
+    answer
+        .data
+        .repository
+        .pull_request
+        .review_threads
+        .nodes
+        .into_iter()
+        .filter(|thread| !thread.is_resolved)
+        .map(|thread| {
+            let first = thread.comments.nodes.into_iter().next();
+            let (author, body) = first.map_or_else(Default::default, |comment| {
+                (comment.author.map(|author| author.login), comment.body)
+            });
+            ProviderThread {
+                path: thread.path,
+                line: thread.line,
+                author: author.unwrap_or_else(|| "unknown".to_owned()),
+                opening: body.chars().take(OPENING_LIMIT).collect(),
+            }
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct CheckRuns {
+    check_runs: Vec<CheckRun>,
+}
+
+#[derive(Deserialize)]
+struct CheckRun {
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+    html_url: Option<String>,
+    app: Option<App>,
+}
+
+#[derive(Deserialize)]
+struct App {
+    slug: String,
+}
+
+impl CheckRun {
+    fn observed(self) -> ProviderCheck {
+        let state = match (self.status.as_str(), self.conclusion.as_deref()) {
+            ("completed", Some("success")) => CheckState::Passed,
+            ("completed", Some("skipped" | "neutral")) => CheckState::Skipped,
+            ("completed", _) => CheckState::Failed,
+            _ => CheckState::Pending,
+        };
+        ProviderCheck {
+            name: self.name,
+            producer: self
+                .app
+                .map_or_else(|| "unknown".to_owned(), |app| app.slug),
+            state,
+            url: self.html_url,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct CombinedStatus {
+    #[serde(default)]
+    statuses: Vec<Status>,
+}
+
+/// A commit status; its producer is the status context's own name.
+#[derive(Deserialize)]
+struct Status {
+    context: String,
+    state: String,
+    target_url: Option<String>,
+}
+
+impl Status {
+    fn observed(self) -> ProviderCheck {
+        let state = match self.state.as_str() {
+            "success" => CheckState::Passed,
+            "pending" => CheckState::Pending,
+            _ => CheckState::Failed,
+        };
+        ProviderCheck {
+            name: self.context,
+            producer: "status".to_owned(),
+            state,
+            url: self.target_url,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ThreadAnswer {
+    data: ThreadData,
+}
+
+#[derive(Deserialize)]
+struct ThreadData {
+    repository: ThreadRepository,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadRepository {
+    pull_request: ThreadPull,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadPull {
+    review_threads: Nodes<Thread>,
+}
+
+#[derive(Deserialize)]
+struct Nodes<T> {
+    nodes: Vec<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Thread {
+    is_resolved: bool,
+    path: Option<String>,
+    line: Option<u64>,
+    comments: Nodes<Comment>,
+}
+
+#[derive(Deserialize)]
+struct Comment {
+    author: Option<Login>,
+    #[serde(default)]
+    body: String,
+}
+
 impl ProviderApprovals for GitHub {
     fn review(&self, repository: &Path) -> Outcome<ProviderReview> {
         let (remote, number) = self.resolve(repository)?;
@@ -146,11 +341,20 @@ impl ProviderApprovals for GitHub {
             .map_err(|error| malformed("the pull request", error))?;
         let reviews =
             review_pages(&review_bytes).map_err(|error| malformed("the reviews", error))?;
-        Ok(map(
+        let head = pull.head.sha.clone();
+        let base = pull.base.as_ref().map(|base| base.sha.clone());
+        let mut review = map(
             format!("{}/{}#{number}", remote.owner, remote.name),
             pull,
             &reviews,
-        ))
+        );
+        review.checks = self.checks(&remote, &head)?;
+        if let Some(base) = &base {
+            review.base_checks = self.checks(&remote, base)?;
+        }
+        review.base = base;
+        review.threads = self.threads(&remote, number)?;
+        Ok(review)
     }
 }
 
@@ -332,6 +536,10 @@ struct Pull {
     requested_reviewers: Vec<Login>,
     #[serde(default)]
     requested_teams: Vec<Team>,
+    base: Option<Head>,
+    #[serde(default)]
+    draft: bool,
+    mergeable_state: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -417,6 +625,12 @@ fn map(change: String, pull: Pull, reviews: &[Review]) -> ProviderReview {
         .chain(standing.keys().map(|login| (*login).to_owned()))
         .collect();
     ProviderReview {
+        base: None,
+        draft: pull.draft,
+        mergeable: pull.mergeable_state.clone(),
+        checks: Vec::new(),
+        base_checks: Vec::new(),
+        threads: Vec::new(),
         change,
         head: pull.head.sha,
         reviewers: reviewers.into_iter().collect(),
@@ -558,6 +772,9 @@ mod tests {
                     login: (*login).to_owned(),
                 })
                 .collect(),
+            base: None,
+            draft: false,
+            mergeable_state: None,
             requested_teams: teams
                 .iter()
                 .map(|slug| Team {
@@ -854,6 +1071,9 @@ echo "$*" >> '{log}'
 case "$*" in
 */pulls/12/reviews*) echo '[{{"id":1,"user":{{"login":"ana"}},"state":"APPROVED","commit_id":"{HEAD}","submitted_at":"2026-01-01T10:00:00Z","author_association":"MEMBER"}}]' ;;
 */pulls/12) echo '{{"head":{{"sha":"{HEAD}"}},"requested_reviewers":[{{"login":"bo"}}],"requested_teams":[]}}' ;;
+*/check-runs*) echo '{{"check_runs":[]}}' ;;
+*/status\?*) echo '{{"statuses":[]}}' ;;
+"api graphql "*) echo '{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"nodes":[]}}}}}}}}}}' ;;
 *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
 esac
 "#,
@@ -867,12 +1087,55 @@ esac
         assert_eq!(review.reviewers, ["ana", "bo"]);
         assert_eq!(approved(&review), [("ana", HEAD)]);
         let calls = fs::read_to_string(log).unwrap();
-        assert_eq!(calls.lines().count(), 2);
+        assert_eq!(calls.lines().count(), 5);
         for call in calls.lines() {
-            assert!(
-                call.starts_with("api --method GET --hostname github.example "),
-                "{call}"
-            );
+            // The one GraphQL call carries the fixed query, which writes nothing.
+            let reads = call.starts_with("api --method GET --hostname github.example ")
+                || call.starts_with(&format!(
+                    "api graphql --hostname github.example -f query={THREADS}"
+                ));
+            assert!(reads, "{call}");
         }
+        assert!(THREADS.starts_with("query(") && !THREADS.contains("mutation"));
+    }
+
+    #[test]
+    fn checks_and_open_threads_are_read_as_the_provider_reports_them() {
+        let runs: CheckRuns = serde_json::from_str(
+            r#"{"check_runs":[
+              {"name":"test","status":"completed","conclusion":"success","app":{"slug":"actions"}},
+              {"name":"lint","status":"completed","conclusion":"cancelled","app":{"slug":"actions"}},
+              {"name":"docs","status":"completed","conclusion":"neutral"},
+              {"name":"e2e","status":"in_progress","conclusion":null}]}"#,
+        )
+        .unwrap();
+        let states: Vec<_> = runs
+            .check_runs
+            .into_iter()
+            .map(CheckRun::observed)
+            .map(|check| (check.name, check.state))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("test".to_owned(), CheckState::Passed),
+                ("lint".to_owned(), CheckState::Failed),
+                ("docs".to_owned(), CheckState::Skipped),
+                ("e2e".to_owned(), CheckState::Pending),
+            ]
+        );
+        let answer: ThreadAnswer = serde_json::from_str(
+            r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+              {"isResolved":true,"path":"a","line":1,"comments":{"nodes":[]}},
+              {"isResolved":false,"path":"b","line":2,
+               "comments":{"nodes":[{"author":{"login":"ana"},"body":"why?"}]}}]}}}}}"#,
+        )
+        .unwrap();
+        let open = open_threads(answer);
+        assert_eq!(open.len(), 1);
+        assert_eq!(
+            (open[0].author.as_str(), open[0].opening.as_str()),
+            ("ana", "why?")
+        );
     }
 }
