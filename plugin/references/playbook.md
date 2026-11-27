@@ -4,26 +4,26 @@ One run, from a request to a delivered tree. Every step is a Haydn command; its 
 
 ## Start or resume
 
-1. A run already exists: take its ID from the session start when it names the only run for this checkout and branch, or from the user. Run `scripts/haydn status --run RUN_UUID` and go to the loop. If the run ID is ambiguous, ask; `scripts/haydn runs list` shows what the store holds.
-2. A new task: run `scripts/haydn version`, then `scripts/haydn discover --repo . --policy-ref REF` for the rules and verifiers that apply.
-3. Pin the content: `scripts/haydn review --repo . --base REF --candidate REF` resolves both refs to tree IDs. Use tree IDs from here on.
-4. Open the run with an `open` request to `scripts/haydn coordinator` ([coordinator requests](coordinator.md)) and keep its run ID.
+1. A run already exists: run `scripts/haydn status`, which finds the only run bound to this checkout and branch, and go to the loop. For any other, take its ID from the user; `scripts/haydn runs list` shows what the store holds, and an ambiguous choice is theirs.
+2. A new task: on a task branch, run `scripts/haydn start`, with `--scope PATH` for each path the task may change. It opens a run on the committed policy.
+3. Record the criteria with `scripts/haydn criterion add`, then run each check with `scripts/haydn check VERIFIER`. When the policy declares no verifier, `discover` shows the documented command and where it is documented: `scripts/haydn check NAME --source FILE -- COMMAND ARGS`.
 
 ## Loop
 
-Run `scripts/haydn continue --run RUN_UUID --request-id NEW_UUID --max-transitions N`. It launches and reconciles on its own and stops at the first `next_action` that needs someone. Then:
+Run `scripts/haydn continue`. It launches and reconciles on its own and stops at the first `next_action` that needs someone. Then:
 
 - `actor: agent`: run its `argv` with its `stdin`, exactly as written, replacing only an upper-case placeholder.
 - A verifier to select or a check still missing: follow [verification](verify.md).
 - `interpret_receipt`: the latest attempt did not pass. Run its `inspect` once and read `receipt.outcome`. `command_failed` or `deadline_exceeded`: read the logs, fix the candidate and reserve the verifier again on the new tree. `launch_unavailable` or an outcome ending in `_before_start`: the command never ran; see the runner case below.
 - `deliver`: the latest candidate passed every required check. Run the agent `handoff` command; it gives each check's `disposition`, and only `configured_cases_reported_pass`, or `command_succeeded_without_case_detail` for a verifier with no case report, satisfies delivery. Then follow [delivery](deliver.md).
+- `verified`: the latest candidate passed and the policy declares no delivery; report the tree and command, and stop.
 - `delivered`: the candidate is delivered; report it and stop.
 - A review missing, unverified or with findings: follow the [review playbook](playbook-review.md). Settle each `finding:` hold with `scripts/haydn findings --run RUN_UUID` and a `dispose_finding` request.
 - A `scope` hold: record `reconcile_scope` for the candidate, read `scripts/haydn scope-review --run RUN_UUID --subject TREE_ID`, and revert the run's own out-of-scope changes ([settle scope and review findings](coordinator.md#settle-scope-and-review-findings)).
 - `assignment_held`: retire the assignment with its reason and replan ([parallel assignments](coordinator.md#parallel-assignments)).
 - No hold left for the candidate: follow [delivery](deliver.md).
 
-After each step, run `continue` again with a fresh request ID, or `status`.
+After each step, run `check`, `continue` or `status`.
 
 ## Read the output
 

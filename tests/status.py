@@ -183,11 +183,8 @@ class StatusTests(unittest.TestCase):
         if action["action"] == "reconcile_attempt":
             self.follow(1_000, action["command"])
             action = self.status(1_000, run)["next_action"]
-        self.assertEqual(action["action"], "deliver", action)
-        handoff, deliver = action["commands"]
-        self.assertEqual((handoff["actor"], handoff["argv"][1]), ("agent", "handoff"))
-        self.assertEqual(deliver["actor"], "operator")
-        self.assertIn("deliver", deliver["argv"])
+        self.assertEqual(action["action"], "verified", action)
+        self.assertEqual(action["subject"], self.tree)
 
     def test_the_same_records_and_clock_give_the_same_report(self):
         run = self.send(1_000, opening(self.tree))["run_id"]

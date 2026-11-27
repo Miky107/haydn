@@ -378,6 +378,9 @@ pub(super) enum Next {
     InterpretReceipt,
     /// The latest candidate passed every required check; delivery is next.
     Deliver,
+    /// Every check on the latest candidate passed and the run's policy
+    /// declares no delivery.
+    Verified,
     /// A local delivery is recorded for the latest candidate.
     Delivered,
 }
@@ -483,6 +486,11 @@ pub(super) struct PendingAttempt {
 
 impl Response {
     /// The run a recorded response decided on, if it names one.
+    /// An attempt is reserved and waits for its next step.
+    pub fn is_reserved(&self) -> bool {
+        matches!(self.disposition, Disposition::Reserved(_))
+    }
+
     pub(super) fn run_id(&self) -> Option<&str> {
         use Disposition::*;
         match &self.disposition {

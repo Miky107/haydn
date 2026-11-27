@@ -1624,7 +1624,7 @@ fn status_of(world: &World, run: &str) -> serde_json::Value {
 
 #[test]
 fn status_names_the_next_action_from_the_records_alone() {
-    let world = World::new(Backend::default());
+    let world = World::with_policy(Backend::default(), &delivering_policy());
     let run = world.opened(Vec::new(), Vec::new());
     let opened = status_of(&world, &run);
     assert_eq!(opened["next_action"]["action"], "select_verifier");
@@ -2091,8 +2091,53 @@ fn steps(report: &serde_json::Value) -> Vec<String> {
 }
 
 #[test]
-fn continue_launches_and_reconciles_then_hands_back_for_delivery() {
+fn a_pass_does_not_cover_another_check_that_failed_on_the_tree() {
     let world = World::new(Backend::default());
+    let (run, first) = world.approved_attempt();
+    continued(&world, &run, 8, Some(world.executor()));
+    let records = world.context().store.read().unwrap();
+    let mut recorded = super::load_run(records.as_ref(), &run).unwrap().unwrap();
+    drop(records);
+    assert!(super::failing_check(&recorded).is_none());
+
+    let copy = serde_json::to_value(&recorded.attempts[0]).unwrap();
+    let mut other: super::Attempt = serde_json::from_value(copy).unwrap();
+    other.id = "other".to_owned();
+    other.binding.id = "lint".to_owned();
+    other.receipt.as_mut().unwrap().outcome = super::Outcome::CommandFailed;
+    recorded.attempts.insert(0, other);
+
+    let failed = super::failing_check(&recorded).unwrap();
+    assert_eq!(failed.id, "other");
+    assert_ne!(failed.id, first);
+    assert!(matches!(
+        super::after_pass(&recorded),
+        super::Next::InterpretReceipt
+    ));
+}
+
+/// The test policy with a local delivery that `unit` alone gates.
+fn delivering_policy() -> String {
+    format!(
+        "{POLICY_TEXT}\n[delivery]\ntarget_ref = \"refs/heads/main\"\n\
+         required_verifiers = [\"unit\"]\nindependent_review = false\n"
+    )
+}
+
+#[test]
+fn a_pass_without_a_delivery_policy_ends_as_verified() {
+    let world = World::new(Backend::default());
+    let (run, _) = world.approved_attempt();
+
+    let report = continued(&world, &run, 8, Some(world.executor()));
+
+    assert_eq!(report["stop"]["reason"], "verified");
+    assert_eq!(report["next_action"]["action"], "verified");
+}
+
+#[test]
+fn continue_launches_and_reconciles_then_hands_back_for_delivery() {
+    let world = World::with_policy(Backend::default(), &delivering_policy());
     let (run, attempt) = world.approved_attempt();
     let offered = status_of(&world, &run)["next_action"]["command"]["stdin"]["request_id"].clone();
 

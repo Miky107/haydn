@@ -40,13 +40,13 @@ Supply `request_id` on `inspect` to recover the recorded decision for a request 
 
 ## Acceptance criteria
 
-Delivery waits for every criterion of a run. Add one for each behavior the ticket, the documents or the user require, as soon as the run is open and again whenever a new requirement appears.
+Delivery waits for every criterion of a run. `criterion add --id ID (--check VERIFIER | --attest WHO) "behavior"` records one without writing a request. Add one for each behavior the ticket, the documents or the user require, as soon as the run is open and again whenever a new requirement appears.
 
 ```json
 {"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"add_criterion","criterion_id":"A1","statement":"OBSERVABLE_BEHAVIOR","proof":{"kind":"check","verifier":"VERIFIER_ID","case":"CASE_NAME"}}}
 ```
 
-- A `check` proof needs a declared verifier that passes on the candidate, and the named `case` reported passed when you give one. For new behavior the same check must also have failed on another tree of the run: add the test first, run it, then implement. Set `"existing_behavior":true` for behavior the change must preserve.
+- A `check` proof needs a verifier that passes on the candidate, and the named `case` reported passed when you give one. The verifier is a declared one; only when the policy declares none, it is the name you give a documented command. For new behavior the same command must also have failed on another tree of the run: add the test first, run it, then implement. Set `"existing_behavior":true` for behavior the change must preserve.
 - What no check can settle takes `{"kind":"attestation","by":"ROLE"}`.
 - `status` lists each criterion and its `state`: `met`, `criterion_unverified`, `criterion_never_failed`, `criterion_unattested` or `dropped`. `attest_criteria` names the operator's commands.
 - You add criteria; you never drop, reword or attest one. If one is wrong, say why and show the operator `criterion drop`.

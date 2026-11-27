@@ -502,6 +502,26 @@ fn validate_object(object: &str) -> Result<()> {
     Ok(())
 }
 
+/// The tree of the working copy as it stands: tracked changes and untracked
+/// files that are not ignored. A scratch index takes the writes, so the
+/// repository's index and checkout stay as they are.
+pub fn snapshot_working_tree(directory: &Path) -> Result<String> {
+    let root = git(directory, &["rev-parse", "--show-toplevel"], 4096)?;
+    let root = PathBuf::from(String::from_utf8(root)?.trim_end_matches('\n'));
+    let scratch = tempfile::tempdir()?;
+    let index = scratch.path().join("index");
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    // HOME lets the user's own ignore rules apply.
+    let environment = [
+        ("GIT_INDEX_FILE", index.as_os_str()),
+        ("HOME", home.as_os_str()),
+    ];
+    git_with(&root, &["read-tree", "HEAD"], &environment, None, 4096)?;
+    git_with(&root, &["add", "--all"], &environment, None, 64 * 1024)?;
+    let tree = git_with(&root, &["write-tree"], &environment, None, 4096)?;
+    Ok(String::from_utf8(tree)?.trim().to_owned())
+}
+
 fn git_executable() -> &'static Path {
     #[cfg(target_os = "macos")]
     {

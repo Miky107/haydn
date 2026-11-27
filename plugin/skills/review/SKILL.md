@@ -9,7 +9,7 @@ A finding names an exact location, the condition that triggers it and its conseq
 
 These steps are yours to follow with or without the tool. Where a step names a `scripts/haydn` command and it cannot run (not a Git repository, no commit, no executable), do the step with your own tools and mark that evidence as unrecorded.
 
-Before choosing, run `scripts/haydn extension list --repo . --policy-ref HEAD`; a team playbook that covers the request comes first, read with `extension show`.
+`scripts/haydn` is in this skill's own directory. Before choosing, run `scripts/haydn extension list --repo . --policy-ref HEAD`; a team playbook that covers the request comes first, read with `extension show`.
 
 | The request | Playbook |
 | --- | --- |

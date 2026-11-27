@@ -54,6 +54,13 @@ if [ "${1:-}" = discover ]; then
     done
     exec "$haydn" discover "$@"
 fi
+if [ "${1:-}" = start ]; then
+    shift
+    for name in $INSTRUCTION_FILES; do
+        set -- "$@" --instruction-file "$name"
+    done
+    exec "$haydn" start "$@"
+fi
 if [ "${1:-}" = doctor ]; then
     shift
     for name in $HOSTS; do

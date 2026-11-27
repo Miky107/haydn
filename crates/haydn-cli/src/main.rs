@@ -440,21 +440,24 @@ enum Command {
     Status {
         #[arg(long)]
         store: Option<PathBuf>,
+        /// Defaults to the only run bound to this checkout and branch.
         #[arg(long)]
-        run: String,
+        run: Option<String>,
     },
     /// Take a run's launch and reconcile steps up to a bound, and stop at
     /// the first action that needs the agent or the operator.
     Continue {
         #[arg(long)]
         store: Option<PathBuf>,
+        /// Defaults to the only run bound to this checkout and branch.
         #[arg(long)]
-        run: String,
-        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        run: Option<String>,
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..))]
         max_transitions: u32,
-        /// Names this continuation; the same id replays its report.
+        /// Names this continuation; the same id replays its report. A new
+        /// one is made when omitted.
         #[arg(long)]
-        request_id: String,
+        request_id: Option<String>,
         #[command(flatten)]
         runner: RunnerOptions,
     },
@@ -560,11 +563,26 @@ enum Command {
         #[command(flatten)]
         runner: RunnerOptions,
     },
-    /// Attest or drop an acceptance criterion at an interactive terminal.
+    /// Record an acceptance criterion, or attest or drop one at an interactive terminal.
     Criterion {
         #[command(subcommand)]
         action: CriterionAction,
     },
+    /// Open a run for this checkout on its committed policy.
+    Start {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// A path the run may change; none means the whole repository.
+        #[arg(long)]
+        scope: Vec<String>,
+        #[arg(long)]
+        instruction_file: Vec<String>,
+    },
+    /// Run one check on the working copy and wait for its result: reserve,
+    /// launch and report in one step.
+    Check(CheckArguments),
     /// Withdraw every standing approval of a run. Attempts already approved keep theirs.
     RevokeStanding {
         #[arg(long)]
@@ -1420,6 +1438,29 @@ impl RunnerOptions {
 
 #[derive(Subcommand)]
 enum CriterionAction {
+    /// Record a behavior delivery must wait for.
+    Add {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Defaults to the only run bound to this checkout and branch.
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        id: String,
+        /// The verifier whose pass proves it.
+        #[arg(long, conflicts_with = "attest")]
+        check: Option<String>,
+        /// The case of that verifier that must report passed.
+        #[arg(long, requires = "check")]
+        case: Option<String>,
+        /// Who confirms it, for what no check can settle.
+        #[arg(long)]
+        attest: Option<String>,
+        /// The behavior already holds, so its check need not have failed.
+        #[arg(long)]
+        existing: bool,
+        statement: String,
+    },
     /// Confirm that a criterion a person judges is met on one candidate.
     Attest {
         #[command(flatten)]
@@ -1448,6 +1489,164 @@ struct CriterionTarget {
     revision: String,
     #[arg(long)]
     request_id: String,
+}
+
+#[derive(Args)]
+struct CheckArguments {
+    #[arg(long)]
+    store: Option<PathBuf>,
+    /// Defaults to the only run bound to this checkout and branch.
+    #[arg(long)]
+    run: Option<String>,
+    /// A declared verifier ID, or the name to give a documented command.
+    verifier: String,
+    /// The repository file that documents the command after `--`.
+    #[arg(long, requires = "command")]
+    source: Option<String>,
+    /// The candidate; the working copy as it stands when omitted.
+    #[arg(long)]
+    subject: Option<String>,
+    /// A documented command, when the policy declares no verifier.
+    #[arg(last = true, requires = "source")]
+    command: Vec<String>,
+}
+
+/// What `check` reports.
+#[derive(Serialize)]
+struct CheckReport {
+    schema_version: u32,
+    run_id: String,
+    /// Absent when the check could not be reserved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refused: Option<coordinator::Response>,
+    attempt: serde_json::Value,
+    /// Why the check could not be launched, when no runner could be made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    no_runner: Option<String>,
+    /// Why continuing stopped, and the step that follows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_action: Option<serde_json::Value>,
+}
+
+/// The longest `check` waits for a result before leaving it to `continue`.
+const CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(3_700);
+
+fn run_check(check: CheckArguments) -> Result<CheckReport> {
+    let records = run_store(check.store.clone())?;
+    let context = run_context(&records)?;
+    let here = std::env::current_dir()?;
+    let run = coordinator::current_run(context, &here, check.run)?;
+    let subject = match check.subject {
+        Some(subject) => subject,
+        None => git::snapshot_working_tree(&coordinator::run_repository(&records, &run)?)?,
+    };
+    let choice = match check.source {
+        Some(source) => coordinator::CheckChoice::Documented {
+            verifier: check.verifier,
+            argv: check.command,
+            source,
+        },
+        None => coordinator::CheckChoice::Declared(check.verifier),
+    };
+    let reserved = coordinator::reserve_check(context, &run, choice, &subject)?;
+    if !reserved.is_reserved() {
+        return Ok(CheckReport {
+            schema_version: 1,
+            run_id: run,
+            refused: Some(reserved),
+            attempt: serde_json::Value::Null,
+            no_runner: None,
+            stop: None,
+            next_action: None,
+        });
+    }
+    let started = std::time::Instant::now();
+    let progress = loop {
+        let runner = RunnerOptions {
+            docker_bin: None,
+            docker_socket: None,
+            runner_image: None,
+            runtime: None,
+            process_path: None,
+        };
+        let id = system::RandomIds.new_id();
+        let advanced = advance(&records, check.store.as_deref(), &run, &id, 10, runner)?;
+        if advanced.no_runner.is_some()
+            || !advanced.report.waiting()
+            || started.elapsed() > CHECK_WAIT
+        {
+            break advanced;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    };
+    let Advanced { report, no_runner } = progress;
+    let mut progress = serde_json::to_value(report)?;
+    Ok(CheckReport {
+        schema_version: 1,
+        attempt: coordinator::latest_observation(context, &run)?,
+        run_id: run,
+        refused: None,
+        no_runner,
+        stop: progress.get_mut("stop").map(serde_json::Value::take),
+        next_action: progress.get_mut("next_action").map(serde_json::Value::take),
+    })
+}
+
+struct Advanced {
+    report: coordinator::ContinueReport,
+    no_runner: Option<String>,
+}
+
+/// Prepare a runner where an approval may be automatic, then take the
+/// coordinator's own steps.
+fn advance(
+    records: &SqliteRunStore,
+    store: Option<&Path>,
+    run: &str,
+    request_id: &str,
+    max_transitions: u32,
+    runner: RunnerOptions,
+) -> Result<Advanced> {
+    let options = LocalRunnerOptions::default();
+    let mut no_runner = None;
+    if let Some(pending) = coordinator::awaiting_approval(run_context(records)?, &options, run)? {
+        // A runner that cannot be prepared is the agent's to fix: the
+        // attempt stays reserved and the reason is reported.
+        match automatic_runner(&pending) {
+            Ok((backend, environment)) => {
+                coordinator::approve_automatically(
+                    run_context(records)?,
+                    &options,
+                    run,
+                    &backend,
+                    environment,
+                )?;
+            }
+            Err(error) => no_runner = Some(error.to_string()),
+        }
+    }
+    let runner = match runner.backend(records)? {
+        Some(backend) => Some(backend),
+        None => coordinator::approved_runner(run_context(records)?, run)?
+            .map_or(Ok(None), |identity| {
+                RunnerOptions::approved(records, &identity)
+            })?,
+    };
+    let execution = runner
+        .map(|backend| LocalExecution::new(records, backend))
+        .transpose()?;
+    let report = coordinator::continue_run(
+        run_context(records)?,
+        &options,
+        execution.as_ref().map(LocalExecution::executor),
+        store,
+        run,
+        request_id,
+        max_transitions,
+    )?;
+    Ok(Advanced { report, no_runner })
 }
 
 #[derive(Subcommand)]
@@ -1581,7 +1780,7 @@ fn automatic_runner(
     let Some(defined) = defined else {
         let Some((bin, socket, image)) = choice.container else {
             return Err(format!(
-                "the candidate defines no environment; write {} (and {} for the files it copies and the limits it needs), commit it, cancel this attempt and reserve the new tree",
+                "the candidate defines no environment. Writing it is the agent's step, not the user's: add {} (and {} for the files it copies and the limits it needs) from what the repository already uses, then run the same check again. No commit is needed",
                 environment::DOCKERFILE,
                 environment::SETTINGS
             )
@@ -2242,8 +2441,10 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Status { store, run } => {
             let records = run_store(store.clone())?;
+            let context = run_context(&records)?;
+            let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
             emit(&coordinator::status(
-                run_context(&records)?,
+                context,
                 &LocalRunnerOptions::default(),
                 store.as_deref(),
                 &run,
@@ -2257,45 +2458,38 @@ fn run(cli: Cli) -> Result<()> {
             runner,
         } => {
             let records = run_store(store.clone())?;
-            let options = LocalRunnerOptions::default();
-            if let Some(pending) =
-                coordinator::awaiting_approval(run_context(&records)?, &options, &run)?
-            {
-                // A runner that cannot be prepared is the agent's to fix: the
-                // attempt stays reserved and `continue` says what is missing.
-                match automatic_runner(&pending) {
-                    Ok((backend, environment)) => {
-                        coordinator::approve_automatically(
-                            run_context(&records)?,
-                            &options,
-                            &run,
-                            &backend,
-                            environment,
-                        )?;
-                    }
-                    Err(error) => eprintln!("haydn: no runner for this attempt: {error}"),
-                }
-            }
-            let runner = match runner.backend(&records)? {
-                Some(backend) => Some(backend),
-                None => coordinator::approved_runner(run_context(&records)?, &run)?
-                    .map_or(Ok(None), |identity| {
-                        RunnerOptions::approved(&records, &identity)
-                    })?,
-            };
-            let execution = runner
-                .map(|backend| LocalExecution::new(&records, backend))
-                .transpose()?;
-            emit(&coordinator::continue_run(
-                run_context(&records)?,
-                &options,
-                execution.as_ref().map(LocalExecution::executor),
+            let here = std::env::current_dir()?;
+            let run = coordinator::current_run(run_context(&records)?, &here, run)?;
+            let request_id = request_id.unwrap_or_else(|| system::RandomIds.new_id());
+            let advanced = advance(
+                &records,
                 store.as_deref(),
                 &run,
                 &request_id,
                 max_transitions,
+                runner,
+            )?;
+            if let Some(reason) = &advanced.no_runner {
+                eprintln!("haydn: no runner for this attempt: {reason}");
+            }
+            emit(&advanced.report)
+        }
+        Command::Start {
+            store,
+            repo,
+            scope,
+            instruction_file,
+        } => {
+            let records = run_store(store)?;
+            let repository = repo.canonicalize()?;
+            emit(&coordinator::start_run(
+                run_context(&records)?,
+                &repository,
+                scope,
+                instruction_file,
             )?)
         }
+        Command::Check(check) => emit(&run_check(check)?),
         Command::Run {
             action:
                 RunAction::Archive {
@@ -2491,6 +2685,31 @@ fn run(cli: Cli) -> Result<()> {
                 selection.warning,
             )?)
         }
+        Command::Criterion {
+            action:
+                CriterionAction::Add {
+                    store,
+                    run,
+                    id,
+                    check,
+                    case,
+                    attest,
+                    existing,
+                    statement,
+                },
+        } => {
+            let records = run_store(store)?;
+            let context = run_context(&records)?;
+            let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
+            let proof = match (check, attest) {
+                (Some(verifier), None) => coordinator::Proof::Check { verifier, case },
+                (None, Some(by)) => coordinator::Proof::Attestation { by },
+                _ => return Err("give --check VERIFIER or --attest WHO".into()),
+            };
+            emit(&coordinator::add_criterion(
+                context, &run, id, statement, proof, existing,
+            )?)
+        }
         Command::Criterion { action } => {
             let (target, settlement) = match action {
                 CriterionAction::Attest { target, subject } => {
@@ -2499,6 +2718,7 @@ fn run(cli: Cli) -> Result<()> {
                 CriterionAction::Drop { target, reason } => {
                     (target, coordinator::Settlement::Drop { reason })
                 }
+                CriterionAction::Add { .. } => unreachable!("handled above"),
             };
             let store = run_store(target.store)?;
             emit(&coordinator::settle_criterion(

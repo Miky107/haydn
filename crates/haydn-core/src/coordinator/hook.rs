@@ -83,8 +83,8 @@ pub fn hook(
             }
             let ownership = Ownership::from_records(&records.transfers(id)?);
             let next = next_action(records.as_ref(), &run, &ownership, runner, store_path)?;
-            let Some(command) = next
-                .commands()
+            let commands = next.commands();
+            let Some(command) = commands
                 .into_iter()
                 .find(|command| matches!(command.actor, Actor::Agent))
             else {
@@ -101,15 +101,23 @@ pub fn hook(
                     )
                 })
                 .collect();
-            let stdin = if command.stdin.is_some() {
-                " with its request on stdin"
-            } else {
-                ""
+            let step = match &next {
+                // Settled by running a check, which needs no request.
+                NextAction::SelectVerifier { .. } | NextAction::InterpretReceipt { .. } => {
+                    "fix what is unmet, then run the `haydn` skill's `check VERIFIER`".to_owned()
+                }
+                _ => {
+                    let stdin = if command.stdin.is_some() {
+                        " with its request on stdin"
+                    } else {
+                        ""
+                    };
+                    format!("`{}`{stdin}", command.argv.join(" "))
+                }
             };
             HookVerdict::Block(format!(
-                "haydn run {id} has unmet delivery gates: {}. Next action: `{}`{stdin}; `haydn status --run {id}` shows it in full.",
+                "haydn run {id} has unmet delivery gates: {}. Next action: {step}; `haydn status --run {id}` shows it in full.",
                 unmet.join(", "),
-                command.argv.join(" ")
             ))
         }
         HookEvent::Edit { paths } if run.hooks.scope_edits => {

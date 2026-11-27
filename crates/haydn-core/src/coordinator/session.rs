@@ -49,7 +49,7 @@ pub(super) fn advice(
         let ownership = Ownership::from_records(&records.transfers(&run.id)?);
         let next = next_action(records, run, &ownership, runner, store)?;
         return Ok(Some(format!(
-            "Haydn run {id} is open for this checkout and branch ({branch}); it is the only one. Its next action is `{action}`. When the user's request concerns this work, or asks to continue, continue this run without asking for its ID: use the `haydn` skill, run `continue{flag} --run {id} --request-id NEW_UUID --max-transitions 10` with a fresh UUID, and follow the `next_action` it returns. Commands for the operator stay with the operator.",
+            "Haydn run {id} is open for this checkout and branch ({branch}); it is the only one. Its next action is `{action}`. When the user's request concerns this work, or asks to continue, continue this run without asking for its ID: load the Haydn skill that fits the request (`build` to change code, `plan` to design or write tickets, `review`, or `haydn` to operate the run), run its checks with `check{flag} VERIFIER` and see the next step with `status{flag}`. Commands for the operator stay with the operator.",
             id = run.id,
             branch = branch(&here),
             action = action_name(&next)?,
@@ -90,7 +90,7 @@ pub(super) fn advice(
             ),
         };
         format!(
-            "{found}. No run is open for it. Before you edit files for a task that changes the repository, open a run: use the `haydn` skill and follow \"Start a run\". Questions and read-only work need no run."
+            "{found}. No run is open for it. Before you edit files for a task that changes the repository, load the `build` skill and record there: `start`, then `check`. Questions and read-only work need no run."
         )
     }))
 }
@@ -105,7 +105,7 @@ enum Checks {
 
 /// The run opened in this checkout on the branch it has checked out. A
 /// detached head or the default branch binds nothing.
-fn binds(run: &Run, here: &Checkout) -> bool {
+pub(super) fn binds(run: &Run, here: &Checkout) -> bool {
     run.checkout.as_ref().is_some_and(|bound| {
         bound.path == here.path
             && bound.branch == here.branch

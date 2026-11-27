@@ -1,0 +1,258 @@
+//! The short form of the common steps (ADR 0061): open the run, record a
+//! criterion and reserve a check without composing a request. Each fills in
+//! identifiers and the current revision, then takes the same path as the
+//! request it stands for.
+
+use std::path::Path;
+
+use super::*;
+use crate::transfer::Ownership;
+
+/// A verifier the policy declares, or a command the repository documents.
+pub enum CheckChoice {
+    Declared(String),
+    Documented {
+        verifier: String,
+        argv: Vec<String>,
+        /// The repository file that documents the command.
+        source: String,
+    },
+}
+
+/// The run a command in `directory` means: the one named, else the only
+/// open run bound to this checkout and branch.
+pub fn current_run(
+    context: RunContext<'_>,
+    directory: &Path,
+    named: Option<String>,
+) -> Result<String> {
+    if let Some(run) = named {
+        return Ok(run);
+    }
+    let none = || "no run is open for this checkout and branch; open one with `start`";
+    if !context.store.exists() {
+        return Err(none().into());
+    }
+    let here = context
+        .repositories
+        .open(directory)?
+        .checkout()?
+        .ok_or("this directory is not a checkout")?;
+    let records = context.store.read()?;
+    let mut bound = Vec::new();
+    for run in hook::eligible_runs(records.as_ref())? {
+        let delivered = unmet::delivered(&run);
+        if !delivered && session::binds(&run, &here) {
+            bound.push(run.id);
+        }
+    }
+    match bound.as_slice() {
+        [run] => Ok(run.clone()),
+        [] => Err(none().into()),
+        several => Err(format!(
+            "several runs are bound to this branch; name one with --run: {}",
+            several.join(", ")
+        )
+        .into()),
+    }
+}
+
+/// Send one transition at the run's current revision.
+fn submit_now(context: RunContext<'_>, run_id: &str, input: Input) -> Result<Response> {
+    let revision = {
+        let records = context.store.read()?;
+        let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+        run.revision.to_string()
+    };
+    let request = Request::Submit {
+        schema_version: 1,
+        run_id: Some(run_id.to_owned()),
+        request_id: context.ids.new_id(),
+        expected_revision: Some(revision),
+        input,
+    };
+    dispatch(context, request, None, false)
+}
+
+/// Open a run on the committed policy of `repository`.
+pub fn start_run(
+    context: RunContext<'_>,
+    repository: &Path,
+    scope: Vec<String>,
+    instruction_files: Vec<String>,
+) -> Result<Response> {
+    if context.store.exists()
+        && let Ok(open) = current_run(context, repository, None)
+    {
+        return Ok(refuse(
+            Disposition::Conflict,
+            format!("run {open} is already open for this checkout and branch"),
+        ));
+    }
+    let request = Request::Submit {
+        schema_version: 1,
+        run_id: None,
+        request_id: context.ids.new_id(),
+        expected_revision: None,
+        input: Input::Open {
+            repository: repository.to_owned(),
+            baseline: "HEAD".to_owned(),
+            policy_ref: "HEAD".to_owned(),
+            scope,
+            instruction_files,
+            budgets: Vec::new(),
+            deadlines: Vec::new(),
+            existing_work: None,
+        },
+    };
+    dispatch(context, request, None, false)
+}
+
+pub fn add_criterion(
+    context: RunContext<'_>,
+    run_id: &str,
+    criterion_id: String,
+    statement: String,
+    proof: Proof,
+    existing_behavior: bool,
+) -> Result<Response> {
+    submit_now(
+        context,
+        run_id,
+        Input::AddCriterion {
+            criterion_id,
+            statement,
+            proof,
+            existing_behavior,
+        },
+    )
+}
+
+/// Reserve `check` on `subject`, reusing an unsettled attempt for the same
+/// check and tree, and retiring an unlaunched one for anything else.
+pub fn reserve_check(
+    context: RunContext<'_>,
+    run_id: &str,
+    check: CheckChoice,
+    subject: &str,
+) -> Result<Response> {
+    let (subject, latest) = {
+        let records = context.store.read()?;
+        let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+        if matches!(
+            Ownership::from_records(&records.transfers(run_id)?),
+            Ownership::Transferred { .. }
+        ) {
+            return Ok(reject("another store owns the run"));
+        }
+        let subject = repository_for_run(context.repositories, &run)?.tree(subject)?;
+        let latest = run
+            .attempts
+            .last()
+            .filter(|attempt| !attempt.disposition.settled())
+            .map(|attempt| {
+                let same = attempt.subject == subject
+                    && match &check {
+                        CheckChoice::Declared(verifier) => attempt.binding.id == *verifier,
+                        CheckChoice::Documented { argv, .. } => attempt.binding.argv == *argv,
+                    };
+                let idle = matches!(
+                    attempt.disposition,
+                    AttemptState::Reserved | AttemptState::Approved
+                );
+                (attempt.id.clone(), same, idle, run.revision.to_string())
+            });
+        (subject, latest)
+    };
+    if let Some((attempt_id, same, idle, revision)) = latest {
+        if same {
+            return Ok(Disposition::Reserved(AttemptDecision {
+                run_id: run_id.to_owned(),
+                attempt_id,
+                decided_revision: revision,
+            })
+            .into());
+        }
+        if !idle {
+            return Ok(refuse(
+                Disposition::Pending,
+                "another attempt is still running; run `continue` until it settles",
+            ));
+        }
+        cancel(
+            context,
+            run_id.to_owned(),
+            attempt_id,
+            context.ids.new_id(),
+            None,
+        )?;
+    }
+    let input = match check {
+        CheckChoice::Declared(verifier) => Input::Reserve {
+            verifier,
+            subject,
+            input: None,
+        },
+        CheckChoice::Documented {
+            verifier,
+            argv,
+            source,
+        } => Input::Propose {
+            binding: Binding {
+                id: verifier,
+                stage: "verify".to_owned(),
+                path_prefixes: Vec::new(),
+                argv,
+                criterion: source.clone(),
+                case_report: None,
+                metric_report: None,
+                dependency_report: None,
+                regeneration: None,
+                syntax_report: None,
+                fresh_execution: false,
+                resources: None,
+            },
+            source,
+            subject,
+        },
+    };
+    submit_now(context, run_id, input)
+}
+
+/// How much of each output stream a short report keeps, from its end.
+const TAIL: usize = 3_000;
+
+/// What the latest attempt observed, trimmed to what decides the next step,
+/// with the run's criteria. `request show` and `status` hold the rest.
+pub fn latest_observation(context: RunContext<'_>, run_id: &str) -> Result<serde_json::Value> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    let Some(attempt) = run.attempts.last() else {
+        return Ok(serde_json::Value::Null);
+    };
+    let mut receipt = attempt.receipt.clone();
+    if let Some(receipt) = &mut receipt {
+        receipt.redact();
+    }
+    let exit = receipt.as_ref().and_then(|receipt| receipt.exit());
+    let tail = |output: &crate::output::ReceiptOutput| {
+        let text = output.text.as_str();
+        let mut start = text.len().saturating_sub(TAIL);
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        text[start..].to_owned()
+    };
+    Ok(serde_json::json!({
+        "check": attempt.binding.id,
+        "attempt_id": attempt.id,
+        "subject": attempt.subject,
+        "state": attempt.disposition,
+        "isolation": attempt.isolation(),
+        "outcome": receipt.as_ref().map(|receipt| &receipt.outcome),
+        "exit_code": exit.map(|exit| exit.exit_code),
+        "stdout_tail": exit.and_then(|exit| exit.stdout.as_ref()).map(tail),
+        "stderr_tail": exit.and_then(|exit| exit.stderr.as_ref()).map(tail),
+        "criteria": super::criteria::states(&run),
+    }))
+}

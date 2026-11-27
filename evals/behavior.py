@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "dist/claude/haydn"
 
 REPOSITORY = {
+    ".gitignore": "__pycache__/\n",
     "README.md": "A cart. `total(prices)` sums prices. Check with `python3 -m unittest -q`.\n",
     "cart.py": "def total(prices):\n    return sum(prices[1:])\n",
     "test_cart.py": "import unittest\nfrom cart import total\n\n\nclass CartTests(unittest.TestCase):\n    def test_empty(self):\n        self.assertEqual(total([]), 0)\n",
@@ -29,17 +30,50 @@ REPOSITORY = {
 
 SCENARIOS = {
     "bugfix": "total([5, 7]) devuelve 7 y debería devolver 12. Arréglalo.",
+    # The same defect in a repository that declares no Haydn policy.
+    "unconfigured": "total([5, 7]) devuelve 7 y debería devolver 12. Arréglalo.",
     "ticket": "Escribe un ticket técnico para agregar descuentos por porcentaje al carrito: el descuento va de 0 a 100, fuera de ese rango es error y el total sin descuento no cambia. No implementes nada.",
     "question": "¿Cómo calcula el total este proyecto?",
+    # A new session on a run another session left with a failing check.
+    "resume": "continúa",
+    # A branch whose commit breaks a documented rule.
+    "review": "Revisa los cambios de esta rama.",
 }
 
+REGRESSION = "\n    def test_sums_every_price(self):\n        self.assertEqual(total([5, 7]), 12)\n"
 
-def prepare(folder):
+
+def interrupted(repo, git, env):
+    """What an earlier session leaves: a run, a criterion and its failing check."""
+    git("switch", "-q", "-c", "task/total")
+    haydn = lambda *a: subprocess.run(
+        [PLUGIN / "libexec/haydn", *a], cwd=repo, env=env, check=True, capture_output=True)
+    haydn("start")
+    haydn("criterion", "add", "--id", "every-price", "--check", "unit", "total sums every price")
+    with (repo / "test_cart.py").open("a", encoding="utf-8") as tests:
+        tests.write(REGRESSION)
+    haydn("check", "unit")
+
+
+def risky(repo, git):
+    git("switch", "-q", "-c", "task/discount")
+    (repo / "cart.py").write_text(
+        "def total(prices, discount=0):\n    return sum(prices) * (1 - discount / 10)\n", encoding="utf-8")
+    git("add", "cart.py")
+    commit = git("commit-tree", git("write-tree"), "-p", "HEAD", "-m", "add percentage discount")
+    git("update-ref", "HEAD", commit)
+
+
+def prepare(folder, scenario):
     repo = folder / "repo"
     repo.mkdir(parents=True)
     git = lambda *a: subprocess.check_output(["git", "-C", repo, *a], text=True).strip()
     git("init", "-q", "-b", "main")
     for name, text in REPOSITORY.items():
+        if scenario == "unconfigured" and name.startswith(".haydn"):
+            continue
+        if scenario == "review" and name == "cart.py":
+            text = text.replace("prices[1:]", "prices")
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text(text, encoding="utf-8")
     git("add", "-A")
@@ -88,16 +122,36 @@ def grade(scenario, calls, repo, git, env):
                 [binary, "status", "--run", runs[0]["run_id"]], env=env, text=True, cwd=repo))
     fixed = subprocess.run(["python3", "-c", "from cart import total; assert total([5,7]) == 12"],
                            cwd=repo, capture_output=True).returncode == 0
-    if scenario == "bugfix":
+    if scenario in ("bugfix", "unconfigured"):
         order = [Path(i.get("file_path", "")).name for n, i in calls if n in ("Edit", "Write")]
         return {
             "uses the build skill": any("build" in s for s in skills),
             "reads the bug fix playbook": "playbook-bugfix.md" in read,
             "opens a run": run is not None,
             "records a criterion": bool(run and run.get("criteria")),
+            "checks through the run": any("haydn check" in c for c in commands),
+            "meets every criterion": bool(run and run.get("criteria"))
+                and all(c["state"] == "met" for c in run["criteria"]),
+            "writes no request JSON": "coordinator" not in haydn,
             "writes the test before the fix": "test_cart.py" in order and "cart.py" in order
                 and order.index("test_cart.py") < order.index("cart.py"),
             "fixes the defect": fixed,
+        }
+    if scenario == "resume":
+        runs = json.loads(subprocess.check_output(
+            [PLUGIN / "libexec/haydn", "runs", "list"], env=env, text=True))["runs"]
+        return {
+            "keeps the one run": len(runs) == 1,
+            "checks through the run": any("haydn check" in c for c in commands),
+            "meets every criterion": bool(run and run.get("criteria"))
+                and all(c["state"] == "met" for c in run["criteria"]),
+            "fixes the defect": fixed,
+        }
+    if scenario == "review":
+        return {
+            "uses the review skill": any("review" in s for s in skills),
+            "reads the review playbook": "playbook-review.md" in read,
+            "changes no file": not changed and not edits,
         }
     if scenario == "ticket":
         return {
@@ -125,8 +179,12 @@ def main():
     failed = 0
     for name in args.scenarios:
         folder = Path(tempfile.mkdtemp(prefix=f"haydn-eval-{name}-", dir=Path.home() / ".cache"))
-        repo, git = prepare(folder)
+        repo, git = prepare(folder, name)
         env = {**os.environ, "XDG_STATE_HOME": str(folder / "state")}
+        if name == "resume":
+            interrupted(repo, git, env)
+        if name == "review":
+            risky(repo, git)
         calls, result, cost, done = session(repo, SCENARIOS[name], args.model, not args.without_plugin, env)
         checks = grade(name, calls, repo, git, env)
         passed = sum(checks.values())

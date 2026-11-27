@@ -86,7 +86,11 @@ pub(super) fn add(
     }
     match &proof {
         Proof::Check { verifier, case } => {
-            if !run.bindings.iter().any(|binding| binding.id == *verifier) {
+            // A run whose policy declares no verifier proves a criterion with a
+            // documented command proposed under this name.
+            if !run.bindings.is_empty()
+                && !run.bindings.iter().any(|binding| binding.id == *verifier)
+            {
                 return Ok(reject(
                     "a criterion check must name a verifier the run's policy declares; otherwise ask for an attestation",
                 ));
@@ -200,20 +204,26 @@ fn shortfall(run: &Run, criterion: &Criterion, subject: Option<&str>) -> Option<
         }
         Proof::Check { verifier, case } => {
             let case = case.as_deref();
-            let passed = run.attempts.iter().any(|attempt| {
+            let mut passed = run.attempts.iter().filter(|attempt| {
                 Some(attempt.subject.as_str()) == subject
-                    && attempt.source == ".haydn.toml"
+                    && (attempt.source == ".haydn.toml" || run.bindings.is_empty())
                     && observed(attempt, verifier, case) == Some(true)
             });
-            if !passed {
+            let Some(first) = passed.next() else {
                 return Some(UNVERIFIED);
+            };
+            if criterion.existing_behavior {
+                return None;
             }
-            // A check that never failed shows nothing about new behavior.
-            let failed = criterion.existing_behavior
-                || run.attempts.iter().any(|attempt| {
-                    Some(attempt.subject.as_str()) != subject
-                        && observed(attempt, verifier, case) == Some(false)
-                });
+            // A check that never failed shows nothing about new behavior, and
+            // only the very same command counts as the same check.
+            let failed = std::iter::once(first).chain(passed).any(|green| {
+                run.attempts.iter().any(|red| {
+                    Some(red.subject.as_str()) != subject
+                        && red.binding == green.binding
+                        && observed(red, verifier, case) == Some(false)
+                })
+            });
             (!failed).then_some(NEVER_FAILED)
         }
     }

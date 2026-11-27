@@ -120,9 +120,25 @@ class SessionStartTests(ContinuityCase):
         self.branch("task/one")
         run = self.open()
         advice = self.advice()
-        self.assertIn(f"continue --store {self.fixture.store} --run {run}", advice)
+        self.assertIn(f"Haydn run {run} is open", advice)
+        self.assertIn(f"check --store {self.fixture.store} VERIFIER", advice)
         self.assertIn("`select_verifier`", advice)
         self.assertIn("without asking for its ID", advice)
+
+    def test_the_short_commands_find_the_run_of_this_branch(self):
+        self.commit()
+        self.branch("task/one")
+        store = ("--store", self.fixture.store)
+        started = json.loads(self.fixture.cli("start", *store).stdout)
+        self.assertEqual(started["disposition"], "accepted", started)
+        again = json.loads(self.fixture.cli("start", *store).stdout)
+        self.assertEqual(again["disposition"], "conflict", again)
+        added = json.loads(self.fixture.cli(
+            "criterion", "add", *store, "--id", "kept", "--check", "unit", "--existing", "It works",
+        ).stdout)
+        self.assertEqual(added["disposition"], "criterion_recorded", added)
+        report = json.loads(self.fixture.cli("status", *store).stdout)
+        self.assertEqual(report["run_id"], started["run_id"])
 
     def test_two_runs_of_a_branch_are_the_users_choice(self):
         self.commit()

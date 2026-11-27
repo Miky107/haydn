@@ -56,8 +56,11 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Move an assignment's target ref to its commit | `integrate [--store PATH] --run RUN_UUID --assignment ASSIGNMENT_UUID --commit COMMIT --request-id UUID` |
 | Stop one attempt: retire a reservation or stop its execution | `cancel [--store PATH] --run RUN_UUID --attempt ATTEMPT_UUID --request-id UUID [runner options]` |
 | How did a run reach its current state? | `history [--store PATH] --run RUN_UUID` |
-| Where does a run stand, and what runs next? | `status [--store PATH] --run RUN_UUID` |
-| Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] --run RUN_UUID --request-id ID --max-transitions N` |
+| Open a run for this checkout on its committed policy | `start [--store PATH] [--repo PATH] [--scope PATH]... [--instruction-file NAME]...` |
+| Record a behavior delivery must wait for | `criterion add [--store PATH] [--run RUN_UUID] --id ID (--check VERIFIER [--case NAME] \| --attest WHO) [--existing] STATEMENT` |
+| Run one check on the working copy and wait for the result | `check [--store PATH] [--run RUN_UUID] VERIFIER [--subject TREE_ID] [--source FILE -- COMMAND ARGS...]` |
+| Where does a run stand, and what runs next? | `status [--store PATH] [--run RUN_UUID]` |
+| Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] [--run RUN_UUID] [--request-id ID] [--max-transitions N]` |
 | Which review findings does a run hold, and how was each settled? | `findings [--store PATH] --run RUN_UUID` |
 | Which changes fall outside the run's scope, and how can each be resolved? | `scope-review [--store PATH] --run RUN_UUID [--subject TREE_ID]` |
 | Propose a restriction that would prevent a recurring error | `propose-restriction [--store PATH] --run RUN_UUID --revision REV --request-id UUID < proposal.json` |
@@ -73,6 +76,8 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | What would a commit, the index, the working tree or a patch need before delivery? | `preview [--store PATH] --run RUN_UUID --request-id UUID (--subject TREE_ID \| --staged \| --working-tree [--include PATH]... \| --patch FILE --base TREE_ID)` |
 
 A refusal naming `store upgrade` means the store predates this build: report it and upgrade only when the operator asks. A store under maintenance keeps state changes pending; retry after it ends. A backup passed as `--store` answers reads but never admits or launches work.
+
+`start`, `criterion add`, `check`, `status` and `continue` take the only run bound to this checkout and branch when `--run` is omitted. `check` snapshots the working copy (tracked changes and untracked files Git does not ignore) without touching the index, reuses an unsettled attempt for the same command and tree, and prints the outcome, the end of each output stream, the criteria and the next action. A criterion proved by a check needs the same command to have failed on another tree, unless it is `--existing`; when the policy declares no verifier, `--check NAME` names the documented command you then run under that name.
 
 `status` reports a run's holds, current attempt, lease and `next_action`. The next action comes from the stored run alone, so the same records give the same action. It names who runs it (`agent` or `operator`), the exact `argv`, and the request for standard input. Its request ID derives from the run, its revision and the step, so run the command exactly as written; running it again replays the recorded response. Run `status` or `continue` instead of sleeping or polling. The lease is renewed by every recorded change and reads `expired` after 30 minutes without one. It is advisory and never moves ownership.
 

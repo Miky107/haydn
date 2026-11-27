@@ -67,6 +67,8 @@ enum Stop {
     NeedsAgent,
     /// The next action is the operator's, at an interactive terminal.
     NeedsOperator,
+    /// The latest candidate passed and there is no delivery to record.
+    Verified,
     /// The latest candidate is delivered; no step remains.
     Delivered,
     /// Another store owns the run.
@@ -95,6 +97,14 @@ pub(super) struct ContinuationSummary {
     from_revision: String,
     /// The revision it stopped at.
     revision: String,
+}
+
+impl ContinueReport {
+    /// The last step left an observation outstanding, so asking again later
+    /// can move the run.
+    pub fn waiting(&self) -> bool {
+        matches!(self.stop, Stop::Repeated { .. })
+    }
 }
 
 pub fn continue_run(
@@ -193,6 +203,9 @@ pub fn continue_run(
             | NextAction::BudgetHeld { .. }
             | NextAction::AttestCriteria { .. } => {
                 return stop(Stop::NeedsOperator, transitions, action);
+            }
+            NextAction::Verified { .. } => {
+                return stop(Stop::Verified, transitions, action);
             }
             NextAction::Delivered { .. } => {
                 return stop(Stop::Delivered, transitions, action);

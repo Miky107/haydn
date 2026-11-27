@@ -21,6 +21,7 @@ mod limits;
 mod obligations;
 mod performance;
 mod policy;
+mod porcelain;
 pub mod ports;
 mod preview;
 mod receipt;
@@ -98,6 +99,9 @@ pub use performance::{
 };
 use policy::{PolicyRevision, apply_policy_change, workflow_step};
 pub use policy::{WorkflowStep, revise_policy};
+pub use porcelain::{
+    CheckChoice, add_criterion, current_run, latest_observation, reserve_check, start_run,
+};
 pub use preview::{PreviewReport, preview};
 pub use receipt::Outcome;
 use receipt::Receipt;
@@ -1818,9 +1822,30 @@ fn after_pass(run: &Run) -> Next {
     });
     if checks_missing {
         Next::SelectVerifier
-    } else {
+    } else if run.delivery_policy.is_some() {
         Next::Deliver
+    } else if failing_check(run).is_some() {
+        // One passing command does not cover another that failed on the
+        // same tree.
+        Next::InterpretReceipt
+    } else {
+        Next::Verified
     }
+}
+
+/// A check whose latest result on the latest candidate did not pass.
+fn failing_check(run: &Run) -> Option<&Attempt> {
+    let subject = &run.attempts.last()?.subject;
+    let mut seen = Vec::new();
+    run.attempts
+        .iter()
+        .rev()
+        .filter(|attempt| attempt.subject == *subject && attempt.receipt.is_some())
+        .find(|attempt| {
+            let latest = !seen.contains(&&attempt.binding);
+            seen.push(&attempt.binding);
+            latest && !passed(attempt)
+        })
 }
 
 /// The run a recorded request belongs to; an open names it only in its decision.

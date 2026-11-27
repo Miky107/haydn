@@ -20,7 +20,7 @@ tmp_mib = 512           # default 64, at most 4096
 work_mib = 4096         # a writable, executable /work; none by default
 ```
 
-4. Commit both on the task branch, cancel the reserved attempt, reserve the verifier on the new tree and run `continue`. Keep `.haydn/` inside the run's scope.
+4. Run the same `check` again: it takes the working copy with these files and retires the attempt that had no runner. Commit them with the change, and keep `.haydn/` inside the run's scope.
 
 ## How the run sees it
 

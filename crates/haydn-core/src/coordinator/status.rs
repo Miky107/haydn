@@ -160,7 +160,10 @@ impl NextAction {
             | Self::BudgetHeld { commands, .. }
             | Self::Deliver { commands, .. }
             | Self::AttestCriteria { commands, .. } => commands.iter().collect(),
-            Self::Delivered { .. } | Self::Transferred { .. } | Self::Archived { .. } => Vec::new(),
+            Self::Verified { .. }
+            | Self::Delivered { .. }
+            | Self::Transferred { .. }
+            | Self::Archived { .. } => Vec::new(),
         }
     }
 }
@@ -240,6 +243,9 @@ pub enum NextAction {
         criterion_ids: Vec<String>,
         commands: Vec<Invocation>,
     },
+    /// The latest check passed on `subject` and the run's policy declares
+    /// no delivery, so there is nothing to record; report what passed.
+    Verified { subject: String },
     /// A local delivery is recorded for the latest candidate; no step remains.
     Delivered {
         subject: String,
@@ -494,7 +500,7 @@ pub(super) fn next_action(
     let step = next_step(run);
     if matches!(
         step,
-        Next::SelectVerifier | Next::InterpretReceipt | Next::Deliver
+        Next::SelectVerifier | Next::InterpretReceipt | Next::Deliver | Next::Verified
     ) {
         if run.gates.enforced(GateClass::Scope)
             && let Some(action) = line.resolve_scope(records)?
@@ -633,11 +639,17 @@ pub(super) fn next_action(
                     delivery_subject: None,
                 },
             ),
-            attempt_id,
+            // An earlier failure on this tree is the one to read.
+            attempt_id: super::failing_check(run).map_or(attempt_id, |failed| failed.id.clone()),
         },
-        Next::Deliver if !super::criteria::awaiting_attestation(run).is_empty() => {
+        Next::Deliver | Next::Verified
+            if !super::criteria::awaiting_attestation(run).is_empty() =>
+        {
             line.attest(records, &attempt.subject)?
         }
+        Next::Verified => NextAction::Verified {
+            subject: attempt.subject.clone(),
+        },
         Next::Deliver => line.deliver(
             records,
             &attempt.subject,

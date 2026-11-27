@@ -99,7 +99,7 @@ class HookTests(unittest.TestCase):
         decision, reason = self.stop()
         self.assertEqual(decision, "hold")
         self.assertIn("verification unit (receipt_missing)", reason)
-        self.assertIn("Next action: `haydn coordinator", reason)
+        self.assertIn("then run the `haydn` skill's `check VERIFIER`", reason)
 
     def test_a_payload_without_cwd_reads_the_process_directory(self):
         self.open(policy())
