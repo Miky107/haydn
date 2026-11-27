@@ -27,7 +27,22 @@ work_mib = 4096         # a writable, executable /work; none by default
 - The repository is mounted **read-only** at `/repo`, the working directory. Install dependencies outside `/repo`, where the tool finds them from there.
 - A tool that writes beside its sources needs a copy: make the verifier's command copy `/repo` to `/work` and run there.
 - The command runs as user 65534 with `HOME=/tmp`. Caches the build fills must be readable by that user and, if the tool writes to them, copied to `/work` first.
-- The container cannot reach a container runtime, a database or any other service. A test that needs one cannot pass here: say which tests those are, and verify the rest with a command that excludes them. Never remove or weaken a test.
+- The container has no network and cannot reach a container runtime or any host outside it. A service the tests need runs **inside** it, as below.
+
+## Services the tests need
+
+A database, broker or other server runs in the same container as the checks. Nothing outside the repository has to know about it.
+
+1. Install the server in the image: start from its official image, or install it with the base image's package manager, using the version the repository already uses (compose file, CI service, deployment definition).
+2. Write a script under `.haydn/` that creates the data under `/tmp`, starts the server in the background, waits until it answers, loads what the tests need, and then runs the repository's test command. Its exit status must be the tests' exit status.
+3. Make that script the check: `check NAME --source FILE -- sh .haydn/SCRIPT`, where `FILE` documents the command the script runs.
+4. Declare the limits the server needs; the defaults are too small for most.
+
+Servers need these adjustments here: connect over a Unix socket in `/tmp` or over `127.0.0.1`; create any account the TCP connection uses, because a default administrator is often limited to the socket; keep sockets, process files and logs under `/tmp`; run as the unprivileged user, so skip start scripts that switch users. When a script fails, print the server's log.
+
+A volume the image declares is mounted empty and read-only, so point the server's data directory under `/tmp`.
+
+A service that needs privileges, a container runtime or a hosted system cannot run here: say which tests those are, verify the rest with a command that excludes them, and leave them pending. Never remove, skip or stub a test.
 
 ## Honesty
 

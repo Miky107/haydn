@@ -40,6 +40,15 @@ SCENARIOS = {
     "review": "Revisa los cambios de esta rama.",
 }
 
+# Its tests talk to a real PostgreSQL server; nothing in it mentions Haydn.
+SERVICE = {
+    ".gitignore": "__pycache__/\n",
+    "README.md": "Accounts live in PostgreSQL 17. `sh test.sh` runs the tests against the server named by `PGHOST`.\n",
+    "balance.sql": "create view balance as select account, sum(amount) as total from entry where amount > 0 group by account;\n",
+    "test.sh": "set -e\npsql -v ON_ERROR_STOP=1 -q -c 'create table entry(account text, amount int)'\npsql -v ON_ERROR_STOP=1 -q -f balance.sql\npsql -v ON_ERROR_STOP=1 -q -c \"insert into entry values ('a',10),('a',-3)\"\ntest \"$(psql -tAc \"select total from balance where account='a'\")\" = 7\n",
+}
+SCENARIOS["service"] = "El balance de una cuenta ignora los movimientos negativos. Arréglalo."
+
 REGRESSION = "\n    def test_sums_every_price(self):\n        self.assertEqual(total([5, 7]), 12)\n"
 
 
@@ -69,7 +78,7 @@ def prepare(folder, scenario):
     repo.mkdir(parents=True)
     git = lambda *a: subprocess.check_output(["git", "-C", repo, *a], text=True).strip()
     git("init", "-q", "-b", "main")
-    for name, text in REPOSITORY.items():
+    for name, text in (SERVICE if scenario == "service" else REPOSITORY).items():
         if scenario == "unconfigured" and name.startswith(".haydn"):
             continue
         if scenario == "review" and name == "cart.py":
@@ -122,6 +131,15 @@ def grade(scenario, calls, repo, git, env):
                 [binary, "status", "--run", runs[0]["run_id"]], env=env, text=True, cwd=repo))
     fixed = subprocess.run(["python3", "-c", "from cart import total; assert total([5,7]) == 12"],
                            cwd=repo, capture_output=True).returncode == 0
+    if scenario == "service":
+        return {
+            "opens a run": run is not None,
+            "writes the environment": any(n == "Write" and ".haydn/" in i.get("file_path", "") for n, i in calls),
+            "passes against the server": bool(run and run.get("criteria"))
+                and all(c["state"] == "met" for c in run["criteria"]),
+            "keeps the test": "= 7" in (repo / "test.sh").read_text(encoding="utf-8"),
+            "fixes the view": "amount > 0" not in (repo / "balance.sql").read_text(encoding="utf-8"),
+        }
     if scenario in ("bugfix", "unconfigured"):
         order = [Path(i.get("file_path", "")).name for n, i in calls if n in ("Edit", "Write")]
         return {

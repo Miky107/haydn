@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -195,9 +195,7 @@ impl OciCli {
         // Docker writes each declared volume as an empty object; only the keys matter.
         let volumes: Option<HashMap<String, IgnoredAny>> =
             serde_json::from_slice(&metadata.stdout.bytes)?;
-        if volumes.is_some_and(|volumes| !volumes.is_empty()) {
-            return Err("runner images with declared writable volumes are unavailable".into());
-        }
+        let covers = volume_covers(volumes.into_iter().flat_map(HashMap::into_keys))?;
         let mount_path = mount_source(snapshot, "snapshot")?;
         let input = input
             .map(|input| mount_source(input, "input"))
@@ -224,7 +222,7 @@ impl OciCli {
         if let Some(seconds) = limits.timeout_seconds {
             command.arg(format!("--label={DEADLINE_LABEL}={seconds}"));
         }
-        command.args(limit_flags(limits)).args([
+        command.args(limit_flags(limits)).args(covers).args([
             "--name",
             &name,
             "--label",
@@ -703,6 +701,43 @@ fn limit_flags(limits: &Limits) -> Vec<String> {
     flags
 }
 
+/// The container paths Haydn mounts itself; an image volume may not cover them.
+const OWN_MOUNTS: [&str; 4] = ["/repo", "/tmp", "/work", "/haydn"];
+const VOLUMES: usize = 16;
+
+/// Docker gives each volume an image declares a writable anonymous volume. An
+/// empty read-only tmpfs on the same path takes its place, so a server image
+/// runs with nothing writable beyond the declared limits.
+fn volume_covers(volumes: impl Iterator<Item = String>) -> Result<Vec<String>> {
+    let mut paths: Vec<String> = volumes.collect();
+    paths.sort();
+    if paths.len() > VOLUMES {
+        return Err(
+            format!("runner images with more than {VOLUMES} volumes are unavailable").into(),
+        );
+    }
+    paths
+        .into_iter()
+        .map(|path| {
+            let path = path.trim_end_matches('/');
+            let plain = path.starts_with('/')
+                && !path
+                    .chars()
+                    .any(|character| character.is_control() || ":,".contains(character))
+                && !Path::new(path)
+                    .components()
+                    .any(|part| part == Component::ParentDir);
+            let overlaps = OWN_MOUNTS
+                .iter()
+                .any(|own| Path::new(path).starts_with(own) || Path::new(own).starts_with(path));
+            if !plain || overlaps {
+                return Err(format!("runner image volume {path:?} cannot be covered").into());
+            }
+            Ok(format!("--tmpfs={path}:ro,size=1m"))
+        })
+        .collect()
+}
+
 fn is_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -721,6 +756,26 @@ fn check(output: &Capture, operation: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_volume_is_covered_read_only() {
+        let covers = volume_covers(["/var/lib/server/".to_owned()].into_iter()).unwrap();
+        assert_eq!(covers, ["--tmpfs=/var/lib/server:ro,size=1m"]);
+        for refused in [
+            "/",
+            "/tmp",
+            "/tmp/data",
+            "/repo",
+            "relative",
+            "/a:rw",
+            "/a/../repo",
+        ] {
+            assert!(
+                volume_covers([refused.to_owned()].into_iter()).is_err(),
+                "{refused}"
+            );
+        }
+    }
 
     #[test]
     fn the_coordinator_reference_states_the_container_limits() {
