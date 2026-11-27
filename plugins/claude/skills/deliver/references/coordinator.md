@@ -1,0 +1,230 @@
+# Local coordinator requests
+
+Send one JSON object per invocation to `scripts/haydn coordinator` on standard input. Generate a fresh UUID for each new state-changing request. Reuse the UUID and identical payload to recover a previous result. Treat returned revisions as strings. Resolve template fields from the task, approved repository evidence, and the latest coordinator response.
+
+Provide the authorized repository-relative paths in `scope`. Use an empty array only when the entire repository is in scope. Copy `instruction_files` exactly as shown: it is the same list the wrapper passes to `discover`, so the run and discovery read the same repository instructions.
+
+```json
+{"schema_version":1,"operation":"submit","request_id":"REQUEST_UUID","input":{"kind":"open","repository":"REPOSITORY_PATH","baseline":"BASE_REF","policy_ref":"APPROVED_REF","scope":["AUTHORIZED_PATH"],"instruction_files":["AGENTS.md","CLAUDE.md","CLAUDE.local.md","GEMINI.md"]}}
+```
+
+```json
+{"schema_version":1,"operation":"inspect","run_id":"RUN_UUID"}
+```
+
+```json
+{"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"reserve","verifier":"VERIFIER_ID","subject":"SUBJECT_REF"}}
+```
+
+```json
+{"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"propose","source":"SOURCE_PATH","subject":"SUBJECT_REF","binding":{"id":"VERIFIER_ID","stage":"verify","argv":["PROGRAM","ARGUMENT"],"criterion":"CRITERION_SOURCE"}}}
+```
+
+To replay a kept input, add `"input":"sha256:HEX"` to a reserve with the verifier it was kept for. The attempt runs with that input read-only at `$HAYDN_INPUT` and judges only the input: it is not evidence about the subject.
+
+Use `scripts/haydn approve --run RUN_UUID --attempt ATTEMPT_UUID` in a local interactive terminal. Supply `--docker-bin`, `--docker-socket`, and `--runner-image` to approval and launch. `--docker-bin` is the absolute path of the docker executable, from `command -v docker`; a bare `docker` is rejected. The socket is a path, not a `unix://` URL: take the active context's endpoint from `docker context inspect --format '{{.Endpoints.docker.Host}}'` and drop `unix://`. The image is an already installed SHA-256 image ID and must include the repository command's runtime. The snapshot is read-only at `/repo` and the network is disabled. The command runs as user 65534 with `HOME=/tmp`, 256 MiB of memory, 64 processes and one CPU; the only writable path is a 64 MiB `/tmp` that cannot hold executables. A preset or a root-policy verifier can raise these with `[verifications.resources]`: `memory_mib`, `processes`, `tmp_mib`, and `work_mib` for a writable `/work` that can hold build output and executables, each up to a fixed maximum (8192 MiB of memory, 4096 processes, 4096 MiB of `/tmp`, 16384 MiB of `/work`). Approval shows the limits the operator approves, and the receipt records declared limits as `limits`. A command that writes build output under `/repo`, runs a binary it built, or is killed by a signal hit these limits: another attempt in the same container fails the same way, so report it to the operator. A container is recommended, not required: without the Docker flags approval uses `--runtime auto`, which falls back to a host process with a `container_isolation_recommended` warning when no container client responds; `--runtime process` asks for one directly, and is what the `await_approval` command offers when no container client responds. A host process runs in a scratch checkout with a scrubbed environment and the same deadline, under the limits the platform can apply: CPU time equal to the deadline, open files, a process allowance, memory where the kernel enforces it (Linux, not macOS, using `memory_mib` and so 256 MiB unless the verifier declares more) and no network where `unshare` (Linux) or `sandbox-exec` (macOS) works. The receipt lists each control as `enforcement`, and any it could not apply reads `not enforced` with the reason, so a process receipt never claims more than it did. Receipts, `status`, and `history` record the `isolation`, and a root policy with `[verification] isolation = "container"` blocks delivery on a process receipt with `isolation_below_required`.
+
+```json
+{"schema_version":1,"operation":"launch","run_id":"RUN_UUID","request_id":"REQUEST_UUID","attempt_id":"ATTEMPT_UUID"}
+```
+
+Inspect after launch for the current disposition and recorded observation. When the attempt is running or its outcome is unknown, use the same runner options and original attempt ID to recover its provider observation.
+
+```json
+{"schema_version":1,"operation":"reconcile","run_id":"RUN_UUID","request_id":"REQUEST_UUID","attempt_id":"ATTEMPT_UUID"}
+```
+
+If the observation remains pending, keep the original attempt. Use a fresh request ID when checking again. A terminal result contains the original container ID and process exit. Any recovered logs are bounded by retention. A preparation failure with `outcome: launch_unavailable` means the launch owner did not issue start.
+
+Supply `request_id` on `inspect` to recover the recorded decision for a request in the identified run, including a confirmed terminal control. This read provides no launch authority.
+
+## Budgets and deadlines
+
+Add `budgets` and `deadlines` to the open input only when the user or task states the limits. Policy `[[budgets]]` apply to every run and cannot be redeclared. Use `schema coordinator-request` for the field shapes.
+
+```json
+"budgets":[{"id":"BUDGET_ID","unit":"attempts","limit":LIMIT}],"deadlines":[{"id":"DEADLINE_ID","governs":"new_launches","limit":{"measure":"elapsed","duration_ms":DURATION_MS}}]
+```
+
+Each reservation charges every applicable `attempts` budget. A retired attempt releases its charge. `budget_exhausted` and `deadline_expired` are final for that request: report the named budget or deadline and do not retry with a fresh request ID. A `pending` reservation or launch after a clock discontinuity stays pending until the clock passes its last recorded reading. An expiry before the backend start retires the attempt with `outcome: deadline_expired_before_start`. A `running_work` deadline stops the attempt at the next reconcile with the approved runner. `tokens` and `cost_micros` budgets are metered: report the usage you or the host observed, once per request ID, with no `expected_revision`. Name the attempt when the usage belongs to one, so its verifier's budgets count it:
+
+```json
+{"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","input":{"kind":"report_usage","unit":"tokens","amount":AMOUNT,"attempt_id":"ATTEMPT_UUID"}}
+```
+
+The answer is `usage_recorded` with the `held_budget_ids` the reports have reached. Usage past a ceiling is still recorded and shows as `breached`. Once a ceiling is reached, reserve and launch answer `budget_exhausted` and `status` answers `budget_held`, which `continue` stops on. Raising the limit is the operator's decision. Read the state with `scripts/haydn budget --run RUN_UUID`.
+
+## Design experiments
+
+Open an experiment only when an unresolved observation can change a design choice. You run each attempt yourself; Haydn records the protocol, admits attempts within its limits and compares what you report. The protocol needs an `attempts` ceiling or a `new_launches` deadline. Declare `scratch` paths for temporary writes or `read_only`. A `shared` effect is answered `experiment_not_admitted`: keep the question open. A control arm may declare its own `conditions`; alternatives use the protocol's. Use `schema coordinator-request` for every field.
+
+```json
+{"kind":"open_experiment","protocol":{"decision":"DECISION","question":"QUESTION","distinguishing_observation":"OBSERVATION","conditions":["CONDITION"],"arms":[{"id":"ARM_ID","role":"alternative","description":"ARM"},{"id":"CONTROL_ID","role":"control","description":"CONTROL","conditions":["CONTROL_CONDITION"]}],"effects":{"kind":"scratch","paths":["SCRATCH_PATH"]},"budgets":[{"id":"BUDGET_ID","unit":"attempts","limit":LIMIT}],"stop_condition":"STOP","cleanup":"CLEANUP"}}
+{"kind":"admit_experiment_attempt","experiment_id":"EXPERIMENT_UUID","arm":"ARM_ID"}
+{"kind":"record_experiment_attempt","experiment_id":"EXPERIMENT_UUID","attempt_id":"ATTEMPT_UUID","observation":{"outcome":"satisfied","observed":"WHAT_HAPPENED","conditions":["CONDITION"],"writes":["SCRATCH_PATH/FILE"],"effects":[{"id":"EFFECT_ID","description":"LIVE_EFFECT"}]}}
+{"kind":"reconcile_experiment_effect","experiment_id":"EXPERIMENT_UUID","effect_id":"EFFECT_ID","outcome":{"outcome":"removed"}}
+{"kind":"conclude_experiment","experiment_id":"EXPERIMENT_UUID","conclusion":{"finding":"FINDING","preferred_arm":"ARM_ID","basis":[{"source":"attempt","attempt_id":"ATTEMPT_UUID"}],"pending_criteria":["CRITERION"]}}
+```
+
+Send each input in a `submit` request. Run an attempt only after `experiment_attempt_admitted`. Outcomes are `satisfied`, `violated`, `setup_failure`, `stopped` or `inconclusive`; report a missing dependency as `setup_failure`, not as a violation. Record every observation, including those after `experiment_stopped`. A write outside the grant or a met stop condition stops further admissions. Reconcile every live effect before concluding. A `preferred_arm` needs a qualifying satisfied attempt or a finished attempt of a `reused_checks` verifier in the basis. Read the comparison with `scripts/haydn experiments --run RUN_UUID`. Integration stays `pending_approval`: apply a prototype only through the normal approval, review and verification.
+
+## Settle scope and review findings
+
+Delivery stays pending while the candidate changes a path outside the run's scope (`candidate_outside_run_scope`) or a path whose owner is unclear (`ownership_unresolved`). Changes already in the working tree when the run opened belong to the user: pass their tree as `"existing_work":"EXISTING_TREE"` in `open` so Haydn keeps them apart. Record the scope check of a candidate, then follow `status`; it names the paths and the commands:
+
+```json
+{"kind":"reconcile_scope","subject":"SUBJECT_TREE"}
+```
+
+Revert the run's out-of-scope changes, or ask the operator to `revise-scope`. Never revert or rewrite the user's existing work. `haydn scope-review --run R [--subject TREE]` groups the out-of-scope changes into a packet with the resolutions for each group, including the operator's `revise-scope` command.
+
+Each finding of an observed review is held as `finding:FINDING_ID` until it is settled. `scripts/haydn findings --run RUN_UUID` lists them with their criteria. Record a correction on a later candidate, checked by a successful attempt or a clean review of that candidate, or leave the finding unresolved. An attempt counts only when its verifier covers the finding's path and failed on the reviewed candidate:
+
+```json
+{"kind":"dispose_finding","finding_id":"FINDING_ID","criterion":"CRITERION_PATH","disposition":{"kind":"corrected","subject":"FIXED_TREE","verified_by":{"kind":"evaluation","evaluation_id":"EVALUATION_UUID"}}}
+{"kind":"dispose_finding","finding_id":"FINDING_ID","criterion":"CRITERION_PATH","disposition":{"kind":"unresolved","reason":"REASON"}}
+```
+
+An unresolved finding keeps delivery pending. Only the operator refutes or defers a finding, with `dispose-finding` at a local terminal. A later candidate that changes the finding's path again makes the disposition stale.
+
+## Revise the selected run's paths
+
+Use the same run when the operator changes the allowed repository paths. Inspect the current revision and present the complete requested scope and reason. The operator confirms the change at a local interactive terminal.
+
+```sh
+scripts/haydn revise-scope --run RUN_UUID --revision REVISION --request-id REQUEST_UUID \
+  --scope REQUESTED_PATH --reason "OPERATOR_REASON"
+```
+
+Use `--all` for an explicitly requested whole-repository scope and `--store` for a non-default store. Inspect the result, including retired and reconciling attempts. Handoff reports the latest accepted scope revision. Active launch and delivery permissions remain governed by their own checks.
+
+## Revise the selected run's task
+
+Use the same run when the operator changes the requested outcome or acceptance criteria. Present the complete new outcome, criteria and reason. The operator confirms the revision at a local interactive terminal.
+
+```sh
+scripts/haydn revise-task --run RUN_UUID --revision REVISION --request-id REQUEST_UUID \
+  --outcome "REQUESTED_OUTCOME" --criterion "CRITERION" --reason "OPERATOR_REASON"
+```
+
+Repeat `--criterion` for each criterion. Reserved or approved attempts of an earlier task revision are held: a launch answers `revision_held`, delivery reports the `operator_decision_pending` blocker, and `status` names the operator's `decide` commands. Launched attempts keep their own revision. Policy delivery obligations stay in force.
+
+```sh
+scripts/haydn decide --run RUN_UUID --decision DECISION_UUID --digest DIGEST --option N \
+  --request-id REQUEST_UUID
+```
+
+The digest binds the answer to the presentation the operator saw. A stale digest or a superseded decision is refused. When the decision's basis changed after it was presented, the answer is recorded against it and the decision is presented again. Option 1 keeps the held attempts under the current revision; option 2 retires them.
+
+## Revise the selected run's policy
+
+Use the same run when the operator adopts another policy tree. Present the policy ref and reason. The operator confirms the revision at a local interactive terminal.
+
+```sh
+scripts/haydn revise-policy --run RUN_UUID --revision REVISION --request-id REQUEST_UUID \
+  --policy-ref POLICY_REF --reason "OPERATOR_REASON"
+```
+
+The result lists added, removed and changed verifiers. Unstarted attempts of verifiers the new policy no longer binds are retired; launched ones are reconciled. Reserve again under the new policy.
+
+A `.haydn.toml` in a subdirectory declares verifiers and a `[workflow]` for that directory. It replaces an outer verifier of the same id only when it governs the whole scope; otherwise the verifier is listed in `policy_conflicts` and reserving it stays `pending` until the operator revises the policy or the scope. When the policy declares `[workflow]` stages, `status` adds a `workflow_step` to `select_verifier`: the next declared check without a successful receipt. Reserve it yourself; the workflow launches nothing.
+
+## Propose a restriction
+
+When the same error recurs, propose the restriction that would prevent it. A proposal is advisory: it never changes the run's policy. Only the operator adopts it, with `revise-policy` on its candidate policy tree.
+
+```sh
+scripts/haydn propose-restriction --run RUN_UUID --revision REVISION --request-id REQUEST_UUID < proposal.json
+```
+
+```json
+{"requirement":"TEXT","cause":"TEXT","consequence":"TEXT","owner":"PATH_OR_TEAM",
+ "route":"HOW_TO_REPEAT_IT","mechanism":"regression_test",
+ "instances":[{"run_id":"RUN_UUID","evidence":{"kind":"finding","finding_id":"FINDING_ID"},"cause":"confirmed"}],
+ "demonstration":{"known_failure":"ATTEMPT_UUID","valid_control":"ATTEMPT_UUID"},
+ "candidate_policy":"POLICY_REF"}
+```
+
+- `mechanism` is `owning_boundary`, `checker`, `regression_test`, `verifier_binding`, `guidance` or `command`.
+- Each instance names a review finding or a failed attempt (`{"kind":"attempt","attempt_id":"ATTEMPT_UUID"}`) of this run or another run of the same repository, and whether its cause is `confirmed`, `unconfirmed` or `different`. Only confirmed instances count. They count once per run and candidate tree. Unconfirmed ones stay open; different ones are excluded.
+- With one occurrence, the proposal needs a `route` that repeats the error. With none, it is refused: keep the correction in its task.
+- Every mechanism except `guidance` and `command` needs a `demonstration`: an attempt of the check that failed on the known failure and an attempt of the same check that succeeded on another tree.
+- `candidate_policy` names the policy tree the operator would adopt. It must declare the demonstrated check. A `verifier_binding` proposal needs one.
+- A `command` proposal names `"fact":{"fact":"TEXT","command":"TEXT","budget":N}` with 1 to 20 trials. Haydn asks a configured trial runner whether the model gets the fact wrong; it needs at least two wrong answers. Without a trial runner the proposal answers `pending` and the error stays a coverage gap. A command proposal sent through `coordinator` is rejected.
+
+`scripts/haydn restrictions --run RUN_UUID` lists the run's proposals with their adoption (`advisory`, `adopted` with the policy request, or `outside_policy`) and the proposals of other runs of the repository, for reuse.
+
+## Inspect configured case coverage
+
+For an approved repository binding that already emits flat TAP 13, a `[verifications.case_report]` table in `.haydn.toml` can declare case names and verifier input paths. A verifier in `required_verifiers` without this table satisfies delivery on a clean exit; its check reads `command_succeeded_without_case_detail`, and the delivery `evidence` and receipt record `case_detail` `none` for it. A verifier that declares the table must report every required case passing, with at least one verifier input, or delivery stays pending with `case_evidence_pending` or `verifier_inputs_unavailable`. `discover` names each required verifier without the table in `warnings` with `severity` `info`, and a missing verifier input with `blocking`. Adding the table is a policy change for the operator.
+
+```toml
+[verifications.case_report]
+format = "tap13"
+required_cases = ["REQUIRED_CASE_NAME"]
+verifier_inputs = ["VERIFIER_INPUT_PATH"]
+```
+
+Inspect the exact candidate tree and its recorded evidence without launching a command.
+
+```json
+{"schema_version":1,"operation":"inspect","run_id":"RUN_UUID","verification_subject":"CANDIDATE_TREE"}
+```
+
+Read each check's disposition alongside the process result and per-case report. Passing configured cases still need an applicable verifier and the rest of the workflow's evidence. Keep skipped, missing, contradictory, and changed-verifier cases visible.
+
+## Compare paired metric receipts
+
+An existing verifier that emits the versioned metric JSON report can declare the following object in its binding. Supply a stable provider identity and the repository inputs that configure or implement the meter.
+
+```json
+{"metric_report":{"schema_version":1,"provider":{"name":"PROVIDER_ID","version":"PROVIDER_VERSION","method":"METHOD_ID","configuration":"CONFIGURATION_ID"},"verifier_inputs":["VERIFIER_INPUT_PATH"]}}
+```
+
+For a discovered command, submit the same proposal ID, source, and binding for the exact baseline and candidate trees, and use the usual approval path for each attempt. Read the comparison with `scripts/haydn complexity --base BASE_TREE --candidate CANDIDATE_TREE --run RUN_UUID`. Cite the attached attempt IDs and provider identity. Applicable declared metric bindings govern their scopes.
+
+## Verifier checkpoints
+
+Arm a one-shot checkpoint for the next eligible launch of a selected verifier. Omit `verifier` to match any verifier in this run. Include a concrete reason when Haydn proposes the checkpoint.
+
+```json
+{"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"arm_checkpoint","verifier":"VERIFIER_ID","reason":"CHECKPOINT_REASON"}}
+```
+
+A matching launch returns `checkpoint_held` and the current hold IDs. Show them with the attempt and its exact verifier. When arming returns `claimed_attempt_ids`, preserve those attempts for observation because their dispatch already passed the checkpoint boundary. An operator uses an interactive terminal to continue a named hold, allow one approved launch through it, or withdraw a checkpoint before it is reached.
+
+```sh
+scripts/haydn checkpoint --run RUN_UUID --hold HOLD_UUID --revision REVISION --request-id REQUEST_UUID step --attempt ATTEMPT_UUID
+scripts/haydn checkpoint --run RUN_UUID --hold HOLD_UUID --revision REVISION --request-id REQUEST_UUID continue
+scripts/haydn checkpoint --run RUN_UUID --hold HOLD_UUID --revision REVISION --request-id REQUEST_UUID withdraw
+```
+
+Arm a checkpoint on a transition instead with `"transition":"delivery"` or `"transition":"integration"` and no verifier. The first delivery of a subject that reaches a delivery checkpoint returns `transition_held` with the subject and hold IDs, and records nothing until the operator continues the hold. An integration checkpoint holds `integrate` the same way, at the boundary `integration`, and does not hold delivery.
+
+## Parallel assignments
+
+Split parallel work into assignments that declare the paths they write, inside the run's scope. An assignment is admitted only when its writes overlap no active assignment and every prerequisite assignment has integrated; otherwise `assignment_not_admitted` lists the overlaps and pending prerequisites, and nothing is recorded.
+
+```json
+{"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"assign","target_ref":"refs/heads/BRANCH","writes":["src/parser"],"resources":[],"prerequisites":[]}}
+```
+
+`scripts/haydn integrate --run RUN_UUID --assignment ASSIGNMENT_UUID --commit COMMIT --request-id REQUEST_UUID` moves the target ref to the commit with a compare-and-swap. It returns `integrated`, or `integration_blocked` with a `blocker`:
+- `revision_held`: the assignment belongs to an earlier task revision;
+- `conflict`: the commit changes paths that another active assignment writes, and the conflict is recorded on both;
+- `outside_writes`: the commit changes paths outside the assignment's writes;
+- `target_moved`: the commit does not build on the target, or the target moved during the swap;
+- `target_checked_out`: a worktree has the target checked out;
+- `criteria_unmet`: the commit's tree (`subject`) has open findings, a pending task decision, or lacks a verifier or review the delivery policy requires. Each entry of `blockers` names the requirement; verify or review that subject as for delivery, then integrate again.
+
+Rebase on the moved target and integrate again. When `status` reports `assignment_held`, retire the assignment with its reason and replan the work:
+
+```json
+{"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"retire_assignment","assignment_id":"ASSIGNMENT_UUID","reason":"REASON"}}
+```
+
+`integration_held` means an integration checkpoint holds the swap; only the operator continues it.
+
+`scripts/haydn pause --run RUN_UUID --request-id REQUEST_UUID --reason REASON` holds the whole run: `inspect` reports `next: "paused"`, reservations and proposals return `transition_held` at `admission`, launches return `checkpoint_held`, and delivery returns `transition_held`. The output lists held reservations and executions that are still active. `scripts/haydn cancel --run RUN_UUID --attempt ATTEMPT_UUID --request-id REQUEST_UUID` retires an unlaunched attempt, or asks the approved runner to stop a launched one; reconcile it as usual and its receipt reports `cancelled`. Only the operator continues a pause, with the `continue` control above on the pause's hold ID.
+
+Inspect the latest revision before proposing a new control. A step preserves the hold and only allows the selected attempt. Other matching holds and the verifier's own approval still apply. Continuing before an allowed step launches retires that attempt and its approval. Reserve and approve a new attempt if the verifier is still needed. Start a new launch request after an operator changes the hold. Use the previous launch request ID to recover its original disposition.

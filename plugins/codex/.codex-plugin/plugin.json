@@ -1,0 +1,13 @@
+{
+  "name": "haydn",
+  "version": "0.1.0",
+  "description": "Deterministic engineering facts for coding agents: discover a repository's own rules and verifiers, pin exact Git trees, and record verification, review, and delivery evidence.",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Haydn",
+    "shortDescription": "Conduct the change. Prove it. Deliver it.",
+    "category": "Developer Tools",
+    "composerIcon": "./assets/haydn.svg",
+    "logo": "./assets/haydn.svg"
+  }
+}

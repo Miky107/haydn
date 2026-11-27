@@ -1,0 +1,34 @@
+# Haydn plugin
+
+This package gives a coding agent the `haydn` command and the skills that tell it when to call it. Haydn answers engineering questions with facts computed from exact Git trees: which rules and verifiers a repository declares, what changed, what a verifier observed, and whether a candidate meets its delivery requirements.
+
+## Skills
+
+| Skill | Use it to |
+| --- | --- |
+| `haydn` | Continue a run: read its handoff and route to the next step. |
+| `design` | Develop a design decision from the repository's own rules and code. |
+| `investigate` | Collect facts about code or a failure before reasoning about it. |
+| `verify` | Find the repository's verifier, reserve it, and read the isolated receipt. |
+| `review` | Review a candidate tree with validated source locations. |
+| `deliver` | Check delivery requirements and have the operator record delivery. |
+
+Hosts that install skills into one shared directory (OpenCode, `.agents/skills`) name them `haydn-design`, `haydn-verify`, and so on. The `haydn-reviewer` role runs independent reviews from a released packet.
+
+## Layout
+
+- `skills/NAME/SKILL.md`: the skill. Each skill carries `scripts/haydn` and the references it links.
+- `agents/`: the reviewer role, in the host's native format.
+- `skills/NAME/scripts/install.sh`: downloads the release executables for this plugin's version, checked against `scripts/SHA256SUMS` when the package carries it.
+- `libexec/`: the Haydn executables, only in packages built from source.
+- `AGENTS.md`: a section to add to a repository's `AGENTS.md` for agents that cannot load skills. It is not part of any package.
+
+Skills call Haydn through `scripts/haydn`, which also passes the coding-agent instruction file names (`AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`) to `discover`. The wrapper uses, in order: `HAYDN_BIN`; `libexec/haydn`; the release cache in `${HAYDN_HOME:-~/.local/share/haydn}/VERSION/bin`; `haydn` on `PATH` when it reports this version; and otherwise runs `install.sh` once to fill the cache.
+
+## Operator commands
+
+`approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`, `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, and `external approve` ask for confirmation at an interactive terminal. The skills show you the exact command and wait; run it yourself.
+
+An agent may record a restriction proposal with `propose-restriction` when an error recurs. Proposals are advisory; `restrictions` lists them, and you adopt one by running `revise-policy` on its candidate policy.
+
+Verification runs best in a local Docker or Podman container with an approved runner image that already contains the repository's toolchain. Docker is recommended, not required: `approve --runtime process` (or `auto` when no container client responds) runs the verifier as a host process in a scratch checkout, with a warning, and the receipt records that weaker isolation. A root policy can demand containers with `[verification] isolation = "container"`. Run state lives in `~/.local/state/haydn` unless you pass `--store`.

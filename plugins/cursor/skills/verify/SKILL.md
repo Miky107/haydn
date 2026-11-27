@@ -1,0 +1,50 @@
+---
+name: verify
+description: Find the repository's own verifier for an exact Git tree, reserve it in a Haydn run, and read its isolated execution receipt. Use when the user asks to test, check, lint, or verify a change, or when a run is missing a verification.
+---
+
+# Verify a Git tree
+
+A verification is evidence only when it names the command, the exact tree, and the observed result. Haydn runs the repository's own command in an isolated container (recommended) or a host process in a scratch checkout, and records that receipt with its isolation level. Do not report a check as passed from a local run.
+
+Keep the same store for the whole run. Exact request shapes are in [coordinator requests](references/coordinator.md); flags are in [the command reference](references/cli.md).
+
+## 1. Pin the inputs
+
+Establish the baseline, the policy ref that holds the approved rules, the candidate tree, and the authorized paths. Resolve refs to tree IDs with `scripts/haydn review --repo . --base BASE --candidate CANDIDATE`. Commit the candidate on its own branch, never on the delivery target or policy ref: moving those refs holds delivery with `target_changed` or `policy_changed`. That branch is the `task/NAME` you switched to when you started the run; stay on it until delivery, because returning to the default branch reports `default_branch`.
+
+## 2. Find the repository's verifier
+
+1. Run `scripts/haydn discover --repo . --policy-ref POLICY_TREE --scope PATH` for the affected paths. Add `--intent TERM` to narrow the search. Add `--instruction-source PATH` only for a Markdown guide that the task or the repository names.
+2. Read the cited source with `scripts/haydn read-source --repo . --tree POLICY_TREE --path PATH`. Confirm the command's working directory, setup, and conditions before you use it.
+3. Prefer a declared verifier binding. Propose a new binding only from a command the repository already documents, quoting that source. Never invent a command.
+
+## 3. Open or select the run
+
+Use the run the user named. Otherwise open one with an `open` request to `scripts/haydn coordinator`. Copy the `instruction_files` list from the template exactly. Keep the returned run ID.
+
+## 4. Reserve and get approval
+
+1. Reserve the declared verifier by ID, or submit a `propose` request with the exact argument vector and criterion.
+2. Inspect the run and show the operator the subject tree, verifier, policy source, and command.
+3. The operator approves the attempt and runner in a terminal with `approve` ([operator-only](references/cli.md#operator-only-commands)). Wait for the operator to report it. If no container runtime or runner image is available, the operator may approve with `--runtime process`; report the isolation warning to the user, and any control the receipt's `enforcement` marks `not enforced`. `--runtime` takes only `container`, `process` or `auto`. A host process sees only `/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin`: if a receipt shows exit 127 and `command not found`, report that the program is outside that `PATH`; it is not a failure of the change.
+
+Each reservation charges the run's `attempts` budgets. Report the tokens or cost you observed with a `report_usage` request, and read the state with `scripts/haydn budget --run RUN_UUID`. On `budget_exhausted`, `deadline_expired` or `budget_held`, stop and report it; raising a limit is the operator's decision ([budgets and deadlines](references/coordinator.md#budgets-and-deadlines)).
+
+## 5. Launch and read the receipt
+
+1. Arm a checkpoint first if the user asked for one or a concrete condition warrants a pause. Record the reason.
+2. Submit `launch` with a fresh request ID. On `checkpoint_held`, show the hold and let the operator decide with `checkpoint`.
+3. Inspect the run. If the outcome is unknown, `reconcile` the original attempt ID. To wait for a running attempt, run `scripts/haydn continue --run RUN_UUID --request-id NEW_UUID --max-transitions N` or `scripts/haydn status --run RUN_UUID` and follow its `next_action`; never sleep or poll. Never start a second attempt to replace an unknown one.
+4. For a `generated.ID` verifier, the receipt shows the regenerated outputs. Run `generated --base BASE_TREE --candidate CANDIDATE_TREE --run RUN_UUID --store PATH` to compare them with the candidate. `regenerated_outputs_differ` names each output that is stale, missing, or not produced by the generator; with `regions` markers it also compares each `PATH#region-N`, and `regions_not_reported` means the manifest lacked those region digests. Fix the sources or generator and regenerate; do not edit the outputs by hand.
+5. If the binding declares a case report, inspect with `verification_subject` to read per-case statuses. Run `scripts/haydn cases --run RUN_UUID` for each case's history. Before you say the candidate broke a case, run `scripts/haydn attribute --run RUN_UUID --case NAME` and follow its `needed` step. Keep the input behind an observed failure with `keep-input`. Replay a minimized input by reserving with its digest as `input` and check that `cases` reports it `reproduced`.
+
+## 6. Compare performance
+
+When the task asks whether a change is faster, slower, or no worse, declare the comparison with `scripts/haydn performance protocol --run RUN_UUID` before taking any measurement. Publish each measured set with `scripts/haydn performance record --run RUN_UUID --comparison ID`, then quote `scripts/haydn performance report --run RUN_UUID --comparison ID`. Keep the baseline and candidates under the same declared conditions. Report pending criteria with their reasons, and state no stronger result than the report's `claim`. See [performance comparisons](references/cli.md#performance-comparisons).
+
+## 7. Report
+
+State which command ran, on which tree, with which exit status, and which cases passed, failed, or were skipped. Coverage comes only from attributable observations. A missing required verifier stays visible as pending.
+
+Recover a lost response by replaying the same request ID with the identical payload.
