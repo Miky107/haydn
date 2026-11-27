@@ -28,6 +28,8 @@ The core knows nothing about models or hosts. One plugin source is packaged for 
 | “Review this branch.” | Tree IDs for base and candidate, the changed functions and callers, and review findings whose cited lines are checked against those trees. |
 | “Did the tests pass?” | A receipt from an approved runner in an isolated container, tied to the exact candidate tree, or a recorded refusal. |
 | “Is this getting more complex?” | Per-function complexity changes between two trees, with coverage gaps for unsupported languages. |
+| “Did this change weaken a test?” | Every change between the two trees that touches what verifies it: tests, expected outputs, policy, pipeline and environment. |
+| “Don't forget requirement X.” | An acceptance criterion on the run, which holds delivery until a check or a person shows it on that exact tree. |
 | “Get an independent review.” | A pinned packet for a fresh reviewer that has none of the implementer's reasoning, validated on return. |
 | “Can we ship it?” | The delivery requirements still open for that candidate, so the operator records delivery only when they are met. |
 
@@ -231,6 +233,8 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 python3 scripts/package.py claude             # bundles haydn with its complexity providers
 python3 scripts/validate-packages.py          # core boundary, plugin source, built packages
+python3 evals/routing.py                      # each request ranks its own skill
+python3 evals/behavior.py                     # real sessions graded from tool calls; spends tokens
 for suite in conformance discovery structural complexity dependencies scope_revisions definitions repository_metrics; do
   HAYDN_TEST_BINARY=dist/claude/haydn/libexec/haydn PYTHONPATH=tests python3 tests/$suite.py
 done

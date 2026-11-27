@@ -1,6 +1,6 @@
 ---
 name: build
-description: Changes code through evidence-first playbooks - features, bug fixes, refactors and stopping repeated mistakes - with a failing check before the change and acceptance criteria that hold delivery. Use when asked to implement, add, change, fix, debug, refactor or clean up code (implementa, agrega, arregla, corrige, refactoriza).
+description: Changes code through evidence-first playbooks - features, bug fixes, refactors and stopping repeated mistakes - with a failing check before the change and acceptance criteria that hold delivery. Use when asked to implement, add, change, fix, debug, refactor or clean up code, or to stop a mistake from happening again (implementa, agrega, arregla, corrige, refactoriza).
 ---
 
 # Build and fix

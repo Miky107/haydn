@@ -1,6 +1,6 @@
 ---
 name: haydn
-description: Operates the haydn command-line tool - runs, recorded verification, delivery and exact facts about Git trees. Use when the session start names a Haydn run or declared verifiers, when the user says continue or resume (continúa, retoma), names a run, asks to verify, test as evidence, deliver or ship a candidate, or asks what changed or applies on a tree. Not needed to answer a general question, and planning, building and reviewing have their own skills (plan, build, review) that call this one.
+description: Operates the haydn command-line tool - runs, recorded verification, delivery and exact facts about Git trees. Use when the session start names a Haydn run or declared verifiers, when the user says continue or resume (continúa, retoma), names a run, asks to verify and record a receipt, check a candidate, deliver or ship a change, or asks what changed between trees or what applies. Not needed to answer a general question, and planning, building and reviewing have their own skills (plan, build, review) that call this one.
 ---
 
 # Operate Haydn

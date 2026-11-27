@@ -11,4 +11,4 @@ Done when the failure is reproduced on the baseline, gone on the candidate, and 
 7. **Verify** on the candidate. For intermittent failures compare baseline and candidate with `scripts/haydn attribute`; one passing retry proves nothing.
 8. **Look for siblings**: the same wrong assumption elsewhere, and affected consumers. Report them; widen scope only with approval.
 9. **If two fixes sharing an assumption failed**, stop fixing and test the assumption.
-10. **Report** cause, fix, failing-then-passing evidence, and what remains uncertain.
+10. **Report** cause, fix, failing-then-passing evidence, and what remains uncertain. Record the cause as a [note](notes.md) when the code does not show why.

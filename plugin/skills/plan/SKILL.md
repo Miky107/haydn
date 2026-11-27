@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Understands code and decides what to build - investigates how and why something works, designs changes, and writes or splits technical tickets with observable acceptance criteria. Use when asked how or why, to design, plan, specify, estimate scope, write or review a ticket or issue (investiga, diseña, planifica, ticket, historia), or before a change whose approach is open. Changes no product code; use build for that.
+description: Understands code and decides what to build - investigates how and why something works, designs changes, and writes or splits technical tickets with observable acceptance criteria. Use when asked how or why something works, how we should design or add support for something, to plan, specify, estimate scope, write or review a ticket or issue (investiga, diseña, planifica, ticket, historia), or before a change whose approach is open. Changes no product code; use build for that.
 ---
 
 # Understand and plan
