@@ -537,6 +537,11 @@ enum Command {
         #[command(flatten)]
         runner: RunnerOptions,
     },
+    /// Attest or drop an acceptance criterion at an interactive terminal.
+    Criterion {
+        #[command(subcommand)]
+        action: CriterionAction,
+    },
     /// Withdraw every standing approval of a run. Attempts already approved keep theirs.
     RevokeStanding {
         #[arg(long)]
@@ -1388,6 +1393,38 @@ impl RunnerOptions {
             _ => Err("runner requires a Docker executable, socket, and image ID".into()),
         }
     }
+}
+
+#[derive(Subcommand)]
+enum CriterionAction {
+    /// Confirm that a criterion a person judges is met on one candidate.
+    Attest {
+        #[command(flatten)]
+        target: CriterionTarget,
+        #[arg(long)]
+        subject: String,
+    },
+    /// Remove a criterion from the delivery requirements, with the reason.
+    Drop {
+        #[command(flatten)]
+        target: CriterionTarget,
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+#[derive(Args)]
+struct CriterionTarget {
+    #[arg(long)]
+    store: Option<PathBuf>,
+    #[arg(long)]
+    run: String,
+    #[arg(long)]
+    criterion: String,
+    #[arg(long)]
+    revision: String,
+    #[arg(long)]
+    request_id: String,
 }
 
 #[derive(Subcommand)]
@@ -2407,6 +2444,26 @@ fn run(cli: Cli) -> Result<()> {
                 },
                 backend.port(),
                 selection.warning,
+            )?)
+        }
+        Command::Criterion { action } => {
+            let (target, settlement) = match action {
+                CriterionAction::Attest { target, subject } => {
+                    (target, coordinator::Settlement::Attest { subject })
+                }
+                CriterionAction::Drop { target, reason } => {
+                    (target, coordinator::Settlement::Drop { reason })
+                }
+            };
+            let store = run_store(target.store)?;
+            emit(&coordinator::settle_criterion(
+                run_context(&store)?,
+                &TerminalOperator,
+                target.run,
+                target.revision,
+                target.request_id,
+                target.criterion,
+                settlement,
             )?)
         }
         Command::RevokeStanding { store, run } => {

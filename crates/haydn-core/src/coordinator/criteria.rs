@@ -1,0 +1,334 @@
+//! Acceptance criteria as delivery requirements (ADR 0058). Each criterion
+//! names what proves it: a declared verifier, optionally one of its cases,
+//! or a person's attestation. Delivery waits until every one has that proof
+//! on the exact candidate. The agent may add criteria; only the operator
+//! drops one or attests.
+
+use super::*;
+use crate::cases::CaseState;
+
+/// The most criteria one run holds.
+const LIMIT: usize = 50;
+
+/// What shows a criterion is met.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Proof {
+    /// A declared verifier passes on the candidate, and reports the named
+    /// case passed when one is given.
+    Check {
+        verifier: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        case: Option<String>,
+    },
+    /// The named person or role confirms it at the operator's terminal.
+    Attestation { by: String },
+}
+
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+pub(super) struct Criterion {
+    id: String,
+    /// The observable behavior, in the requester's words.
+    statement: String,
+    proof: Proof,
+    /// The behavior already held before the change, so its check need not
+    /// have failed in this run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    existing_behavior: bool,
+    /// Candidates the operator attested.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attested: Vec<String>,
+    /// Why the operator dropped it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dropped: Option<String>,
+}
+
+/// An operator's decision about a criterion.
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Settlement {
+    Attest { subject: String },
+    Drop { reason: String },
+}
+
+pub(super) const UNVERIFIED: &str = "criterion_unverified";
+pub(super) const NEVER_FAILED: &str = "criterion_never_failed";
+pub(super) const UNATTESTED: &str = "criterion_unattested";
+
+fn text(value: &str, limit: usize) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= limit
+        && !value.chars().any(char::is_control)
+}
+
+pub(super) fn add(
+    context: RunContext<'_>,
+    tx: &dyn Transaction,
+    run: &mut Run,
+    id: String,
+    statement: String,
+    proof: Proof,
+    existing_behavior: bool,
+) -> Result<Response> {
+    if validate_id(&id).is_err() || !text(&statement, 500) {
+        return Ok(reject(
+            "a criterion needs an identifier and a statement of 1 to 500 characters",
+        ));
+    }
+    if run.criteria.iter().any(|criterion| criterion.id == id) {
+        return Ok(refuse(
+            Disposition::Conflict,
+            "the run already has a criterion with this identifier",
+        ));
+    }
+    if run.criteria.len() >= LIMIT {
+        return Ok(reject("a run holds at most 50 criteria"));
+    }
+    match &proof {
+        Proof::Check { verifier, case } => {
+            if !run.bindings.iter().any(|binding| binding.id == *verifier) {
+                return Ok(reject(
+                    "a criterion check must name a verifier the run's policy declares; otherwise ask for an attestation",
+                ));
+            }
+            if case.as_ref().is_some_and(|case| !text(case, 300)) {
+                return Ok(reject("a case name takes 1 to 300 characters"));
+            }
+        }
+        Proof::Attestation { by } if !text(by, 100) => {
+            return Ok(reject("name who attests, in 1 to 100 characters"));
+        }
+        Proof::Attestation { .. } => {}
+    }
+    run.criteria.push(Criterion {
+        id: id.clone(),
+        statement,
+        proof,
+        existing_behavior,
+        attested: Vec::new(),
+        dropped: None,
+    });
+    record_run(tx, context.clock, run, "criterion_added")?;
+    Ok(Disposition::CriterionRecorded {
+        run_id: run.id.clone(),
+        criterion_id: id,
+        decided_revision: run.revision.to_string(),
+    }
+    .into())
+}
+
+pub(super) fn settle(
+    context: RunContext<'_>,
+    tx: &dyn Transaction,
+    run: &mut Run,
+    id: &str,
+    settlement: Settlement,
+) -> Result<Response> {
+    let subject = match &settlement {
+        Settlement::Attest { subject } => {
+            Some(repository_for_run(context.repositories, run)?.tree(subject)?)
+        }
+        Settlement::Drop { .. } => None,
+    };
+    let Some(criterion) = run
+        .criteria
+        .iter_mut()
+        .find(|criterion| criterion.id == id && criterion.dropped.is_none())
+    else {
+        return Ok(reject("the run has no such open criterion"));
+    };
+    let event = match settlement {
+        Settlement::Attest { .. } => {
+            if !matches!(criterion.proof, Proof::Attestation { .. }) {
+                return Ok(reject("this criterion is proved by a check, not attested"));
+            }
+            criterion.attested.extend(subject);
+            "criterion_attested"
+        }
+        Settlement::Drop { reason } => {
+            if !text(&reason, 500) {
+                return Ok(reject("a reason takes 1 to 500 characters"));
+            }
+            criterion.dropped = Some(reason);
+            "criterion_dropped"
+        }
+    };
+    record_run(tx, context.clock, run, event)?;
+    Ok(Disposition::CriterionRecorded {
+        run_id: run.id.clone(),
+        criterion_id: id.to_owned(),
+        decided_revision: run.revision.to_string(),
+    }
+    .into())
+}
+
+/// How a finished attempt reported the criterion's check: `Some(true)`
+/// passed, `Some(false)` failed, `None` it says neither.
+fn observed(attempt: &Attempt, verifier: &str, case: Option<&str>) -> Option<bool> {
+    if attempt.binding.id != verifier
+        || attempt.disposition != AttemptState::Finished
+        || attempt.input.is_some()
+    {
+        return None;
+    }
+    let receipt = attempt.receipt.as_ref()?;
+    match case {
+        None => match receipt.outcome {
+            Outcome::CommandSucceeded => Some(true),
+            Outcome::CommandFailed => Some(false),
+            _ => None,
+        },
+        Some(name) => {
+            let report = receipt.exit()?.case_report.as_ref()?;
+            let found = report.cases.iter().find(|case| case.name == name)?;
+            match found.disposition {
+                CaseState::Passed => Some(receipt.outcome == Outcome::CommandSucceeded),
+                CaseState::Failed => Some(false),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Why `criterion` is unmet on `subject`, or `None` when it is met.
+fn shortfall(run: &Run, criterion: &Criterion, subject: Option<&str>) -> Option<&'static str> {
+    match &criterion.proof {
+        Proof::Attestation { .. } => {
+            let attested = subject
+                .is_some_and(|subject| criterion.attested.iter().any(|tree| tree == subject));
+            (!attested).then_some(UNATTESTED)
+        }
+        Proof::Check { verifier, case } => {
+            let case = case.as_deref();
+            let passed = run.attempts.iter().any(|attempt| {
+                Some(attempt.subject.as_str()) == subject
+                    && attempt.source == ".haydn.toml"
+                    && observed(attempt, verifier, case) == Some(true)
+            });
+            if !passed {
+                return Some(UNVERIFIED);
+            }
+            // A check that never failed shows nothing about new behavior.
+            let failed = criterion.existing_behavior
+                || run.attempts.iter().any(|attempt| {
+                    Some(attempt.subject.as_str()) != subject
+                        && observed(attempt, verifier, case) == Some(false)
+                });
+            (!failed).then_some(NEVER_FAILED)
+        }
+    }
+}
+
+/// Every open criterion `subject` leaves unmet, with the reason.
+pub(super) fn unmet<'a>(
+    run: &'a Run,
+    subject: Option<&'a str>,
+) -> impl Iterator<Item = (String, &'static str)> + 'a {
+    run.criteria
+        .iter()
+        .filter(|criterion| criterion.dropped.is_none())
+        .filter_map(move |criterion| {
+            shortfall(run, criterion, subject)
+                .map(|reason| (format!("criterion:{}", criterion.id), reason))
+        })
+}
+
+/// A criterion as `status` shows it for the latest candidate.
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct CriterionState {
+    id: String,
+    statement: String,
+    proof: Proof,
+    /// `met`, `dropped`, or why it is unmet.
+    state: String,
+}
+
+pub(super) fn states(run: &Run) -> Vec<CriterionState> {
+    let subject = unmet::latest_subject(run);
+    run.criteria
+        .iter()
+        .map(|criterion| CriterionState {
+            id: criterion.id.clone(),
+            statement: criterion.statement.clone(),
+            proof: criterion.proof.clone(),
+            state: if criterion.dropped.is_some() {
+                "dropped"
+            } else {
+                shortfall(run, criterion, subject).unwrap_or("met")
+            }
+            .to_owned(),
+        })
+        .collect()
+}
+
+/// The open criteria only a person can settle on the latest candidate.
+pub(super) fn awaiting_attestation(run: &Run) -> Vec<String> {
+    let subject = unmet::latest_subject(run);
+    run.criteria
+        .iter()
+        .filter(|criterion| {
+            criterion.dropped.is_none() && shortfall(run, criterion, subject) == Some(UNATTESTED)
+        })
+        .map(|criterion| criterion.id.clone())
+        .collect()
+}
+
+/// Attest or drop a criterion at the operator's terminal.
+pub fn settle_criterion(
+    context: RunContext<'_>,
+    operator: &dyn Operator,
+    run_id: String,
+    revision: String,
+    request_id: String,
+    criterion_id: String,
+    settlement: Settlement,
+) -> Result<Response> {
+    validate_id(&request_id)?;
+    let word = match &settlement {
+        Settlement::Attest { .. } => "attest",
+        Settlement::Drop { .. } => "drop",
+    };
+    let request = Request::Submit {
+        schema_version: 1,
+        run_id: Some(run_id.clone()),
+        request_id: request_id.clone(),
+        expected_revision: Some(revision.clone()),
+        input: Input::SettleCriterion {
+            criterion_id: criterion_id.clone(),
+            settlement: settlement.clone(),
+        },
+    };
+    let conn = context.store.read()?;
+    if let Some(result) = replay(
+        conn.as_ref(),
+        &request_id,
+        &serde_json::to_string(&request)?,
+    )? {
+        return Ok(result);
+    }
+    let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
+    if revision != run.revision.to_string() {
+        return Ok(refuse(
+            Disposition::Stale,
+            "a criterion decision requires the current run revision",
+        ));
+    }
+    let Some(criterion) = run.criteria.iter().find(|found| found.id == criterion_id) else {
+        return Ok(reject("the run has no such criterion"));
+    };
+    operator.require_available()?;
+    let presentation = format!(
+        "Confirm a decision about an acceptance criterion.\nRepository: {:?}\nRun: {}\nCriterion: {}\nStatement: {:?}\nProof: {}\nDecision: {}",
+        run.repository,
+        run.id,
+        criterion.id,
+        criterion.statement,
+        serde_json::to_string(&criterion.proof)?,
+        serde_json::to_string(&settlement)?,
+    );
+    if !operator.confirm(&presentation, word)? {
+        return Ok(refuse(Disposition::Declined, "criterion decision declined"));
+    }
+    drop(conn);
+    dispatch(context, request, None, true)
+}

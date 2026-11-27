@@ -215,6 +215,19 @@ pub(super) enum Input {
         evaluation: Option<FactEvaluation>,
     },
     /// Record the disposition of a recorded review finding.
+    /// An acceptance criterion delivery must wait for. Criteria can be
+    /// added at any time; only the operator drops one.
+    AddCriterion {
+        criterion_id: String,
+        statement: String,
+        proof: super::criteria::Proof,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        existing_behavior: bool,
+    },
+    SettleCriterion {
+        criterion_id: String,
+        settlement: super::criteria::Settlement,
+    },
     DisposeFinding {
         finding_id: String,
         criterion: String,

@@ -5,6 +5,7 @@ mod attribution;
 mod automatic;
 mod continuation;
 mod control;
+mod criteria;
 mod delivery;
 mod evaluation;
 mod execution;
@@ -71,6 +72,8 @@ pub use automatic::{
     AttemptEnvironment, PendingApproval, approve_automatically, awaiting_approval,
 };
 pub use continuation::{ContinueReport, approved_runner, continue_run};
+use criteria::Criterion;
+pub use criteria::{Proof, Settlement, settle_criterion};
 pub use delivery::deliver;
 use delivery::{
     Delivery, approved_attempt, delivery_evidence, verification_disposition, verifier_input_status,
@@ -219,6 +222,9 @@ struct Run {
     /// Confirmations that also cover later attempts (ADR 0056).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     standing_approvals: Vec<StandingApproval>,
+    /// Acceptance criteria delivery waits for (ADR 0058).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    criteria: Vec<Criterion>,
     /// The checkout and branch the run opened in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checkout: Option<crate::worktree::Checkout>,
@@ -1074,6 +1080,11 @@ fn submit(
         // Refused before the request log, which would keep the secret.
         return Ok(reject(refusal));
     }
+    if matches!(input, Input::SettleCriterion { .. }) && !operator_confirmed {
+        return Ok(reject(
+            "attesting or dropping a criterion requires local operator confirmation",
+        ));
+    }
     let tx = store.begin()?;
     if let Some(result) = replay(tx.as_ref(), request_id, payload)? {
         return Ok(result);
@@ -1156,6 +1167,7 @@ fn submit(
                 external_drafts: Vec::new(),
                 provider_approvals: Vec::new(),
                 standing_approvals: Vec::new(),
+                criteria: Vec::new(),
                 checkout: repo.checkout().ok().flatten(),
                 handoff: discovery.handoff,
             };
@@ -1347,6 +1359,26 @@ fn submit(
                     | Input::RecordPublished { .. }
                     | Input::ObserveApprovals { .. } => {
                         unreachable!()
+                    }
+                    Input::AddCriterion {
+                        criterion_id,
+                        statement,
+                        proof,
+                        existing_behavior,
+                    } => criteria::add(
+                        context,
+                        tx.as_ref(),
+                        &mut run,
+                        criterion_id,
+                        statement,
+                        proof,
+                        existing_behavior,
+                    )?,
+                    Input::SettleCriterion {
+                        criterion_id,
+                        settlement,
+                    } => {
+                        criteria::settle(context, tx.as_ref(), &mut run, &criterion_id, settlement)?
                     }
                     Input::ReconcileScope { subject } => {
                         scope::reconcile_scope(context, tx.as_ref(), &mut run, &subject)?
@@ -1778,9 +1810,12 @@ fn after_pass(run: &Run) -> Next {
     if unmet::delivered(run) {
         return Next::Delivered;
     }
-    let checks_missing = unmet::holding(run)
-        .iter()
-        .any(|unmet| matches!(unmet.gate, GateClass::Verification | GateClass::Generated));
+    let checks_missing = unmet::holding(run).iter().any(|unmet| {
+        matches!(
+            unmet.gate,
+            GateClass::Verification | GateClass::Generated | GateClass::Criteria
+        )
+    });
     if checks_missing {
         Next::SelectVerifier
     } else {

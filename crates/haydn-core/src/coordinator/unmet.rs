@@ -85,6 +85,10 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
             );
         }
     }
+    for (requirement, reason) in super::criteria::unmet(run, latest_subject(run)) {
+        let agent = reason != super::criteria::UNATTESTED;
+        push(GateClass::Criteria, &requirement, reason, agent);
+    }
     let Some(policy) = &run.delivery_policy else {
         return unmet;
     };

@@ -346,6 +346,88 @@ class AutomaticTests(ContinuityCase):
 
 
 @unittest.skipUnless(RUNNER, "requires a local Docker runner")
+class CriteriaTests(ContinuityCase):
+    """Delivery waits for each acceptance criterion (ADR 0058)."""
+
+    def setUp(self):
+        super().setUp()
+        runner = json.loads(RUNNER)
+        options = dict(zip(runner[::2], runner[1::2]))
+        self.configure(
+            "[runner]\n"
+            f'docker_bin = "{options["--docker-bin"]}"\n'
+            f'docker_socket = "{options["--docker-socket"]}"\n'
+            f'image = "{options["--runner-image"]}"\n'
+        )
+        self.commit(script="grep -q fixed behavior.txt\n", files={"behavior.txt": "broken\n"})
+        self.branch("task/criteria")
+        self.run_id = self.open()
+
+    def submit(self, kind, **inputs):
+        revision = self.fixture.request(request("inspect", run_id=self.run_id))["revision"]
+        return self.fixture.request(request(
+            "submit", run_id=self.run_id, expected_revision=revision,
+            input={"kind": kind, **inputs}))
+
+    def criterion(self, name, proof, **extra):
+        reply = self.submit("add_criterion", criterion_id=name,
+                            statement=f"criterion {name}", proof=proof, **extra)
+        self.assertEqual(reply["disposition"], "criterion_recorded", reply)
+
+    def verify(self, subject):
+        self.reserve(self.run_id, subject)
+        for _ in range(20):
+            report = json.loads(self.fixture.cli(
+                "continue", "--store", self.fixture.store, "--run", self.run_id,
+                "--request-id", str(uuid.uuid4()), "--max-transitions", "10",
+                env=self.env).stdout)
+            if report["stop"]["reason"] != "repeated":
+                return report
+        self.fail(report)
+
+    def states(self):
+        return {item["id"]: item["state"] for item in self.status(self.run_id)["criteria"]}
+
+    def test_a_new_behavior_needs_a_check_seen_to_fail_and_pass(self):
+        self.criterion("A1", {"kind": "check", "verifier": "unit"})
+        fixed = self.fixture.tree({"behavior.txt": "fixed\n"})
+        report = self.verify(fixed)
+        self.assertNotEqual(report["stop"]["reason"], "delivered", report)
+        self.assertEqual(self.states()["A1"], "criterion_never_failed")
+        # The same check on the unchanged behavior fails, then passes again.
+        self.verify("HEAD")
+        report = self.verify(fixed)
+        self.assertEqual(report["stop"]["reason"], "delivered", report)
+        self.assertEqual(self.states()["A1"], "met")
+
+    def test_only_the_operator_attests_or_drops_a_criterion(self):
+        self.criterion("A1", {"kind": "check", "verifier": "unit"}, existing_behavior=True)
+        self.criterion("A2", {"kind": "attestation", "by": "product"})
+        refused = self.submit("settle_criterion", criterion_id="A2",
+                              settlement={"decision": "drop", "reason": "easier"})
+        self.assertEqual(refused["disposition"], "rejected", refused)
+        fixed = self.fixture.tree({"behavior.txt": "fixed\n"})
+        report = self.verify(fixed)
+        self.assertEqual(report["next_action"]["action"], "attest_criteria", report)
+        self.assertEqual(report["stop"]["reason"], "needs_operator")
+        command = report["next_action"]["commands"][0]["argv"][1:]
+        self.fixture.confirm(tuple(command), "attest", env=self.env)
+        report = json.loads(self.fixture.cli(
+            "continue", "--store", self.fixture.store, "--run", self.run_id,
+            "--request-id", str(uuid.uuid4()), "--max-transitions", "10", env=self.env).stdout)
+        self.assertEqual(report["stop"]["reason"], "delivered", report)
+
+    def test_a_criterion_names_a_declared_verifier_once(self):
+        unknown = self.submit("add_criterion", criterion_id="A1", statement="x",
+                              proof={"kind": "check", "verifier": "made-up"})
+        self.assertEqual(unknown["disposition"], "rejected", unknown)
+        self.criterion("A1", {"kind": "check", "verifier": "unit"})
+        again = self.submit("add_criterion", criterion_id="A1", statement="weaker",
+                            proof={"kind": "attestation", "by": "me"})
+        self.assertEqual(again["disposition"], "conflict", again)
+
+
+@unittest.skipUnless(RUNNER, "requires a local Docker runner")
 class ContainerContinuityTests(ContinuityCase):
     def test_one_approval_carries_a_task_through_new_candidates(self):
         runner = json.loads(RUNNER)

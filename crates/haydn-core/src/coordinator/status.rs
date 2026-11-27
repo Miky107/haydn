@@ -52,6 +52,9 @@ pub struct StatusReport {
     /// it to a fresh session.
     #[serde(skip_serializing_if = "Option::is_none")]
     handoff: Option<crate::relay::HandoffAdvice>,
+    /// Acceptance criteria and whether the latest candidate meets each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    criteria: Vec<super::criteria::CriterionState>,
     /// Confirmations that still approve later attempts (ADR 0056).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     standing_approvals: Vec<super::standing::StandingSummary>,
@@ -155,7 +158,8 @@ impl NextAction {
             | Self::IntegrationHeld { commands, .. }
             | Self::AssignmentHeld { commands, .. }
             | Self::BudgetHeld { commands, .. }
-            | Self::Deliver { commands, .. } => commands.iter().collect(),
+            | Self::Deliver { commands, .. }
+            | Self::AttestCriteria { commands, .. } => commands.iter().collect(),
             Self::Delivered { .. } | Self::Transferred { .. } | Self::Archived { .. } => Vec::new(),
         }
     }
@@ -227,6 +231,13 @@ pub enum NextAction {
     /// evidence with `handoff`; the operator records the delivery.
     Deliver {
         subject: String,
+        commands: Vec<Invocation>,
+    },
+    /// Only a person can settle these criteria on `subject`; the operator
+    /// attests each, or drops it.
+    AttestCriteria {
+        subject: String,
+        criterion_ids: Vec<String>,
         commands: Vec<Invocation>,
     },
     /// A local delivery is recorded for the latest candidate; no step remains.
@@ -376,6 +387,7 @@ pub fn status(
             .map(|delivery| delivery.waivers().to_vec())
             .unwrap_or_default(),
         handoff: handoff_advice(records.as_ref(), &run, store)?,
+        criteria: super::criteria::states(&run),
         standing_approvals: super::standing::summaries(&run),
         last_continuation: super::continuation::continuations(records.as_ref(), run_id)?.pop(),
         next_action: next_action(records.as_ref(), &run, &ownership, runner, store)?,
@@ -623,6 +635,9 @@ pub(super) fn next_action(
             ),
             attempt_id,
         },
+        Next::Deliver if !super::criteria::awaiting_attestation(run).is_empty() => {
+            line.attest(records, &attempt.subject)?
+        }
         Next::Deliver => line.deliver(
             records,
             &attempt.subject,
@@ -953,6 +968,44 @@ impl Line<'_> {
             conflicts,
             commands: vec![self.submit(records, &step, retire)?],
         }))
+    }
+
+    fn attest(&self, records: &dyn Records, subject: &str) -> Result<NextAction> {
+        let criterion_ids = super::criteria::awaiting_attestation(self.run);
+        let revision = self.run.revision.to_string();
+        let mut commands = Vec::new();
+        for id in &criterion_ids {
+            let request = request_id(records, self.run, &format!("attest {id} {subject}"))?;
+            let mut argv = vec![
+                "haydn".to_owned(),
+                "criterion".to_owned(),
+                "attest".to_owned(),
+            ];
+            if let Some(store) = self.store {
+                argv.extend(["--store".to_owned(), store.display().to_string()]);
+            }
+            argv_extend(
+                &mut argv,
+                &[
+                    "--run",
+                    &self.run.id,
+                    "--criterion",
+                    id,
+                    "--subject",
+                    subject,
+                    "--revision",
+                    &revision,
+                    "--request-id",
+                    &request,
+                ],
+            );
+            commands.push(Invocation::operator(argv));
+        }
+        Ok(NextAction::AttestCriteria {
+            subject: subject.to_owned(),
+            criterion_ids,
+            commands,
+        })
     }
 
     fn deliver(&self, records: &dyn Records, subject: &str, automatic: bool) -> Result<NextAction> {

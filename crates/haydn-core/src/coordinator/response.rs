@@ -108,6 +108,12 @@ pub(super) enum Disposition {
         reconciliation: ScopeReconciliation,
         blocking: Vec<String>,
     },
+    /// A criterion was added, attested or dropped.
+    CriterionRecorded {
+        run_id: String,
+        criterion_id: String,
+        decided_revision: String,
+    },
     FindingDisposed {
         run_id: String,
         decided_revision: String,
@@ -490,6 +496,7 @@ impl Response {
             | RevisionHeld { run_id, .. }
             | ScopeReconciled { run_id, .. }
             | FindingDisposed { run_id, .. }
+            | CriterionRecorded { run_id, .. }
             | ExternalDrafted { run_id, .. }
             | ExternalApproved { run_id, .. }
             | ExternalPublished { run_id, .. }

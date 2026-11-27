@@ -172,6 +172,7 @@ pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
         "external_approvals" => Some(GateClass::ExternalApprovals),
         "delivery_policy" | "target" | "policy" | "task_revision" => None,
         _ if requirement.starts_with("finding:") => Some(GateClass::Findings),
+        _ if requirement.starts_with("criterion:") => Some(GateClass::Criteria),
         _ if run
             .bindings
             .iter()
@@ -355,6 +356,10 @@ fn acceptance(
     evidence: &mut DeliveryEvidence,
 ) -> Result<()> {
     for (requirement, reason) in findings::finding_blockers(repository, run, &evidence.subject)? {
+        evidence.block(requirement, reason);
+    }
+    let subject = evidence.subject.clone();
+    for (requirement, reason) in super::criteria::unmet(run, Some(&subject)) {
         evidence.block(requirement, reason);
     }
     if super::task::pending(run) {

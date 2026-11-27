@@ -190,7 +190,8 @@ pub fn continue_run(
             | NextAction::Paused { .. }
             | NextAction::RevisionHeld { .. }
             | NextAction::IntegrationHeld { .. }
-            | NextAction::BudgetHeld { .. } => {
+            | NextAction::BudgetHeld { .. }
+            | NextAction::AttestCriteria { .. } => {
                 return stop(Stop::NeedsOperator, transitions, action);
             }
             NextAction::Delivered { .. } => {

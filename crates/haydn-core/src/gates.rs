@@ -40,10 +40,12 @@ pub enum GateClass {
     /// Work outside the run's bound checkout and branch, or on the
     /// repository's default branch. Reported, not held, by default.
     Worktree,
+    /// The run's acceptance criteria.
+    Criteria,
 }
 
 impl GateClass {
-    pub const ALL: [GateClass; 8] = [
+    pub const ALL: [GateClass; 9] = [
         GateClass::Verification,
         GateClass::Generated,
         GateClass::Findings,
@@ -52,6 +54,7 @@ impl GateClass {
         GateClass::Budgets,
         GateClass::ExternalApprovals,
         GateClass::Worktree,
+        GateClass::Criteria,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -64,6 +67,7 @@ impl GateClass {
             GateClass::Budgets => "budgets",
             GateClass::ExternalApprovals => "external_approvals",
             GateClass::Worktree => "worktree",
+            GateClass::Criteria => "criteria",
         }
     }
 
@@ -103,6 +107,8 @@ pub struct GateModes {
     pub external_approvals: Option<GateMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<GateMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<GateMode>,
     /// Modes for single verifiers, overriding their class's mode.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verifiers: Vec<Gate>,
@@ -141,6 +147,7 @@ impl GateModes {
             GateClass::Budgets => &self.budgets,
             GateClass::ExternalApprovals => &self.external_approvals,
             GateClass::Worktree => &self.worktree,
+            GateClass::Criteria => &self.criteria,
         }
     }
 
@@ -154,6 +161,7 @@ impl GateModes {
             GateClass::Budgets => &mut self.budgets,
             GateClass::ExternalApprovals => &mut self.external_approvals,
             GateClass::Worktree => &mut self.worktree,
+            GateClass::Criteria => &mut self.criteria,
         }
     }
 
@@ -247,6 +255,15 @@ pub fn hint(reason: &str) -> &'static str {
         }
         "candidate_outside_run_scope" => {
             "The candidate changes paths outside the scope; revert them or have the operator revise the scope."
+        }
+        "criterion_unverified" => {
+            "No passing result of its check is on this candidate; run the verifier on it."
+        }
+        "criterion_never_failed" => {
+            "Its check never failed in this run; run it on a tree without the change, or add the criterion as existing behavior."
+        }
+        "criterion_unattested" => {
+            "A person must confirm it on this candidate with `criterion attest`."
         }
         "ownership_unresolved" => {
             "The run and existing work changed the same paths; settle them with `scope-review`."
