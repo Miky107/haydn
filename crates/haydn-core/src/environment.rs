@@ -78,6 +78,13 @@ struct Settings {
     resources: Option<Resources>,
 }
 
+/// Whether `path` is part of what verifies a candidate. Every file under
+/// the directory counts, since a check script weakens a run as much as its
+/// image; notes are statements and change nothing that runs.
+pub fn owns(path: &Path) -> bool {
+    path.starts_with(DIRECTORY) && path != Path::new(crate::notes::NOTES)
+}
+
 /// The environment `subject` defines, or `None` when it defines none.
 pub fn environment(
     repository: &dyn RepositoryView,
@@ -99,12 +106,10 @@ pub fn environment(
         resources.validate()?;
     }
     let approved_entries = regular(repository, policy_tree)?;
-    // Every file there counts: a check script weakens a run as much as the
-    // image it runs in.
     let owned = |entries: &BTreeMap<String, TreeEntry>| {
         entries
             .iter()
-            .filter(|(path, _)| Path::new(path).starts_with(DIRECTORY))
+            .filter(|(path, _)| owns(Path::new(path)))
             .map(|(path, entry)| (path.clone(), entry.kind, entry.object.clone()))
             .collect::<Vec<_>>()
     };

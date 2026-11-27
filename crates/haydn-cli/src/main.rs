@@ -39,6 +39,7 @@ use haydn_core::repository::{self, RepositoryProvider as _, RepositoryView};
 use haydn_core::subject::Selection;
 use haydn_core::user_config::{RepositoryRunner, RunnerChoice, RunnerSettings, UserConfig};
 use haydn_core::{Result, checkpoint, commands, contract, coordinator, isolation, review};
+use haydn_core::{integrity, notes};
 
 #[derive(Parser)]
 #[command(name = "haydn", version, about = "Repository engineering workflows")]
@@ -176,6 +177,28 @@ enum Command {
         base: String,
         #[arg(long)]
         candidate: String,
+    },
+    /// List changes between two trees that can weaken what verifies the candidate.
+    Integrity {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        candidate: String,
+    },
+    /// Read the repository's notes and say whether the files each is about changed since.
+    Notes {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long = "ref", default_value = "HEAD")]
+        reference: String,
+        /// Keep notes that mention every one of these words.
+        #[arg(long)]
+        query: Option<String>,
+        /// Keep notes about this file or directory.
+        #[arg(long)]
+        path: Option<String>,
     },
     /// Classify generated outputs a change touches and compare recorded regenerations.
     Generated {
@@ -1916,6 +1939,28 @@ fn run(cli: Cli) -> Result<()> {
             &candidate,
             full,
         )?),
+        Command::Integrity {
+            repo,
+            base,
+            candidate,
+        } => {
+            let view = git::GitRepositories.open(&repo)?;
+            emit(&integrity::integrity(view.as_ref(), &base, &candidate)?)
+        }
+        Command::Notes {
+            repo,
+            reference,
+            query,
+            path,
+        } => {
+            let view = git::GitRepositories.open(&repo)?;
+            emit(&notes::notes(
+                view.as_ref(),
+                &reference,
+                query.as_deref(),
+                path.as_deref(),
+            )?)
+        }
         Command::Generated {
             repo,
             base,
