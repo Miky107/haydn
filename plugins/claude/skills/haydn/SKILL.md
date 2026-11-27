@@ -1,11 +1,22 @@
 ---
 name: haydn
-description: Start, continue or inspect a Haydn engineering run, and route repository questions to Haydn's deterministic commands. Use when the user asks to make a change with Haydn, names a Haydn run, asks to resume work from another session, or asks what changed, what applies, or what is verified for a Git tree.
+description: Starts, continues and inspects Haydn engineering runs, and answers repository questions with Haydn's deterministic commands. Use before editing files in a repository that has a .haydn.toml, when the session start names an open Haydn run, when the user says continue or resume (continúa, retoma), names a run, or asks what changed, what applies, or what is verified for a Git tree.
 ---
 
 # Start or continue a Haydn run
 
 Haydn is a command-line tool that answers engineering questions with recorded facts: which rules apply to a tree, what changed between two trees, which verifier ran on which exact content, and what remains before delivery. Every command prints JSON. Call it through `scripts/haydn` in this skill's directory.
+
+## First, find the work in progress
+
+Do this before you read code, plan or edit. The user should never have to give you a run ID or repeat setup.
+
+1. The session start may name an open run for this checkout and branch. When it says that run is the only one and the request concerns it, run `scripts/haydn continue --run RUN_UUID --request-id NEW_UUID --max-transitions 10` and follow the returned `next_action`.
+2. When it lists several runs, or runs of another branch, ask the user which one. Never pick by directory or recency.
+3. When it says the repository declares verifiers and has no run, and the task changes files, [start a run](#start-a-run).
+4. When the session start said nothing and the request refers to earlier work, run `scripts/haydn runs list` and ask the user to choose.
+
+After each step, keep going while the next action is yours. Stop only for the operator, a refusal, or a finished task.
 
 ## Use a command before you reason
 
@@ -34,6 +45,13 @@ When the user asks you to make or check a change with Haydn and names no run, st
 2. When `git branch --show-current` names the repository's default branch, run `git switch -c task/NAME` before you edit, and stay on that branch until delivery. Do not do the work on the default branch.
 3. Open the run with an `open` request to `scripts/haydn coordinator` ([coordinator requests](references/coordinator.md)). Scope it to the paths the task needs. Keep the returned run ID.
 4. Make the change, then follow the `verify` skill and the run's `next_action` below. Report the change as verified only from a receipt, and commit only when the run allows it.
+
+## Ask the operator once
+
+Every request for the operator costs the user attention, so batch what one confirmation can cover:
+
+- When `approve` would need Docker flags, or a receipt shows a program missing, show the [runner setup](references/cli.md#operator-only-commands) command once: `setup runner --image IMAGE` for containers, `setup runner --tool NAME` for host processes. Later approvals then need no runner flags.
+- With a container runner, show `approve ... --standing 10` the first time you need a verifier approved. Later candidates of this run then arrive `approved`, and you launch them with `continue`. Say what the number means and that `revoke-standing` withdraws it. Never suggest it for a host process.
 
 ## Resume a run
 

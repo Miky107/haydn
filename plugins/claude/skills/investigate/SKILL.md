@@ -1,11 +1,22 @@
 ---
 name: investigate
-description: Understand unfamiliar code or find the cause of a failure using recorded facts about exact Git trees. Use when the user asks how something works, why a test or build fails, or what a change affected.
+description: Explains unfamiliar code and finds the cause of failures using facts recorded about exact Git trees. Use when the user asks how something works, how systems connect, why a test or build fails, or what a change affected.
 ---
 
 # Investigate code or a failure
 
 Investigation goes wrong when a guess is treated as a finding. Pin the content, collect facts with Haydn, and keep hypotheses separate from observations.
+
+## Start with these commands
+
+Run them before you read source files or delegate. Without them nothing ties your answer to a version of the code.
+
+For **each** repository the question touches, from its directory:
+
+1. `scripts/haydn review --repo . --base HEAD --candidate HEAD` returns its tree ID.
+2. `scripts/haydn discover --repo . --policy-ref TREE_ID` returns its rules and verifiers.
+
+When you delegate, give each helper the repository path, the tree ID, and `read-source` and `structural` as the commands to use. If a command refuses (no commit yet, not a Git repository), report the refusal, continue by reading files, and mark those findings as unpinned.
 
 ## 1. Pin what you are looking at
 
@@ -38,4 +49,4 @@ Find the verifier with `discover`, then run it on the exact tree through the `ve
 
 ## 5. Report
 
-State the cause only when a fact supports it, with the tree ID and source range. Otherwise report the leading hypothesis, the evidence for and against it, and the next fact to collect.
+Open with the tree ID of every repository you examined, or say which one you could not pin and why. State the cause only when a fact supports it, with the tree ID and source range. Otherwise report the leading hypothesis, the evidence for and against it, and the next fact to collect.

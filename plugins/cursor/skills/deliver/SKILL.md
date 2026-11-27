@@ -1,6 +1,6 @@
 ---
 name: deliver
-description: Check that an exact candidate tree meets its run's delivery requirements and have the operator record delivery. Use when the user asks whether a change is ready to ship or merge, or asks to deliver a Haydn run.
+description: Checks that an exact candidate tree meets its run's delivery requirements and has the operator record delivery. Use when the user asks whether a change is ready to ship or merge, or asks to deliver a Haydn run.
 ---
 
 # Deliver a local candidate

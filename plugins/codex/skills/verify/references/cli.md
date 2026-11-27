@@ -2,6 +2,8 @@
 
 Every command prints one JSON document on standard output and exits non-zero with a message on standard error when it refuses. Call the wrapper `scripts/haydn` from the skill directory. Pass each ref, path, and ID as a separate shell argument.
 
+Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [performance comparisons](#performance-comparisons) · [operator-only commands](#operator-only-commands) · [gates and host hooks](#gates-and-host-hooks) · [identities](#identities) · [errors](#errors)
+
 ## Read-only facts
 
 | Question | Command |
@@ -124,7 +126,8 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 
 | Decision | Command |
 | --- | --- |
-| Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID [--docker-bin PATH --docker-socket PATH --runner-image sha256:ID] [--runtime container\|process\|auto]` |
+| Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID [--standing USES] [--docker-bin PATH --docker-socket PATH --runner-image sha256:ID] [--runtime container\|process\|auto] [--process-path DIRS]` |
+| Remember the runner, so approving needs no runner flags | `setup runner [--repo PATH] [--image IMAGE] [--docker-bin PATH] [--docker-socket PATH] [--tool NAME]... [--path DIR]...` |
 | Change the run's allowed paths | `revise-scope --run RUN_UUID --revision REV --request-id UUID (--scope PATH... \| --all) --reason TEXT` |
 | Change the requested outcome and criteria | `revise-task --run RUN_UUID --revision REV --request-id UUID --outcome TEXT [--criterion TEXT...] --reason TEXT` |
 | Move the run to another policy tree | `revise-policy --run RUN_UUID --revision REV --request-id UUID --policy-ref REF --reason TEXT` |
@@ -140,6 +143,10 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 | Close a settled run and clean up its containers | `run archive --run RUN_UUID [--docker-bin PATH --docker-socket PATH]` |
 | Reclaim payloads and request records past their retention | `artifact prune [--store PATH]` |
 
+`--standing USES` (1 to 100) also approves that many later attempts of the same verifier in the same run, on the same container runner, without another confirmation: such an attempt is reserved already `approved` and `status` names its `standing_approval` and the uses left. It ends when the verifier, policy tree, run paths or task change; a paused run uses none; a host process never gets one. `revoke-standing --run RUN_UUID` withdraws every one of them. It only narrows authority, so you may run it.
+
+`setup runner` writes the `[runner]` table of the operator's user config (`~/.config/haydn/config.toml`): the container client, socket and image ID, and the directories a host process searches before the system ones (`--tool npm` saves where `npm` is on the operator's `PATH`). `--repo` limits the image and directories to one repository. Flags on `approve` override it.
+
 ## Gates and host hooks
 
 The root `.haydn.toml` sets each delivery gate under `[gates]` (`verification`, `generated`, `findings`, `scope`, `review`, `budgets`, `external_approvals`) to `error` (the default; it blocks), `warning` (reported in `gate_warnings`, preview and deliver, never blocking) or `off`. A `[[gates.verifiers]]` entry (`verifier`, `mode`) sets one verifier's mode; otherwise the pinned preset's gate for a verifier it supplies applies, then the class mode. A nested policy may only tighten a gate. `deliver` records each warning it passed in `delivery_waivers`; report them.
@@ -147,6 +154,8 @@ The root `.haydn.toml` sets each delivery gate under `[gates]` (`verification`, 
 A run is bound to the checkout and branch it opened in; open it on a branch of its own, and on the default branch run `git switch -c task/NAME` first. A run that did open on the default branch may still switch that checkout to a branch of its own: that is not drift and clears `default_branch`, so do not wave it through at delivery. From any other branch, leaving it (another branch or a detached head) reports `branch_changed`; switch back. The `worktree` gate (default `warning`) covers work on another branch, in another checkout of the repository, or on its default branch; `status` lists it under `worktree`. At `error` it holds delivery, and the pre-tool-use hook denies edits and commits made outside the bound checkout and branch.
 
 The plugin installs host hooks that run `hook stop`, `hook pre-tool-use` and, where the host has it, `hook session-start` with the host's hook JSON on standard input. A stop is held while an `error` gate you can act on is unmet, and the reason names the next action: take it rather than stopping. When the root `[hooks]` table sets `scope_edits` or `undelivered_commits`, an edit outside the run's scope or a `git commit`/`git push` of an undelivered candidate is denied. Without a store, an active run or `[hooks] enabled`, every hook allows. Never work around a denial; report it.
+
+At session start the hook also says what is open: the one run bound to this checkout and branch, with its next action, to continue; otherwise the open runs, for the user to choose; or, in a repository that declares verifiers and has no open run, that a task that changes files starts one. A run is bound only on a branch other than the default one.
 
 The root `[handoff]` table sets `after_compactions` and `after_attempts`. The session-start hook records each context compaction against the active run; one the host reports twice within five seconds counts once. Once either count reaches its limit, `status` reports `handoff` (`reason`, `count`, `limit`, and the `haydn handoff` `argv` once the run has an attempt) and the session-start hook adds the same advice to the session's context: run the handoff and continue in a fresh session from its packet.
 

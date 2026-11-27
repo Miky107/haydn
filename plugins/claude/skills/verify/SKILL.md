@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Find the repository's own verifier for an exact Git tree, reserve it in a Haydn run, and read its isolated execution receipt. Use when the user asks to test, check, lint, or verify a change, or when a run is missing a verification.
+description: Finds the repository's own verifier for an exact Git tree, reserves it in a Haydn run, and reads its isolated execution receipt. Use when the user asks to test, check, lint or verify a change, or when a run is missing a verification.
 ---
 
 # Verify a Git tree
@@ -27,7 +27,7 @@ Use the run the user named. Otherwise open one with an `open` request to `script
 
 1. Reserve the declared verifier by ID, or submit a `propose` request with the exact argument vector and criterion.
 2. Inspect the run and show the operator the subject tree, verifier, policy source, and command.
-3. The operator approves the attempt and runner in a terminal with `approve` ([operator-only](references/cli.md#operator-only-commands)). Wait for the operator to report it. If no container runtime or runner image is available, the operator may approve with `--runtime process`; report the isolation warning to the user, and any control the receipt's `enforcement` marks `not enforced`. `--runtime` takes only `container`, `process` or `auto`. A host process sees only `/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin`: if a receipt shows exit 127 and `command not found`, report that the program is outside that `PATH`; it is not a failure of the change.
+3. Read the attempt in `status`. If it is already `approved` under a `standing_approval`, go to launch. Otherwise the operator approves the attempt and runner in a terminal with `approve` ([operator-only](references/cli.md#operator-only-commands)). With a container runner, add `--standing 10` to the command you show, and say that it also covers up to ten later candidates of this run and that `revoke-standing` withdraws it. Wait for the operator to report it. If no container runtime or runner image is available, the operator may approve with `--runtime process`; report the isolation warning to the user, and any control the receipt's `enforcement` marks `not enforced`. `--runtime` takes only `container`, `process` or `auto`. A host process sees only `/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin`: if a receipt shows exit 127 and `command not found`, report that the program is outside that `PATH`; it is not a failure of the change. Show the operator `setup runner --tool NAME` once, so that program's directory is searched from the next approval on.
 
 Each reservation charges the run's `attempts` budgets. Report the tokens or cost you observed with a `report_usage` request, and read the state with `scripts/haydn budget --run RUN_UUID`. On `budget_exhausted`, `deadline_expired` or `budget_held`, stop and report it; raising a limit is the operator's decision ([budgets and deadlines](references/coordinator.md#budgets-and-deadlines)).
 

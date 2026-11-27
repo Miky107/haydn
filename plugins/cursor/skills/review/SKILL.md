@@ -1,6 +1,6 @@
 ---
 name: review
-description: Review a candidate Git tree against an approved baseline and the repository's rules, with findings validated against exact source locations. Use when the user asks for a code review, a correctness or security review, or an independent review for a Haydn run.
+description: Reviews a candidate Git tree against an approved baseline and the repository's rules, with findings validated against exact source locations. Use when the user asks for a code review, a correctness or security review, or an independent review for a Haydn run.
 ---
 
 # Review a candidate

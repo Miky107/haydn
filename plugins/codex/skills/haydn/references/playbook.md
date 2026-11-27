@@ -4,7 +4,7 @@ One run, from a request to a delivered tree. Every step is a Haydn command; its 
 
 ## Start or resume
 
-1. A run already exists: run `scripts/haydn status --run RUN_UUID` and go to the loop. If the run ID is ambiguous, ask; `scripts/haydn runs list` shows what the store holds.
+1. A run already exists: take its ID from the session start when it names the only run for this checkout and branch, or from the user. Run `scripts/haydn status --run RUN_UUID` and go to the loop. If the run ID is ambiguous, ask; `scripts/haydn runs list` shows what the store holds.
 2. A new task: run `scripts/haydn version`, then `scripts/haydn discover --repo . --policy-ref REF` for the rules and verifiers that apply.
 3. Pin the content: `scripts/haydn review --repo . --base REF --candidate REF` resolves both refs to tree IDs. Use tree IDs from here on.
 4. Open the run with an `open` request to `scripts/haydn coordinator` ([coordinator requests](coordinator.md)) and keep its run ID.
