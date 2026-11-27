@@ -39,7 +39,7 @@ with its message, and do not retry with different inputs to get past it.
 
 Every command that asks for confirmation at an interactive terminal is
 an operator command, and so is `artifact prune`, which is irreversible:
-`approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`,
+`approve`, `setup runner`, `revise-scope`, `revise-task`, `revise-policy`, `decide`,
 `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested
 `evaluate record`, `deliver`, `external approve`, `transfer export`,
 `transfer import`, `run archive`, and `artifact prune`. Do not run

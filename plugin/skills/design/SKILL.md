@@ -1,6 +1,6 @@
 ---
 name: design
-description: Develop a design decision for a repository change from its existing architecture, rules, and primary sources before writing code. Use when the user asks how to build, structure, or change something, or asks for an ADR.
+description: Develops a design decision for a repository change from its existing architecture, rules and primary sources before code is written. Use when the user asks how to build, structure or change something, wants a new repository or tool designed, or asks for an ADR.
 ---
 
 # Develop a design decision
@@ -8,6 +8,8 @@ description: Develop a design decision for a repository change from its existing
 A design is only as good as the facts it rests on. Establish the facts with Haydn first, then reason about the options.
 
 ## 1. Establish what applies
+
+Run these commands first, once for each repository the change touches. A new repository with no commit has no tree to pin: say so, take the rules from the repositories it must fit with, and run `discover` on it after its first commit.
 
 1. Pin the baseline: `scripts/haydn review --repo . --base BASE_REF --candidate BASE_REF` returns its tree ID. Use that tree ID from here on.
 2. Run `scripts/haydn discover --repo . --policy-ref BASE_TREE --scope PATH` for each area the change touches. Add `--intent TERM` (for example `test`, `lint`, `build`) to narrow the search.
