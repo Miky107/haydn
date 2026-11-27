@@ -67,6 +67,15 @@ def schema_errors(value, schema, root=None, at="$"):
     return errors
 
 
+# The suites exercise the operator's confirmations, so their shared config keeps
+# every decision manual; tests of automatic decisions set their own.
+_CONFIG = tempfile.TemporaryDirectory(prefix="haydn-test-config-")
+(Path(_CONFIG.name) / "haydn").mkdir()
+(Path(_CONFIG.name) / "haydn" / "config.toml").write_text(
+    '[automation]\napproval = "manual"\ndelivery = "manual"\n', encoding="utf-8")
+os.environ["XDG_CONFIG_HOME"] = _CONFIG.name
+
+
 class Fixture:
     def __init__(self, directory):
         self.repo = Path(directory) / "repo"

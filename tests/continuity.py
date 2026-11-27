@@ -5,11 +5,12 @@ what the operator confirms once (ADR 0056, the `[runner]` config).
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 import uuid
 
-from conformance import Fixture, opening, request
+from conformance import Fixture, docker_argv, opening, request
 
 TARGET = "refs/haydn-test/target"
 RUNNER = os.environ.get("HAYDN_TEST_RUNNER")
@@ -31,14 +32,21 @@ class ContinuityCase(unittest.TestCase):
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)
         self.env = {**os.environ, "XDG_CONFIG_HOME": str(self.folder / "config")}
+        self.configure('[automation]\napproval = "manual"\ndelivery = "manual"\n')
 
-    def commit(self, toml=None, script="true\n"):
+    def configure(self, text):
+        config = self.folder / "config" / "haydn" / "config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(text, encoding="utf-8")
+
+    def commit(self, toml=None, script="true\n", files=None):
         git = self.fixture.git
         git("symbolic-ref", "HEAD", "refs/heads/main")
         self.fixture.tree({
             ".haydn.toml": toml or policy(),
             "CONTRIBUTING.md": "Run the unit check before delivery.\n",
             "test.sh": script,
+            **(files or {}),
         })
         commit = git("commit-tree", git("write-tree"), "-m", "baseline")
         git("update-ref", "HEAD", commit)
@@ -99,7 +107,7 @@ class SessionStartTests(ContinuityCase):
         missing = self.folder / "none" / "runs.sqlite3"
         for store in (missing, None):
             advice = self.advice(store)
-            self.assertIn("no run is open", advice)
+            self.assertIn("No run is open", advice)
             self.assertIn("unit", advice)
         self.assertFalse(missing.exists())
 
@@ -179,6 +187,161 @@ class RunnerConfigTests(ContinuityCase):
             "approve", "--store", self.fixture.store, "--run", run, "--attempt", attempt,
             "--runtime", "process", "--standing", "3", check=False, env=self.env)
         self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(self.status(run)["current_attempt"]["disposition"], "reserved")
+
+
+class DocumentedCommandTests(ContinuityCase):
+    def test_a_repository_without_a_policy_names_its_documented_tests(self):
+        git = self.fixture.git
+        git("symbolic-ref", "HEAD", "refs/heads/main")
+        self.fixture.tree({"package.json": '{"scripts": {"test": "node --test"}}\n'})
+        git("update-ref", "HEAD", git("commit-tree", git("write-tree"), "-m", "baseline"))
+        advice = self.advice()
+        self.assertIn("`node --test` in package.json", advice)
+        self.assertIn("propose that documented command", advice)
+
+
+@unittest.skipUnless(RUNNER, "requires a local Docker runner")
+class AutomaticTests(ContinuityCase):
+    def setUp(self):
+        super().setUp()
+        runner = json.loads(RUNNER)
+        options = dict(zip(runner[::2], runner[1::2]))
+        self.runner = (
+            "[runner]\n"
+            f'docker_bin = "{options["--docker-bin"]}"\n'
+            f'docker_socket = "{options["--docker-socket"]}"\n'
+            f'image = "{options["--runner-image"]}"\n'
+        )
+        self.configure(self.runner)
+
+    def step(self, run):
+        return json.loads(self.fixture.cli(
+            "continue", "--store", self.fixture.store, "--run", run,
+            "--request-id", str(uuid.uuid4()), "--max-transitions", "10", env=self.env).stdout)
+
+    def start(self, toml=None):
+        self.commit(toml)
+        self.branch("task/auto")
+        run = self.open()
+        self.reserve(run)
+        return run
+
+    def drive(self, run):
+        for _ in range(20):
+            report = self.step(run)
+            if report["stop"]["reason"] != "repeated":
+                return report
+        self.fail(report)
+
+    def test_a_passing_check_is_approved_and_delivered_without_the_operator(self):
+        run = self.start()
+        self.assertEqual(self.status(run)["next_action"]["action"], "approve_automatically")
+        report = self.drive(run)
+        self.assertEqual(report["stop"]["reason"], "delivered", report)
+        state = self.fixture.request(request("inspect", run_id=run))
+        self.assertTrue(state["attempts"][-1]["automatic"], state)
+
+    def test_a_failing_check_is_not_delivered(self):
+        self.commit(script="exit 1\n")
+        self.branch("task/auto")
+        run = self.open()
+        self.reserve(run)
+        report = self.drive(run)
+        self.assertEqual(report["next_action"]["action"], "interpret_receipt", report)
+
+    def test_the_policy_can_keep_approval_and_delivery_manual(self):
+        run = self.start(policy(extra='[verification]\napproval = "manual"\n'))
+        self.assertEqual(self.status(run)["next_action"]["action"], "await_approval")
+        self.assertEqual(self.step(run)["stop"]["reason"], "needs_operator")
+
+    def test_a_delivery_the_policy_keeps_manual_waits_for_the_operator(self):
+        manual = policy().replace(
+            "independent_review = false\n",
+            'independent_review = false\nconfirmation = "manual"\n')
+        report = self.drive(self.start(manual))
+        self.assertEqual(report["next_action"]["action"], "deliver", report)
+        self.assertEqual(report["next_action"]["commands"][-1]["actor"], "operator")
+
+    def environment(self, toml='files = ["tool.sh"]\n[resources]\ntimeout_seconds = 90\n'):
+        base = json.loads(RUNNER)
+        image = dict(zip(base[::2], base[1::2]))["--runner-image"]
+        # A local tag, so the build needs no registry.
+        subprocess.check_call([*docker_argv(base), "tag", image, "haydn-test-base:local"])
+        return {
+            ".haydn/Dockerfile": "FROM haydn-test-base:local\nCOPY tool.sh /usr/local/bin/repo-tool\n"
+                                 "RUN chmod 755 /usr/local/bin/repo-tool\n",
+            ".haydn/environment.toml": toml,
+            "tool.sh": "#!/bin/sh\necho from-the-environment\n",
+        }
+
+    def attempt(self, run):
+        return self.fixture.request(request("inspect", run_id=run))["attempts"][-1]
+
+    def test_an_approved_environment_verifies_and_delivers_on_its_own(self):
+        self.configure("")
+        self.commit(script="repo-tool\n", files=self.environment())
+        self.branch("task/auto")
+        run = self.open()
+        self.reserve(run)
+        report = self.drive(run)
+        self.assertEqual(report["stop"]["reason"], "delivered", report)
+        attempt = self.attempt(run)
+        self.assertTrue(attempt["environment"]["approved"], attempt)
+        self.assertEqual(attempt["receipt"]["limits"]["timeout_seconds"], 90, attempt)
+
+    def test_an_environment_the_candidate_writes_leaves_delivery_to_the_operator(self):
+        self.configure("")
+        self.commit(script="repo-tool\n")
+        self.branch("task/auto")
+        run = self.open()
+        self.reserve(run, self.fixture.tree(self.environment()))
+        report = self.drive(run)
+        self.assertEqual(report["next_action"]["action"], "deliver", report)
+        self.assertEqual(report["next_action"]["commands"][-1]["actor"], "operator")
+        self.assertFalse(self.attempt(run)["environment"]["approved"])
+
+    def test_a_changed_check_script_beside_the_environment_needs_the_operator(self):
+        self.configure("")
+        files = {**self.environment(), ".haydn/check.sh": "repo-tool\n"}
+        self.commit(script="sh .haydn/check.sh\n", files=files)
+        self.branch("task/auto")
+        run = self.open()
+        self.reserve(run, self.fixture.tree({".haydn/check.sh": "true\n"}))
+        report = self.drive(run)
+        self.assertEqual(report["next_action"]["commands"][-1]["actor"], "operator", report)
+        self.assertFalse(self.attempt(run)["environment"]["approved"])
+
+    def test_without_an_environment_or_image_continue_says_what_is_missing(self):
+        self.configure("")
+        run = self.start()
+        result = self.fixture.cli(
+            "continue", "--store", self.fixture.store, "--run", run,
+            "--request-id", str(uuid.uuid4()), "--max-transitions", "10", env=self.env)
+        self.assertIn(".haydn/Dockerfile", result.stderr)
+        self.assertEqual(self.status(run)["current_attempt"]["disposition"], "reserved")
+
+    def test_a_declared_time_limit_stops_a_run_that_exceeds_it(self):
+        self.configure("")
+        limit = 'files = ["tool.sh"]\n[resources]\ntimeout_seconds = 3\n'
+        self.commit(script="sleep 30\n", files=self.environment(limit))
+        self.branch("task/auto")
+        run = self.open()
+        self.reserve(run)
+        self.drive(run)
+        attempt = self.attempt(run)
+        self.assertEqual(attempt["receipt"]["outcome"], "deadline_exceeded", attempt)
+
+    def test_the_operator_config_can_keep_approval_manual(self):
+        self.configure('[automation]\napproval = "manual"\n' + self.runner)
+        run = self.start()
+        self.assertEqual(self.status(run)["next_action"]["action"], "await_approval")
+
+    def test_a_paused_run_is_approved_by_nobody(self):
+        run = self.start()
+        self.fixture.cli("pause", "--store", self.fixture.store, "--run", run,
+                         "--request-id", str(uuid.uuid4()), env=self.env)
+        self.assertEqual(self.step(run)["stop"]["reason"], "needs_operator")
         self.assertEqual(self.status(run)["current_attempt"]["disposition"], "reserved")
 
 
