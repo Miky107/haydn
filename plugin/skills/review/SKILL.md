@@ -17,7 +17,7 @@ These steps are yours to follow with or without the tool. Where a step names a `
 | Authentication, authorization, secrets, input handling, dependencies | [security](references/playbook-security.md) |
 | Faster, cheaper, or a performance claim | [performance](references/playbook-performance.md) |
 
-Follow the matching playbook before you act: it is a section of this skill (also a file under `references/`). Copy its steps into your task list, and mark each with its evidence or why it does not apply. [Principles](references/principles.md) apply to all of them; [roles](references/roles.md) say when to delegate.
+Follow the matching playbook before you act: it is a section of this skill (also a file under `references/`). Copy its steps into your task list, and mark each with its evidence or why it does not apply. [Review cases](references/cases-review.md) say what to do in common situations and which command gives each fact. [Principles](references/principles.md) apply to all of them; [roles](references/roles.md) say when to delegate.
 
 When a finding is about what a user sees, [check the running application](references/app-checks.md) instead of inferring it.
 

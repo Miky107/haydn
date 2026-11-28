@@ -14,6 +14,9 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | What has the team written down about this code, and is it still current? | `notes --repo . [--ref REF] [--query WORDS] [--path PATH]` |
 | Record a decision, a trap or the user's correction, anchored to the current commit | `notes add [--repo PATH] --id ID --kind decision\|trap\|correction [--path PATH]... TEXT` |
 | Why is a path the way it is: commits, change requests, notes and citing documents | `trace [--repo PATH] [--ref REF] --path PATH [--lines FIRST,LAST]` |
+| Which documents cite the files a change touches | `mentions [--repo PATH] --base REF --candidate REF` |
+| Which images, services and tool versions the repository declares | `environment facts [--repo PATH] [--ref REF]` |
+| Is a ticket complete, with proofs and real `path:line` citations | `ticket lint [--repo PATH] [--ref REF] [FILE]` (exit 1 on a problem) |
 | What exactly is this source on that tree? | `read-source --repo . --tree TREE_ID --path PATH` |
 | What changed between two trees, pinned to tree IDs? | `review --repo . --base REF --candidate REF` |
 | Which functions and calls changed? | `structural --repo . --base TREE_ID --candidate TREE_ID [--run RUN_UUID --store PATH]` |
@@ -77,6 +80,8 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Draft a PR comment, issue comment or ticket update for the operator to approve | `external draft [--store PATH] --run RUN_UUID --revision REV --request-id UUID --target pr_comment\|issue_comment\|ticket_update --target-ref REF [--body-file FILE]` |
 | Record where you published an approved draft | `external record-published [--store PATH] --run RUN_UUID --draft DRAFT_UUID --request-id UUID --body-file FILE --url URL` |
 | What do a pull request's head, checks, base checks and open threads show? Records nothing | `change status [--repo PATH] --change OWNER/REPO#N` |
+| Wait until a pull request's checks finish, at most N minutes | `change watch [--repo PATH] --change N [--minutes 30]` |
+| What did the run verify on its latest tree, and what is open, as Markdown | `report [--run RUN_UUID]` |
 | Record the reviewers, approvals and checks the provider shows for the change request | `external approvals [--store PATH] --run RUN_UUID --request-id UUID --change OWNER/REPO#N` |
 | What would a commit, the index, the working tree or a patch need before delivery? | `preview [--store PATH] --run RUN_UUID --request-id UUID (--subject TREE_ID \| --staged \| --working-tree [--include PATH]... \| --patch FILE --base TREE_ID)` |
 

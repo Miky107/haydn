@@ -39,7 +39,7 @@ Chosen design, rejected options, rollback.
 
     When the ticket is picked up, each acceptance line becomes a [run criterion](coordinator.md#acceptance-criteria) with the same identifier.
 
-11. Check each criterion can fail: say what observation would show it unmet. A criterion no check or person can settle is rewritten.
+11. Check each criterion can fail: say what observation would show it unmet. A criterion no check or person can settle is rewritten. Then `scripts/haydn ticket lint --ref TREE FILE` until it reports no problem: every section, a proof for each criterion, every cited `path:line` on the tree.
 12. **Publish** through a [draft](cli.md#run-state) the operator approves. When tickets are implemented in parallel, declare each one's written paths as an [assignment](coordinator.md#parallel-assignments).
 
 ## Pin before you design

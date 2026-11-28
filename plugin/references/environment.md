@@ -4,7 +4,7 @@ Haydn builds one container image from the candidate and runs the verifier inside
 
 ## Write it
 
-1. Find how this repository is already built: a development container definition, a `Dockerfile`, the images and setup steps of its CI workflows, a Nix flake, its build files and README. Read each with `read-source`. Reuse the same base image, tool versions and commands.
+1. Run `scripts/haydn environment facts`: the images, services and tool versions the repository's CI, development container, compose and version files already declare, each with its file and line. Read those lines with `read-source` and reuse the same base image, versions and commands. Look further (a Nix flake, build files, the README) only for what it leaves out.
 2. Write `.haydn/Containerfile` (a `.haydn/Dockerfile` also works). It downloads every tool and dependency the check needs, because the run has **no network**.
 3. Write `.haydn/environment.toml`:
 
@@ -33,7 +33,7 @@ work_mib = 4096         # a writable, executable /work; none by default
 
 A database, broker or other server runs in the same container as the checks. Nothing outside the repository has to know about it.
 
-1. Install the server in the image: start from its official image, or install it with the base image's package manager, using the version the repository already uses (compose file, CI service, deployment definition).
+1. Install the server in the image: start from its official image, or install it with the base image's package manager, at the version `environment facts` lists under `services`.
 2. Write a script under `.haydn/` that creates the data under `/tmp`, starts the server in the background, waits until it answers, loads what the tests need, and then runs the repository's test command. Its exit status must be the tests' exit status.
 3. Make that script the check: `check NAME --source FILE -- sh .haydn/SCRIPT`, where `FILE` documents the command the script runs.
 4. Declare the limits the server needs; the defaults are too small for most.
