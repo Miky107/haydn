@@ -141,11 +141,17 @@ pub(super) enum Input {
         /// at `$HAYDN_INPUT`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input: Option<String>,
+        /// The subject is a deliberately broken variant, run to see whether
+        /// the check catches it; its failure shows nothing about the change.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        probe: bool,
     },
     Propose {
         binding: Binding,
         source: String,
         subject: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        probe: bool,
     },
     ArmCheckpoint {
         /// Defaults to `verifier_launch`; a run pause is requested with `pause`.

@@ -1063,6 +1063,7 @@ impl Line<'_> {
                     verifier: "VERIFIER_ID".to_owned(),
                     subject: "SUBJECT_TREE".to_owned(),
                     input: None,
+                    probe: false,
                 },
             )?,
         })

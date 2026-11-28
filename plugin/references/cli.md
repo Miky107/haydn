@@ -65,6 +65,7 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Record a behavior delivery must wait for | `criterion add [--store PATH] [--run RUN_UUID] --id ID (--check VERIFIER [--case NAME] \| --attest WHO) [--existing] STATEMENT` |
 | Run one check on the working copy and wait for the result | `check [--store PATH] [--run RUN_UUID] VERIFIER [--subject TREE_ID] [--source FILE -- COMMAND ARGS...]` |
 | Withdraw a publication admission | `publish revoke [--run RUN_UUID]` |
+| Which changed logic do the checks miss? Mutates added lines and runs the check on each | `mutants [--run RUN_UUID] VERIFIER [--base TREE] [--max 8] [--source FILE -- COMMAND ARGS...]` |
 | Admit a slice of parallel work, or retire it | `assignment add [--run RUN_UUID] --into BRANCH --branch WORK_BRANCH --writes PATH... [--after ID]...`; `assignment retire [--run RUN_UUID] --assignment ID REASON` |
 | Where does a run stand, and what runs next? | `status [--store PATH] [--run RUN_UUID]` |
 | Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] [--run RUN_UUID] [--request-id ID] [--max-transitions N]` |

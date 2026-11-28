@@ -331,6 +331,19 @@ class AutomaticTests(ContinuityCase):
         state = self.fixture.request(request("inspect", run_id=run))
         self.assertTrue(state["attempts"][-1]["automatic"], state)
 
+    def test_mutants_of_the_change_are_caught_or_survive_and_the_run_ends_on_the_candidate(self):
+        # test.sh fails only when the flag the change adds is broken.
+        self.commit(script='grep -q "limit = 10" app.sh\n', files={"app.sh": "limit = 1\n"})
+        self.branch("task/auto")
+        self.fixture.cli("start", "--store", self.fixture.store)
+        (self.fixture.repo / "app.sh").write_text("limit = 10\nready = true\n", encoding="utf-8")
+        report = json.loads(self.fixture.cli(
+            "mutants", "--store", self.fixture.store, "unit", env=self.env).stdout)
+        self.assertEqual([m["after"] for m in report["survived"]], ["ready = false"], report)
+        self.assertEqual(report["candidate_check"]["attempt"]["outcome"], "command_succeeded")
+        status = json.loads(self.fixture.cli("status", "--store", self.fixture.store).stdout)
+        self.assertEqual(status["current_attempt"]["outcome"], "command_succeeded")
+
     def test_a_failing_check_is_not_delivered(self):
         self.commit(script="exit 1\n")
         self.branch("task/auto")

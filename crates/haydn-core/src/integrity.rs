@@ -133,6 +133,11 @@ fn expectation(path: &Path) -> bool {
             .is_some_and(|extension| matches!(extension, "snap" | "golden"))
 }
 
+/// A test or test support file, by its path's naming conventions.
+pub fn is_test_path(path: &str) -> bool {
+    test(Path::new(path))
+}
+
 fn test(path: &Path) -> bool {
     let directory = path.parent().is_some_and(|parent| {
         parent.components().any(|part| {

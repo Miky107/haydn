@@ -205,7 +205,8 @@ fn shortfall(run: &Run, criterion: &Criterion, subject: Option<&str>) -> Option<
         Proof::Check { verifier, case } => {
             let case = case.as_deref();
             let mut passed = run.attempts.iter().filter(|attempt| {
-                Some(attempt.subject.as_str()) == subject
+                !attempt.probe
+                    && Some(attempt.subject.as_str()) == subject
                     && (attempt.source == ".haydn.toml" || run.bindings.is_empty())
                     && observed(attempt, verifier, case) == Some(true)
             });
@@ -220,6 +221,7 @@ fn shortfall(run: &Run, criterion: &Criterion, subject: Option<&str>) -> Option<
             let failed = std::iter::once(first).chain(passed).any(|green| {
                 run.attempts.iter().any(|red| {
                     Some(red.subject.as_str()) != subject
+                        && !red.probe
                         && red.binding == green.binding
                         && observed(red, verifier, case) == Some(false)
                 })

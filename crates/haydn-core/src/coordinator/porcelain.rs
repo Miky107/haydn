@@ -26,6 +26,25 @@ pub fn current_run(
     directory: &Path,
     named: Option<String>,
 ) -> Result<String> {
+    find_run(context, directory, named, false)
+}
+
+/// The run a read in `directory` means: the open one bound to this checkout
+/// and branch, else the one delivered last there.
+pub fn latest_run(
+    context: RunContext<'_>,
+    directory: &Path,
+    named: Option<String>,
+) -> Result<String> {
+    find_run(context, directory, named, true)
+}
+
+fn find_run(
+    context: RunContext<'_>,
+    directory: &Path,
+    named: Option<String>,
+    reading: bool,
+) -> Result<String> {
     if let Some(run) = named {
         return Ok(run);
     }
@@ -40,15 +59,29 @@ pub fn current_run(
         .ok_or("this directory is not a checkout")?;
     let records = context.store.read()?;
     let mut bound = Vec::new();
+    let mut finished: Option<(u64, String)> = None;
     for run in hook::eligible_runs(records.as_ref())? {
         let delivered = unmet::delivered(&run);
         let worked = super::assignments::worked_in(&run, &here).is_some();
-        if !delivered && (session::binds(&run, &here) || worked) {
+        if !(session::binds(&run, &here) || worked) {
+            continue;
+        }
+        if !delivered {
             bound.push(run.id);
+        } else {
+            let renewed = run.lease.map_or(0, |lease| lease.renewed_at_ms());
+            if finished
+                .as_ref()
+                .is_none_or(|(latest, _)| renewed >= *latest)
+            {
+                finished = Some((renewed, run.id));
+            }
         }
     }
     match bound.as_slice() {
         [run] => Ok(run.clone()),
+        // Reading a delivered run's outcome is still useful.
+        [] if reading => finished.map(|(_, run)| run).ok_or_else(|| none().into()),
         [] => Err(none().into()),
         several => Err(format!(
             "several runs are bound to this branch; name one with --run: {}",
@@ -157,6 +190,13 @@ fn full_ref(name: String) -> String {
     }
 }
 
+/// The tree a run's changes are measured from.
+pub fn run_baseline(context: RunContext<'_>, run_id: &str) -> Result<String> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    Ok(run.baseline)
+}
+
 /// The checkout of `run`'s repository that holds `directory`, whose working
 /// copy a check there is about; the run's own checkout otherwise.
 pub fn working_checkout(
@@ -229,6 +269,7 @@ pub fn reserve_check(
     run_id: &str,
     check: CheckChoice,
     subject: &str,
+    probe: bool,
 ) -> Result<Response> {
     let (subject, latest) = {
         let records = context.store.read()?;
@@ -286,6 +327,7 @@ pub fn reserve_check(
             verifier,
             subject,
             input: None,
+            probe,
         },
         CheckChoice::Documented {
             verifier,
@@ -308,6 +350,7 @@ pub fn reserve_check(
             },
             source,
             subject,
+            probe,
         },
     };
     submit_now(context, run_id, input)

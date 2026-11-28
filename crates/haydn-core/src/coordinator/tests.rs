@@ -685,6 +685,7 @@ impl World {
                     verifier: verifier.into(),
                     subject: "main".into(),
                     input: None,
+                    probe: false,
                 },
             },
             None,
@@ -1332,6 +1333,7 @@ fn a_replayed_reservation_charges_once() {
             verifier: "unit".into(),
             subject: "main".into(),
             input: None,
+            probe: false,
         },
     };
     let bytes = serde_json::to_vec(&request).unwrap();
@@ -2687,6 +2689,7 @@ fn archive_removes_the_owned_container_and_preserves_a_replacement() {
             verifier: "unit".into(),
             subject: "main".into(),
             input: None,
+            probe: false,
         },
     })
     .unwrap();

@@ -29,6 +29,7 @@ fn reserve(world: &World, run: &str, request_id: &str, input: Option<&str>) -> R
                 verifier: "unit".into(),
                 subject: "main".into(),
                 input: input.map(str::to_owned),
+                probe: false,
             },
         },
         None,

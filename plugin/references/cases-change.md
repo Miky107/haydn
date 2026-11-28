@@ -14,4 +14,4 @@ Each case: when it applies, what to do, and the command that gives the fact.
 - **Generated files.** Change the source or generator, regenerate, and check with the `generated.ID` verifier; never edit outputs by hand.
 - **The same failure again after a fix.** Do not retry the same idea: list what both attempts assumed and test that assumption (`attribute` for a case's history).
 - **A check that creates resources.** Know how they are cleaned up before running it, and report cleanup apart from the result.
-- **Test strength.** For changed logic, mutate it on purpose (invert a condition, change a boundary) and `check --subject` the mutant tree: a check that still passes does not cover that logic. Add the missing case; never leave a mutant in the code.
+- **Test strength.** `scripts/haydn mutants VERIFIER` breaks the lines the change adds (a comparison, a condition, a boolean), runs the check on each and checks the candidate again last. A mutant in `survived` names changed logic no case covers: add the case and run it again. A mutant that does not build counts as caught; say so when reporting.

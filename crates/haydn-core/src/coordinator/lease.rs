@@ -19,6 +19,10 @@ pub(super) struct Lease {
 }
 
 impl Lease {
+    pub(super) fn renewed_at_ms(&self) -> u64 {
+        self.renewed_at_ms
+    }
+
     /// A reading behind the last renewal keeps the later one.
     pub(super) fn renew(previous: Option<Self>, clock: &dyn Clock) -> Self {
         let now = clock.now_ms();

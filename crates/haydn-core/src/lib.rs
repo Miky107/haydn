@@ -24,6 +24,7 @@ pub mod hooks;
 pub mod integrity;
 pub mod isolation;
 pub mod limits;
+pub mod mutation;
 pub mod notes;
 pub mod outbound;
 pub mod output;

@@ -579,6 +579,46 @@ pub fn snapshot_working_tree(directory: &Path) -> Result<String> {
     Ok(String::from_utf8(tree)?.trim().to_owned())
 }
 
+/// `tree` with the file at `path` replaced by `bytes`, keeping its mode. The
+/// objects are written to the repository; its index and checkout stay as
+/// they are.
+pub fn variant_tree(directory: &Path, tree: &str, path: &str, bytes: &[u8]) -> Result<String> {
+    validate_object(tree)?;
+    validate_path(path)?;
+    let root = git(directory, &["rev-parse", "--show-toplevel"], 4096)?;
+    let root = PathBuf::from(String::from_utf8(root)?.trim_end_matches('\n'));
+    let listed = git(&root, &["ls-tree", "-z", tree, "--", path], 4096)?;
+    let mode = String::from_utf8(listed)?
+        .split(' ')
+        .next()
+        .filter(|mode| matches!(*mode, "100644" | "100755"))
+        .ok_or("the path is not a regular file in the tree")?
+        .to_owned();
+    let blob = git_with(
+        &root,
+        &["hash-object", "-w", "--stdin"],
+        &[],
+        Some(bytes.to_vec()),
+        4096,
+    )?;
+    let blob = String::from_utf8(blob)?.trim().to_owned();
+    validate_object(&blob)?;
+    let scratch = tempfile::tempdir()?;
+    let index = scratch.path().join("index");
+    let environment = [("GIT_INDEX_FILE", index.as_os_str())];
+    git_with(&root, &["read-tree", tree], &environment, None, 4096)?;
+    let entry = format!("{mode},{blob},{path}");
+    git_with(
+        &root,
+        &["update-index", "--cacheinfo", &entry],
+        &environment,
+        None,
+        4096,
+    )?;
+    let written = git_with(&root, &["write-tree"], &environment, None, 4096)?;
+    Ok(String::from_utf8(written)?.trim().to_owned())
+}
+
 fn git_executable() -> &'static Path {
     #[cfg(target_os = "macos")]
     {

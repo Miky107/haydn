@@ -635,6 +635,10 @@ enum Command {
         #[command(subcommand)]
         action: PublishAction,
     },
+    /// Break the lines the change adds, one mutant at a time, and run a
+    /// check on each: a mutant it passes names logic no case covers. The
+    /// candidate is checked again last.
+    Mutants(MutantArguments),
     /// Split work into slices that do not write the same paths.
     Assignment {
         #[command(subcommand)]
@@ -1751,19 +1755,47 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
         Some(subject) => subject,
         None => git::snapshot_working_tree(&coordinator::working_checkout(context, &run, &here)?)?,
     };
-    let choice = match check.source {
+    let choice = check_choice(check.verifier, check.source, check.command);
+    check_once(
+        &records,
+        check.store.as_deref(),
+        &run,
+        choice,
+        &subject,
+        false,
+    )
+}
+
+fn check_choice(
+    verifier: String,
+    source: Option<String>,
+    command: Vec<String>,
+) -> coordinator::CheckChoice {
+    match source {
         Some(source) => coordinator::CheckChoice::Documented {
-            verifier: check.verifier,
-            argv: check.command,
+            verifier,
+            argv: command,
             source,
         },
-        None => coordinator::CheckChoice::Declared(check.verifier),
-    };
-    let reserved = coordinator::reserve_check(context, &run, choice, &subject)?;
+        None => coordinator::CheckChoice::Declared(verifier),
+    }
+}
+
+/// Reserve one check on `subject`, take its steps and wait for its result.
+fn check_once(
+    records: &SqliteRunStore,
+    store: Option<&Path>,
+    run: &str,
+    choice: coordinator::CheckChoice,
+    subject: &str,
+    probe: bool,
+) -> Result<CheckReport> {
+    let context = run_context(records)?;
+    let reserved = coordinator::reserve_check(context, run, choice, subject, probe)?;
     if !reserved.is_reserved() {
         return Ok(CheckReport {
             schema_version: 1,
-            run_id: run,
+            run_id: run.to_owned(),
             refused: Some(reserved),
             attempt: serde_json::Value::Null,
             no_runner: None,
@@ -1781,7 +1813,7 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
             process_path: None,
         };
         let id = system::RandomIds.new_id();
-        let advanced = advance(&records, check.store.as_deref(), &run, &id, 10, runner)?;
+        let advanced = advance(records, store, run, &id, 10, runner)?;
         if advanced.no_runner.is_some()
             || !advanced.report.waiting()
             || started.elapsed() > CHECK_WAIT
@@ -1794,12 +1826,122 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
     let mut progress = serde_json::to_value(report)?;
     Ok(CheckReport {
         schema_version: 1,
-        attempt: coordinator::latest_observation(context, &run)?,
-        run_id: run,
+        attempt: coordinator::latest_observation(context, run)?,
+        run_id: run.to_owned(),
         refused: None,
         no_runner,
         stop: progress.get_mut("stop").map(serde_json::Value::take),
         next_action: progress.get_mut("next_action").map(serde_json::Value::take),
+    })
+}
+
+#[derive(Args)]
+struct MutantArguments {
+    #[arg(long)]
+    store: Option<PathBuf>,
+    #[arg(long)]
+    run: Option<String>,
+    /// The check each mutant runs, as for `check`.
+    verifier: String,
+    /// The tree the change starts from; the run's baseline when omitted.
+    #[arg(long)]
+    base: Option<String>,
+    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u64).range(1..=40))]
+    max: u64,
+    #[arg(long, requires = "command")]
+    source: Option<String>,
+    #[arg(last = true, requires = "source")]
+    command: Vec<String>,
+}
+
+/// What `mutants` reports.
+#[derive(Serialize)]
+struct MutantReport {
+    schema_version: u32,
+    run_id: String,
+    candidate: String,
+    /// Mutants the check failed on.
+    caught: Vec<MutantOutcome>,
+    /// Mutants the check passed: changed logic no case covers.
+    survived: Vec<MutantOutcome>,
+    /// Mutants that could not be judged, with why.
+    undecided: Vec<MutantOutcome>,
+    /// The check on the candidate itself, run last so the run ends on it.
+    candidate_check: CheckReport,
+}
+
+#[derive(Serialize)]
+struct MutantOutcome {
+    #[serde(flatten)]
+    mutant: haydn_core::mutation::Mutant,
+    tree: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<serde_json::Value>,
+}
+
+fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
+    let records = run_store(arguments.store.clone())?;
+    let context = run_context(&records)?;
+    let here = std::env::current_dir()?;
+    let run = coordinator::current_run(context, &here, arguments.run)?;
+    let checkout = coordinator::working_checkout(context, &run, &here)?;
+    let candidate = git::snapshot_working_tree(&checkout)?;
+    let base = match arguments.base {
+        Some(base) => base,
+        None => coordinator::run_baseline(context, &run)?,
+    };
+    let view = git::GitRepositories.open(&checkout)?;
+    let found = haydn_core::mutation::mutants(
+        view.as_ref(),
+        &base,
+        &candidate,
+        usize::try_from(arguments.max)?,
+    )?;
+    let (mut caught, mut survived, mut undecided) = (Vec::new(), Vec::new(), Vec::new());
+    for mutant in found {
+        let tree = git::variant_tree(&checkout, &candidate, &mutant.path, &mutant.bytes)?;
+        let choice = check_choice(
+            arguments.verifier.clone(),
+            arguments.source.clone(),
+            arguments.command.clone(),
+        );
+        let checked = check_once(
+            &records,
+            arguments.store.as_deref(),
+            &run,
+            choice,
+            &tree,
+            true,
+        )?;
+        let outcome = checked.attempt.get("outcome").cloned();
+        let entry = MutantOutcome {
+            mutant,
+            tree,
+            outcome: outcome.clone().filter(|outcome| !outcome.is_null()),
+        };
+        match outcome.as_ref().and_then(serde_json::Value::as_str) {
+            Some("command_failed") => caught.push(entry),
+            Some("command_succeeded") => survived.push(entry),
+            _ => undecided.push(entry),
+        }
+    }
+    let choice = check_choice(arguments.verifier, arguments.source, arguments.command);
+    let candidate_check = check_once(
+        &records,
+        arguments.store.as_deref(),
+        &run,
+        choice,
+        &candidate,
+        false,
+    )?;
+    Ok(MutantReport {
+        schema_version: 1,
+        run_id: run,
+        candidate,
+        caught,
+        survived,
+        undecided,
+        candidate_check,
     })
 }
 
@@ -2734,7 +2876,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Status { store, run } => {
             let records = run_store(store.clone())?;
             let context = run_context(&records)?;
-            let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
+            let run = coordinator::latest_run(context, &std::env::current_dir()?, run)?;
             emit(&coordinator::status(
                 context,
                 &LocalRunnerOptions::default(),
@@ -2782,6 +2924,7 @@ fn run(cli: Cli) -> Result<()> {
             )?)
         }
         Command::Check(check) => emit(&run_check(check)?),
+        Command::Mutants(arguments) => emit(&run_mutants(arguments)?),
         Command::Publish { action } => match action {
             PublishAction::Admit { store, run } => {
                 let records = run_store(store)?;
@@ -2842,7 +2985,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Report { store, run } => {
             let records = run_store(store)?;
             let context = run_context(&records)?;
-            let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
+            let run = coordinator::latest_run(context, &std::env::current_dir()?, run)?;
             print!("{}", coordinator::report(context, &run)?);
             Ok(())
         }

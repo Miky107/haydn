@@ -103,8 +103,8 @@ pub use performance::{
 use policy::{PolicyRevision, apply_policy_change, workflow_step};
 pub use policy::{WorkflowStep, revise_policy};
 pub use porcelain::{
-    CheckChoice, add_criterion, assign, current_run, latest_observation, report, reserve_check,
-    retire_assignment, start_run, working_checkout,
+    CheckChoice, add_criterion, assign, current_run, latest_observation, latest_run, report,
+    reserve_check, retire_assignment, run_baseline, start_run, working_checkout,
 };
 pub use preview::{PreviewReport, preview};
 pub use publish::{PublishDecision, admit_publication, revoke_publication};
@@ -285,6 +285,10 @@ struct Attempt {
     /// The repository environment the runner image was built from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     environment: Option<AttemptEnvironment>,
+    /// Run on a deliberately broken variant to test the check, never as
+    /// evidence about the change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    probe: bool,
 }
 
 impl Attempt {
@@ -1614,11 +1618,12 @@ fn reserve(
     }
     let repo = repository_for_run(context.repositories, run)?;
     let mut replay = None;
-    let (binding, subject, source) = match selection {
+    let (binding, subject, source, probe) = match selection {
         Input::Reserve {
             verifier,
             subject,
             input,
+            probe,
         } => {
             if let Some(digest) = &input
                 && !run
@@ -1647,12 +1652,13 @@ fn reserve(
                     "requested verifier is unavailable in the selected policy",
                 ));
             };
-            (binding.clone(), subject, ".haydn.toml".to_owned())
+            (binding.clone(), subject, ".haydn.toml".to_owned(), probe)
         }
         Input::Propose {
             binding,
             source,
             subject,
+            probe,
         } => {
             if run
                 .bindings
@@ -1676,7 +1682,7 @@ fn reserve(
             ) {
                 return Ok(reject(error.to_string()));
             }
-            (binding, subject, source)
+            (binding, subject, source, probe)
         }
         _ => return Err("invalid verifier selection".into()),
     };
@@ -1753,6 +1759,7 @@ fn reserve(
         standing_approval: None,
         automatic: false,
         environment: None,
+        probe,
     });
     record_run(tx, context.clock, run, "reserved")?;
     if standing::consume(run).is_some() {
