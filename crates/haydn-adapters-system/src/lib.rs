@@ -12,6 +12,7 @@ pub mod catalogs;
 pub mod config;
 mod confine;
 pub mod github;
+pub mod gitlab;
 pub mod grouping;
 pub mod host;
 pub mod probes;

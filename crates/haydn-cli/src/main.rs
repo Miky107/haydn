@@ -2251,10 +2251,22 @@ const TEST_TRIALS: &str = "HAYDN_TEST_TRIALS";
 const TEST_PROVIDER_REVIEW: &str = "HAYDN_TEST_PROVIDER_REVIEW";
 
 /// GitHub through `gh`; tests name a review file instead.
-fn provider_approvals(change: Option<String>) -> Box<dyn ProviderApprovals> {
-    match std::env::var_os(TEST_PROVIDER_REVIEW) {
-        Some(path) => Box::new(approvals::ReviewFile(path.into())),
-        None => Box::new(github::GitHub::new(change, Box::new(git::GitOrigin))),
+fn provider_approvals(change: Option<String>, repository: &Path) -> Box<dyn ProviderApprovals> {
+    if let Some(path) = std::env::var_os(TEST_PROVIDER_REVIEW) {
+        return Box::new(approvals::ReviewFile(path.into()));
+    }
+    // The origin remote says which provider holds the change.
+    let gitlab = github::OriginRemote::url(&git::GitOrigin, repository)
+        .ok()
+        .flatten()
+        .is_some_and(|url| haydn_adapters_system::gitlab::hosts_project(&url));
+    if gitlab {
+        Box::new(haydn_adapters_system::gitlab::GitLab::new(
+            change,
+            Box::new(git::GitOrigin),
+        ))
+    } else {
+        Box::new(github::GitHub::new(change, Box::new(git::GitOrigin)))
     }
 }
 
@@ -3068,7 +3080,7 @@ fn run(cli: Cli) -> Result<()> {
                 ),
             };
             let repository = repo.canonicalize()?;
-            let provider = provider_approvals(Some(change));
+            let provider = provider_approvals(Some(change), &repository);
             let started = std::time::Instant::now();
             let mut observations = 0u32;
             let report = loop {
@@ -3610,7 +3622,7 @@ fn external(action: ExternalAction) -> Result<()> {
             let store = run_store(store)?;
             emit(&coordinator::observe_approvals(
                 run_context(&store)?,
-                provider_approvals(change).as_ref(),
+                provider_approvals(change, &std::env::current_dir()?).as_ref(),
                 run,
                 request_id,
             )?)
