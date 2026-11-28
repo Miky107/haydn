@@ -554,3 +554,24 @@ pub fn printed_evidence(
         crate::evidence::printed(&text),
     ))
 }
+
+/// Trees a run of this store verified: a passing check, not a probe, on it.
+pub fn verified_trees(context: RunContext<'_>) -> Result<std::collections::BTreeSet<String>> {
+    let mut trees = std::collections::BTreeSet::new();
+    if !context.store.exists() {
+        return Ok(trees);
+    }
+    let records = context.store.read()?;
+    for run in hook::eligible_runs(records.as_ref())? {
+        for attempt in &run.attempts {
+            let passed = attempt
+                .receipt
+                .as_ref()
+                .is_some_and(|receipt| receipt.outcome == Outcome::CommandSucceeded);
+            if passed && !attempt.probe {
+                trees.insert(attempt.subject.clone());
+            }
+        }
+    }
+    Ok(trees)
+}

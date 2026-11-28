@@ -105,7 +105,7 @@ pub use policy::{WorkflowStep, revise_policy};
 pub use porcelain::{
     CheckChoice, add_criterion, assign, current_run, latest_observation, latest_run,
     printed_evidence, report, reserve_check, retire_assignment, run_baseline, start_run,
-    working_checkout,
+    verified_trees, working_checkout,
 };
 pub use preview::{PreviewReport, preview};
 pub use publish::{PublishDecision, admit_publication, revoke_publication};

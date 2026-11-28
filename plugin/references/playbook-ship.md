@@ -16,6 +16,6 @@ Done when the pull request is a draft or ready as the user wants it, its require
 Each pull request builds on the one below it and is verified on its own tree.
 
 - Open them bottom-up, each based on the branch below, each with its own `report`.
-- Only the user merges. When asked which can land, name the run from the bottom that is ready: every one below it ready, none above it needed. A ready one above an unready one waits.
+- Only the user merges. `scripts/haydn change stack --change BOTTOM --change NEXT ...` names, for each, what holds it (no run verified its tree, a failing or pending check, open threads, not built on the one below, still a draft) and `mergeable_in_order`: the ones that can merge from the bottom. Report that; a ready one above an unready one waits.
 - After the one below lands, its branch is gone: retarget the next to the default branch and rebase it, then `check` again. A result on the old tree does not cover the new one.
 - Never force-push a branch someone else reviews; `publish admit` allows only plain pushes.

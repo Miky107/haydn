@@ -1171,6 +1171,18 @@ enum ChangeAction {
         #[arg(long)]
         change: String,
     },
+    /// For a stack of pull requests, bottom first: whether each is built on
+    /// the one below, verified by a run on its exact tree, passing its checks
+    /// and free of open threads, and which ones can merge in order.
+    Stack {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Each pull request, bottom of the stack first.
+        #[arg(long, required = true)]
+        change: Vec<String>,
+    },
     /// Observe again until no check on the head is pending, or the time is
     /// up, so the agent never waits in a loop of its own.
     Watch {
@@ -3087,6 +3099,74 @@ fn run(cli: Cli) -> Result<()> {
             print!("{}", coordinator::report(context, &run)?);
             Ok(())
         }
+        Command::Change {
+            action:
+                ChangeAction::Stack {
+                    repo,
+                    store,
+                    change,
+                },
+        } => {
+            let repository = repo.canonicalize()?;
+            let records = run_store(store)?;
+            let verified = coordinator::verified_trees(run_context(&records)?)?;
+            let view = git::GitRepositories.open(&repository)?;
+            let mut entries = Vec::new();
+            let mut below: Option<String> = None;
+            let mut ready = true;
+            let mut mergeable = Vec::new();
+            for name in change {
+                let review =
+                    provider_approvals(Some(name.clone()), &repository).review(&repository);
+                let mut blockers = Vec::new();
+                let mut head = None;
+                match &review {
+                    Err(error) => blockers.push(format!("provider: {}", error.detail)),
+                    Ok(review) => {
+                        head = Some(review.head.clone());
+                        match view.tree(&review.head) {
+                            Ok(tree) if verified.contains(&tree) => {}
+                            Ok(_) => blockers.push("no run verified this head's tree".to_owned()),
+                            Err(_) => blockers.push(
+                                "the head is not in the local repository; fetch it".to_owned(),
+                            ),
+                        }
+                        for check in coordinator::attribute_checks(review) {
+                            let state = serde_json::to_value(check.attribution)?;
+                            blockers.push(format!(
+                                "check {} ({})",
+                                check.name,
+                                state.as_str().unwrap_or_default()
+                            ));
+                        }
+                        if !review.threads.is_empty() {
+                            blockers.push(format!("{} unresolved threads", review.threads.len()));
+                        }
+                        if let (Some(below), Some(base)) = (&below, &review.base)
+                            && below != base
+                        {
+                            blockers
+                                .push("not built on the pull request below; rebase it".to_owned());
+                        }
+                        if review.draft {
+                            blockers.push("draft; the user marks it ready".to_owned());
+                        }
+                    }
+                }
+                below = head;
+                ready = ready && blockers.is_empty();
+                if ready {
+                    mergeable.push(name.clone());
+                }
+                entries.push(serde_json::json!({"change": name, "blockers": blockers}));
+            }
+            emit(&serde_json::json!({
+                "schema_version": 1,
+                "stack": entries,
+                // The run from the bottom that can merge in order; merging stays the user's.
+                "mergeable_in_order": mergeable,
+            }))
+        }
         Command::Change { action } => {
             let (repo, change, wait) = match action {
                 ChangeAction::Status { repo, change } => (repo, change, None),
@@ -3099,6 +3179,7 @@ fn run(cli: Cli) -> Result<()> {
                     change,
                     Some(std::time::Duration::from_secs(minutes * 60)),
                 ),
+                ChangeAction::Stack { .. } => unreachable!("handled above"),
             };
             let repository = repo.canonicalize()?;
             let provider = provider_approvals(Some(change), &repository);

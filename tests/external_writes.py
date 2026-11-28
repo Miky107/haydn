@@ -199,6 +199,20 @@ class ProviderApprovalTests(ApprovalsCase):
         }), encoding="utf-8")
         return self.approvals(env={"HAYDN_TEST_PROVIDER_REVIEW": str(path)} if env else None)
 
+    def test_a_stack_merges_only_from_the_bottom_while_each_is_ready(self):
+        self.open()
+        path = self.folder / "review.json"
+        path.write_text(json.dumps({"change": "owner/repo#1", "head": self.head, "base": self.old,
+                                    "checks": [{"name": "test", "producer": "ci", "state": "passed"}]}))
+        env = {"HAYDN_TEST_PROVIDER_REVIEW": str(path)}
+        report = json.loads(self.fixture.cli(
+            "change", "stack", "--store", self.fixture.store, "--change", "1", "--change", "2",
+            env=env).stdout)
+        self.assertEqual(report["mergeable_in_order"], [])
+        self.assertIn("no run verified this head's tree", report["stack"][0]["blockers"])
+        # Each pull request's base must be the head of the one below it.
+        self.assertIn("not built on the pull request below; rebase it", report["stack"][1]["blockers"])
+
     def test_only_approvals_on_the_current_head_count(self):
         self.open()
         self.assertEqual(self.preview()[0]["external_approvals"], "provider_approvals_missing")

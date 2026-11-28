@@ -82,6 +82,7 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Draft a PR comment, issue comment or ticket update for the operator to approve | `external draft [--store PATH] --run RUN_UUID --revision REV --request-id UUID --target pr_comment\|issue_comment\|ticket_update --target-ref REF [--body-file FILE]` |
 | Record where you published an approved draft | `external record-published [--store PATH] --run RUN_UUID --draft DRAFT_UUID --request-id UUID --body-file FILE --url URL` |
 | What do a pull request's head, checks, base checks and open threads show? Records nothing | `change status [--repo PATH] --change OWNER/REPO#N` |
+| Which pull requests of a stack can merge in order, and what holds each | `change stack [--repo PATH] --change BOTTOM --change NEXT...` |
 | Wait until a pull request's checks finish, at most N minutes | `change watch [--repo PATH] --change N [--minutes 30]` |
 | Files a check printed between evidence markers, such as screenshots | `evidence [--run RUN_UUID] [--attempt ATTEMPT_UUID] --to NEW_DIR` |
 | What did the run verify on its latest tree, and what is open, as Markdown | `report [--run RUN_UUID]` |
