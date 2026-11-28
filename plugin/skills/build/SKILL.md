@@ -19,7 +19,7 @@ In a Git repository with a commit, whether or not it configures Haydn, do this b
 
 1. On the default branch, `git switch -c task/NAME`.
 2. `scripts/haydn start`, unless the session start names an open run.
-3. `scripts/haydn criterion add --id ID --check VERIFIER "behavior"` for each required behavior. The check must observe what the criterion says: a criterion about an endpoint, a command or a screen needs [an application check](references/app-checks.md), not a unit test.
+3. `scripts/haydn criterion import TICKET.md` when there is a ticket or specification; otherwise `scripts/haydn criterion add --id ID --check VERIFIER "behavior"` for each required behavior. The check must observe what the criterion says: a criterion about an endpoint, a command or a screen needs [an application check](references/app-checks.md), not a unit test.
 4. Write the failing check and run it: `scripts/haydn check VERIFIER`. Without a declared verifier: `scripts/haydn check NAME --source FILE -- COMMAND ARGS`, with a command the repository documents in FILE.
 
 When `check` reports `no_runner`, writing [the environment](references/environment.md) is your step; do it and check again. When the user corrects you, record it with `scripts/haydn notes add --kind correction`; when it names `earlier_corrections`, follow prevent it. Run the same `check` after the change; its output is your evidence, so do not also run the command by hand. The haydn skill covers delivery and every refusal.

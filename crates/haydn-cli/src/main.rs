@@ -1141,6 +1141,9 @@ enum TicketAction {
         repo: PathBuf,
         #[arg(long = "ref", default_value = "HEAD")]
         reference: String,
+        /// Check a specification from the shape playbook instead of a ticket.
+        #[arg(long)]
+        spec: bool,
         /// The ticket in Markdown; standard input when absent.
         file: Option<PathBuf>,
     },
@@ -1650,6 +1653,17 @@ impl RunnerOptions {
 
 #[derive(Subcommand)]
 enum CriterionAction {
+    /// Record every acceptance criterion of a ticket or specification that
+    /// passes `ticket lint`, with the same identifiers and proofs.
+    Import {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        spec: bool,
+        file: PathBuf,
+    },
     /// Record a behavior delivery must wait for.
     Add {
         #[arg(long)]
@@ -2591,6 +2605,7 @@ fn run(cli: Cli) -> Result<()> {
                 TicketAction::Lint {
                     repo,
                     reference,
+                    spec,
                     file,
                 },
         } => {
@@ -2599,7 +2614,12 @@ fn run(cli: Cli) -> Result<()> {
                 None => std::io::read_to_string(std::io::stdin().take(1 << 20))?,
             };
             let view = git::GitRepositories.open(&repo)?;
-            let checked = ticket::check(view.as_ref(), &reference, &text)?;
+            let kind = if spec {
+                ticket::Kind::Spec
+            } else {
+                ticket::Kind::Ticket
+            };
+            let checked = ticket::check_as(view.as_ref(), &reference, &text, kind)?;
             let ok = checked.ok;
             emit(&checked)?;
             if ok { Ok(()) } else { std::process::exit(1) }
@@ -3338,6 +3358,51 @@ fn run(cli: Cli) -> Result<()> {
                 context, &run, id, statement, proof, existing,
             )?)
         }
+        Command::Criterion {
+            action:
+                CriterionAction::Import {
+                    store,
+                    run,
+                    spec,
+                    file,
+                },
+        } => {
+            let records = run_store(store)?;
+            let context = run_context(&records)?;
+            let here = std::env::current_dir()?;
+            let run = coordinator::current_run(context, &here, run)?;
+            let text = std::fs::read_to_string(&file)?;
+            let view = git::GitRepositories.open(&here)?;
+            let kind = if spec {
+                ticket::Kind::Spec
+            } else {
+                ticket::Kind::Ticket
+            };
+            let checked = ticket::check_as(view.as_ref(), "HEAD", &text, kind)?;
+            if !checked.ok {
+                emit(&checked)?;
+                std::process::exit(1);
+            }
+            let mut recorded = Vec::new();
+            for criterion in checked.criteria {
+                let proof = match criterion.proof {
+                    ticket::ProofText::Check { verifier, case } => {
+                        coordinator::Proof::Check { verifier, case }
+                    }
+                    ticket::ProofText::Attestation { by } => coordinator::Proof::Attestation { by },
+                };
+                let response = coordinator::add_criterion(
+                    context,
+                    &run,
+                    criterion.id.clone(),
+                    criterion.statement,
+                    proof,
+                    criterion.existing,
+                )?;
+                recorded.push(serde_json::json!({"id": criterion.id, "response": response}));
+            }
+            emit(&serde_json::json!({"schema_version": 1, "run_id": run, "criteria": recorded}))
+        }
         Command::Criterion { action } => {
             let (target, settlement) = match action {
                 CriterionAction::Attest { target, subject } => {
@@ -3346,7 +3411,9 @@ fn run(cli: Cli) -> Result<()> {
                 CriterionAction::Drop { target, reason } => {
                     (target, coordinator::Settlement::Drop { reason })
                 }
-                CriterionAction::Add { .. } => unreachable!("handled above"),
+                CriterionAction::Add { .. } | CriterionAction::Import { .. } => {
+                    unreachable!("handled above")
+                }
             };
             let store = run_store(target.store)?;
             emit(&coordinator::settle_criterion(

@@ -16,7 +16,8 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Why is a path the way it is: commits, change requests, notes and citing documents | `trace [--repo PATH] [--ref REF] --path PATH [--lines FIRST,LAST]` |
 | Which documents cite the files a change touches | `mentions [--repo PATH] --base REF --candidate REF` |
 | Which images, services and tool versions the repository declares | `environment facts [--repo PATH] [--ref REF]` |
-| Is a ticket complete, with proofs and real `path:line` citations | `ticket lint [--repo PATH] [--ref REF] [FILE]` (exit 1 on a problem) |
+| Is a ticket or specification complete, with proofs and real `path:line` citations | `ticket lint [--repo PATH] [--ref REF] [--spec] [FILE]` (exit 1 on a problem) |
+| Record every criterion of a checked ticket or specification | `criterion import [--run RUN_UUID] [--spec] FILE` |
 | What exactly is this source on that tree? | `read-source --repo . --tree TREE_ID --path PATH` |
 | What changed between two trees, pinned to tree IDs? | `review --repo . --base REF --candidate REF` |
 | Which functions and calls changed? | `structural --repo . --base TREE_ID --candidate TREE_ID [--run RUN_UUID --store PATH]` |

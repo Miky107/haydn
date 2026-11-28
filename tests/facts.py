@@ -105,12 +105,12 @@ class FactTests(unittest.TestCase):
 
     def test_a_ticket_is_checked_against_the_tree(self):
         ticket = ("## Outcome\nTotals.\n## Current behavior\nSee `src/cart.py:1`.\n## Scope\nsrc\n"
-                  "## Acceptance criteria\n- A1: the total includes refunds. Proof: unit\n"
+                  "## Acceptance criteria\n- A1: the total includes refunds. Proof: check unit\n"
                   "## Blocked by\nNone.\n## Decisions and risks\nNone.\n")
         good = self.fixture.cli("ticket", "lint", "--ref", self.base, payload=ticket)
-        self.assertEqual(json.loads(good.stdout)["criteria"], ["A1"], good.stdout)
+        self.assertEqual(json.loads(good.stdout)["criteria"][0]["proof"], {"kind": "check", "verifier": "unit"}, good.stdout)
         bad = self.fixture.cli("ticket", "lint", "--ref", self.base, check=False,
-                               payload=ticket.replace("cart.py:1", "cart.py:40").replace(" Proof: unit", ""))
+                               payload=ticket.replace("cart.py:1", "cart.py:40").replace(" Proof: check unit", ""))
         self.assertEqual(bad.returncode, 1)
         problems = " ".join(p["problem"] for p in json.loads(bad.stdout)["problems"])
         self.assertIn("line 40 does not exist", problems)

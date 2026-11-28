@@ -29,15 +29,15 @@ Verified, with file and line on tree TREE.
 ## Scope
 Paths that may change. Out of scope: ...
 ## Acceptance criteria
-- A1: observable behavior. Proof: verifier and case, or who attests it.
-- A2: behavior that must stay unchanged. Proof: ...
+- A1: observable behavior. Proof: check VERIFIER (or check VERIFIER case NAME, or attest WHO)
+- A2: behavior that must stay unchanged. Proof: check VERIFIER, existing
 ## Blocked by
 Tickets or contracts that must exist first.
 ## Decisions and risks
 Chosen design, rejected options, rollback.
 ```
 
-    When the ticket is picked up, each acceptance line becomes a [run criterion](coordinator.md#acceptance-criteria) with the same identifier.
+    When the ticket is picked up, `scripts/haydn criterion import TICKET.md` records each acceptance line as a run criterion with the same identifier and proof.
 
 11. Check each criterion can fail: say what observation would show it unmet. A criterion no check or person can settle is rewritten. Then `scripts/haydn ticket lint --ref TREE FILE` until it reports no problem: every section, a proof for each criterion, every cited `path:line` on the tree.
 12. **Publish** through a [draft](cli.md#run-state) the operator approves. When tickets are implemented in parallel, declare each one's written paths as an [assignment](coordinator.md#parallel-assignments).

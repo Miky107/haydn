@@ -21,6 +21,88 @@ pub const SECTIONS: [&str; 6] = [
     "Decisions and risks",
 ];
 
+/// The sections a specification from the shape playbook has.
+pub const SPEC_SECTIONS: [&str; 8] = [
+    "Outcome",
+    "Who and why",
+    "Cases",
+    "Edge cases",
+    "Out of scope",
+    "Terms",
+    "Acceptance criteria",
+    "Open questions",
+];
+
+/// What a document is checked as.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Ticket,
+    Spec,
+}
+
+impl Kind {
+    fn sections(self) -> &'static [&'static str] {
+        match self {
+            Kind::Ticket => &SECTIONS,
+            Kind::Spec => &SPEC_SECTIONS,
+        }
+    }
+}
+
+/// How a criterion is proved, read from `Proof: check VERIFIER [case NAME]`
+/// or `Proof: attest WHO`, either followed by `, existing` when the
+/// behavior already holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProofText {
+    Check {
+        verifier: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        case: Option<String>,
+    },
+    Attestation {
+        by: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct CriterionText {
+    pub id: String,
+    pub statement: String,
+    pub proof: ProofText,
+    pub existing: bool,
+}
+
+fn parse_proof(text: &str) -> Option<(ProofText, bool)> {
+    let text = text.trim().trim_end_matches('.').trim();
+    let (text, existing) = match text.rsplit_once(',') {
+        Some((head, tail)) if tail.trim().eq_ignore_ascii_case("existing") => (head.trim(), true),
+        _ => (text, false),
+    };
+    let text = text.trim_matches('`');
+    let mut words = text.split_whitespace();
+    let proof = match words.next()?.to_ascii_lowercase().as_str() {
+        "check" => {
+            let verifier = words.next()?.to_owned();
+            let case = match (words.next(), words.next()) {
+                (Some("case"), Some(name)) => Some(name.to_owned()),
+                (None, _) => None,
+                _ => return None,
+            };
+            ProofText::Check { verifier, case }
+        }
+        "attest" => {
+            let by: Vec<&str> = words.collect();
+            if by.is_empty() {
+                return None;
+            }
+            ProofText::Attestation { by: by.join(" ") }
+        }
+        _ => return None,
+    };
+    Some((proof, existing))
+}
+
 const CITED_FILE_LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive(Serialize, JsonSchema)]
@@ -29,8 +111,8 @@ pub struct TicketCheck {
     pub tree: String,
     pub ok: bool,
     pub problems: Vec<Problem>,
-    /// Criterion identifiers, to become run criteria with the same names.
-    pub criteria: Vec<String>,
+    /// The criteria as written, to become run criteria with the same names.
+    pub criteria: Vec<CriterionText>,
     /// `path:line` citations that resolved.
     pub citations: usize,
 }
@@ -42,6 +124,15 @@ pub struct Problem {
 }
 
 pub fn check(repository: &dyn RepositoryView, reference: &str, text: &str) -> Result<TicketCheck> {
+    check_as(repository, reference, text, Kind::Ticket)
+}
+
+pub fn check_as(
+    repository: &dyn RepositoryView,
+    reference: &str,
+    text: &str,
+    kind: Kind,
+) -> Result<TicketCheck> {
     let tree = repository.tree(reference)?;
     let mut problems = Vec::new();
     let mut problem = |line: usize, text: String| {
@@ -55,7 +146,7 @@ pub fn check(repository: &dyn RepositoryView, reference: &str, text: &str) -> Re
         .enumerate()
         .filter_map(|(index, line)| Some((index + 1, line.strip_prefix("## ")?.trim())))
         .collect();
-    for section in SECTIONS {
+    for section in kind.sections() {
         if !headings
             .iter()
             .any(|(_, heading)| heading.eq_ignore_ascii_case(section))
@@ -104,8 +195,19 @@ pub fn check(repository: &dyn RepositoryView, reference: &str, text: &str) -> Re
                             format!("criterion {id} states no observable behavior"),
                         );
                     }
-                    if proof.trim().is_empty() {
-                        problem(number, format!("criterion {id} names no proof"));
+                    match parse_proof(proof) {
+                        Some((proof, existing)) => criteria.push(CriterionText {
+                            id: id.clone(),
+                            statement: behavior.trim().trim_end_matches('.').to_owned(),
+                            proof,
+                            existing,
+                        }),
+                        None => problem(
+                            number,
+                            format!(
+                                "criterion {id}: write the proof as `check VERIFIER`, `check VERIFIER case NAME` or `attest WHO`, adding `, existing` when it already holds"
+                            ),
+                        ),
                     }
                 }
                 None => problem(
@@ -115,7 +217,6 @@ pub fn check(repository: &dyn RepositoryView, reference: &str, text: &str) -> Re
                     ),
                 ),
             }
-            criteria.push(id);
         }
         for (path, cited) in cited_locations(line) {
             if validate_path(&path).is_err() {
@@ -195,6 +296,31 @@ fn cited_locations(line: &str) -> Vec<(String, Option<usize>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proofs_are_read_in_their_written_forms() {
+        assert_eq!(
+            parse_proof(" check unit case totals, existing."),
+            Some((
+                ProofText::Check {
+                    verifier: "unit".into(),
+                    case: Some("totals".into())
+                },
+                true
+            ))
+        );
+        assert_eq!(
+            parse_proof("attest the product owner"),
+            Some((
+                ProofText::Attestation {
+                    by: "the product owner".into()
+                },
+                false
+            ))
+        );
+        assert!(parse_proof("unit").is_none());
+        assert!(parse_proof("check unit for sure").is_none());
+    }
 
     #[test]
     fn only_backticked_locations_with_lines_are_checked() {

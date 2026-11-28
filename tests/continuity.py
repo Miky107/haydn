@@ -139,6 +139,15 @@ class SessionStartTests(ContinuityCase):
         self.assertEqual(added["disposition"], "criterion_recorded", added)
         report = json.loads(self.fixture.cli("status", *store).stdout)
         self.assertEqual(report["run_id"], started["run_id"])
+        ticket = self.folder / "ticket.md"
+        ticket.write_text(
+            "## Outcome\nx\n## Current behavior\nx\n## Scope\nx\n## Acceptance criteria\n"
+            "- A1: totals include refunds. Proof: check unit\n"
+            "- A2: the export looks right. Proof: attest the product owner\n"
+            "## Blocked by\nNone.\n## Decisions and risks\nNone.\n", encoding="utf-8")
+        imported = json.loads(self.fixture.cli("criterion", "import", *store, ticket).stdout)
+        self.assertEqual([c["response"]["disposition"] for c in imported["criteria"]],
+                         ["criterion_recorded", "criterion_recorded"], imported)
         summary = self.fixture.cli("report", *store).stdout
         self.assertIn("Nothing was checked", summary)
 
