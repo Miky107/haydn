@@ -213,6 +213,14 @@ class SessionStartTests(ContinuityCase):
         self.assertEqual(inspected["baseline"], base, inspected)
         self.assertEqual(inspected["delivery_policy"]["target_ref"], TARGET)
 
+    def test_a_test_command_only_a_readme_shows_is_still_advised(self):
+        git = self.fixture.git
+        git("symbolic-ref", "HEAD", "refs/heads/main")
+        self.fixture.tree({"README.md": "Check with `python3 -m unittest -q`.\n", "app.py": "x = 1\n"})
+        git("update-ref", "HEAD", git("commit-tree", git("write-tree"), "-m", "baseline"))
+        advice = self.advice()
+        self.assertIn("`python3 -m unittest -q` in README.md", advice or "")
+
     def test_two_runs_of_a_branch_are_the_users_choice(self):
         self.commit()
         self.branch("task/one")

@@ -66,7 +66,15 @@ impl Query {
             item.context.as_deref().unwrap_or(""),
         ];
         let candidate_words: Vec<_> = searchable.into_iter().flat_map(words).collect();
-        self.words.iter().all(|word| candidate_words.contains(word))
+        // `unittest`, `pytest` and `tests` are about testing too.
+        self.words.iter().all(|word| {
+            candidate_words.iter().any(|candidate| {
+                candidate == word
+                    || (word.len() >= 4
+                        && (candidate.starts_with(word.as_str())
+                            || candidate.ends_with(word.as_str())))
+            })
+        })
     }
 }
 
@@ -150,7 +158,14 @@ impl Report {
     pub fn documented(&self) -> impl Iterator<Item = (&str, &str)> {
         self.candidates
             .iter()
-            .filter(|item| matches!(item.kind, "package_script" | "ci_run_step"))
+            // A command a README or contributing guide shows counts too: many
+            // repositories document their tests nowhere else.
+            .filter(|item| {
+                matches!(
+                    item.kind,
+                    "package_script" | "ci_run_step" | "instruction_example"
+                )
+            })
             .filter_map(|item| Some((item.path.as_str(), item.command.as_deref()?)))
     }
 }
