@@ -17,5 +17,5 @@ Name the route, command or view; the starting state and its data; the input and,
 ## What it proves
 
 - Read results from what the user can observe: status, body, output, rendered text or roles. A framework call that forces a click or dispatches an event does not show the control is reachable.
-- Screenshots and files written in the container are discarded with it. Print the observation; never claim to have seen a screen you did not render.
+- Files written in the container are discarded with it. To show one, such as a screenshot, print it into the output between `HAYDN-EVIDENCE-BEGIN NAME` and `HAYDN-EVIDENCE-END` lines as base64, then `scripts/haydn evidence --to NEW_DIR` writes it out to look at. Each output stream keeps 256 KiB, so keep images small. Never claim to have seen a screen you did not render.
 - State the conditions not exercised.

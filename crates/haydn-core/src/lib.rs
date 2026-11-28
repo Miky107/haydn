@@ -18,6 +18,7 @@ pub mod coordinator;
 pub mod dependencies;
 pub mod doctor;
 pub mod environment;
+pub mod evidence;
 pub mod gates;
 pub mod generated;
 pub mod hooks;

@@ -506,3 +506,38 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
     }
     Ok(out)
 }
+
+/// The files an attempt printed between evidence markers, with its subject.
+pub fn printed_evidence(
+    context: RunContext<'_>,
+    run_id: &str,
+    attempt_id: Option<&str>,
+) -> Result<(String, String, Vec<crate::evidence::Printed>)> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    let attempt = match attempt_id {
+        Some(id) => run.attempts.iter().find(|attempt| attempt.id == id),
+        None => run
+            .attempts
+            .iter()
+            .rev()
+            .find(|attempt| attempt.receipt.is_some()),
+    }
+    .ok_or("no such attempt with a receipt")?;
+    let mut receipt = attempt
+        .receipt
+        .clone()
+        .ok_or("the attempt has no receipt yet")?;
+    receipt.redact();
+    let exit = receipt.exit().ok_or("the attempt produced no output")?;
+    let mut text = String::new();
+    for output in [&exit.stdout, &exit.stderr].into_iter().flatten() {
+        text.push_str(&output.text);
+        text.push('\n');
+    }
+    Ok((
+        attempt.id.clone(),
+        attempt.subject.clone(),
+        crate::evidence::printed(&text),
+    ))
+}

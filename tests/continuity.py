@@ -354,6 +354,17 @@ class AutomaticTests(ContinuityCase):
         after = json.loads(self.fixture.cli("status", "--store", self.fixture.store).stdout)
         self.assertEqual(after["current_attempt"]["outcome"], "command_succeeded", after)
 
+    def test_a_file_a_check_prints_is_written_out_from_its_receipt(self):
+        self.commit(script="printf 'HAYDN-EVIDENCE-BEGIN shot.txt\\naGVsbG8=\\nHAYDN-EVIDENCE-END\\n'\n")
+        self.branch("task/auto")
+        self.fixture.cli("start", "--store", self.fixture.store)
+        self.fixture.cli("check", "--store", self.fixture.store, "unit", env=self.env)
+        target = self.folder / "evidence"
+        report = json.loads(self.fixture.cli(
+            "evidence", "--store", self.fixture.store, "--to", target).stdout)
+        self.assertEqual(report["files"][0]["name"], "shot.txt", report)
+        self.assertEqual((target / "shot.txt").read_text(), "hello")
+
     def test_a_failing_check_is_not_delivered(self):
         self.commit(script="exit 1\n")
         self.branch("task/auto")

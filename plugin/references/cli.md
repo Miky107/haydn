@@ -82,6 +82,7 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Record where you published an approved draft | `external record-published [--store PATH] --run RUN_UUID --draft DRAFT_UUID --request-id UUID --body-file FILE --url URL` |
 | What do a pull request's head, checks, base checks and open threads show? Records nothing | `change status [--repo PATH] --change OWNER/REPO#N` |
 | Wait until a pull request's checks finish, at most N minutes | `change watch [--repo PATH] --change N [--minutes 30]` |
+| Files a check printed between evidence markers, such as screenshots | `evidence [--run RUN_UUID] [--attempt ATTEMPT_UUID] --to NEW_DIR` |
 | What did the run verify on its latest tree, and what is open, as Markdown | `report [--run RUN_UUID]` |
 | Record the reviewers, approvals and checks the provider shows for the change request | `external approvals [--store PATH] --run RUN_UUID --request-id UUID --change OWNER/REPO#N` |
 | What would a commit, the index, the working tree or a patch need before delivery? | `preview [--store PATH] --run RUN_UUID --request-id UUID (--subject TREE_ID \| --staged \| --working-tree [--include PATH]... \| --patch FILE --base TREE_ID)` |

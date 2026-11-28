@@ -625,6 +625,20 @@ enum Command {
         #[command(subcommand)]
         action: EnvironmentAction,
     },
+    /// Write the files a check printed between evidence markers, such as a
+    /// screenshot, into a new directory to look at.
+    Evidence {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        /// The attempt; the latest one with a receipt when omitted.
+        #[arg(long)]
+        attempt: Option<String>,
+        /// A directory that does not exist yet.
+        #[arg(long)]
+        to: PathBuf,
+    },
     /// Read a change request at its provider.
     Change {
         #[command(subcommand)]
@@ -3001,6 +3015,37 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let view = git::GitRepositories.open(&repo)?;
             emit(&environment::facts(view.as_ref(), &reference)?)
+        }
+        Command::Evidence {
+            store,
+            run,
+            attempt,
+            to,
+        } => {
+            let records = run_store(store)?;
+            let context = run_context(&records)?;
+            let run = coordinator::latest_run(context, &std::env::current_dir()?, run)?;
+            let (attempt, subject, printed) =
+                coordinator::printed_evidence(context, &run, attempt.as_deref())?;
+            std::fs::create_dir(&to)?;
+            let mut files = Vec::new();
+            for item in printed {
+                let entry = match item.bytes {
+                    Ok(bytes) => {
+                        let path = to.join(&item.name);
+                        std::fs::write(&path, &bytes)?;
+                        serde_json::json!({"name": item.name, "path": path, "bytes": bytes.len()})
+                    }
+                    Err(problem) => serde_json::json!({"name": item.name, "problem": problem}),
+                };
+                files.push(entry);
+            }
+            emit(&serde_json::json!({
+                "schema_version": 1,
+                "attempt_id": attempt,
+                "subject": subject,
+                "files": files,
+            }))
         }
         Command::Report { store, run } => {
             let records = run_store(store)?;
