@@ -206,6 +206,12 @@ class SessionStartTests(ContinuityCase):
         self.assertIn("publish admit", shell("git push -u origin task/ship"))
         self.assertIn("Ask the user", shell("sudo make deploy"))
         self.assertIn("can lose work", shell("rm -rf ."))
+        # Without --ask the host cannot ask, so a command to confirm is denied.
+        self.assertIn("deny", shell("npm publish"))
+        asked = self.fixture.cli("hook", "pre-tool-use", "--ask", "--store", self.fixture.store,
+                                 payload=json.dumps({"cwd": str(self.fixture.repo), "hook_event_name": "PreToolUse",
+                                                     "tool_name": "Bash", "tool_input": {"command": "npm publish"}})).stdout
+        self.assertIn('"ask"', asked)
         self.assertIn("can lose work", shell("git reset --hard HEAD"))
         self.assertNotIn("deny", shell("git commit -m 'mention git push'"))
         self.fixture.confirm(("publish", "admit", "--store", self.fixture.store, "--run", run), "publish")

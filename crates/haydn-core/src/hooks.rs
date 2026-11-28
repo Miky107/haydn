@@ -186,6 +186,7 @@ pub enum ToolHook {
 #[serde(rename_all = "snake_case")]
 pub enum Permission {
     Deny,
+    Ask,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -215,6 +216,25 @@ pub enum SessionHook {
 
 /// The reply for a verdict at `point`; `None` prints nothing.
 pub fn reply(point: HookPoint, verdict: HookVerdict) -> Option<HookOutput> {
+    reply_for(point, verdict, false)
+}
+
+/// The reply where the host can ask the user; elsewhere an ask is a deny,
+/// so a host that does not know the word never lets the command through.
+pub fn reply_for(point: HookPoint, verdict: HookVerdict, can_ask: bool) -> Option<HookOutput> {
+    let verdict = match verdict {
+        HookVerdict::Ask(reason) if point == HookPoint::PreToolUse && can_ask => {
+            return Some(HookOutput::Deny(Deny {
+                hook_specific_output: ToolDecision {
+                    hook_event_name: ToolHook::PreToolUse,
+                    permission_decision: Permission::Ask,
+                    permission_decision_reason: reason,
+                },
+            }));
+        }
+        HookVerdict::Ask(reason) => HookVerdict::Block(reason),
+        other => other,
+    };
     match (point, verdict) {
         (HookPoint::Stop, HookVerdict::Block(reason)) => Some(HookOutput::Hold(Hold {
             decision: Block::Block,
@@ -238,7 +258,7 @@ pub fn reply(point: HookPoint, verdict: HookVerdict) -> Option<HookOutput> {
                 },
             }))
         }
-        (HookPoint::Stop, HookVerdict::Advise(_)) => {
+        (HookPoint::Stop, HookVerdict::Advise(_) | HookVerdict::Ask(_)) => {
             Some(HookOutput::Proceed(Proceed { proceed: true }))
         }
         (HookPoint::PreToolUse | HookPoint::SessionStart, _) => None,

@@ -451,6 +451,10 @@ enum Command {
     Hook {
         /// The hook point: stop or pre-tool-use.
         event: haydn_core::hooks::HookPoint,
+        /// The host can ask the user to confirm a command; without it a
+        /// command to confirm is denied.
+        #[arg(long)]
+        ask: bool,
         /// The run store; defaults to $HAYDN_RUN_STORE, then the usual path.
         #[arg(long)]
         store: Option<PathBuf>,
@@ -2980,9 +2984,9 @@ fn run(cli: Cli) -> Result<()> {
             )?)
         }
         Command::Doctor { repo, store, host } => doctor(&repo, store, &host),
-        Command::Hook { event, store } => {
+        Command::Hook { event, store, ask } => {
             // A hook that fails must not stop the host: allow, and say why.
-            hook(event, store).or_else(|error| {
+            hook(event, store, ask).or_else(|error| {
                 eprintln!("haydn hook: {error}; allowing");
                 match haydn_core::hooks::reply(event, coordinator::HookVerdict::Allow) {
                     Some(output) => emit(&output),
@@ -4089,7 +4093,7 @@ fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
     Ok(input)
 }
 
-fn hook(event: haydn_core::hooks::HookPoint, store: Option<PathBuf>) -> Result<()> {
+fn hook(event: haydn_core::hooks::HookPoint, store: Option<PathBuf>, ask: bool) -> Result<()> {
     let mut input: haydn_core::hooks::HookInput = serde_json::from_slice(&read_input()?)?;
     let cwd = match &input.cwd {
         Some(cwd) => cwd.clone(),
@@ -4115,7 +4119,7 @@ fn hook(event: haydn_core::hooks::HookPoint, store: Option<PathBuf>) -> Result<(
         &resolved(&cwd),
         &decision,
     )?;
-    match haydn_core::hooks::reply(event, verdict) {
+    match haydn_core::hooks::reply_for(event, verdict, ask) {
         Some(output) => emit(&output),
         None => Ok(()),
     }

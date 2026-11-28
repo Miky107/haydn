@@ -53,6 +53,7 @@ HOSTS = {
         "content": ".",
         "manifests": [".claude-plugin/plugin.json"],
         "extra": {"hooks/hooks.json": "hooks/hooks.json"},
+        "asks": True,
     },
     "cursor": {
         "output": "cursor/haydn",
@@ -315,6 +316,10 @@ def package(host, output, binaries, cargo_options, bundle=True, checksums=None):
         target = (destination / relative).resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(SOURCE / source, target)
+        if spec.get("asks") and source == "hooks/hooks.json":
+            # This host can ask the user to confirm a command; others deny it.
+            text = target.read_text().replace("hook pre-tool-use\"", "hook pre-tool-use --ask\"")
+            target.write_text(text)
 
     if spec.get("manifests"):
         shutil.copytree(SOURCE / "assets", destination / "assets", symlinks=False)

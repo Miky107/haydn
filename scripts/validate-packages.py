@@ -388,7 +388,8 @@ def check_hooks(host, package, path):
                     for group in groups for hook in group["hooks"]]
         wrappers = {str(Path(command.split('"')[1].replace("${CLAUDE_PLUGIN_ROOT}", str(package))).resolve())
                     for command in commands}
-        events = {command.rsplit(" ", 1)[1] for command in commands}
+        # The event follows `hook`; flags after it, such as --ask, are not events.
+        events = {command.split(" hook ", 1)[1].split()[0] for command in commands}
     else:
         wrappers = {str((path.parent / target).resolve())
                     for target in re.findall(r'new URL\("([^"]+)", import\.meta\.url\)', text)}

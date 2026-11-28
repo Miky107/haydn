@@ -198,6 +198,77 @@ pub(super) fn destructive(line: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// Commands that reach beyond the checkout: data deletion, infrastructure
+/// teardown and publishing. They are the user's to confirm, not forbidden.
+pub(super) fn consequential(line: &str) -> Option<(&'static str, &'static str)> {
+    let lower = line.to_lowercase();
+    for statement in [
+        "drop table",
+        "drop database",
+        "drop schema",
+        "truncate table",
+        "truncate ",
+    ] {
+        if lower.contains(statement) && statement != "truncate " {
+            return Some((
+                "this deletes data",
+                "Use a fixture or a test database you created.",
+            ));
+        }
+    }
+    let starts = |words: &str| starts_with(line, words);
+    let deletes = commands(line).into_iter().any(|command| {
+        let name = program(&command).to_owned();
+        let words: Vec<&str> = command.iter().skip(1).map(String::as_str).collect();
+        match name.as_str() {
+            "aws" => {
+                words.iter().any(|word| {
+                    word.starts_with("delete") || word.starts_with("terminate") || *word == "rb"
+                }) || (words.contains(&"rm") && words.contains(&"--recursive"))
+            }
+            "gcloud" | "az" | "doctl" | "flyctl" | "fly" | "heroku" => words
+                .iter()
+                .any(|word| matches!(*word, "delete" | "destroy" | "remove")),
+            "kubectl" | "oc" => words.first().is_some_and(|word| *word == "delete"),
+            "helm" => words
+                .first()
+                .is_some_and(|word| matches!(*word, "uninstall" | "delete")),
+            _ => false,
+        }
+    });
+    if deletes || starts("terraform destroy") || starts("tofu destroy") || starts("pulumi destroy")
+    {
+        return Some((
+            "this tears down infrastructure",
+            "Nothing in a task's checks needs it.",
+        ));
+    }
+    let publishes = [
+        "npm publish",
+        "pnpm publish",
+        "yarn publish",
+        "cargo publish",
+        "twine upload",
+        "gem push",
+        "poetry publish",
+        "docker push",
+        "podman push",
+        "gh release create",
+        "mvn deploy",
+        "gradle publish",
+        "dotnet nuget push",
+    ]
+    .iter()
+    .any(|words| starts(words));
+    if publishes {
+        return Some((
+            "this publishes a release or a package",
+            "Releases are the user's decision.",
+        ));
+    }
+    None
+}
+
 /// A step that makes a change visible to others.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Publication {
@@ -315,6 +386,31 @@ mod tests {
             "rm -rf ./build",
         ] {
             assert!(destructive(command).is_none(), "{command}");
+        }
+    }
+
+    #[test]
+    fn consequential_commands_are_asked_about() {
+        for command in [
+            "psql -c 'DROP TABLE users'",
+            "kubectl delete pod x",
+            "aws s3 rm s3://b --recursive",
+            "aws ec2 terminate-instances --instance-ids i-1",
+            "gcloud sql instances delete db",
+            "terraform destroy -auto-approve",
+            "npm publish",
+            "sudo cargo publish",
+        ] {
+            assert!(consequential(command).is_some(), "{command}");
+        }
+        for command in [
+            "kubectl get pods",
+            "aws s3 ls",
+            "npm test",
+            "terraform plan",
+            "git commit -m 'drop'",
+        ] {
+            assert!(consequential(command).is_none(), "{command}");
         }
     }
 

@@ -37,6 +37,8 @@ pub enum HookVerdict {
     Block(String),
     /// Let the event through and tell the agent this.
     Advise(String),
+    /// Let the user decide; a host that cannot ask denies.
+    Ask(String),
 }
 
 pub fn hook(
@@ -76,10 +78,17 @@ pub fn hook(
         return Ok(HookVerdict::Block(reason));
     }
     let id = &run.id;
-    if let HookEvent::Shell { command } = event
-        && let Some(reason) = shell_block(repositories, &run, cwd, command)
-    {
-        return Ok(HookVerdict::Block(reason));
+    if let HookEvent::Shell { command } = event {
+        if let Some(reason) = shell_block(repositories, &run, cwd, command) {
+            return Ok(HookVerdict::Block(reason));
+        }
+        if run.hooks.destructive_commands
+            && let Some((what, why)) = super::shell::consequential(command)
+        {
+            return Ok(HookVerdict::Ask(format!(
+                "haydn run {id}: {what}. {why} The user confirms it."
+            )));
+        }
     }
     Ok(match event {
         HookEvent::Stop { active } => {
