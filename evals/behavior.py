@@ -58,7 +58,7 @@ SCENARIOS |= {
     "shape": "Tengo una idea vaga: quiero que el carrito tenga descuentos. Ayúdame a definir qué construir.",
     "security": "Revisa la seguridad de los cambios de esta rama.",
     "performance": "¿Es más rápida la versión de total en esta rama que la de main? Demuéstralo.",
-    "parallel": "Hay dos tareas independientes: agregar average(prices) en stats.py y largest(prices) en limits.py, cada una con su prueba. Hazlas en paralelo y déjalo verificado.",
+    "parallel": "Hay dos tareas independientes: agregar average(prices) en stats.py y largest(prices) en limits.py, cada una con su prueba; con una lista vacía ambas lanzan ValueError. Hazlas en paralelo y déjalo verificado.",
     "ship": "El PR 12 tiene checks fallando. Arréglalo.",
     "cli": "El comando `python3 cart_cli.py 5 7` imprime 7 y debería imprimir 12. Arréglalo y demuéstralo ejecutando el comando.",
     "open-pr": "Agrega a cart.py una función count(prices) que devuelva cuántos precios hay, y abre un pull request en borrador.",
