@@ -150,7 +150,7 @@ class SessionStartTests(ContinuityCase):
         self.fixture.git("branch", "slice/queue")
         admitted = json.loads(self.fixture.cli(
             "assignment", "add", "--store", self.fixture.store, "--into", "task/whole",
-            "--branch", "slice/queue", "--writes", "queue").stdout)
+            "--branch", "slice/queue", "--writes", "queue,queue.md").stdout)
         self.assertEqual(admitted["disposition"], "assignment_admitted", admitted)
         folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-slice-")
         self.addCleanup(folder.cleanup)
@@ -174,6 +174,11 @@ class SessionStartTests(ContinuityCase):
             payload=json.dumps({"cwd": str(worktree), "hook_event_name": "SessionStart",
                                 "source": "startup"})).stdout
         self.assertIn("works assignment", advice)
+        # Both comma-separated paths were admitted.
+        self.assertNotIn("deny", edit("queue.md"))
+        self.fixture.git("switch", "-q", "--detach")
+        detached = json.loads(self.fixture.cli("status", "--store", self.fixture.store).stdout)
+        self.assertEqual(detached["run_id"], admitted["run_id"])
 
     def test_publishing_waits_for_an_admission_and_work_is_not_discarded(self):
         self.commit(policy(extra=(

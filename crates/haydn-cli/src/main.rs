@@ -1115,7 +1115,8 @@ enum AssignmentAction {
         /// The branch the slice is worked on.
         #[arg(long)]
         branch: String,
-        #[arg(long, required = true)]
+        /// Paths it writes; repeat the flag or separate them with commas.
+        #[arg(long, required = true, value_delimiter = ',')]
         writes: Vec<String>,
         /// An assignment whose integrated result this one needs.
         #[arg(long)]

@@ -78,6 +78,19 @@ fn find_run(
             }
         }
     }
+    // A checkout detached to let `integrate` move its branch still works
+    // the run it was bound to.
+    if bound.is_empty() && here.branch.is_none() {
+        for run in hook::eligible_runs(records.as_ref())? {
+            let same = run
+                .checkout
+                .as_ref()
+                .is_some_and(|bound| bound.path == here.path);
+            if same && !unmet::delivered(&run) {
+                bound.push(run.id);
+            }
+        }
+    }
     match bound.as_slice() {
         [run] => Ok(run.clone()),
         // Reading a delivered run's outcome is still useful.
