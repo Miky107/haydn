@@ -399,6 +399,20 @@ pub struct HookPolicy {
     /// Deny pushes and pull request changes the operator has not admitted.
     #[serde(default = "yes")]
     pub publish_admission: bool,
+    /// Commands this repository never lets an agent run in a run's
+    /// checkout, such as a deploy or a database reset.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_commands: Vec<DeniedCommand>,
+}
+
+/// A command a repository forbids: its leading words, and why.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeniedCommand {
+    /// The words a command starts with, such as `terraform destroy`.
+    pub command: String,
+    /// What to do instead; shown to the agent.
+    pub reason: String,
 }
 
 fn yes() -> bool {
@@ -414,6 +428,7 @@ impl Default for HookPolicy {
             undelivered_commits: false,
             destructive_commands: true,
             publish_admission: true,
+            deny_commands: Vec::new(),
         }
     }
 }

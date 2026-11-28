@@ -164,7 +164,10 @@ fn shell_block(
     cwd: &Path,
     command: &str,
 ) -> Option<String> {
-    if !(run.hooks.destructive_commands || run.hooks.publish_admission) {
+    if !(run.hooks.destructive_commands
+        || run.hooks.publish_admission
+        || !run.hooks.deny_commands.is_empty())
+    {
         return None;
     }
     let here = checkout_of(repositories, cwd)?;
@@ -177,6 +180,17 @@ fn shell_block(
         return Some(format!(
             "haydn run {}: {what} can lose work. {instead} The user can run it themselves.",
             run.id
+        ));
+    }
+    if let Some(denied) = run
+        .hooks
+        .deny_commands
+        .iter()
+        .find(|denied| super::shell::starts_with(command, &denied.command))
+    {
+        return Some(format!(
+            "haydn run {}: this repository does not let an agent run `{}`. {}",
+            run.id, denied.command, denied.reason
         ));
     }
     run.hooks

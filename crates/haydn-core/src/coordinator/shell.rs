@@ -2,6 +2,11 @@
 //! change request. It reads the command's words, not the shell's meaning, so
 //! it catches slips; it is no boundary against a command written to evade it.
 
+/// Programs that run the command after them.
+const WRAPPERS: [&str; 8] = [
+    "sudo", "doas", "env", "time", "nice", "nohup", "command", "exec",
+];
+
 /// The simple commands of a line: words split on separators outside quotes,
 /// with leading variable assignments dropped.
 fn commands(line: &str) -> Vec<Vec<String>> {
@@ -34,11 +39,26 @@ fn commands(line: &str) -> Vec<Vec<String>> {
     words.extend(word);
     commands.push(words);
     for command in &mut commands {
-        let assignments = command
-            .iter()
-            .take_while(|word| word.contains('=') && !word.starts_with('-'))
-            .count();
-        command.drain(..assignments);
+        // Assignments and wrappers that run the rest as the command.
+        loop {
+            let assignments = command
+                .iter()
+                .take_while(|word| word.contains('=') && !word.starts_with('-'))
+                .count();
+            command.drain(..assignments);
+            let Some(first) = command.first() else {
+                break;
+            };
+            let name = first.rsplit('/').next().unwrap_or(first);
+            if !WRAPPERS.contains(&name) {
+                break;
+            }
+            let options = command[1..]
+                .iter()
+                .take_while(|word| word.starts_with('-'))
+                .count();
+            command.drain(..=options);
+        }
     }
     commands.retain(|command| !command.is_empty());
     commands
@@ -91,8 +111,42 @@ fn long(arguments: &[String], option: &str) -> bool {
         .any(|argument| argument == option || argument.starts_with(&format!("{option}=")))
 }
 
+/// Whether a simple command of `line` starts with `words`, the first word
+/// matched by program name.
+pub(super) fn starts_with(line: &str, words: &str) -> bool {
+    let wanted: Vec<&str> = words.split_whitespace().collect();
+    let Some((program_name, rest)) = wanted.split_first() else {
+        return false;
+    };
+    commands(line).iter().any(|command| {
+        program(command) == *program_name
+            && command.len() > rest.len()
+            && command[1..=rest.len()]
+                .iter()
+                .zip(rest)
+                .all(|(word, want)| word == want)
+    })
+}
+
+/// Places a recursive removal must never reach.
+const PRECIOUS: [&str; 9] = [".", "./", "..", "/", "~", "~/", "*", "$HOME", "${HOME}"];
+
 /// The first command that discards work, and what to do instead.
 pub(super) fn destructive(line: &str) -> Option<(&'static str, &'static str)> {
+    let removal = commands(line).into_iter().any(|command| {
+        let arguments = &command[1.min(command.len())..];
+        program(&command) == "rm"
+            && (short(arguments, 'r') || short(arguments, 'R') || long(arguments, "--recursive"))
+            && arguments
+                .iter()
+                .any(|argument| PRECIOUS.contains(&argument.as_str()))
+    });
+    if removal {
+        return Some((
+            "removing the checkout or the home directory",
+            "Remove only the files you created, by name.",
+        ));
+    }
     git(line).into_iter().find_map(|(subcommand, arguments)| {
         let everything = arguments.iter().any(|argument| argument == ".");
         match subcommand.as_str() {
@@ -242,6 +296,9 @@ mod tests {
             "git checkout -- .",
             "git restore .",
             "true && git -C a reset --hard",
+            "rm -rf .",
+            "rm -fr ~",
+            "sudo rm -r -f /",
         ] {
             assert!(destructive(command).is_some(), "{command}");
         }
@@ -255,9 +312,24 @@ mod tests {
             "git restore src/a.rs",
             "git commit -m 'never git reset --hard'",
             "rm -r build",
+            "rm -rf ./build",
         ] {
             assert!(destructive(command).is_none(), "{command}");
         }
+    }
+
+    #[test]
+    fn declared_commands_match_their_leading_words() {
+        assert!(starts_with(
+            "cd infra && /usr/bin/terraform destroy -auto-approve",
+            "terraform destroy"
+        ));
+        assert!(!starts_with("terraform plan", "terraform destroy"));
+        assert!(!starts_with(
+            "echo 'terraform destroy'",
+            "terraform destroy"
+        ));
+        assert!(!starts_with("terraform", "terraform destroy"));
     }
 
     #[test]

@@ -176,7 +176,8 @@ class SessionStartTests(ContinuityCase):
         self.assertIn("works assignment", advice)
 
     def test_publishing_waits_for_an_admission_and_work_is_not_discarded(self):
-        self.commit()
+        self.commit(policy(extra=(
+            '[hooks]\ndeny_commands = [{ command = "make deploy", reason = "Ask the user." }]\n')))
         self.branch("task/ship")
         run = json.loads(self.fixture.cli("start", "--store", self.fixture.store).stdout)["run_id"]
 
@@ -187,6 +188,8 @@ class SessionStartTests(ContinuityCase):
                                     payload=json.dumps(payload)).stdout
 
         self.assertIn("publish admit", shell("git push -u origin task/ship"))
+        self.assertIn("Ask the user", shell("sudo make deploy"))
+        self.assertIn("can lose work", shell("rm -rf ."))
         self.assertIn("can lose work", shell("git reset --hard HEAD"))
         self.assertNotIn("deny", shell("git commit -m 'mention git push'"))
         self.fixture.confirm(("publish", "admit", "--store", self.fixture.store, "--run", run), "publish")
