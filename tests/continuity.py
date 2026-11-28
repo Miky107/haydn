@@ -389,6 +389,16 @@ class AutomaticTests(ContinuityCase):
         self.assertEqual(report["files"][0]["name"], "shot.txt", report)
         self.assertEqual((target / "shot.txt").read_text(), "hello")
 
+    def test_a_check_that_needs_the_network_waits_for_the_operator(self):
+        self.commit()
+        self.branch("task/auto")
+        self.fixture.cli("start", "--store", self.fixture.store)
+        live = json.loads(self.fixture.cli(
+            "check", "--store", self.fixture.store, "live", "--network",
+            "--source", "CONTRIBUTING.md", "--", "/bin/sh", "test.sh", env=self.env).stdout)
+        self.assertEqual(live["attempt"]["state"], "reserved", live)
+        self.assertEqual(live["next_action"]["action"], "await_approval", live)
+
     def test_a_failing_check_is_not_delivered(self):
         self.commit(script="exit 1\n")
         self.branch("task/auto")

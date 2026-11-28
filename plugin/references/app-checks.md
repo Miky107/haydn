@@ -21,3 +21,7 @@ Name the route, command or view; the starting state and its data; the input and,
 - For a screen, check what the criterion is about: appearance in a named state (a screenshot), names and roles (the accessibility tree), or the result of the interaction. Operate it as the user would, by keyboard when keyboard use is in question, and check that focus is visible and not hidden.
 - An action with side effects, such as an export or an email, is proved by its effect tied to that action: the file it produced, the message in the repository's fake, not a confirmation banner.
 - State the conditions not exercised: browsers, sizes, permissions, data.
+
+## A live application
+
+When the criterion is about a deployment you cannot run in the container (staging, a logged-in flow, a device), write the same kind of script against its URL and run it with `scripts/haydn check NAME --network --source FILE -- COMMAND`. The run gets the network, so it is never approved automatically: show the operator the `approve` command `status` gives and wait. The receipt records the open network and the tree; say which deployment and version the check reached, because the tree alone does not show what is deployed. Never put credentials in the script; use what the operator provides in the environment of the approval.

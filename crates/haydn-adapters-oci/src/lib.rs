@@ -207,7 +207,11 @@ impl OciCli {
         command.arg("container").args(operation).args([
             "--pull=never",
             "--restart=no",
-            "--network=none",
+            if limits.network {
+                "--network=bridge"
+            } else {
+                "--network=none"
+            },
             "--read-only",
             "--no-healthcheck",
             "--ipc=none",
@@ -867,6 +871,7 @@ mod tests {
             tmp_mib: 256,
             work_mib: Some(1024),
             timeout_seconds: None,
+            network: false,
         };
         let flags = limit_flags(&limits);
         for expected in [

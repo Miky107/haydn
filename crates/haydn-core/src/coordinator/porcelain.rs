@@ -14,6 +14,8 @@ pub enum CheckChoice {
     Documented {
         verifier: String,
         argv: Vec<String>,
+        /// The command reaches a running application over the network.
+        network: bool,
         /// The repository file that documents the command.
         source: String,
     },
@@ -346,6 +348,7 @@ pub fn reserve_check(
             verifier,
             argv,
             source,
+            network,
         } => Input::Propose {
             binding: Binding {
                 id: verifier,
@@ -359,7 +362,10 @@ pub fn reserve_check(
                 regeneration: None,
                 syntax_report: None,
                 fresh_execution: false,
-                resources: None,
+                resources: network.then(|| crate::isolation::Resources {
+                    network: Some(true),
+                    ..Default::default()
+                }),
             },
             source,
             subject,

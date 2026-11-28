@@ -74,7 +74,16 @@ pub fn plan(limits: &Limits, deadline: Duration) -> Plan {
         "RLIMIT_NOFILE per process",
     );
     processes(&mut plan, limits);
-    network(&mut plan);
+    if limits.network {
+        plan.record(
+            ControlKind::Network,
+            false,
+            None,
+            "not enforced: the check declared that it needs the network",
+        );
+    } else {
+        network(&mut plan);
+    }
     plan
 }
 

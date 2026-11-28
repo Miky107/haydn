@@ -215,6 +215,7 @@ fn isolation(document: &Document, report: &mut VerifyReport) -> Option<Isolation
                 tmp_mib: Some(limits.tmp_mib),
                 work_mib: limits.work_mib,
                 timeout_seconds: limits.timeout_seconds,
+                network: Some(limits.network),
             }
             .validate()
             .is_ok();
@@ -753,6 +754,7 @@ mod tests {
             tmp_mib: 256,
             work_mib: Some(2048),
             timeout_seconds: None,
+            network: false,
         };
         let with = seal(Isolation::Container, Some(raised));
         assert!(String::from_utf8_lossy(&with).contains(r#""work_mib":2048"#));

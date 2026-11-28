@@ -534,7 +534,10 @@ pub(super) fn next_action(
     let attempt_id = attempt.id.clone();
     Ok(match step {
         Next::SelectVerifier => line.select_verifier(records)?,
-        Next::AwaitApproval if super::automatic::approves(run, runner) => {
+        Next::AwaitApproval
+            if super::automatic::approves(run, runner)
+                && !super::automatic::needs_network(attempt) =>
+        {
             NextAction::ApproveAutomatically {
                 command: line.continuation(records)?,
                 attempt_id,

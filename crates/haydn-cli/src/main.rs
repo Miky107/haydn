@@ -1757,6 +1757,11 @@ struct CheckArguments {
     /// A documented command, when the policy declares no verifier.
     #[arg(last = true, requires = "source")]
     command: Vec<String>,
+    /// The documented command reaches a running application, such as a
+    /// staging deployment, over the network. The operator approves each such
+    /// run and its receipt records the open network.
+    #[arg(long, requires = "source")]
+    network: bool,
     /// Run on the candidate plus this local file at this repository path,
     /// as `LOCAL=PATH`; the checkout is not touched and the result is a
     /// probe, never evidence about the change.
@@ -1816,7 +1821,7 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
         Some(subject) => subject,
         None => git::snapshot_working_tree(&coordinator::working_checkout(context, &run, &here)?)?,
     };
-    let choice = check_choice(check.verifier, check.source, check.command);
+    let choice = check_choice(check.verifier, check.source, check.command, check.network);
     let mut subject = subject;
     for pair in &check.probe_file {
         let (local, path) = pair
@@ -1841,12 +1846,14 @@ fn check_choice(
     verifier: String,
     source: Option<String>,
     command: Vec<String>,
+    network: bool,
 ) -> coordinator::CheckChoice {
     match source {
         Some(source) => coordinator::CheckChoice::Documented {
             verifier,
             argv: command,
             source,
+            network,
         },
         None => coordinator::CheckChoice::Declared(verifier),
     }
@@ -1975,6 +1982,7 @@ fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
             arguments.verifier.clone(),
             arguments.source.clone(),
             arguments.command.clone(),
+            false,
         );
         let checked = check_once(
             &records,
@@ -1996,7 +2004,12 @@ fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
             _ => undecided.push(entry),
         }
     }
-    let choice = check_choice(arguments.verifier, arguments.source, arguments.command);
+    let choice = check_choice(
+        arguments.verifier,
+        arguments.source,
+        arguments.command,
+        false,
+    );
     let candidate_check = check_once(
         &records,
         arguments.store.as_deref(),

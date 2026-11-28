@@ -14,6 +14,15 @@ pub(super) fn approves(run: &Run, runner: &dyn RunnerOptions) -> bool {
         && checkpoint::pauses(&run.checkpoints).is_empty()
 }
 
+/// A check that reaches the network is the operator's to approve.
+pub(super) fn needs_network(attempt: &Attempt) -> bool {
+    attempt
+        .binding
+        .resources
+        .as_ref()
+        .is_some_and(|resources| resources.network == Some(true))
+}
+
 /// The environment an attempt runs in, when the repository defines it.
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 pub struct AttemptEnvironment {
@@ -80,6 +89,7 @@ pub fn awaiting_approval(
             attempt.disposition == AttemptState::Reserved
                 && !task::held(&run, attempt)
                 && approves(&run, runner)
+                && !needs_network(attempt)
         })
         .map(|attempt| PendingApproval {
             repository: run.repository.clone(),

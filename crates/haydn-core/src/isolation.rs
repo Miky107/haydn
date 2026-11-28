@@ -178,6 +178,11 @@ pub struct Resources {
     /// Seconds one run may take; 60 without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u32>,
+    /// The check reaches a running application over the network, such as a
+    /// staging deployment. Such a run is never approved automatically and
+    /// its receipt says the network was open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<bool>,
 }
 
 impl Resources {
@@ -212,6 +217,7 @@ impl Resources {
             tmp_mib: self.tmp_mib.unwrap_or(default.tmp_mib),
             work_mib: self.work_mib,
             timeout_seconds: self.timeout_seconds,
+            network: self.network.unwrap_or(false),
         }
     }
 }
@@ -229,6 +235,9 @@ pub struct Limits {
     /// The declared time limit; [`Limits::TIMEOUT_SECONDS`] without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u32>,
+    /// The network was open to the run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network: bool,
 }
 
 impl Limits {
@@ -242,6 +251,7 @@ impl Limits {
         tmp_mib: 64,
         work_mib: None,
         timeout_seconds: None,
+        network: false,
     };
     /// The most any declaration can ask for.
     pub const MAX: Self = Self {
@@ -250,6 +260,7 @@ impl Limits {
         tmp_mib: 4096,
         work_mib: Some(16384),
         timeout_seconds: Some(3600),
+        network: true,
     };
 
     pub fn describe(&self) -> String {
@@ -262,6 +273,9 @@ impl Limits {
         }
         if let Some(seconds) = self.timeout_seconds {
             text.push_str(&format!(", {seconds} seconds"));
+        }
+        if self.network {
+            text.push_str(", the network open");
         }
         text
     }
