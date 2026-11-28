@@ -85,8 +85,7 @@ impl OciCli {
         command
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
-            .arg("--host")
-            .arg(format!("unix://{}", self.socket.display()));
+            .args(endpoint(&self.docker, &self.socket));
         command
     }
 
@@ -166,9 +165,9 @@ impl OciCli {
     /// The command-line flags that select this client again in a re-executed process.
     pub fn cli_args(&self) -> Vec<OsString> {
         vec![
-            "--docker-bin".into(),
+            "--container-client".into(),
             self.docker.clone().into_os_string(),
-            "--docker-socket".into(),
+            "--container-socket".into(),
             self.socket.clone().into_os_string(),
             "--runner-image".into(),
             self.image.clone().into(),
@@ -398,12 +397,11 @@ pub fn image_id(docker: &Path, socket: &Path, reference: &str) -> Result<String>
         return Err("an image reference cannot start with '-'".into());
     }
     let (docker, socket) = local_paths(docker, socket)?;
-    let mut command = Command::new(docker);
+    let mut command = Command::new(&docker);
     command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .arg("--host")
-        .arg(format!("unix://{}", socket.display()))
+        .args(endpoint(&docker, &socket))
         .args(["image", "inspect", "--format", "{{.Id}}", reference]);
     let inspected = capture(command, Duration::from_secs(8), 4096, 8192)?;
     check(&inspected, "image inspect")?;
@@ -450,7 +448,7 @@ pub fn build_image(docker: &Path, socket: &Path, recipe: &Recipe) -> Result<Stri
     }
     let (client, socket_path) = local_paths(docker, socket)?;
     let search = build_path(docker, std::env::var_os("PATH"))?;
-    let mut command = Command::new(client);
+    let mut command = Command::new(&client);
     // The client finds its build plugin and registry settings under HOME,
     // and the credential helper those settings name on PATH.
     command.env_clear().env("PATH", search);
@@ -458,8 +456,7 @@ pub fn build_image(docker: &Path, socket: &Path, recipe: &Recipe) -> Result<Stri
         command.env("HOME", home);
     }
     command
-        .arg("--host")
-        .arg(format!("unix://{}", socket_path.display()))
+        .args(endpoint(&client, &socket_path))
         .args(["build", "--quiet", "--tag", &tag, "--file"])
         .arg(definition.path())
         .arg(context.path());
@@ -473,27 +470,74 @@ pub fn build_image(docker: &Path, socket: &Path, recipe: &Recipe) -> Result<Stri
     image_id(docker, socket, &tag)
 }
 
-/// The Unix socket of the client's active context.
-pub fn active_socket(docker: &Path) -> Result<PathBuf> {
-    let mut command = Command::new(docker);
-    command.args([
-        "context",
-        "inspect",
-        "--format",
-        "{{.Endpoints.docker.Host}}",
-    ]);
-    let inspected = capture(command, Duration::from_secs(8), 4096, 8192)?;
-    check(&inspected, "context inspect")?;
-    inspected
-        .stdout
-        .text()
-        .trim()
-        .strip_prefix("unix://")
-        .map(PathBuf::from)
-        .ok_or_else(|| "the active Docker context is not a local Unix socket".into())
+/// The clients this adapter drives: each takes the Docker command line for
+/// containers and images, and differs only in how it names its endpoint.
+const CLIENTS: [&str; 2] = ["docker", "podman"];
+
+fn is_podman(client: &Path) -> bool {
+    client
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("podman"))
 }
 
-/// Reads the `--docker-bin`, `--docker-socket` and `--runner-image` options
+/// The flags that point `client` at `socket`.
+fn endpoint(client: &Path, socket: &Path) -> [String; 2] {
+    let flag = if is_podman(client) { "--url" } else { "--host" };
+    [flag.to_owned(), format!("unix://{}", socket.display())]
+}
+
+/// The first supported client on PATH whose local socket can be found.
+pub fn container_client() -> Result<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut tried = Vec::new();
+    for name in CLIENTS {
+        let Some(client) = std::env::split_paths(&path)
+            .filter(|directory| directory.is_absolute())
+            .map(|directory| directory.join(name))
+            .find(|candidate| candidate.is_file())
+        else {
+            continue;
+        };
+        match active_socket(&client) {
+            Ok(_) => return Ok(client),
+            Err(error) => tried.push(format!("{name}: {error}")),
+        }
+    }
+    Err(if tried.is_empty() {
+        format!("no container client ({}) is on PATH", CLIENTS.join(" or ")).into()
+    } else {
+        format!("no container client answered: {}", tried.join("; ")).into()
+    })
+}
+
+/// The Unix socket the client uses by default.
+pub fn active_socket(client: &Path) -> Result<PathBuf> {
+    let mut command = Command::new(client);
+    let format: &[&str] = if is_podman(client) {
+        &["info", "--format", "{{.Host.RemoteSocket.Path}}"]
+    } else {
+        &[
+            "context",
+            "inspect",
+            "--format",
+            "{{.Endpoints.docker.Host}}",
+        ]
+    };
+    command.args(format);
+    let inspected = capture(command, Duration::from_secs(8), 4096, 8192)?;
+    check(&inspected, "socket lookup")?;
+    let text = inspected.stdout.text();
+    let text = text.trim();
+    let path = text.strip_prefix("unix://").unwrap_or(text);
+    if path.starts_with('/') {
+        Ok(PathBuf::from(path))
+    } else {
+        Err(format!("{} does not use a local Unix socket", client.display()).into())
+    }
+}
+
+/// Reads the `--container-client`, `--container-socket` and `--runner-image` options
 /// back from an [`OciBackend`] identity. An identity whose paths cannot be
 /// told apart yields none.
 pub struct OciRunnerOptions;
@@ -514,9 +558,9 @@ impl RunnerOptions for OciRunnerOptions {
         let (docker, socket) = (&paths[..separator], &paths[separator + 1..]);
         docker.starts_with('/').then(|| {
             [
-                "--docker-bin",
+                "--container-client",
                 docker,
-                "--docker-socket",
+                "--container-socket",
                 socket,
                 "--runner-image",
                 image,
@@ -530,7 +574,7 @@ impl RunnerOptions for OciRunnerOptions {
 fn local_paths(docker: &Path, socket: &Path) -> Result<(PathBuf, PathBuf)> {
     if !docker.is_absolute() {
         return Err(format!(
-            "--docker-bin {} must be an absolute path to the Docker executable",
+            "--container-client {} must be an absolute path to the container client",
             docker.display()
         )
         .into());
@@ -543,15 +587,15 @@ fn local_paths(docker: &Path, socket: &Path) -> Result<(PathBuf, PathBuf)> {
             .map(|path| format!("; pass {path} without unix://"))
             .unwrap_or_default();
         return Err(format!(
-            "--docker-socket {} must be an absolute path to the Docker Unix socket{hint}",
+            "--container-socket {} must be an absolute path to the client's Unix socket{hint}",
             socket.display()
         )
         .into());
     }
     let docker = fs::canonicalize(docker)
-        .map_err(|error| format!("--docker-bin {}: {error}", docker.display()))?;
+        .map_err(|error| format!("--container-client {}: {error}", docker.display()))?;
     let socket = fs::canonicalize(socket)
-        .map_err(|error| format!("--docker-socket {}: {error}", socket.display()))?;
+        .map_err(|error| format!("--container-socket {}: {error}", socket.display()))?;
     if !fs::metadata(&docker)?.is_file() || !fs::metadata(&socket)?.file_type().is_socket() {
         return Err("runner requires a local Docker executable and Unix socket".into());
     }
@@ -758,6 +802,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_client_is_pointed_at_its_socket_its_own_way() {
+        let socket = Path::new("/run/engine.sock");
+        assert_eq!(
+            endpoint(Path::new("/usr/bin/docker"), socket),
+            ["--host", "unix:///run/engine.sock"]
+        );
+        assert_eq!(
+            endpoint(Path::new("/opt/bin/podman"), socket),
+            ["--url", "unix:///run/engine.sock"]
+        );
+    }
+
+    #[test]
     fn an_image_volume_is_covered_read_only() {
         let covers = volume_covers(["/var/lib/server/".to_owned()].into_iter()).unwrap();
         assert_eq!(covers, ["--tmpfs=/var/lib/server:ro,size=1m"]);
@@ -827,9 +884,9 @@ mod tests {
         let image = format!("sha256:{}", "0".repeat(64));
         let identity = format!("/bin/sh:/tmp/docker.sock:{image}");
         let expected = [
-            "--docker-bin",
+            "--container-client",
             "/bin/sh",
-            "--docker-socket",
+            "--container-socket",
             "/tmp/docker.sock",
             "--runner-image",
             &image,
@@ -857,16 +914,16 @@ mod tests {
         };
         assert_eq!(
             error("/bin/sh", "unix:///tmp/docker.sock"),
-            "--docker-socket unix:///tmp/docker.sock must be an absolute path to \
-             the Docker Unix socket; pass /tmp/docker.sock without unix://"
+            "--container-socket unix:///tmp/docker.sock must be an absolute path to \
+             the client's Unix socket; pass /tmp/docker.sock without unix://"
         );
         assert_eq!(
             error("docker", "/tmp/docker.sock"),
-            "--docker-bin docker must be an absolute path to the Docker executable"
+            "--container-client docker must be an absolute path to the container client"
         );
         assert!(
             error("/bin/sh", "/nonexistent/docker.sock")
-                .starts_with("--docker-socket /nonexistent/docker.sock: ")
+                .starts_with("--container-socket /nonexistent/docker.sock: ")
         );
     }
 

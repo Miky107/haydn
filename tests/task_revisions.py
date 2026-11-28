@@ -42,7 +42,7 @@ class TaskRevisionTests(unittest.TestCase):
         self.addCleanup(runner_socket.close)
         runner_socket.bind(str(self.folder / "runner.sock"))
         # Approval only needs a reachable runner identity; held launches never run it.
-        self.runner = ("--docker-bin", "/bin/sh", "--docker-socket", str(self.folder / "runner.sock"),
+        self.runner = ("--container-client", "/bin/sh", "--container-socket", str(self.folder / "runner.sock"),
                        "--runner-image", "sha256:" + "0" * 64)
 
     def inspect(self):

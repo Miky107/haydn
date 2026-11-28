@@ -30,11 +30,21 @@ pub struct UserConfig {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerSettings {
-    /// The Docker-compatible client executable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The container client executable.
+    #[serde(
+        default,
+        rename = "container_client",
+        alias = "docker_bin",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub docker_bin: Option<PathBuf>,
     /// The local Unix socket the client connects to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "container_socket",
+        alias = "docker_socket",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub docker_socket: Option<PathBuf>,
     /// The runner image, as a full `sha256:` image ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]

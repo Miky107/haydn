@@ -2746,7 +2746,12 @@ fn archive_refuses_unsettled_foreign_or_unnamed_runtimes_and_declines() {
 
     finish(&world, &run, &attempt);
     let missing = archive_run(archival(&world, &payloads, None), &Confirm, &run);
-    assert!(missing.unwrap_err().to_string().contains("--docker-bin"));
+    assert!(
+        missing
+            .unwrap_err()
+            .to_string()
+            .contains("--container-client")
+    );
     let foreign = Runtime::new("elsewhere");
     let refused = archive_run(archival(&world, &payloads, Some(&foreign)), &Confirm, &run);
     assert!(refused.unwrap_err().to_string().contains("ran on memory"));
@@ -2847,7 +2852,12 @@ fn archive_settles_a_failed_preparation_by_its_label() {
     assert_eq!(open["snapshot"], "/snapshot");
     let payloads = Payloads::default();
     let missing = archive_run(archival(&world, &payloads, None), &Confirm, &run);
-    assert!(missing.unwrap_err().to_string().contains("--docker-bin"));
+    assert!(
+        missing
+            .unwrap_err()
+            .to_string()
+            .contains("--container-client")
+    );
     let runtime = Runtime::new("memory");
     runtime.holds(&attempt, "partial", Some(&attempt));
     runtime.holds(&attempt, "foreign", Some("someone-else"));

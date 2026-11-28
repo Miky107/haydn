@@ -301,7 +301,7 @@ pub fn report(
             "container",
             State::Missing,
             format!("{error}; the root policy requires container isolation"),
-            Some("start docker or podman, or point --docker-socket at a running daemon"),
+            Some("start docker or podman, or point --container-socket at a running engine"),
         ),
         (Err(error), Isolation::Process) => Item::new(
             Check::Container,

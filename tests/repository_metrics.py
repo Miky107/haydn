@@ -243,7 +243,7 @@ class RepositoryMetricsTests(unittest.TestCase):
         self.assertEqual(diagnosis["reason"], "metric proposal differs between snapshots")
 
         alternate_runner = runner.copy()
-        binary = alternate_runner.index("--docker-bin") + 1
+        binary = alternate_runner.index("--container-client") + 1
         copied = self.fixture.repo.parent / "docker-alternate"
         shutil.copy2(alternate_runner[binary], copied)
         alternate_runner[binary] = str(copied)

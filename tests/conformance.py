@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -190,8 +190,8 @@ def opening(tree):
 
 
 def docker_argv(runner):
-    return [runner[runner.index("--docker-bin") + 1], "--host",
-            f'unix://{runner[runner.index("--docker-socket") + 1]}']
+    return [runner[runner.index("--container-client") + 1], "--host",
+            f'unix://{runner[runner.index("--container-socket") + 1]}']
 
 
 @contextmanager
@@ -674,12 +674,19 @@ exit "$failed"
                 self.assertNotEqual(subprocess.run(
                     [*docker, "container", "inspect", container], capture_output=True, timeout=5,
                 ).returncode, 0)
-                events = subprocess.check_output([
-                    *docker, "events", "--since", started.isoformat(),
-                    "--until", datetime.now(timezone.utc).isoformat(),
-                    "--filter", f"label=org.haydn.attempt={attempt}",
-                    "--filter", "event=start", "--format", "{{.Actor.ID}}",
-                ], text=True, timeout=10)
+                # The engine runs on its own clock, which can drift from this
+                # one; the attempt label alone selects the events.
+                for _ in range(10):
+                    events = subprocess.check_output([
+                        *docker, "events", "--since", (started - timedelta(minutes=5)).isoformat(),
+                        "--until", subprocess.check_output(
+                            [*docker, "info", "--format", "{{.SystemTime}}"], text=True, timeout=10).strip(),
+                        "--filter", f"label=org.haydn.attempt={attempt}",
+                        "--filter", "event=start", "--format", "{{.Actor.ID}}",
+                    ], text=True, timeout=10)
+                    if events.strip():
+                        break
+                    time.sleep(0.5)
                 self.assertEqual(events.splitlines(), [container])
             finally:
                 if container:
@@ -981,7 +988,7 @@ exit "$failed"
             )["attempt_id"]
             with socket.socket(socket.AF_UNIX) as runner_socket:
                 runner_socket.bind(str(Path(directory) / "runner.sock"))
-                runner = ("--docker-bin", "/bin/sh", "--docker-socket", str(Path(directory) / "runner.sock"),
+                runner = ("--container-client", "/bin/sh", "--container-socket", str(Path(directory) / "runner.sock"),
                           "--runner-image", "sha256:" + "0" * 64)
                 outputs["approve"] = fixture.approve(run, attempt, runner)
             hold = submit("arm_checkpoint", verifier="export")["checkpoint_id"]

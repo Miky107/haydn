@@ -84,7 +84,7 @@ class StatusTests(unittest.TestCase):
         listener = socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)
         listener.bind(str(path))
-        return {"DOCKER_BIN": "/bin/sh", "DOCKER_SOCKET": str(path),
+        return {"CONTAINER_CLIENT": "/bin/sh", "CONTAINER_SOCKET": str(path),
                 "RUNNER_IMAGE": "sha256:" + "0" * 64}
 
     def test_without_a_container_runtime_approval_offers_a_host_process(self):
@@ -127,7 +127,7 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(launching["attempt_id"], attempt)
         self.assertEqual(launching["command"]["argv"], [
             "haydn", "coordinator", "--store", store,
-            "--docker-bin", "/bin/sh", "--docker-socket", os.path.realpath(runner["DOCKER_SOCKET"]),
+            "--container-client", "/bin/sh", "--container-socket", os.path.realpath(runner["CONTAINER_SOCKET"]),
             "--runner-image", runner["RUNNER_IMAGE"],
         ])
         self.assertEqual(launching["command"]["stdin"]["operation"], "launch")
@@ -165,8 +165,8 @@ class StatusTests(unittest.TestCase):
 
         launching = self.status(1_000, run)["next_action"]
         self.assertEqual(launching["command"]["argv"][4:], [
-            "--docker-bin", os.path.realpath(options["--docker-bin"]),
-            "--docker-socket", os.path.realpath(options["--docker-socket"]),
+            "--container-client", os.path.realpath(options["--container-client"]),
+            "--container-socket", os.path.realpath(options["--container-socket"]),
             "--runner-image", options["--runner-image"],
         ])
         launch = {**launching["command"]["stdin"], "request_id": str(uuid.uuid4())}

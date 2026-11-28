@@ -293,8 +293,8 @@ class AutomaticTests(ContinuityCase):
         options = dict(zip(runner[::2], runner[1::2]))
         self.runner = (
             "[runner]\n"
-            f'docker_bin = "{options["--docker-bin"]}"\n'
-            f'docker_socket = "{options["--docker-socket"]}"\n'
+            f'docker_bin = "{options["--container-client"]}"\n'
+            f'docker_socket = "{options["--container-socket"]}"\n'
             f'image = "{options["--runner-image"]}"\n'
         )
         self.configure(self.runner)
@@ -402,7 +402,7 @@ class AutomaticTests(ContinuityCase):
         result = self.fixture.cli(
             "continue", "--store", self.fixture.store, "--run", run,
             "--request-id", str(uuid.uuid4()), "--max-transitions", "10", env=self.env)
-        self.assertIn(".haydn/Dockerfile", result.stderr)
+        self.assertIn(".haydn/Containerfile", result.stderr)
         self.assertEqual(self.status(run)["current_attempt"]["disposition"], "reserved")
 
     def test_a_declared_time_limit_stops_a_run_that_exceeds_it(self):
@@ -439,8 +439,8 @@ class CriteriaTests(ContinuityCase):
         options = dict(zip(runner[::2], runner[1::2]))
         self.configure(
             "[runner]\n"
-            f'docker_bin = "{options["--docker-bin"]}"\n'
-            f'docker_socket = "{options["--docker-socket"]}"\n'
+            f'docker_bin = "{options["--container-client"]}"\n'
+            f'docker_socket = "{options["--container-socket"]}"\n'
             f'image = "{options["--runner-image"]}"\n'
         )
         self.commit(script="grep -q fixed behavior.txt\n", files={"behavior.txt": "broken\n"})
@@ -519,13 +519,13 @@ class ContainerContinuityTests(ContinuityCase):
         self.commit(script="exit 1\n")
         self.branch("task/fix")
         self.fixture.confirm(
-            ("setup", "runner", "--docker-bin", options["--docker-bin"],
-             "--docker-socket", options["--docker-socket"], "--image", options["--runner-image"]),
+            ("setup", "runner", "--container-client", options["--container-client"],
+             "--container-socket", options["--container-socket"], "--image", options["--runner-image"]),
             "save", env=self.env)
         run = self.open()
         first = self.reserve(run)
         command = self.status(run)["next_action"]["command"]["argv"]
-        self.assertNotIn("--docker-bin", command)
+        self.assertNotIn("--container-client", command)
         self.approve(run, first, "--standing", "2")
         self.assertEqual(self.finish(run)["current_attempt"]["outcome"], "command_failed")
 

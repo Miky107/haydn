@@ -150,7 +150,7 @@ enum Command {
         /// Absolute executable path inside the selected local runner image.
         #[arg(long)]
         clangd_bin: String,
-        /// Parent directory for temporary snapshots. It must be shared with the local Docker daemon.
+        /// Parent directory for temporary snapshots. It must be shared with the container engine.
         #[arg(long)]
         scratch_dir: Option<PathBuf>,
         #[command(flatten)]
@@ -904,9 +904,17 @@ enum RunAction {
         #[arg(long)]
         run: String,
         /// The runtime that held the run's containers. Required once an attempt launched.
-        #[arg(long, requires = "docker_socket")]
+        #[arg(
+            long = "container-client",
+            alias = "docker-bin",
+            requires = "docker_socket"
+        )]
         docker_bin: Option<PathBuf>,
-        #[arg(long, requires = "docker_bin")]
+        #[arg(
+            long = "container-socket",
+            alias = "docker-socket",
+            requires = "docker_bin"
+        )]
         docker_socket: Option<PathBuf>,
     },
 }
@@ -1417,20 +1425,22 @@ impl isolation::ContainerProbe for Unusable {
     }
 }
 
-const CONTAINER_FLAGS: &str = "container isolation requires --docker-bin, --docker-socket and \
+const CONTAINER_FLAGS: &str = "container isolation requires --container-client, --container-socket and \
     --runner-image; pass --runtime process to run as a host process instead";
 
 #[derive(Args)]
 struct RunnerOptions {
-    #[arg(long, requires_all = ["docker_socket", "runner_image"])]
+    /// A container client that speaks the Docker command line: docker, podman.
+    #[arg(long = "container-client", alias = "docker-bin", requires_all = ["docker_socket", "runner_image"])]
     docker_bin: Option<PathBuf>,
-    #[arg(long, requires_all = ["docker_bin", "runner_image"])]
+    /// The client's local Unix socket.
+    #[arg(long = "container-socket", alias = "docker-socket", requires_all = ["docker_bin", "runner_image"])]
     docker_socket: Option<PathBuf>,
     #[arg(long, requires_all = ["docker_bin", "docker_socket"])]
     runner_image: Option<String>,
     /// Where approved verification runs. A container is recommended; `auto` uses one when a
     /// container client responds and otherwise falls back to a host process with a warning.
-    /// Approval defaults to `container` with the Docker flags and to `auto` without them.
+    /// Approval defaults to `container` with the container flags and to `auto` without them.
     #[arg(long, value_enum)]
     runtime: Option<RuntimeChoice>,
     /// Directories, separated by ':', a host process searches before the system ones.
@@ -1551,7 +1561,7 @@ impl RunnerOptions {
                 Ok(Some(OciCli::local(&bin, &socket, image)?))
             }
             (None, None, None) => Ok(None),
-            _ => Err("runner requires a Docker executable, socket, and image ID".into()),
+            _ => Err("a container runner needs a client, its socket and an image ID".into()),
         }
     }
 }
@@ -1794,11 +1804,11 @@ struct RunnerSetup {
     /// A local runner image, by tag or ID; its full ID is saved.
     #[arg(long)]
     image: Option<String>,
-    /// The Docker-compatible client; found on PATH when omitted.
-    #[arg(long)]
+    /// The container client; the first of docker or podman that answers when omitted.
+    #[arg(long = "container-client", alias = "docker-bin")]
     docker_bin: Option<PathBuf>,
-    /// Its Unix socket; taken from the active context when omitted.
-    #[arg(long)]
+    /// Its Unix socket; asked of the client when omitted.
+    #[arg(long = "container-socket", alias = "docker-socket")]
     docker_socket: Option<PathBuf>,
     /// A program a host process must find, such as npm; its directory on your PATH is saved.
     #[arg(long)]
@@ -1828,7 +1838,7 @@ fn setup_runner(setup: RunnerSetup) -> Result<RunnerSaved> {
         Some(reference) => {
             let bin = match setup.docker_bin.or_else(|| runner.docker_bin.clone()) {
                 Some(bin) => bin,
-                None => on_path("docker")?,
+                None => haydn_adapters_oci::container_client()?,
             };
             let socket = match setup.docker_socket.or_else(|| runner.docker_socket.clone()) {
                 Some(socket) => socket,
@@ -1912,7 +1922,7 @@ fn automatic_runner(
         let Some((bin, socket, image)) = choice.container else {
             return Err(format!(
                 "the candidate defines no environment. Writing it is the agent's step, not the user's: add {} (and {} for the files it copies and the limits it needs) from what the repository already uses, then run the same check again. No commit is needed",
-                environment::DOCKERFILE,
+                environment::DEFINITION,
                 environment::SETTINGS
             )
             .into());
@@ -1921,7 +1931,7 @@ fn automatic_runner(
     };
     let bin = match settings.docker_bin {
         Some(bin) => bin,
-        None => on_path("docker")?,
+        None => haydn_adapters_oci::container_client()?,
     };
     let socket = match settings.docker_socket {
         Some(socket) => socket,

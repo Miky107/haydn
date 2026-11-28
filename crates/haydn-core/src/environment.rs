@@ -1,5 +1,5 @@
 //! The environment a repository's verifiers run in (ADR 0057):
-//! `.haydn/Dockerfile`, with `.haydn/environment.toml` naming the files its
+//! `.haydn/Containerfile` (or `.haydn/Dockerfile`), with `.haydn/environment.toml` naming the files its
 //! build reads and the limits a run needs. Haydn knows no language or
 //! package manager; whoever writes the definition does.
 
@@ -16,6 +16,8 @@ use crate::repository::{EntryKind, RepositoryView, TreeEntry};
 
 /// The directory a repository keeps its environment in.
 pub const DIRECTORY: &str = ".haydn";
+/// The image definition; any OCI build tool reads either name.
+pub const DEFINITION: &str = ".haydn/Containerfile";
 pub const DOCKERFILE: &str = ".haydn/Dockerfile";
 pub const SETTINGS: &str = ".haydn/environment.toml";
 
@@ -92,7 +94,7 @@ pub fn environment(
     subject: &str,
 ) -> Result<Option<Environment>> {
     let entries: BTreeMap<String, TreeEntry> = regular(repository, subject)?;
-    let Some(dockerfile) = entries.get(DOCKERFILE) else {
+    let Some(dockerfile) = entries.get(DEFINITION).or_else(|| entries.get(DOCKERFILE)) else {
         return Ok(None);
     };
     let dockerfile = text(repository, dockerfile)?;

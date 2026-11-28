@@ -142,8 +142,8 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 | --- | --- |
 | Admit the agent publishing the run's branch and its draft pull request | `publish admit [--run RUN_UUID]` |
 | Attest a criterion a person judges, or drop one | `criterion attest --run RUN_UUID --criterion ID --subject TREE_ID --revision REV --request-id UUID`; `criterion drop --run RUN_UUID --criterion ID --revision REV --request-id UUID --reason TEXT` |
-| Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID [--standing USES] [--docker-bin PATH --docker-socket PATH --runner-image sha256:ID] [--runtime container\|process\|auto] [--process-path DIRS]` |
-| Remember the runner, so approving needs no runner flags | `setup runner [--repo PATH] [--image IMAGE] [--docker-bin PATH] [--docker-socket PATH] [--tool NAME]... [--path DIR]...` |
+| Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID [--standing USES] [--container-client PATH --container-socket PATH --runner-image sha256:ID] [--runtime container\|process\|auto] [--process-path DIRS]` |
+| Remember the runner, so approving needs no runner flags | `setup runner [--repo PATH] [--image IMAGE] [--container-client PATH] [--container-socket PATH] [--tool NAME]... [--path DIR]...` |
 | Change the run's allowed paths | `revise-scope --run RUN_UUID --revision REV --request-id UUID (--scope PATH... \| --all) --reason TEXT` |
 | Change the requested outcome and criteria | `revise-task --run RUN_UUID --revision REV --request-id UUID --outcome TEXT [--criterion TEXT...] --reason TEXT` |
 | Move the run to another policy tree | `revise-policy --run RUN_UUID --revision REV --request-id UUID --policy-ref REF --reason TEXT` |
@@ -156,7 +156,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 | Approve the exact body of an outward write | `external approve --run RUN_UUID --draft DRAFT_UUID --digest SHA256 --request-id UUID` |
 | Hand a run to another store | `transfer export --run RUN_UUID --to-store STORE_ID --to NEW_PATH` |
 | Take a run handed to this store | `transfer import --from BUNDLE_PATH` |
-| Close a settled run and clean up its containers | `run archive --run RUN_UUID [--docker-bin PATH --docker-socket PATH]` |
+| Close a settled run and clean up its containers | `run archive --run RUN_UUID [--container-client PATH --container-socket PATH]` |
 | Reclaim payloads and request records past their retention | `artifact prune [--store PATH]` |
 
 `--standing USES` (1 to 100) also approves that many later attempts of the same verifier in the same run, on the same container runner, without another confirmation: such an attempt is reserved already `approved` and `status` names its `standing_approval` and the uses left. It ends when the verifier, policy tree, run paths or task change; a paused run uses none; a host process never gets one. `revoke-standing --run RUN_UUID` withdraws every one of them. It only narrows authority, so you may run it.
@@ -165,7 +165,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 
 ## Automatic decisions
 
-`continue` approves a reserved attempt for a container runner and records a delivery that meets its policy, without a confirmation. It builds the runner from the candidate's `.haydn/Dockerfile` ([environment](environment.md)), or uses the image of `setup runner`. A host process is always approved by the operator. Delivery waits for the operator when the candidate added or changed any file under `.haydn/`. Either decision becomes manual with `approval = "manual"` under the root `[verification]` table, `confirmation = "manual"` under `[delivery]`, or `approval` or `delivery = "manual"` under `[automation]` in the operator's user config.
+`continue` approves a reserved attempt for a container runner and records a delivery that meets its policy, without a confirmation. It builds the runner from the candidate's `.haydn/Containerfile` (or `.haydn/Dockerfile`), with the first of docker or podman that answers, ([environment](environment.md)), or uses the image of `setup runner`. A host process is always approved by the operator. Delivery waits for the operator when the candidate added or changed any file under `.haydn/`. Either decision becomes manual with `approval = "manual"` under the root `[verification]` table, `confirmation = "manual"` under `[delivery]`, or `approval` or `delivery = "manual"` under `[automation]` in the operator's user config.
 
 ## Gates and host hooks
 

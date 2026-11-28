@@ -1,11 +1,11 @@
 # The environment a verifier runs in
 
-Haydn builds one Docker image from the candidate and runs the verifier inside it. It knows no language or package manager: you define the environment from what the repository already uses.
+Haydn builds one container image from the candidate and runs the verifier inside it, with whichever container client the machine has (docker or podman). It knows no language, package manager or container product: you define the environment from what the repository already uses.
 
 ## Write it
 
 1. Find how this repository is already built: a development container definition, a `Dockerfile`, the images and setup steps of its CI workflows, a Nix flake, its build files and README. Read each with `read-source`. Reuse the same base image, tool versions and commands.
-2. Write `.haydn/Dockerfile`. It downloads every tool and dependency the check needs, because the run has **no network**.
+2. Write `.haydn/Containerfile` (a `.haydn/Dockerfile` also works). It downloads every tool and dependency the check needs, because the run has **no network**.
 3. Write `.haydn/environment.toml`:
 
 ```toml

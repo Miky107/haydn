@@ -51,10 +51,10 @@ pub trait RunnerOptions {
 /// Container runner flags with placeholders for the operator to fill in.
 pub fn container_placeholders() -> Vec<String> {
     [
-        "--docker-bin",
-        "DOCKER_BIN",
-        "--docker-socket",
-        "DOCKER_SOCKET",
+        "--container-client",
+        "CONTAINER_CLIENT",
+        "--container-socket",
+        "CONTAINER_SOCKET",
         "--runner-image",
         "RUNNER_IMAGE",
     ]

@@ -83,7 +83,7 @@ class ContinueTests(unittest.TestCase):
         listener = socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)
         listener.bind(str(path))
-        return ["--docker-bin", "/bin/sh", "--docker-socket", str(path),
+        return ["--container-client", "/bin/sh", "--container-socket", str(path),
                 "--runner-image", "sha256:" + "0" * 64]
 
     def test_it_stops_at_once_for_the_agent_and_the_operator(self):

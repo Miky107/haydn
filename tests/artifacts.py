@@ -113,7 +113,7 @@ class ArtifactTests(unittest.TestCase):
         attempt = self.propose()
         with socket.socket(socket.AF_UNIX) as runner_socket:
             runner_socket.bind(str(self.folder / "runner.sock"))
-            runtime = ("--docker-bin", "/bin/sh", "--docker-socket", str(self.folder / "runner.sock"))
+            runtime = ("--container-client", "/bin/sh", "--container-socket", str(self.folder / "runner.sock"))
             self.fixture.approve(self.run, attempt, (*runtime, "--runner-image", "sha256:" + "0" * 64))
             with self.assertRaisesRegex(RuntimeError, "has not settled"):
                 self.fixture.confirm(self.archive_argv(*runtime), "archive")

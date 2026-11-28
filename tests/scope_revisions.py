@@ -65,7 +65,7 @@ class ScopeRevisionTests(unittest.TestCase):
         entered = self.folder / f"{operation}-entered"
         release = self.folder / f"{operation}-release"
         wrapper = self.folder / f"docker-{operation}-fixture"
-        actual = shlex.quote(runner[runner.index("--docker-bin") + 1])
+        actual = shlex.quote(runner[runner.index("--container-client") + 1])
         wrapper.write_text(
             f"#!/bin/sh\nset -eu\nif [ \"$3\" = container ] && [ \"$4\" = {shlex.quote(operation)} ]; then\n"
             f"  /usr/bin/touch {shlex.quote(str(entered))}\n  count=0\n"
@@ -75,7 +75,7 @@ class ScopeRevisionTests(unittest.TestCase):
         )
         wrapper.chmod(0o700)
         delayed = runner.copy()
-        delayed[delayed.index("--docker-bin") + 1] = str(wrapper)
+        delayed[delayed.index("--container-client") + 1] = str(wrapper)
         return delayed, entered, release
 
     def wait_for_entry(self, entered):

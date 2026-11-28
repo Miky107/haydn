@@ -97,7 +97,7 @@ pub fn archive_run(
         None => {
             return Err(
                 "the run holds undischarged executions; name their container \
-                        runtime with --docker-bin and --docker-socket"
+                        runtime with --container-client and --container-socket"
                     .into(),
             );
         }
