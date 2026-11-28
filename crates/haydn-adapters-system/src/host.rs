@@ -424,7 +424,8 @@ mod tests {
         let backend = ProcessBackend::beside(&parent.path().join("runs.sqlite"))?;
         let limits = Limits {
             memory_mib: 512,
-            processes: 5,
+            // Room for what other tests start meanwhile, which counts against it.
+            processes: 256,
             ..Limits::DEFAULT
         };
         let id = run_under(
