@@ -318,7 +318,7 @@ pub fn status(
     let records = context.store.read()?;
     let run = load_run(records.as_ref(), run_id)?.ok_or_else(missing)?;
     let ownership = Ownership::from_records(&records.transfers(run_id)?);
-    let attempt = run.attempts.last();
+    let attempt = super::current_attempt(&run);
     let holds = run
         .checkpoints
         .iter()
@@ -516,7 +516,7 @@ pub(super) fn next_action(
             return Ok(action);
         }
     }
-    let launching = run.attempts.last().filter(|_| matches!(step, Next::Launch));
+    let launching = super::current_attempt(run).filter(|_| matches!(step, Next::Launch));
     if launching.is_some() || matches!(step, Next::SelectVerifier) || run.attempts.is_empty() {
         let verifier = launching.map(|attempt| attempt.binding.id.as_str());
         let held = run.limits.metered_held(verifier);
@@ -528,7 +528,7 @@ pub(super) fn next_action(
             });
         }
     }
-    let Some(attempt) = run.attempts.last() else {
+    let Some(attempt) = super::current_attempt(run) else {
         return line.select_verifier(records);
     };
     let attempt_id = attempt.id.clone();

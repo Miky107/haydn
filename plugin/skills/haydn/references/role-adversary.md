@@ -1,0 +1,1 @@
+../../../agents/adversary.md

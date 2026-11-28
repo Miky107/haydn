@@ -8,7 +8,7 @@ Done when each criterion has a verdict with evidence and every finding names con
 4. **Gate integrity first.** Run `scripts/haydn integrity --repo . --base BASE_TREE --candidate CANDIDATE_TREE`, read every lead, and also look inside the diff for skipped tests, loosened assertions, new suppressions and raised timeouts, which paths cannot show. Each needs a reason tied to an approved requirement; without one it is a finding.
 5. **Then risk**: data and migration safety, concurrency and retries, trust boundaries ([security](playbook-security.md)), consumers and compatibility, and failure paths.
 6. **Then design**: an unneeded abstraction or file, a second implementation of an existing rule, a responsibility in the wrong owner.
-7. **Prove findings** with a run when one is cheap and authorized; an unproved concern is a hypothesis with the check that would settle it.
+7. **Prove findings** with a run: write the failing test in a temporary file and run `scripts/haydn check VERIFIER --probe-file LOCAL=PATH`, which leaves the checkout alone. For a consequential change, also give an [adversary](roles.md) the candidate and criteria. An unproved concern is a hypothesis with the check that would settle it.
 8. **Validate locations** with `validate-review`, record an independent review when the policy requires it, and report findings by consequence. No style findings without a repository rule.
 
 ## Fact commands

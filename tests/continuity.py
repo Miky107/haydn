@@ -343,6 +343,16 @@ class AutomaticTests(ContinuityCase):
         self.assertEqual(report["candidate_check"]["attempt"]["outcome"], "command_succeeded")
         status = json.loads(self.fixture.cli("status", "--store", self.fixture.store).stdout)
         self.assertEqual(status["current_attempt"]["outcome"], "command_succeeded")
+        attack = self.folder / "attack.sh"
+        attack.write_text('grep -q "limit = 99" app.sh\n', encoding="utf-8")
+        probed = json.loads(self.fixture.cli(
+            "check", "--store", self.fixture.store, "unit",
+            "--probe-file", f"{attack}=test.sh", env=self.env).stdout)
+        self.assertEqual(probed["attempt"]["outcome"], "command_failed", probed)
+        self.assertEqual((self.fixture.repo / "test.sh").read_text(encoding="utf-8"),
+                         'grep -q "limit = 10" app.sh\n')
+        after = json.loads(self.fixture.cli("status", "--store", self.fixture.store).stdout)
+        self.assertEqual(after["current_attempt"]["outcome"], "command_succeeded", after)
 
     def test_a_failing_check_is_not_delivered(self):
         self.commit(script="exit 1\n")

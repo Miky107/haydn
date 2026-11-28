@@ -1784,8 +1784,23 @@ fn repository_for_run(
     Ok(repository)
 }
 
+/// The attempt the run's next step concerns: the last one, unless it is a
+/// settled probe, which says nothing about the candidate.
+fn current_attempt(run: &Run) -> Option<&Attempt> {
+    let last = run.attempts.last()?;
+    let settled = matches!(
+        last.disposition,
+        AttemptState::Finished | AttemptState::Retired
+    );
+    if last.probe && settled {
+        run.attempts.iter().rev().find(|attempt| !attempt.probe)
+    } else {
+        Some(last)
+    }
+}
+
 fn next_step(run: &Run) -> Next {
-    let active = run.attempts.last().is_some_and(|attempt| {
+    let active = current_attempt(run).is_some_and(|attempt| {
         matches!(
             attempt.disposition,
             AttemptState::Running | AttemptState::OutcomeUnknown
@@ -1794,31 +1809,25 @@ fn next_step(run: &Run) -> Next {
     if !active && !checkpoint::pauses(&run.checkpoints).is_empty() {
         return Next::Paused;
     }
-    if run
-        .attempts
-        .last()
-        .is_some_and(|attempt| task::held(run, attempt))
-    {
+    if current_attempt(run).is_some_and(|attempt| task::held(run, attempt)) {
         return Next::RevisionHeld;
     }
-    run.attempts
-        .last()
-        .map_or(Next::SelectVerifier, |attempt| match attempt.disposition {
-            AttemptState::Reserved => Next::AwaitApproval,
-            AttemptState::Approved
-                if run
-                    .checkpoints
-                    .iter()
-                    .any(|hold| hold.blocks(&attempt.binding.id, &attempt.id)) =>
-            {
-                Next::CheckpointHeld
-            }
-            AttemptState::Approved => Next::Launch,
-            AttemptState::Running | AttemptState::OutcomeUnknown => Next::ReconcileAttempt,
-            AttemptState::Finished if passed(attempt) => after_pass(run),
-            AttemptState::Finished => Next::InterpretReceipt,
-            AttemptState::Retired => Next::SelectVerifier,
-        })
+    current_attempt(run).map_or(Next::SelectVerifier, |attempt| match attempt.disposition {
+        AttemptState::Reserved => Next::AwaitApproval,
+        AttemptState::Approved
+            if run
+                .checkpoints
+                .iter()
+                .any(|hold| hold.blocks(&attempt.binding.id, &attempt.id)) =>
+        {
+            Next::CheckpointHeld
+        }
+        AttemptState::Approved => Next::Launch,
+        AttemptState::Running | AttemptState::OutcomeUnknown => Next::ReconcileAttempt,
+        AttemptState::Finished if passed(attempt) => after_pass(run),
+        AttemptState::Finished => Next::InterpretReceipt,
+        AttemptState::Retired => Next::SelectVerifier,
+    })
 }
 
 fn passed(attempt: &Attempt) -> bool {
@@ -1855,7 +1864,7 @@ fn after_pass(run: &Run) -> Next {
 
 /// A check whose latest result on the latest candidate did not pass.
 fn failing_check(run: &Run) -> Option<&Attempt> {
-    let subject = &run.attempts.last()?.subject;
+    let subject = &current_attempt(run)?.subject;
     let mut seen = Vec::new();
     run.attempts
         .iter()

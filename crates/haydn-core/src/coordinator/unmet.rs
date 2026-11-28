@@ -15,8 +15,7 @@ pub(super) struct Unmet {
 
 /// The candidate tree the run worked on last.
 pub(super) fn latest_subject(run: &Run) -> Option<&str> {
-    run.attempts
-        .last()
+    super::current_attempt(run)
         .map(|attempt| attempt.subject.as_str())
         .or_else(|| {
             run.scope_reconciliations

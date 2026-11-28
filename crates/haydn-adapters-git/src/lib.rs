@@ -579,7 +579,8 @@ pub fn snapshot_working_tree(directory: &Path) -> Result<String> {
     Ok(String::from_utf8(tree)?.trim().to_owned())
 }
 
-/// `tree` with the file at `path` replaced by `bytes`, keeping its mode. The
+/// `tree` with the file at `path` replaced by `bytes`, keeping its mode, or
+/// added when the tree lacks it. The
 /// objects are written to the repository; its index and checkout stay as
 /// they are.
 pub fn variant_tree(directory: &Path, tree: &str, path: &str, bytes: &[u8]) -> Result<String> {
@@ -588,12 +589,13 @@ pub fn variant_tree(directory: &Path, tree: &str, path: &str, bytes: &[u8]) -> R
     let root = git(directory, &["rev-parse", "--show-toplevel"], 4096)?;
     let root = PathBuf::from(String::from_utf8(root)?.trim_end_matches('\n'));
     let listed = git(&root, &["ls-tree", "-z", tree, "--", path], 4096)?;
-    let mode = String::from_utf8(listed)?
-        .split(' ')
-        .next()
-        .filter(|mode| matches!(*mode, "100644" | "100755"))
-        .ok_or("the path is not a regular file in the tree")?
-        .to_owned();
+    let listed = String::from_utf8(listed)?;
+    // A new file is added as a regular file.
+    let mode = match listed.split(' ').next().filter(|mode| !mode.is_empty()) {
+        None => "100644".to_owned(),
+        Some(mode @ ("100644" | "100755")) => mode.to_owned(),
+        Some(_) => return Err("the path is not a regular file in the tree".into()),
+    };
     let blob = git_with(
         &root,
         &["hash-object", "-w", "--stdin"],

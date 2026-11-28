@@ -1706,6 +1706,11 @@ struct CheckArguments {
     /// A documented command, when the policy declares no verifier.
     #[arg(last = true, requires = "source")]
     command: Vec<String>,
+    /// Run on the candidate plus this local file at this repository path,
+    /// as `LOCAL=PATH`; the checkout is not touched and the result is a
+    /// probe, never evidence about the change.
+    #[arg(long, value_name = "LOCAL=PATH")]
+    probe_file: Vec<String>,
 }
 
 /// What `change status` reports.
@@ -1750,19 +1755,34 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
     let records = run_store(check.store.clone())?;
     let context = run_context(&records)?;
     let here = std::env::current_dir()?;
-    let run = coordinator::current_run(context, &here, check.run)?;
+    // A probe says nothing about the candidate, so a delivered run can take one.
+    let run = if check.probe_file.is_empty() {
+        coordinator::current_run(context, &here, check.run)?
+    } else {
+        coordinator::latest_run(context, &here, check.run)?
+    };
     let subject = match check.subject {
         Some(subject) => subject,
         None => git::snapshot_working_tree(&coordinator::working_checkout(context, &run, &here)?)?,
     };
     let choice = check_choice(check.verifier, check.source, check.command);
+    let mut subject = subject;
+    for pair in &check.probe_file {
+        let (local, path) = pair
+            .split_once('=')
+            .ok_or("give --probe-file as LOCAL=PATH")?;
+        let bytes = std::fs::read(local)?;
+        let checkout = coordinator::working_checkout(context, &run, &here)?;
+        subject = git::variant_tree(&checkout, &subject, path, &bytes)?;
+    }
+    let probe = !check.probe_file.is_empty();
     check_once(
         &records,
         check.store.as_deref(),
         &run,
         choice,
         &subject,
-        false,
+        probe,
     )
 }
 
@@ -1883,7 +1903,7 @@ fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
     let records = run_store(arguments.store.clone())?;
     let context = run_context(&records)?;
     let here = std::env::current_dir()?;
-    let run = coordinator::current_run(context, &here, arguments.run)?;
+    let run = coordinator::latest_run(context, &here, arguments.run)?;
     let checkout = coordinator::working_checkout(context, &run, &here)?;
     let candidate = git::snapshot_working_tree(&checkout)?;
     let base = match arguments.base {

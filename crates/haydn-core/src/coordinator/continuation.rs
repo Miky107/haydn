@@ -184,7 +184,7 @@ pub fn continue_run(
                 (Step::ReconcileAttempt, attempt_id.clone())
             }
             NextAction::Deliver { .. } if super::automatic::delivers(&run, runner) => {
-                let latest = run.attempts.last().ok_or("a delivery follows an attempt")?;
+                let latest = super::current_attempt(&run).ok_or("a delivery follows an attempt")?;
                 (Step::Deliver, latest.id.clone())
             }
             NextAction::SelectVerifier { .. }
