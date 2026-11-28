@@ -351,6 +351,9 @@ pub fn hint(reason: &str) -> &'static str {
             "A required check failed on this head; compare it with the base, fix what the change caused, push and observe again."
         }
         "external_check_pending" => "A required check is still running; observe again later.",
+        "assignment_active" => {
+            "A slice of this run is still being worked; integrate it or retire it before delivery."
+        }
         "operator_decision_pending" => "A task revision awaits the operator's decision.",
         "approved_policy_unavailable" => {
             "The run has no approved delivery policy; the operator must revise the policy."
@@ -474,6 +477,7 @@ mod tests {
             "external_check_failed",
             "external_check_pending",
             "operator_decision_pending",
+            "assignment_active",
             "approved_policy_unavailable",
             "target_unavailable",
             "target_changed",

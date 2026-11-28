@@ -46,7 +46,13 @@ pub(super) fn delivers(run: &Run, runner: &dyn RunnerOptions) -> bool {
                     .is_some_and(|environment| !environment.approved)
         })
     });
+    // Slices still being worked are not delivered piece by piece.
+    let slices_open = run
+        .assignments
+        .iter()
+        .any(|assignment| assignment.state == super::assignments::AssignmentState::Active);
     !own_environment
+        && !slices_open
         && runner.automation(&run.repository).delivery == Mode::Automatic
         && run
             .delivery_policy

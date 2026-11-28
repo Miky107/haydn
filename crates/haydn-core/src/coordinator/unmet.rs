@@ -43,6 +43,19 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
             agent,
         })
     };
+    // Slices still being worked are part of the candidate to come.
+    for assignment in run
+        .assignments
+        .iter()
+        .filter(|assignment| assignment.state == super::assignments::AssignmentState::Active)
+    {
+        push(
+            GateClass::Criteria,
+            &format!("assignment:{}", assignment.id),
+            "assignment_active",
+            true,
+        );
+    }
     for held in run.limits.metered_held(None) {
         let requirement = format!("budget:{}", held.budget_id);
         push(
