@@ -33,7 +33,7 @@ When a task changes files and no run is open, start one before you edit; without
 
 ## Do not make the user set things up
 
-With a container runtime, `check` and `continue` approve, launch and record by themselves; do not ask the operator to approve. On `no_runner`, [write the environment](references/environment.md) yourself and try again.
+With a container runtime, `check` and `continue` approve, launch and record by themselves; do not ask the operator to approve. On `no_runner` about a missing environment, [write the environment](references/environment.md) yourself and try again.
 
 Ask the operator only when `next_action` names them. Show the command once, say why it is theirs, and wait. Merging and pushing stay theirs.
 

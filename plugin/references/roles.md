@@ -13,4 +13,4 @@ Delegate when a separate context improves the evidence, or work is independent. 
 
 Each role's instructions are in `role-investigator.md`, `role-designer.md`, `role-evaluator.md`, `role-implementer.md`, `role-adversary.md` and `reviewer.md` beside this file, for hosts without subagent files.
 
-A role's return is a claim until Haydn or you check it. For parallel writers, declare [assignments](coordinator.md#parallel-assignments) first. A host without subagents performs a role itself and reports that independence is missing.
+For a consequential change, run two adversaries, on different models when the host lets you choose one, with the same packet. A break counts only when its probe run fails on the candidate; two models agreeing proves nothing, and one proven break outweighs both. A role's return is a claim until Haydn or you check it. For parallel writers, declare [assignments](coordinator.md#parallel-assignments) first. A host without subagents performs a role itself and reports that independence is missing.

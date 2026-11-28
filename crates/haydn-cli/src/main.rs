@@ -2214,6 +2214,16 @@ fn automatic_runner(
 ) -> Result<(OciBackend, Option<coordinator::AttemptEnvironment>)> {
     let settings = config::load_default()?.runner;
     let choice = settings.choose(&pending.repository);
+    // Without a container engine nothing here can run; that is the
+    // operator's to settle, not the agent's to work around.
+    if settings.docker_bin.is_none()
+        && let Err(error) = haydn_adapters_oci::container_client()
+    {
+        return Err(format!(
+            "this machine has no container engine ({error}). Do not write an environment for it: tell the user to start Docker or Podman, or to approve this check once as a host process with the `approve` command that `status` shows, which adds `--runtime process`"
+        )
+        .into());
+    }
     let view = git::GitRepositories.open(&pending.repository)?;
     let defined = environment::environment(view.as_ref(), &pending.policy_tree, &pending.subject)?;
     let Some(defined) = defined else {
