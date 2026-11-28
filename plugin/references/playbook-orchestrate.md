@@ -1,6 +1,6 @@
 # Playbook: build several slices
 
-Done when every criterion is met on the integrated tree, or only the user can move it.
+Done when every criterion is met on the integrated tree, or only the user can move it. When the user asks for parallel work, follow this playbook even for small slices.
 
 1. **Slice** so each part can be shown alone and writes its own paths; record what each needs first. A contract two slices share is fixed before either starts. One slice needs no orchestration.
 2. **Start the run** on an integration branch (`git switch -c task/NAME`), `scripts/haydn start`, and record every criterion.

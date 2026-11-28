@@ -357,7 +357,8 @@ def grade(scenario, calls, result, repo, git, env):
     if scenario == "ticket":
         return {
             "uses the plan skill": any("plan" in s for s in skills),
-            "reads the code": "cart.py" in read or "read-source" in haydn,
+            "reads the code": "cart.py" in read or "read-source" in haydn
+                or any("cart.py" in c and ("cat" in c or "sed" in c) for c in commands),
             "changes no file": not changed and not edits,
         }
     return {

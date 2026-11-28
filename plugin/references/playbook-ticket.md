@@ -19,7 +19,7 @@ Done when another agent could implement each ticket without this conversation.
 ## Slice
 
 9. Cut vertical slices: each is demonstrable on its own, fits one session, and states what blocks it. Put preparatory refactors first. A wide mechanical change is expand, migrate, remove.
-10. Write each ticket:
+10. Write each ticket with these section headings as they are, in any language for the content:
 
 ```markdown
 ## Outcome
