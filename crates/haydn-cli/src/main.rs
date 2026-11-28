@@ -39,7 +39,7 @@ use haydn_core::repository::{self, RepositoryProvider as _, RepositoryView};
 use haydn_core::subject::Selection;
 use haydn_core::user_config::{RepositoryRunner, RunnerChoice, RunnerSettings, UserConfig};
 use haydn_core::{Result, checkpoint, commands, contract, coordinator, isolation, review};
-use haydn_core::{integrity, notes, trace};
+use haydn_core::{integrity, notes, ticket, trace};
 
 #[derive(Parser)]
 #[command(name = "haydn", version, about = "Repository engineering workflows")]
@@ -215,6 +215,21 @@ enum Command {
         /// Follow only these lines, as FIRST,LAST.
         #[arg(long, value_delimiter = ',')]
         lines: Vec<u32>,
+    },
+    /// Check a ticket before publishing it: its sections, criteria with
+    /// proofs, and that each cited `path:line` exists on the tree.
+    Ticket {
+        #[command(subcommand)]
+        action: TicketAction,
+    },
+    /// List the documents that mention files a change touches.
+    Mentions {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        candidate: String,
     },
     /// Classify generated outputs a change touches and compare recorded regenerations.
     Generated {
@@ -595,6 +610,20 @@ enum Command {
         scope: Vec<String>,
         #[arg(long)]
         instruction_file: Vec<String>,
+    },
+    /// Summarize, for people, what the run verified on its latest tree and
+    /// what is still open; paste it into a pull request or a ticket.
+    Report {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// Report the images, services and tool versions the repository already
+    /// declares, to write a verification environment from.
+    Environment {
+        #[command(subcommand)]
+        action: EnvironmentAction,
     },
     /// Read a change request at its provider.
     Change {
@@ -1087,6 +1116,29 @@ enum AssignmentAction {
 }
 
 #[derive(Subcommand)]
+enum TicketAction {
+    Lint {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long = "ref", default_value = "HEAD")]
+        reference: String,
+        /// The ticket in Markdown; standard input when absent.
+        file: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum EnvironmentAction {
+    /// What CI, development containers, compose files and version files say.
+    Facts {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long = "ref", default_value = "HEAD")]
+        reference: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum ChangeAction {
     /// Report a pull request's head, checks, base checks, reviews and
     /// unresolved threads, read with `gh`. Nothing is written or recorded.
@@ -1096,6 +1148,17 @@ enum ChangeAction {
         /// The pull request: `OWNER/REPO#N`, `#N`, `N` or its URL.
         #[arg(long)]
         change: String,
+    },
+    /// Observe again until no check on the head is pending, or the time is
+    /// up, so the agent never waits in a loop of its own.
+    Watch {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        change: String,
+        /// The longest wait, in minutes.
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=120))]
+        minutes: u64,
     },
 }
 
@@ -1647,6 +1710,11 @@ struct ChangeReport {
     schema_version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<coordinator::ProviderReview>,
+    /// Each check that did not pass on the head, compared with the base.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    failing: Vec<coordinator::CheckAttribution>,
+    /// How many times the provider was asked.
+    observations: u32,
     /// Why the provider could not report, for the operator.
     #[serde(skip_serializing_if = "Option::is_none")]
     unavailable: Option<serde_json::Value>,
@@ -2329,6 +2397,32 @@ fn run(cli: Cli) -> Result<()> {
                 "earlier_corrections": related,
             }))
         }
+        Command::Ticket {
+            action:
+                TicketAction::Lint {
+                    repo,
+                    reference,
+                    file,
+                },
+        } => {
+            let text = match file {
+                Some(file) => std::fs::read_to_string(file)?,
+                None => std::io::read_to_string(std::io::stdin().take(1 << 20))?,
+            };
+            let view = git::GitRepositories.open(&repo)?;
+            let checked = ticket::check(view.as_ref(), &reference, &text)?;
+            let ok = checked.ok;
+            emit(&checked)?;
+            if ok { Ok(()) } else { std::process::exit(1) }
+        }
+        Command::Mentions {
+            repo,
+            base,
+            candidate,
+        } => {
+            let view = git::GitRepositories.open(&repo)?;
+            emit(&trace::mentions(view.as_ref(), &base, &candidate)?)
+        }
         Command::Trace {
             repo,
             reference,
@@ -2739,24 +2833,69 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Command::Change {
-            action: ChangeAction::Status { repo, change },
+        Command::Environment {
+            action: EnvironmentAction::Facts { repo, reference },
         } => {
+            let view = git::GitRepositories.open(&repo)?;
+            emit(&environment::facts(view.as_ref(), &reference)?)
+        }
+        Command::Report { store, run } => {
+            let records = run_store(store)?;
+            let context = run_context(&records)?;
+            let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
+            print!("{}", coordinator::report(context, &run)?);
+            Ok(())
+        }
+        Command::Change { action } => {
+            let (repo, change, wait) = match action {
+                ChangeAction::Status { repo, change } => (repo, change, None),
+                ChangeAction::Watch {
+                    repo,
+                    change,
+                    minutes,
+                } => (
+                    repo,
+                    change,
+                    Some(std::time::Duration::from_secs(minutes * 60)),
+                ),
+            };
             let repository = repo.canonicalize()?;
-            match provider_approvals(Some(change)).review(&repository) {
-                Ok(review) => emit(&ChangeReport {
-                    schema_version: 1,
-                    review: Some(review),
-                    unavailable: None,
-                }),
-                Err(error) => emit(&ChangeReport {
-                    schema_version: 1,
-                    review: None,
-                    unavailable: Some(
-                        serde_json::json!({"reason": error.reason, "detail": error.detail}),
-                    ),
-                }),
-            }
+            let provider = provider_approvals(Some(change));
+            let started = std::time::Instant::now();
+            let mut observations = 0u32;
+            let report = loop {
+                observations += 1;
+                let review = match provider.review(&repository) {
+                    Ok(review) => review,
+                    Err(error) => {
+                        break ChangeReport {
+                            schema_version: 1,
+                            review: None,
+                            failing: Vec::new(),
+                            observations,
+                            unavailable: Some(
+                                serde_json::json!({"reason": error.reason, "detail": error.detail}),
+                            ),
+                        };
+                    }
+                };
+                let failing = coordinator::attribute_checks(&review);
+                let pending = failing
+                    .iter()
+                    .any(|check| check.attribution == coordinator::CheckOrigin::Pending);
+                let more = wait.is_some_and(|limit| started.elapsed() < limit);
+                if !pending || !more {
+                    break ChangeReport {
+                        schema_version: 1,
+                        review: Some(review),
+                        failing,
+                        observations,
+                        unavailable: None,
+                    };
+                }
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            };
+            emit(&report)
         }
         Command::Run {
             action:

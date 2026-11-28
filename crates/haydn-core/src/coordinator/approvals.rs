@@ -232,6 +232,72 @@ fn assess(
     None
 }
 
+/// Where a check that did not pass on the head stands on the base.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckOrigin {
+    /// It fails on the base too: the change did not cause it.
+    FailsOnBase,
+    /// It passes on the base: the change caused it, or the check is unstable.
+    FailsOnlyOnHead,
+    /// The base has no result of it to compare with.
+    NotRunOnBase,
+    /// It has not finished on the head.
+    Pending,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct CheckAttribution {
+    pub name: String,
+    pub producer: String,
+    pub attribution: CheckOrigin,
+}
+
+/// Each check that did not pass on the head, compared with the same check
+/// from the same producer on the base.
+pub fn attribute_checks(review: &ProviderReview) -> Vec<CheckAttribution> {
+    let worst = |checks: &[ProviderCheck], name: &str, producer: &str| {
+        let states: Vec<CheckState> = checks
+            .iter()
+            .filter(|check| check.name == name && check.producer == producer)
+            .map(|check| check.state)
+            .collect();
+        [
+            CheckState::Failed,
+            CheckState::Pending,
+            CheckState::Passed,
+            CheckState::Skipped,
+        ]
+        .into_iter()
+        .find(|state| states.contains(state))
+    };
+    let mut seen = BTreeSet::new();
+    review
+        .checks
+        .iter()
+        .filter(|check| seen.insert((check.name.as_str(), check.producer.as_str())))
+        .filter_map(|check| {
+            let head = worst(&review.checks, &check.name, &check.producer)?;
+            let attribution = match head {
+                CheckState::Passed | CheckState::Skipped => return None,
+                CheckState::Pending => CheckOrigin::Pending,
+                CheckState::Failed => {
+                    match worst(&review.base_checks, &check.name, &check.producer) {
+                        Some(CheckState::Failed) => CheckOrigin::FailsOnBase,
+                        Some(CheckState::Passed) => CheckOrigin::FailsOnlyOnHead,
+                        _ => CheckOrigin::NotRunOnBase,
+                    }
+                }
+            };
+            Some(CheckAttribution {
+                name: check.name.clone(),
+                producer: check.producer.clone(),
+                attribution,
+            })
+        })
+        .collect()
+}
+
 /// Why the latest observation does not show each required check passed on
 /// `subject`, if it does not. Another producer's check of the same name does
 /// not count, and one failure outweighs a pass of the same check.
@@ -444,6 +510,41 @@ mod tests {
         assert_eq!(assess(&mixed, "tree"), Some(CHECK_FAILED));
         let waiting = with(&[("actions", CheckState::Pending)]);
         assert_eq!(assess(&waiting, "tree"), Some(CHECK_PENDING));
+    }
+
+    #[test]
+    fn a_failing_check_is_compared_with_the_base() {
+        let check = |name: &str, state| ProviderCheck {
+            name: name.into(),
+            producer: "ci".into(),
+            state,
+            url: None,
+        };
+        let mut review = record(&[], &[]).review;
+        review.checks = vec![
+            check("unit", CheckState::Failed),
+            check("lint", CheckState::Failed),
+            check("e2e", CheckState::Failed),
+            check("docs", CheckState::Pending),
+            check("build", CheckState::Passed),
+        ];
+        review.base_checks = vec![
+            check("unit", CheckState::Passed),
+            check("lint", CheckState::Failed),
+        ];
+        let found: Vec<_> = attribute_checks(&review)
+            .into_iter()
+            .map(|check| (check.name, check.attribution))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("unit".to_owned(), CheckOrigin::FailsOnlyOnHead),
+                ("lint".to_owned(), CheckOrigin::FailsOnBase),
+                ("e2e".to_owned(), CheckOrigin::NotRunOnBase),
+                ("docs".to_owned(), CheckOrigin::Pending),
+            ]
+        );
     }
 
     #[test]

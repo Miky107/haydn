@@ -139,6 +139,8 @@ class SessionStartTests(ContinuityCase):
         self.assertEqual(added["disposition"], "criterion_recorded", added)
         report = json.loads(self.fixture.cli("status", *store).stdout)
         self.assertEqual(report["run_id"], started["run_id"])
+        summary = self.fixture.cli("report", *store).stdout
+        self.assertIn("Nothing was checked", summary)
 
     def test_an_assignment_worktree_edits_its_writes_and_finds_the_run(self):
         # The strict worktree gate is the one that denies a sibling checkout.

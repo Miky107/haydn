@@ -110,6 +110,71 @@ fn is_document(path: &str) -> bool {
         .is_some_and(|extension| matches!(extension, "md" | "mdx" | "rst" | "txt" | "adoc"))
 }
 
+/// Documents that mention what changed between two trees, so the ones a
+/// reader relies on are checked with the change (ADR 0003).
+#[derive(Serialize, JsonSchema)]
+pub struct Mentions {
+    pub schema_version: u32,
+    pub base: String,
+    pub candidate: String,
+    pub mentions: Vec<Mention>,
+    /// Changed paths no document mentions.
+    pub unmentioned: Vec<String>,
+    /// Documents too many or too large to search.
+    pub unsearched: usize,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Mention {
+    pub changed: String,
+    pub document: String,
+    pub line: usize,
+    pub text: String,
+    /// The document changed too, so it may already have been updated.
+    pub document_changed: bool,
+}
+
+const CHANGED: usize = 200;
+
+pub fn mentions(repository: &dyn RepositoryView, base: &str, candidate: &str) -> Result<Mentions> {
+    let base_tree = repository.tree(base)?;
+    let tree = repository.tree(candidate)?;
+    let changed: Vec<String> = repository
+        .changes(&base_tree, &tree)?
+        .into_iter()
+        .map(|change| change.path)
+        .collect();
+    let mut found = Vec::new();
+    let mut unmentioned = Vec::new();
+    let mut unsearched = 0;
+    for path in changed
+        .iter()
+        .filter(|path| !is_document(path))
+        .take(CHANGED)
+    {
+        let (citations, skipped) = citations(repository, &tree, path)?;
+        unsearched = unsearched.max(skipped);
+        if citations.is_empty() {
+            unmentioned.push(path.clone());
+        }
+        found.extend(citations.into_iter().map(|citation| Mention {
+            document_changed: changed.contains(&citation.path),
+            changed: path.clone(),
+            document: citation.path,
+            line: citation.line,
+            text: citation.text,
+        }));
+    }
+    Ok(Mentions {
+        schema_version: 1,
+        base: base_tree,
+        candidate: tree,
+        mentions: found,
+        unmentioned,
+        unsearched,
+    })
+}
+
 /// Lines of tracked documents that name the path or, for a file, its name.
 fn citations(
     repository: &dyn RepositoryView,

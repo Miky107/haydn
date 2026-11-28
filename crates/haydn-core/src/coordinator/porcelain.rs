@@ -350,3 +350,116 @@ pub fn latest_observation(context: RunContext<'_>, run_id: &str) -> Result<serde
         "criteria": super::criteria::states(&run),
     }))
 }
+
+/// What the run shows about its latest candidate, for people: what was
+/// verified, how, and what is still open. Every line comes from records.
+pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
+    use std::fmt::Write as _;
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    let mut out = String::new();
+    let Some(subject) = super::unmet::latest_subject(&run).map(str::to_owned) else {
+        return Ok("Nothing was checked in this run yet.\n".to_owned());
+    };
+    let short = |tree: &str| tree.chars().take(12).collect::<String>();
+    writeln!(out, "## Verification\n")?;
+    writeln!(out, "Candidate tree `{}`.\n", short(&subject))?;
+    // The latest result of each check on this tree.
+    let mut seen = Vec::new();
+    let mut lines = Vec::new();
+    for attempt in run.attempts.iter().rev() {
+        if attempt.subject != subject || attempt.input.is_some() || seen.contains(&&attempt.binding)
+        {
+            continue;
+        }
+        let Some(receipt) = &attempt.receipt else {
+            continue;
+        };
+        seen.push(&attempt.binding);
+        let outcome = serde_json::to_value(receipt.outcome)?;
+        let isolation = attempt
+            .isolation()
+            .map(|isolation| serde_json::to_value(isolation).map(|value| value.to_string()))
+            .transpose()?
+            .unwrap_or_default();
+        let exit = receipt
+            .exit()
+            .map(|exit| format!(", exit {}", exit.exit_code))
+            .unwrap_or_default();
+        lines.push(format!(
+            "- `{}`: {}{exit}, {} (`{}`)",
+            attempt.binding.argv.join(" "),
+            outcome.as_str().unwrap_or("unknown").replace('_', " "),
+            isolation.trim_matches('"'),
+            attempt.binding.id,
+        ));
+    }
+    lines.reverse();
+    if lines.is_empty() {
+        writeln!(out, "No check finished on this tree.")?;
+    }
+    for line in lines {
+        writeln!(out, "{line}")?;
+    }
+    let criteria = super::criteria::states(&run);
+    if !criteria.is_empty() {
+        writeln!(out, "\n## Acceptance criteria\n")?;
+        for criterion in criteria {
+            let value = serde_json::to_value(&criterion)?;
+            let state = value["state"].as_str().unwrap_or_default();
+            let mark = if state == "met" { "x" } else { " " };
+            let reason = if state == "met" || state == "dropped" {
+                if state == "dropped" {
+                    " (dropped)".to_owned()
+                } else {
+                    String::new()
+                }
+            } else {
+                format!(" — {}", state.replace('_', " "))
+            };
+            writeln!(
+                out,
+                "- [{mark}] {}: {}{reason}",
+                value["id"].as_str().unwrap_or_default(),
+                value["statement"].as_str().unwrap_or_default()
+            )?;
+        }
+    }
+    let open: Vec<String> = super::unmet::unmet(&run)
+        .into_iter()
+        .filter(|unmet| unmet.gate != crate::gates::GateClass::Criteria)
+        .map(|unmet| {
+            format!(
+                "- {}: {} ({})",
+                unmet.requirement,
+                unmet.reason.replace('_', " "),
+                if unmet.agent {
+                    "the agent can settle it"
+                } else {
+                    "needs a person"
+                }
+            )
+        })
+        .collect();
+    let findings = super::findings::open_findings(&run);
+    if !open.is_empty() || !findings.is_empty() {
+        writeln!(out, "\n## Still open\n")?;
+        for line in open {
+            writeln!(out, "{line}")?;
+        }
+        for (found, unresolved) in findings {
+            writeln!(
+                out,
+                "- finding {} in `{}`: {}{}",
+                found.id,
+                found.finding.path(),
+                found.finding.title(),
+                if unresolved { " (unresolved)" } else { "" }
+            )?;
+        }
+    }
+    if super::unmet::delivered(&run) {
+        writeln!(out, "\nDelivery of this tree is recorded.")?;
+    }
+    Ok(out)
+}

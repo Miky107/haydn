@@ -80,5 +80,42 @@ class FactTests(unittest.TestCase):
         self.assertEqual(traced["citations"][0]["path"], "README.md")
 
 
+    def test_environment_facts_read_what_the_repository_declares(self):
+        tree = self.fixture.tree({
+            ".github/workflows/ci.yml": (
+                "jobs:\n  test:\n    container: node:24-bookworm\n    services:\n"
+                "      db:\n        image: postgres:17\n    steps:\n"
+                "      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.12'\n"),
+            ".nvmrc": "24\n",
+            "go.mod": "module x\n\ngo 1.27\n",
+            "compose.yaml": "services:\n  cache:\n    image: redis:8\n",
+        })
+        facts = self.report("environment", "facts", "--ref", tree)
+        self.assertEqual([f["name"] for f in facts["images"]], ["node:24-bookworm"])
+        self.assertEqual(sorted(f["name"] for f in facts["services"]), ["postgres:17", "redis:8"])
+        tools = {(f["name"], f["version"]) for f in facts["tools"]}
+        self.assertTrue({("node", "24"), ("go", "1.27"), ("python", "3.12")} <= tools, tools)
+
+    def test_mentions_name_the_documents_a_change_touches(self):
+        candidate = self.fixture.tree({"src/cart.py": "total = 2\n", "README.md": "Totals live in `src/cart.py`.\n"})
+        report = self.report("mentions", "--base", self.base, "--candidate", candidate)
+        [mention] = report["mentions"]
+        self.assertEqual((mention["changed"], mention["document"], mention["document_changed"]),
+                         ("src/cart.py", "README.md", True))
+
+    def test_a_ticket_is_checked_against_the_tree(self):
+        ticket = ("## Outcome\nTotals.\n## Current behavior\nSee `src/cart.py:1`.\n## Scope\nsrc\n"
+                  "## Acceptance criteria\n- A1: the total includes refunds. Proof: unit\n"
+                  "## Blocked by\nNone.\n## Decisions and risks\nNone.\n")
+        good = self.fixture.cli("ticket", "lint", "--ref", self.base, payload=ticket)
+        self.assertEqual(json.loads(good.stdout)["criteria"], ["A1"], good.stdout)
+        bad = self.fixture.cli("ticket", "lint", "--ref", self.base, check=False,
+                               payload=ticket.replace("cart.py:1", "cart.py:40").replace(" Proof: unit", ""))
+        self.assertEqual(bad.returncode, 1)
+        problems = " ".join(p["problem"] for p in json.loads(bad.stdout)["problems"])
+        self.assertIn("line 40 does not exist", problems)
+        self.assertIn("Proof:", problems)
+
+
 if __name__ == "__main__":
     unittest.main()

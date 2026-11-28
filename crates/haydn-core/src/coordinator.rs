@@ -66,8 +66,8 @@ use ports::{
 };
 
 pub use approvals::{
-    CheckState, ProviderApproval, ProviderCheck, ProviderError, ProviderFailure, ProviderReview,
-    ProviderThread, observe_approvals,
+    CheckAttribution, CheckOrigin, CheckState, ProviderApproval, ProviderCheck, ProviderError,
+    ProviderFailure, ProviderReview, ProviderThread, attribute_checks, observe_approvals,
 };
 pub use archive::{Archival, archive_run, show_artifact};
 pub use assignments::integrate;
@@ -103,7 +103,7 @@ pub use performance::{
 use policy::{PolicyRevision, apply_policy_change, workflow_step};
 pub use policy::{WorkflowStep, revise_policy};
 pub use porcelain::{
-    CheckChoice, add_criterion, assign, current_run, latest_observation, reserve_check,
+    CheckChoice, add_criterion, assign, current_run, latest_observation, report, reserve_check,
     retire_assignment, start_run, working_checkout,
 };
 pub use preview::{PreviewReport, preview};
