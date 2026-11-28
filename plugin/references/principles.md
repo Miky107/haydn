@@ -4,7 +4,7 @@ Apply the one that can change a decision, and say what it changed. A principle n
 
 ## Understand
 
-- **Say what you assume.** When a request admits more than one reading, name the readings and the one you take before editing. Ask only when they lead to different outcomes that the repository and its documents do not settle. Push back when a simpler way gives the same outcome.
+- **Say what you assume.** When a request admits more than one reading, name the readings before editing. When they lead to different outcomes that the repository and its documents do not settle, ask one question with your recommendation and wait; take the reading yourself only when the outcomes are the same. Push back when a simpler way gives the same outcome.
 
 ## Design
 

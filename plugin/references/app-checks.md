@@ -18,4 +18,6 @@ Name the route, command or view; the starting state and its data; the input and,
 
 - Read results from what the user can observe: status, body, output, rendered text or roles. A framework call that forces a click or dispatches an event does not show the control is reachable.
 - Files written in the container are discarded with it. To show one, such as a screenshot, print it into the output between `HAYDN-EVIDENCE-BEGIN NAME` and `HAYDN-EVIDENCE-END` lines as base64, then `scripts/haydn evidence --to NEW_DIR` writes it out to look at. Each output stream keeps 256 KiB, so keep images small. Never claim to have seen a screen you did not render.
-- State the conditions not exercised.
+- For a screen, check what the criterion is about: appearance in a named state (a screenshot), names and roles (the accessibility tree), or the result of the interaction. Operate it as the user would, by keyboard when keyboard use is in question, and check that focus is visible and not hidden.
+- An action with side effects, such as an export or an email, is proved by its effect tied to that action: the file it produced, the message in the repository's fake, not a confirmation banner.
+- State the conditions not exercised: browsers, sizes, permissions, data.

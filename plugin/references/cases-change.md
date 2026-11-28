@@ -9,7 +9,7 @@ Each case: when it applies, what to do, and the command that gives the fact.
 - **Data or messages cross a release.** Check old producers with new consumers and the reverse, and stored or queued work from the previous version.
 - **A test expectation changes.** Tie each rewritten assertion or snapshot to an approved behavior change; for what must stay, check against the old expectation. `integrity` lists test and expected-output files that changed.
 - **The check itself changes** (runner, case selection, fixtures). A passing new suite says nothing about a case it skipped: run the old check, or one of the same property, on the candidate.
-- **A new test.** Derive the expected value from the contract, never from the code under test; see it fail for the right reason before trusting it.
+- **A new test.** Derive the expected value from the contract, never from the code under test; see it fail for the right reason before trusting it. Never assert a behavior you know is wrong to make a test pass around it: report the defect, and fix it only within the task.
 - **Mixed refactor and behavior change.** Separate them when attribution matters; otherwise verify both the new case and the old default on the final candidate.
 - **Generated files.** Change the source or generator, regenerate, and check with the `generated.ID` verifier; never edit outputs by hand.
 - **The same failure again after a fix.** Do not retry the same idea: list what both attempts assumed and test that assumption (`attribute` for a case's history).

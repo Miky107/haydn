@@ -13,6 +13,8 @@ These steps are yours to follow with or without the tool. Where a step names a `
 
 ## Record before you edit
 
+First, when the request can be read in ways that give different results (to what precision? which users? what on failure?) and the code, tests and documents do not settle it, ask one question with your recommendation and wait. Do not choose for the user and mention it afterwards.
+
 In a Git repository with a commit, whether or not it configures Haydn, do this before the first edit:
 
 1. On the default branch, `git switch -c task/NAME`.
