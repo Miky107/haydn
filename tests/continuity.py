@@ -146,6 +146,8 @@ class SessionStartTests(ContinuityCase):
             "- A2: the export looks right. Proof: attest the product owner\n"
             "## Blocked by\nNone.\n## Decisions and risks\nNone.\n", encoding="utf-8")
         imported = json.loads(self.fixture.cli("criterion", "import", *store, ticket).stdout)
+        found = json.loads(self.fixture.cli("runs", "search", "--store", self.fixture.store, "refunds").stdout)
+        self.assertEqual(found["runs"][0]["matches"][0].split(":")[0], "criterion A1", found)
         self.assertEqual([c["response"]["disposition"] for c in imported["criteria"]],
                          ["criterion_recorded", "criterion_recorded"], imported)
         summary = self.fixture.cli("report", *store).stdout

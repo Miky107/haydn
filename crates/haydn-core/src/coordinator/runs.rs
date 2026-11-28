@@ -333,3 +333,122 @@ pub fn transferable(run_id: &str, state: &str) -> Result<()> {
     }
     Ok(())
 }
+
+/// What `runs search` reports.
+#[derive(Serialize, JsonSchema)]
+pub struct RunSearch {
+    schema_version: u32,
+    query: String,
+    runs: Vec<RunMatch>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct RunMatch {
+    run_id: String,
+    repository: PathBuf,
+    /// The branch the run was opened on.
+    branch: Option<String>,
+    status: RunStatus,
+    /// Lines of the run's records that contain every word of the query.
+    matches: Vec<String>,
+}
+
+const MATCH_LIMIT: usize = 8;
+const TAIL: usize = 600;
+
+/// Earlier runs whose records mention every word of `query`: their task,
+/// criteria, findings, commands and the end of failing output. It reads
+/// what runs recorded, not conversations.
+pub fn search_runs(
+    store: &dyn RunStore,
+    query: &str,
+    repository: Option<&Path>,
+) -> Result<RunSearch> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return Err("give words to search for".into());
+    }
+    let mut runs = Vec::new();
+    if store.exists() {
+        let records = store.read()?;
+        for (id, state) in records.runs()? {
+            let run: Run = serde_json::from_str(&state)
+                .map_err(|error| format!("run {id} has an unreadable record: {error}"))?;
+            if repository.is_some_and(|wanted| wanted != run.repository) {
+                continue;
+            }
+            let mut lines: Vec<String> = Vec::new();
+            for revision in &run.task_revisions {
+                lines.push(format!("task: {}", revision.outcome_text()));
+            }
+            for criterion in super::criteria::states(&run) {
+                let value = serde_json::to_value(&criterion)?;
+                lines.push(format!(
+                    "criterion {}: {} ({})",
+                    value["id"].as_str().unwrap_or_default(),
+                    value["statement"].as_str().unwrap_or_default(),
+                    value["state"].as_str().unwrap_or_default()
+                ));
+            }
+            for (found, _) in super::findings::open_findings(&run) {
+                lines.push(format!(
+                    "finding: {} ({})",
+                    found.finding.title(),
+                    found.finding.path()
+                ));
+            }
+            for attempt in &run.attempts {
+                let Some(receipt) = &attempt.receipt else {
+                    continue;
+                };
+                let outcome = serde_json::to_value(receipt.outcome)?;
+                let outcome = outcome.as_str().unwrap_or_default().to_owned();
+                lines.push(format!(
+                    "check `{}`: {outcome}",
+                    attempt.binding.argv.join(" ")
+                ));
+                if receipt.outcome != Outcome::CommandSucceeded
+                    && let Some(exit) = receipt.exit()
+                {
+                    for output in [&exit.stdout, &exit.stderr].into_iter().flatten() {
+                        let text = &output.text;
+                        let mut start = text.len().saturating_sub(TAIL);
+                        while !text.is_char_boundary(start) {
+                            start += 1;
+                        }
+                        lines.extend(
+                            text[start..]
+                                .lines()
+                                .filter(|line| !line.trim().is_empty())
+                                .map(|line| format!("output: {}", line.trim())),
+                        );
+                    }
+                }
+            }
+            let matches: Vec<String> = lines
+                .into_iter()
+                .filter(|line| {
+                    let lower = line.to_lowercase();
+                    words.iter().all(|word| lower.contains(word.as_str()))
+                })
+                .take(MATCH_LIMIT)
+                .collect();
+            if matches.is_empty() {
+                continue;
+            }
+            let ownership = Ownership::from_records(&records.transfers(&id)?);
+            runs.push(RunMatch {
+                status: RunStatus::of(&run, &ownership, records.archive(&id)?.is_some()),
+                branch: run.checkout.as_ref().and_then(|bound| bound.branch.clone()),
+                repository: run.repository,
+                run_id: id,
+                matches,
+            });
+        }
+    }
+    Ok(RunSearch {
+        schema_version: VERSION,
+        query: query.to_owned(),
+        runs,
+    })
+}

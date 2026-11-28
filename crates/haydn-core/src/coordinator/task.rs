@@ -40,6 +40,12 @@ pub(super) struct TaskRevision {
     decision_id: Option<String>,
 }
 
+impl TaskRevision {
+    pub(super) fn outcome_text(&self) -> &str {
+        &self.outcome
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Choice {

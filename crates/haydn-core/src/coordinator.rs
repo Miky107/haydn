@@ -129,7 +129,7 @@ pub use restrictions::{
 pub use retention::{Pruning, prune_artifacts};
 pub use runs::{
     RequestRecord, RunFilter, RunHistory, RunList, RunStatus, history, list_runs, request_run_id,
-    show_request, transferable,
+    search_runs, show_request, transferable,
 };
 pub use scope::revise_scope;
 use scope::{ScopeRevision, apply_scope_change, in_scope, scope_exclusions};

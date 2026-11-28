@@ -926,6 +926,16 @@ enum ExtensionAction {
 
 #[derive(Subcommand)]
 enum RunsAction {
+    /// Earlier runs whose task, criteria, findings, commands or failing
+    /// output mention every word: did we try this before, and what failed.
+    Search {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Only runs for this repository.
+        #[arg(long)]
+        repository: Option<PathBuf>,
+        query: String,
+    },
     /// Report each run with its status, repository, subject and last activity.
     List {
         #[arg(long)]
@@ -2862,6 +2872,21 @@ fn run(cli: Cli) -> Result<()> {
                 execution.as_ref().map(LocalExecution::executor),
             )?)
         }
+        Command::Runs {
+            action:
+                RunsAction::Search {
+                    store,
+                    repository,
+                    query,
+                },
+        } => emit(&coordinator::search_runs(
+            &run_store(store)?,
+            &query,
+            repository
+                .map(std::fs::canonicalize)
+                .transpose()?
+                .as_deref(),
+        )?),
         Command::Runs {
             action:
                 RunsAction::List {
