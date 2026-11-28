@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook pre-tool-use",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook pre-tool-use --ask",
             "timeout": 30
           }
         ]

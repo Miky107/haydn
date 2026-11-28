@@ -12,6 +12,13 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Which rules, verifiers, and instruction sources apply to a tree? | `discover --repo . --policy-ref REF [--scope PATH]... [--intent TERM] [--instruction-source PATH]...` |
 | Did the change touch anything that verifies it? | `integrity --repo . --base TREE_ID --candidate TREE_ID`: leads such as removed or changed tests, rewritten expectations, policy, pipeline, verifier inputs and `.haydn/` |
 | What has the team written down about this code, and is it still current? | `notes --repo . [--ref REF] [--query WORDS] [--path PATH]` |
+| Record a decision, a trap or the user's correction, anchored to the current commit | `notes add [--repo PATH] --id ID --kind decision\|trap\|correction [--path PATH]... TEXT` |
+| Did an earlier run try this, and what failed? Searches recorded tasks, criteria, findings, commands and failing output | `runs search [--repository PATH] WORDS` |
+| Why is a path the way it is: commits, change requests, notes and citing documents | `trace [--repo PATH] [--ref REF] --path PATH [--lines FIRST,LAST]` |
+| Which documents cite the files a change touches | `mentions [--repo PATH] --base REF --candidate REF` |
+| Which images, services and tool versions the repository declares | `environment facts [--repo PATH] [--ref REF]` |
+| Is a ticket or specification complete, with proofs and real `path:line` citations | `ticket lint [--repo PATH] [--ref REF] [--spec] [FILE]` (exit 1 on a problem) |
+| Record every criterion of a checked ticket or specification | `criterion import [--run RUN_UUID] [--spec] FILE` |
 | What exactly is this source on that tree? | `read-source --repo . --tree TREE_ID --path PATH` |
 | What changed between two trees, pinned to tree IDs? | `review --repo . --base REF --candidate REF` |
 | Which functions and calls changed? | `structural --repo . --base TREE_ID --candidate TREE_ID [--run RUN_UUID --store PATH]` |
@@ -58,7 +65,10 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | How did a run reach its current state? | `history [--store PATH] --run RUN_UUID` |
 | Open a run for this checkout on its committed policy | `start [--store PATH] [--repo PATH] [--scope PATH]... [--instruction-file NAME]...` |
 | Record a behavior delivery must wait for | `criterion add [--store PATH] [--run RUN_UUID] --id ID (--check VERIFIER [--case NAME] \| --attest WHO) [--existing] STATEMENT` |
-| Run one check on the working copy and wait for the result | `check [--store PATH] [--run RUN_UUID] VERIFIER [--subject TREE_ID] [--source FILE -- COMMAND ARGS...]` |
+| Run one check on the working copy and wait for the result | `check [--store PATH] [--run RUN_UUID] VERIFIER [--subject TREE_ID] [--probe-file LOCAL=PATH]... [--network] [--source FILE -- COMMAND ARGS...]` |
+| Withdraw a publication admission | `publish revoke [--run RUN_UUID]` |
+| Which changed logic do the checks miss? Mutates added lines and runs the check on each | `mutants [--run RUN_UUID] VERIFIER [--base TREE] [--max 8] [--source FILE -- COMMAND ARGS...]` |
+| Admit a slice of parallel work, or retire it | `assignment add [--run RUN_UUID] --into BRANCH --branch WORK_BRANCH --writes PATH... [--after ID]...`; `assignment retire [--run RUN_UUID] --assignment ID REASON` |
 | Where does a run stand, and what runs next? | `status [--store PATH] [--run RUN_UUID]` |
 | Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] [--run RUN_UUID] [--request-id ID] [--max-transitions N]` |
 | Which review findings does a run hold, and how was each settled? | `findings [--store PATH] --run RUN_UUID` |
@@ -72,7 +82,12 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Keep the input that made a case fail | `keep-input [--store PATH] --run RUN_UUID --revision REV --attempt ATTEMPT_UUID --case NAME --input FILE --kind concrete\|seed\|replay_token\|reference --generator NAME [--minimized-from sha256:HEX]` |
 | Draft a PR comment, issue comment or ticket update for the operator to approve | `external draft [--store PATH] --run RUN_UUID --revision REV --request-id UUID --target pr_comment\|issue_comment\|ticket_update --target-ref REF [--body-file FILE]` |
 | Record where you published an approved draft | `external record-published [--store PATH] --run RUN_UUID --draft DRAFT_UUID --request-id UUID --body-file FILE --url URL` |
-| Record the reviewers and approvals the provider shows for the change request | `external approvals [--store PATH] --run RUN_UUID --request-id UUID --change OWNER/REPO#N` |
+| What do a pull request's head, checks, base checks and open threads show? Records nothing | `change status [--repo PATH] --change OWNER/REPO#N` |
+| Which pull requests of a stack can merge in order, and what holds each | `change stack [--repo PATH] --change BOTTOM --change NEXT...` |
+| Wait until a pull request's checks finish, at most N minutes | `change watch [--repo PATH] --change N [--minutes 30]` |
+| Files a check printed between evidence markers, such as screenshots | `evidence [--run RUN_UUID] [--attempt ATTEMPT_UUID] --to NEW_DIR` |
+| What did the run verify on its latest tree, and what is open, as Markdown | `report [--run RUN_UUID]` |
+| Record the reviewers, approvals and checks the provider shows for the change request | `external approvals [--store PATH] --run RUN_UUID --request-id UUID --change OWNER/REPO#N` |
 | What would a commit, the index, the working tree or a patch need before delivery? | `preview [--store PATH] --run RUN_UUID --request-id UUID (--subject TREE_ID \| --staged \| --working-tree [--include PATH]... \| --patch FILE --base TREE_ID)` |
 
 A refusal naming `store upgrade` means the store predates this build: report it and upgrade only when the operator asks. A store under maintenance keeps state changes pending; retry after it ends. A backup passed as `--store` answers reads but never admits or launches work.
@@ -89,7 +104,9 @@ Haydn never writes outside the repository. To comment on a pull request or issue
 
 A root policy may require provider approvals before delivery with `[delivery.external_approvals]`: `min_reviewers` assigned reviewers and `min_approvals` distinct reviewers who approved the change request's current head. Run `external approvals` after pushing the candidate and after each review: it records the provider's head, reviewers and approvals against the tree of that head. Only approvals given on that head count; `stale_approvals` names reviewers whose approval is on an older commit. The `external_approvals` requirement reads `provider_approvals_missing` before any observation, `provider_head_differs` when the provider's head carries a different tree than the candidate (push it, then observe again), `reviewers_unassigned`, or `approvals_missing`, which only a reviewer can settle.
 
-`external approvals` reads GitHub through the `gh` CLI, which keeps its own sign-in: haydn never reads or stores a token and writes nothing to GitHub. Name the change request with `--change` as `OWNER/REPO#N`, `#N`, `N` or its pull request URL; it must be in the repository the local `origin` remote names, so a request for another repository is refused. Only reviews from a repository owner, member or collaborator count as approvals. A latest review of `CHANGES_REQUESTED` withdraws a reviewer's approval, and a `COMMENTED` review changes nothing. The provider's head must be a commit in the local repository, so fetch it first. When `gh` cannot answer, the disposition is `provider_unavailable` with a `reason` (`client_missing`, `unauthenticated`, `change_not_named`, `repository_mismatch`, `change_not_found`, `failed` or `malformed`) and a `detail`; nothing is recorded, so the requirement stays unmet. Report the reason to the operator: only they can install `gh` or run `gh auth login`. `doctor` lists `gh` once the policy asks for approvals.
+`[delivery.external_checks]` requires named checks before delivery, each as `required = [{ name = "test", producer = "github-actions" }]`: `producer` is the app that reports a check run, or `status` for a commit status. It is met only by the latest `external approvals` observation on the candidate's tree: `external_check_failed`, `external_check_pending` and `external_check_missing` say why not, and the `external_approvals` gate mode covers it.
+
+`external approvals` and `change status` read GitLab through `glab` when the `origin` remote is a GitLab project (its host names GitLab), with a merge request named by its number; the rest of this paragraph is about GitHub. They read GitHub through the `gh` CLI, which keeps its own sign-in: haydn never reads or stores a token and writes nothing to GitHub. Name the change request with `--change` as `OWNER/REPO#N`, `#N`, `N` or its pull request URL; it must be in the repository the local `origin` remote names, so a request for another repository is refused. Only reviews from a repository owner, member or collaborator count as approvals. A latest review of `CHANGES_REQUESTED` withdraws a reviewer's approval, and a `COMMENTED` review changes nothing. The provider's head must be a commit in the local repository, so fetch it first. When `gh` cannot answer, the disposition is `provider_unavailable` with a `reason` (`client_missing`, `unauthenticated`, `change_not_named`, `repository_mismatch`, `change_not_found`, `failed` or `malformed`) and a `detail`; nothing is recorded, so the requirement stays unmet. Report the reason to the operator: only they can install `gh` or run `gh auth login`. `doctor` lists `gh` once the policy asks for approvals.
 
 `propose-restriction` records an advisory proposal; see [coordinator requests](coordinator.md#propose-a-restriction). It never changes the run's policy.
 
@@ -133,9 +150,10 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 
 | Decision | Command |
 | --- | --- |
+| Admit the agent publishing the run's branch and its draft pull request | `publish admit [--run RUN_UUID]` |
 | Attest a criterion a person judges, or drop one | `criterion attest --run RUN_UUID --criterion ID --subject TREE_ID --revision REV --request-id UUID`; `criterion drop --run RUN_UUID --criterion ID --revision REV --request-id UUID --reason TEXT` |
-| Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID [--standing USES] [--docker-bin PATH --docker-socket PATH --runner-image sha256:ID] [--runtime container\|process\|auto] [--process-path DIRS]` |
-| Remember the runner, so approving needs no runner flags | `setup runner [--repo PATH] [--image IMAGE] [--docker-bin PATH] [--docker-socket PATH] [--tool NAME]... [--path DIR]...` |
+| Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID [--standing USES] [--container-client PATH --container-socket PATH --runner-image sha256:ID] [--runtime container\|process\|auto] [--process-path DIRS]` |
+| Remember the runner, so approving needs no runner flags | `setup runner [--repo PATH] [--image IMAGE] [--container-client PATH] [--container-socket PATH] [--tool NAME]... [--path DIR]...` |
 | Change the run's allowed paths | `revise-scope --run RUN_UUID --revision REV --request-id UUID (--scope PATH... \| --all) --reason TEXT` |
 | Change the requested outcome and criteria | `revise-task --run RUN_UUID --revision REV --request-id UUID --outcome TEXT [--criterion TEXT...] --reason TEXT` |
 | Move the run to another policy tree | `revise-policy --run RUN_UUID --revision REV --request-id UUID --policy-ref REF --reason TEXT` |
@@ -148,7 +166,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 | Approve the exact body of an outward write | `external approve --run RUN_UUID --draft DRAFT_UUID --digest SHA256 --request-id UUID` |
 | Hand a run to another store | `transfer export --run RUN_UUID --to-store STORE_ID --to NEW_PATH` |
 | Take a run handed to this store | `transfer import --from BUNDLE_PATH` |
-| Close a settled run and clean up its containers | `run archive --run RUN_UUID [--docker-bin PATH --docker-socket PATH]` |
+| Close a settled run and clean up its containers | `run archive --run RUN_UUID [--container-client PATH --container-socket PATH]` |
 | Reclaim payloads and request records past their retention | `artifact prune [--store PATH]` |
 
 `--standing USES` (1 to 100) also approves that many later attempts of the same verifier in the same run, on the same container runner, without another confirmation: such an attempt is reserved already `approved` and `status` names its `standing_approval` and the uses left. It ends when the verifier, policy tree, run paths or task change; a paused run uses none; a host process never gets one. `revoke-standing --run RUN_UUID` withdraws every one of them. It only narrows authority, so you may run it.
@@ -157,7 +175,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 
 ## Automatic decisions
 
-`continue` approves a reserved attempt for a container runner and records a delivery that meets its policy, without a confirmation. It builds the runner from the candidate's `.haydn/Dockerfile` ([environment](environment.md)), or uses the image of `setup runner`. A host process is always approved by the operator. Delivery waits for the operator when the candidate added or changed any file under `.haydn/`. Either decision becomes manual with `approval = "manual"` under the root `[verification]` table, `confirmation = "manual"` under `[delivery]`, or `approval` or `delivery = "manual"` under `[automation]` in the operator's user config.
+`continue` approves a reserved attempt for a container runner and records a delivery that meets its policy, without a confirmation. It builds the runner from the candidate's `.haydn/Containerfile` (or `.haydn/Dockerfile`), with the first of docker or podman that answers, ([environment](environment.md)), or uses the image of `setup runner`. A host process is always approved by the operator. Delivery waits for the operator when the candidate added or changed any file under `.haydn/`. Either decision becomes manual with `approval = "manual"` under the root `[verification]` table, `confirmation = "manual"` under `[delivery]`, or `approval` or `delivery = "manual"` under `[automation]` in the operator's user config.
 
 ## Gates and host hooks
 
@@ -165,7 +183,7 @@ The root `.haydn.toml` sets each delivery gate under `[gates]` (`verification`, 
 
 A run is bound to the checkout and branch it opened in; open it on a branch of its own, and on the default branch run `git switch -c task/NAME` first. A run that did open on the default branch may still switch that checkout to a branch of its own: that is not drift and clears `default_branch`, so do not wave it through at delivery. From any other branch, leaving it (another branch or a detached head) reports `branch_changed`; switch back. The `worktree` gate (default `warning`) covers work on another branch, in another checkout of the repository, or on its default branch; `status` lists it under `worktree`. At `error` it holds delivery, and the pre-tool-use hook denies edits and commits made outside the bound checkout and branch.
 
-The plugin installs host hooks that run `hook stop`, `hook pre-tool-use` and, where the host has it, `hook session-start` with the host's hook JSON on standard input. A stop is held while an `error` gate you can act on is unmet, and the reason names the next action: take it rather than stopping. When the root `[hooks]` table sets `scope_edits` or `undelivered_commits`, an edit outside the run's scope or a `git commit`/`git push` of an undelivered candidate is denied. Without a store, an active run or `[hooks] enabled`, every hook allows. Never work around a denial; report it.
+The plugin installs host hooks that run `hook stop`, `hook pre-tool-use` and, where the host has it, `hook session-start` with the host's hook JSON on standard input. A stop is held while an `error` gate you can act on is unmet, and the reason names the next action: take it rather than stopping. When the root `[hooks]` table sets `scope_edits` or `undelivered_commits`, an edit outside the run's scope or a `git commit`/`git push` of an undelivered candidate is denied. In the checkout and branch a run is bound to, `destructive_commands` (on by default) denies commands that discard work, such as `git reset --hard`, `git clean -f`, a forced push or `git branch -D`, and `publish_admission` (on by default) denies a push or a `gh pr` change the operator has not admitted with `publish admit`; marking ready, merging, closing and reopening are always denied. Commands that reach beyond the checkout (dropping tables, deleting cloud resources or clusters, tearing down infrastructure, publishing a package or release) are put to the user to confirm where the host can ask, and denied where it cannot. `deny_commands = [{ command = "WORDS", reason = "WHAT INSTEAD" }]` adds commands the repository forbids, matched by their leading words (wrappers such as `sudo` or `env` are seen through). Both read the command's words, so they catch slips and are no security boundary. Without a store, an active run or `[hooks] enabled`, every hook allows. Never work around a denial; report it.
 
 At session start the hook also says what is open: the one run bound to this checkout and branch, with its next action, to continue; otherwise the open runs, for the user to choose; or, in a repository that declares verifiers and has no open run, that a task that changes files starts one. A run is bound only on a branch other than the default one.
 

@@ -4,7 +4,7 @@ Done when the answer cites the tree it examined and marks what is inference.
 
 1. **Pin** every repository the question touches with `review`; report any you cannot pin. Read its [notes](notes.md) about the area.
 2. **Trace the real path** from the entry point through conditions to effects, reading with `read-source`. Follow configuration that selects behavior.
-3. **For why**, read the history, decisions and discussions that introduced it. Quote what authors wrote; mark your reading of it as inference.
+3. **For why**, start with `scripts/haydn trace --repo . --path PATH` (add `--lines FIRST,LAST`): the commits that changed it with the change requests they name, notes and citing documents. Read those commits, decisions and discussions (`change status --change N` for a pull request's threads). Quote what authors wrote; mark your reading of it as inference.
 4. **Settle disputes with a run** when static reading leaves two explanations and a check is authorized; otherwise name the check.
 5. **Answer first**, then the path with file and line, then gaps. Change nothing.
 

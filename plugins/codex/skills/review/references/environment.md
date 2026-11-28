@@ -1,0 +1,51 @@
+# The environment a verifier runs in
+
+Haydn builds one container image from the candidate and runs the verifier inside it, with whichever container client the machine has (docker or podman). It knows no language, package manager or container product: you define the environment from what the repository already uses.
+
+## Write it
+
+1. Run `scripts/haydn environment facts`: the images, services and tool versions the repository's CI, development container, compose and version files already declare, each with its file and line. Read those lines with `read-source` and reuse the same base image, versions and commands. Look further (a Nix flake, build files, the README) only for what it leaves out.
+2. Write `.haydn/Containerfile` (a `.haydn/Dockerfile` also works). It downloads every tool and dependency the check needs, because the run has **no network**.
+3. Write `.haydn/environment.toml`:
+
+```toml
+# Files or directories the build may read; it sees nothing else.
+files = ["BUILD_FILE", "LOCKFILE"]
+
+[resources]
+timeout_seconds = 900   # default 60, at most 3600
+memory_mib = 2048       # default 256, at most 8192
+processes = 512         # default 64, at most 4096
+tmp_mib = 512           # default 64, at most 4096
+work_mib = 4096         # a writable, executable /work; none by default
+```
+
+4. Run the same `check` again: it takes the working copy with these files and retires the attempt that had no runner. Commit them with the change, and keep `.haydn/` inside the run's scope.
+
+## How the run sees it
+
+- The repository is mounted **read-only** at `/repo`, the working directory. Install dependencies outside `/repo`, where the tool finds them from there.
+- A tool that writes beside its sources needs a copy: make the verifier's command copy `/repo` to `/work` and run there.
+- The command runs as user 65534 with `HOME=/tmp`. Caches the build fills must be readable by that user and, if the tool writes to them, copied to `/work` first.
+- The container has no network and cannot reach a container runtime or any host outside it. A service the tests need runs **inside** it, as below.
+
+## Services the tests need
+
+A database, broker or other server runs in the same container as the checks. Nothing outside the repository has to know about it.
+
+1. Install the server in the image: start from its official image, or install it with the base image's package manager, at the version `environment facts` lists under `services`.
+2. Write a script under `.haydn/` that creates the data under `/tmp`, starts the server in the background, waits until it answers, loads what the tests need, and then runs the repository's test command. Its exit status must be the tests' exit status.
+3. Make that script the check: `check NAME --source FILE -- sh .haydn/SCRIPT`, where `FILE` documents the command the script runs.
+4. Declare the limits the server needs; the defaults are too small for most.
+
+Servers need these adjustments here: connect over a Unix socket in `/tmp` or over `127.0.0.1`; create any account the TCP connection uses, because a default administrator is often limited to the socket; keep sockets, process files and logs under `/tmp`; run as the unprivileged user, so skip start scripts that switch users. When a script fails, print the server's log.
+
+A volume the image declares is mounted empty and read-only, so point the server's data directory under `/tmp`.
+
+A service that needs privileges, a container runtime or a hosted system cannot run here: say which tests those are, verify the rest with a command that excludes them, and leave them pending. Never remove, skip or stub a test.
+
+## Honesty
+
+The environment must run the repository's real tools. Never stub a tool, skip a test or change a command so that a check passes. When the candidate adds or changes anything under `.haydn/`, the operator reviews it before delivery. Keep check scripts there so that this covers them. Once it is on the default branch, later work runs without asking.
+
+If the build fails, read its output, fix the definition and try again. After three failures, report what is missing and leave the check pending.
