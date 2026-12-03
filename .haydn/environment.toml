@@ -1,0 +1,9 @@
+# The image installs everything from the network at build time; it reads no
+# repository file.
+files = []
+
+[resources]
+timeout_seconds = 300
+# /tmp is mounted noexec; the install tests run the stub executables they
+# install, so they keep their scratch files in the executable /work.
+work_mib = 256
