@@ -80,6 +80,31 @@ class FactTests(unittest.TestCase):
         self.assertEqual(traced["citations"][0]["path"], "README.md")
 
 
+    def test_a_shared_note_is_read_where_it_was_written_before_any_commit(self):
+        git = self.fixture.git
+        git("update-ref", "HEAD", git("commit-tree", self.base, "-m", "base"))
+        self.fixture.cli("notes", "add", "--id", "why", "--kind", "trap", "--path", "src",
+                         "Totals skip nothing.")
+        report = self.report("notes")
+        self.assertEqual(([note["id"] for note in report["notes"]], report["shared_from"]),
+                         (["why"], "working_directory"))
+        self.assertEqual(report["notes"][0]["freshness"], "unchanged")
+        # Another reference is a tree, never this checkout.
+        other = self.report("notes", "--ref", self.base)
+        self.assertEqual((other["notes"], other["shared_from"]), ([], "none"))
+
+    def test_a_shared_note_only_in_the_tree_is_still_read(self):
+        git = self.fixture.git
+        noted = self.fixture.tree({".haydn/notes.toml": (
+            f'[[note]]\nid = "sum"\ntext = "The total skips nothing."\npaths = ["src"]\n'
+            f'tree = "{self.base}"\n')})
+        git("update-ref", "HEAD", git("commit-tree", noted, "-m", "noted"))
+        (self.fixture.repo / ".haydn/notes.toml").unlink()
+        report = self.report("notes")
+        self.assertEqual(([note["id"] for note in report["notes"]], report["shared_from"]),
+                         (["sum"], "tree"))
+
+
     def test_environment_facts_read_what_the_repository_declares(self):
         tree = self.fixture.tree({
             ".github/workflows/ci.yml": (

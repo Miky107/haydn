@@ -13,7 +13,8 @@ use crate::Result;
 use crate::repository::{RepositoryView, TreeEntry, validate_path};
 
 pub const NOTES: &str = ".haydn/notes.toml";
-const LIMIT: usize = 256 * 1024;
+/// The largest notes file, in bytes.
+pub const LIMIT: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -134,35 +135,74 @@ pub struct Entry {
     pub changed: Vec<String>,
 }
 
+/// Where the notes file was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SharedFrom {
+    /// The checkout's own file, which `notes add` writes and may not be
+    /// committed yet.
+    WorkingDirectory,
+    /// The file as the reference's tree records it.
+    Tree,
+    /// Neither holds the file.
+    None,
+}
+
 /// What `notes` reports.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Notes {
     pub schema_version: u32,
     pub tree: String,
+    /// Where the notes file was read; anchors and freshness always come from
+    /// trees.
+    pub shared_from: SharedFrom,
     pub notes: Vec<Entry>,
     /// Notes the query or path left out.
     pub omitted: usize,
 }
 
+/// The reference that names the checkout itself rather than a recorded tree.
+pub const CHECKOUT: &str = "HEAD";
+
 /// The notes on `reference`, keeping those that mention every word of
 /// `query` and concern `path`, when given.
+///
+/// `working` is the checkout's own notes file, read by the caller when it
+/// exists. `notes add` writes there, so a note must be readable before it is
+/// committed. It is used only when `reference` is [`CHECKOUT`]: another
+/// reference names a tree, and that tree's file is what it says. Only this
+/// one file is read from the working directory; anchors and freshness still
+/// come from trees, as for every other command. Reading the file here
+/// rather than widening `RepositoryView` keeps the trait tree-only: its
+/// `working` view identifies files but cannot return their contents.
 pub fn notes(
     repository: &dyn RepositoryView,
     reference: &str,
     query: Option<&str>,
     path: Option<&str>,
+    working: Option<&str>,
 ) -> Result<Notes> {
     let tree = repository.tree(reference)?;
     let now = files(repository, &tree)?;
-    let Some(object) = now.get(NOTES) else {
-        return Ok(Notes {
-            schema_version: 1,
-            tree,
-            notes: Vec::new(),
-            omitted: 0,
-        });
+    let (text, shared_from) = match (working.filter(|_| reference == CHECKOUT), now.get(NOTES)) {
+        (Some(text), _) => (text.to_owned(), SharedFrom::WorkingDirectory),
+        (None, Some(object)) => (
+            String::from_utf8(repository.blob(object, LIMIT)?)?,
+            SharedFrom::Tree,
+        ),
+        (None, None) => {
+            return Ok(Notes {
+                schema_version: 1,
+                tree,
+                shared_from: SharedFrom::None,
+                notes: Vec::new(),
+                omitted: 0,
+            });
+        }
     };
-    let text = String::from_utf8(repository.blob(object, LIMIT)?)?;
+    if text.len() > LIMIT {
+        return Err(format!("{NOTES} exceeds 256 KiB").into());
+    }
     let file: File = toml::from_str(&text).map_err(|error| format!("{NOTES}: {error}"))?;
     let words: Vec<String> = query
         .unwrap_or_default()
@@ -230,6 +270,7 @@ pub fn notes(
     Ok(Notes {
         schema_version: 1,
         tree,
+        shared_from,
         omitted: total - entries.len(),
         notes: entries,
     })
@@ -256,6 +297,38 @@ mod tests {
             text: "Say \"why\" here.".into(),
             paths: vec![path.into()],
         }
+    }
+
+    /// A file as 0.4.0 wrote it: notes with and without a kind, paths or
+    /// tree, and a note without paths placed before one with them.
+    const RELEASED: &str = r#"[[note]]
+id = "personal-port"
+kind = "correction"
+text = "Keep the port personal."
+tree = "25a90917b17acade0bed893a5369532d5b5c9868"
+
+[[note]]
+id = "slice-device-stale"
+kind = "trap"
+text = "The test still expects 'ptr noalias %0'."
+paths = ["tests/codegen-llvm/gpu_offload/slice_device.rs"]
+tree = "25a90917b17acade0bed893a5369532d5b5c9868"
+
+[[note]]
+id = "style"
+text = "Prefer plain functions."
+"#;
+
+    #[test]
+    fn a_file_written_by_0_4_0_reads_and_appends_unchanged() {
+        let file: File = toml::from_str(RELEASED).unwrap();
+        assert_eq!(file.note.len(), 3);
+        assert_eq!(file.note[2].kind, None);
+        let (written, related) = add(RELEASED, correction("next", "src"), "tree".into()).unwrap();
+        assert!(related.is_empty());
+        assert!(written.starts_with(RELEASED.trim_end()));
+        let file: File = toml::from_str(&written).unwrap();
+        assert_eq!(file.note.len(), 4);
     }
 
     #[test]

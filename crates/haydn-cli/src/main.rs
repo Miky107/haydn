@@ -2271,6 +2271,22 @@ fn on_path(name: &str) -> Result<PathBuf> {
         .ok_or_else(|| format!("{name} is not on your PATH").into())
 }
 
+/// A notes file's text, or `None` when there is no file. A larger file than
+/// the notes limit is read only far enough for the domain to refuse it.
+fn read_notes(file: &Path) -> Result<Option<String>> {
+    match std::fs::File::open(file) {
+        Ok(opened) => {
+            let mut text = String::new();
+            opened
+                .take(notes::LIMIT as u64 + 1)
+                .read_to_string(&mut text)?;
+            Ok(Some(text))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn run_store(path: Option<PathBuf>) -> Result<SqliteRunStore> {
     Ok(SqliteRunStore::new(path.map_or_else(default_path, Ok)?))
 }
@@ -2619,13 +2635,9 @@ fn run(cli: Cli) -> Result<()> {
             ..
         } => {
             let view = git::GitRepositories.open(&repo)?;
-            let tree = view.tree("HEAD")?;
+            let tree = view.tree(notes::CHECKOUT)?;
             let file = view.root().join(notes::NOTES);
-            let existing = match std::fs::read_to_string(&file) {
-                Ok(text) => text,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-                Err(error) => return Err(error.into()),
-            };
+            let existing = read_notes(&file)?.unwrap_or_default();
             let kind = match kind {
                 NoteKind::Decision => notes::Kind::Decision,
                 NoteKind::Trap => notes::Kind::Trap,
@@ -2693,7 +2705,14 @@ fn run(cli: Cli) -> Result<()> {
                 _ => return Err("give --lines FIRST,LAST".into()),
             };
             let view = git::GitRepositories.open(&repo)?;
-            emit(&trace::trace(view.as_ref(), &reference, &path, lines)?)
+            let working = read_notes(&view.root().join(notes::NOTES))?;
+            emit(&trace::trace(
+                view.as_ref(),
+                &reference,
+                &path,
+                lines,
+                working.as_deref(),
+            )?)
         }
         Command::Notes {
             action: None,
@@ -2703,11 +2722,13 @@ fn run(cli: Cli) -> Result<()> {
             path,
         } => {
             let view = git::GitRepositories.open(&repo)?;
+            let working = read_notes(&view.root().join(notes::NOTES))?;
             emit(&notes::notes(
                 view.as_ref(),
                 &reference,
                 query.as_deref(),
                 path.as_deref(),
+                working.as_deref(),
             )?)
         }
         Command::Generated {
