@@ -82,6 +82,10 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+      # The packaging scripts read TOML with tomllib, which needs Python 3.11.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Download the executable archives
         run: gh release download "$GITHUB_REF_NAME" --pattern 'haydn_*.tar.gz' --dir release
       - name: Pack the skills for OpenCode and .agents
