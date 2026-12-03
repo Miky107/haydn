@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -216,7 +217,12 @@ impl RepositoryView for Repository {
 
     fn materialize(&self, tree: &str, target: &Path) -> Result<()> {
         let mut total = 0;
+        let mut links = Vec::new();
         for entry in self.entries(tree)? {
+            if entry.kind == EntryKind::Symlink {
+                links.push(entry);
+                continue;
+            }
             if !entry.is_regular() {
                 return Err(format!("unsupported snapshot entry {}", entry.path).into());
             }
@@ -238,6 +244,20 @@ impl RepositoryView for Repository {
                 .mode(mode)
                 .open(destination)?
                 .write_all(&data)?;
+        }
+        // Links come last, so no file above is written through one. Each keeps
+        // the target Git records, as a checkout would; the verifier sees the
+        // snapshot read-only, and a link out of it resolves in the verifier's
+        // own filesystem.
+        for entry in links {
+            let data = self.blob(&entry.object, FILE_LIMIT)?;
+            total += data.len();
+            if total > SNAPSHOT_LIMIT {
+                return Err("snapshot exceeds 128 MiB".into());
+            }
+            let destination = target.join(&entry.path);
+            fs::create_dir_all(destination.parent().ok_or("snapshot path has no parent")?)?;
+            std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(&data), &destination)?;
         }
         Ok(())
     }
@@ -765,6 +785,59 @@ mod tests {
         assert_eq!(
             wide,
             "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_keeps_symbolic_links_as_links_without_following_them() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let scratch = tempfile::tempdir().unwrap();
+        let repo = scratch.path().join("repo");
+        fs::create_dir_all(repo.join("scripts")).unwrap();
+        fs::create_dir_all(repo.join("skills/plan/scripts")).unwrap();
+        fs::write(repo.join("scripts/haydn"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(
+            repo.join("scripts/haydn"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            "../../../scripts/haydn",
+            repo.join("skills/plan/scripts/haydn"),
+        )
+        .unwrap();
+        // A link out of the tree is kept as written, as Git checks it out.
+        std::os::unix::fs::symlink("/etc/hosts", repo.join("outside")).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        let tree = git(&["write-tree"]);
+        let view = GitRepositories.open(&repo).unwrap();
+        let target = scratch.path().join("snapshot");
+        fs::create_dir(&target).unwrap();
+        view.materialize(&tree, &target).unwrap();
+
+        let linked = target.join("skills/plan/scripts/haydn");
+        assert!(fs::symlink_metadata(&linked).unwrap().is_symlink());
+        assert_eq!(
+            fs::read_link(&linked).unwrap(),
+            Path::new("../../../scripts/haydn")
+        );
+        assert_eq!(fs::read_to_string(&linked).unwrap(), "#!/bin/sh\n");
+        let mode = fs::metadata(target.join("scripts/haydn")).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        assert_eq!(
+            fs::read_link(target.join("outside")).unwrap(),
+            Path::new("/etc/hosts")
         );
     }
 
