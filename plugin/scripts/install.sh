@@ -1,18 +1,27 @@
 #!/bin/sh
 # Install the Haydn executables, and optionally the skills, from a release.
 #
-#   install.sh [--version V] [--opencode] [--agents] [--link DIR] [--quiet]
+#   install.sh [--version V] [--opencode] [--agents] [--link DIR | --no-link] [--quiet]
 #
 # The four executables of one release go to
-# ${HAYDN_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/haydn}/V/bin. The skill
-# wrapper runs this script the first time a skill needs them, so a plugin
-# installed from a marketplace works without a compiler. Run it by hand to
-# install ahead of time or for hosts without a marketplace:
+# ${HAYDN_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/haydn}/V/bin, and
+# ${XDG_BIN_HOME:-$HOME/.local/bin}/haydn is linked to that version's haydn so
+# operator commands run from any terminal. The skill wrapper runs this script
+# the first time a skill needs them, and again when a new plugin version finds
+# the link pointing at another one, so a plugin installed from a marketplace
+# works without a compiler. Run it by hand to install ahead of time or for
+# hosts without a marketplace:
 #
 #   --opencode  also install the skills and the reviewer agent into
 #               ${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}
 #   --agents    also install the skills into $HOME/.agents
-#   --link DIR  also link DIR/haydn to the installed executable
+#   --link DIR  link DIR/haydn instead of the XDG bin directory
+#   --no-link   link nothing; HAYDN_NO_LINK=1 does the same
+#
+# A haydn that is not Haydn's own link into the install directory, such as a
+# cargo install or a development build, is never replaced. When the link's
+# directory is not on PATH, the script says once which line to add; it never
+# edits shell startup files.
 #
 # Every archive is checked against SHA256SUMS before it is unpacked. A
 # SHA256SUMS file next to this script, written when the plugin package was
@@ -29,7 +38,12 @@ here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 version="$HAYDN_VERSION"
 opencode=0
 agents=0
-link=
+link="${XDG_BIN_HOME:-$HOME/.local/bin}"
+explicit_link=0
+case "${HAYDN_NO_LINK:-}" in
+    ''|0) ;;
+    *) link= ;;
+esac
 quiet=0
 
 fail() {
@@ -46,9 +60,10 @@ while [ $# -gt 0 ]; do
         --version) [ $# -ge 2 ] || fail "--version needs a value"; version="${2#v}"; shift 2 ;;
         --opencode) opencode=1; shift ;;
         --agents) agents=1; shift ;;
-        --link) [ $# -ge 2 ] || fail "--link needs a directory"; link="$2"; shift 2 ;;
+        --link) [ $# -ge 2 ] || fail "--link needs a directory"; link="$2"; explicit_link=1; shift 2 ;;
+        --no-link) link=; explicit_link=0; shift ;;
         --quiet) quiet=1; shift ;;
-        -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,/^set -eu$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) fail "unknown option: $1" ;;
     esac
 done
@@ -189,10 +204,53 @@ fi
 if [ "$agents" = 1 ]; then
     install_tree "haydn-agents_$version.tar.gz" "$HOME/.agents"
 fi
+notice() {
+    # notice KEY MESSAGE: print MESSAGE on stderr once per KEY, even with
+    # --quiet, because the skill wrapper runs this script quietly and the user
+    # must still learn it. An explicit --link always prints.
+    notices="$home/.notices"
+    if [ "$explicit_link" = 0 ] && grep -qxF "$1" "$notices" 2>/dev/null; then
+        return 0
+    fi
+    printf 'haydn install: %s\n' "$2" >&2
+    printf '%s\n' "$1" >> "$notices" 2>/dev/null || true
+}
+
+link_haydn() {
+    # link_haydn DIR: point DIR/haydn at this version, unless something other
+    # than Haydn's own link into $home is there. A failure warns and leaves
+    # the install as it is.
+    file="$1/haydn"
+    target="$destination/bin/haydn"
+    current="$(readlink "$file" 2>/dev/null || true)"
+    if [ -L "$file" ] || [ -e "$file" ]; then
+        case "$current" in
+            "$target") ;;
+            "$home"/*/bin/haydn) ;;
+            *)
+                notice "foreign $file" "$file is not Haydn's link; left it in place. Remove it to run Haydn $version as haydn."
+                return 0
+                ;;
+        esac
+    fi
+    if [ "$current" != "$target" ]; then
+        # A new link renamed over the old one, so no reader sees it missing.
+        if ! { mkdir -p "$1" && ln -s "$target" "$1/.haydn.$$" &&
+            mv -f "$1/.haydn.$$" "$file"; } 2>/dev/null; then
+            rm -f "$1/.haydn.$$"
+            printf 'haydn install: could not link %s\n' "$file" >&2
+            return 0
+        fi
+        say "Linked $file to Haydn $version"
+    fi
+    case ":$PATH:" in
+        *":$1:"*) ;;
+        *) notice "path $1" "$1 is not on your PATH, so haydn will not be found there. Add this line to your shell profile: export PATH=\"$1:\$PATH\"" ;;
+    esac
+}
+
 if [ -n "$link" ]; then
-    mkdir -p "$link"
-    ln -sf "$destination/bin/haydn" "$link/haydn"
-    say "Linked $link/haydn"
+    link_haydn "$link"
 fi
 
 printf '%s\n' "$destination/bin/haydn"

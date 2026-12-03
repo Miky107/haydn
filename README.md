@@ -157,12 +157,19 @@ terminal. It is shorter than the skills and does not replace them.
 
 ### Executables only
 
-The same script installs just the executables, and with `--link` puts `haydn`
-on your `PATH`:
+The same script installs just the executables into
+`${HAYDN_HOME:-${XDG_DATA_HOME:-~/.local/share}/haydn}/VERSION/bin` and links
+`${XDG_BIN_HOME:-~/.local/bin}/haydn` to that version:
 
 ```sh
-gh api -H 'Accept: application/vnd.github.raw' repos/miguelcsx/haydn/contents/plugin/scripts/install.sh | sh -s -- --link ~/.local/bin
+gh api -H 'Accept: application/vnd.github.raw' repos/miguelcsx/haydn/contents/plugin/scripts/install.sh | sh
 ```
+
+`--link DIR` links `DIR/haydn` instead, and `--no-link` (or `HAYDN_NO_LINK=1`)
+links nothing. A `haydn` that is not Haydn's own link, such as a `cargo
+install` or a development build, is left in place with a warning. When the
+directory is not on your `PATH`, the script prints the line to add to your
+shell profile once; it never edits that profile.
 
 Set `HAYDN_BIN` to make every skill use another `haydn` executable.
 
@@ -206,8 +213,12 @@ To confirm things yourself, set `approval = "manual"` under `[verification]`,
 ### Operator commands
 
 Approvals, resumes and checkpoints run in your terminal, and the agent shows
-them as `haydn ...`. A plugin install does not put `haydn` on your `PATH`.
-Either run `install.sh --link DIR` as above, or call the plugin's wrapper,
+them as `haydn ...`. The first time a skill runs Haydn, the plugin downloads
+the release and links `${XDG_BIN_HOME:-~/.local/bin}/haydn` to it; a new plugin
+version re-points that link. If `~/.local/bin` is not on your `PATH`, Haydn
+says so once with the line to add. When the link cannot be made (you set
+`HAYDN_NO_LINK=1`, another `haydn` is already there, or the package bundles
+its executables in `libexec/`), call the plugin's wrapper,
 `skills/haydn/scripts/haydn`, by its absolute path, with `--store` if the run
 uses one.
 

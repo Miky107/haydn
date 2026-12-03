@@ -1,0 +1,191 @@
+"""The installer and the skill wrapper put `haydn` on the user's PATH.
+
+A fake release served over file:// stands in for GitHub: each version's
+archive holds stub executables that report that version.
+"""
+
+import hashlib
+import io
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+
+SOURCE = Path(__file__).resolve().parent.parent / "plugin" / "scripts"
+PLATFORM = {
+    ("Darwin", "arm64"): "darwin_arm64", ("Darwin", "x86_64"): "darwin_amd64",
+    ("Linux", "aarch64"): "linux_arm64", ("Linux", "x86_64"): "linux_amd64",
+}[(os.uname().sysname, os.uname().machine)]
+PLUGIN_VERSION = next(
+    line.split('"')[1] for line in (SOURCE / "install.sh").read_text().splitlines()
+    if line.startswith("HAYDN_VERSION="))
+
+
+class InstallTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="haydn-install-")
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.home = self.root / "home"
+        self.data = self.root / "data" / "haydn"
+        self.bin = self.home / ".local" / "bin"
+        self.release = self.root / "release"
+        self.home.mkdir()
+        self.calls = self.root / "calls"
+        self.publish(PLUGIN_VERSION)
+
+    def publish(self, version):
+        """Add VERSION's archive to the fake release."""
+        name = f"haydn_{version}_{PLATFORM}"
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+            for tool in ("haydn", "haydn-structural", "haydn-complexity", "haydn-go-complexity"):
+                body = (f'#!/bin/sh\necho "$0 $*" >> "{self.calls}"\n'
+                        f'[ "$1" = --version ] && echo "haydn {version}"\nexit 0\n').encode()
+                info = tarfile.TarInfo(f"{name}/bin/{tool}")
+                info.mode, info.size = 0o755, len(body)
+                tar.addfile(info, io.BytesIO(body))
+        folder = self.release / f"v{version}"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{name}.tar.gz").write_bytes(archive.getvalue())
+        digest = hashlib.sha256(archive.getvalue()).hexdigest()
+        (folder / "SHA256SUMS").write_text(f"{digest}  {name}.tar.gz\n")
+
+    def environment(self, path_has_bin=False, **extra):
+        path = "/usr/bin:/bin:/usr/sbin:/sbin"
+        environment = {
+            "HOME": str(self.home), "HAYDN_HOME": str(self.data), "PATH":
+            f"{self.bin}:{path}" if path_has_bin else path,
+            "HAYDN_RELEASE_BASE": f"file://{self.release}", "TMPDIR": str(self.root),
+        }
+        environment.update(extra)
+        return environment
+
+    def install(self, *argv, **environment):
+        return subprocess.run(
+            ["sh", SOURCE / "install.sh", *argv], capture_output=True, text=True,
+            env=self.environment(**environment), check=True, timeout=60)
+
+    def plugin(self, version):
+        """A plugin package at VERSION, laid out as hosts install it."""
+        skill = self.root / f"plugin-{version}" / "skills" / "haydn" / "scripts"
+        skill.mkdir(parents=True, exist_ok=True)
+        for script in ("haydn", "install.sh"):
+            text = (SOURCE / script).read_text().replace(
+                f'HAYDN_VERSION="{PLUGIN_VERSION}"', f'HAYDN_VERSION="{version}"')
+            (skill / script).write_text(text)
+            (skill / script).chmod(0o755)
+        return skill / "haydn"
+
+    def wrapper(self, version, *argv, **environment):
+        return subprocess.run(
+            [self.plugin(version), *argv], capture_output=True, text=True,
+            env=self.environment(**environment), check=True, timeout=60)
+
+    def link(self):
+        return self.bin / "haydn"
+
+    def runs(self, link):
+        return subprocess.run([link, "--version"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def test_an_install_links_the_installed_version_into_the_xdg_bin_directory(self):
+        installed = self.install("--quiet")
+        executable = self.data / PLUGIN_VERSION / "bin" / "haydn"
+        self.assertEqual(installed.stdout.strip(), str(executable))
+        self.assertEqual(os.readlink(self.link()), str(executable))
+        self.assertEqual(self.runs(self.link()), f"haydn {PLUGIN_VERSION}")
+        # XDG_BIN_HOME chooses the directory.
+        other = self.root / "xdg-bin"
+        self.install("--quiet", XDG_BIN_HOME=str(other))
+        self.assertEqual(os.readlink(other / "haydn"), str(executable))
+
+    def test_the_wrapper_links_a_release_that_was_already_cached(self):
+        self.install("--no-link")
+        self.assertFalse(self.link().exists())
+        ran = self.wrapper(PLUGIN_VERSION, "--version")
+        self.assertEqual(ran.stdout.strip(), f"haydn {PLUGIN_VERSION}")
+        self.assertEqual(os.readlink(self.link()),
+                         str(self.data / PLUGIN_VERSION / "bin" / "haydn"))
+
+    def test_a_new_plugin_version_re_points_the_link(self):
+        self.install("--quiet")
+        self.publish("9.9.9")
+        # The wrapper downloads the new version and links it.
+        self.assertEqual(self.wrapper("9.9.9", "--version").stdout.strip(), "haydn 9.9.9")
+        self.assertEqual(os.readlink(self.link()), str(self.data / "9.9.9" / "bin" / "haydn"))
+        self.assertEqual(self.runs(self.link()), "haydn 9.9.9")
+        # The cached older version, run by its own plugin, takes the link back.
+        self.wrapper(PLUGIN_VERSION, "--version")
+        self.assertEqual(os.readlink(self.link()),
+                         str(self.data / PLUGIN_VERSION / "bin" / "haydn"))
+        # So does install.sh for an explicit version.
+        self.install("--quiet", "--version", "9.9.9")
+        self.assertEqual(os.readlink(self.link()), str(self.data / "9.9.9" / "bin" / "haydn"))
+
+    def test_a_haydn_that_is_not_haydns_link_is_left_in_place_with_one_warning(self):
+        self.bin.mkdir(parents=True)
+        own = self.root / "cargo" / "haydn"
+        own.parent.mkdir()
+        own.write_text("#!/bin/sh\necho dev build\n")
+        for foreign in ("file", "symlink"):
+            with self.subTest(foreign):
+                self.link().unlink(missing_ok=True)
+                shutil.rmtree(self.data, ignore_errors=True)
+                if foreign == "file":
+                    shutil.copy2(own, self.link())
+                else:
+                    self.link().symlink_to(own)
+                before = self.link().read_bytes(), os.path.islink(self.link())
+                first = self.install("--quiet")
+                self.assertEqual(len(first.stderr.splitlines()), 1, first.stderr)
+                self.assertIn(str(self.link()), first.stderr)
+                self.assertIn("left it in place", first.stderr)
+                second = self.wrapper(PLUGIN_VERSION, "--version")
+                self.assertEqual(second.stderr, "")
+                self.assertEqual((self.link().read_bytes(), os.path.islink(self.link())), before)
+        # An explicit --link says so every time.
+        explicit = self.install("--quiet", "--link", str(self.bin))
+        self.assertIn("left it in place", explicit.stderr)
+        self.assertEqual(os.readlink(self.link()), str(own))
+
+    def test_no_link_and_haydn_no_link_link_nothing_and_link_dir_overrides(self):
+        self.install("--quiet", "--no-link")
+        self.install("--quiet", HAYDN_NO_LINK="1")
+        self.wrapper(PLUGIN_VERSION, "--version", HAYDN_NO_LINK="1")
+        self.assertFalse(os.path.lexists(self.link()))
+        chosen = self.root / "chosen"
+        self.install("--quiet", "--link", str(chosen))
+        self.assertEqual(os.readlink(chosen / "haydn"),
+                         str(self.data / PLUGIN_VERSION / "bin" / "haydn"))
+        self.assertFalse(os.path.lexists(self.link()))
+
+    def test_a_bin_directory_off_path_is_reported_once_with_the_line_to_add(self):
+        first = self.install("--quiet")
+        [notice] = first.stderr.splitlines()
+        self.assertIn(f'export PATH="{self.bin}:$PATH"', notice)
+        self.assertEqual(self.install("--quiet").stderr, "")
+        self.assertEqual(self.wrapper(PLUGIN_VERSION, "--version").stderr, "")
+        self.assertEqual(sorted(p.name for p in self.home.iterdir()), [".local"])
+        quiet = self.root / "quiet"
+        self.assertEqual(self.install("--quiet", "--link", str(quiet), path_has_bin=True,
+                                      PATH=f"{quiet}:/usr/bin:/bin").stderr, "")
+
+    def test_a_hook_downloads_and_links_nothing(self):
+        # Nothing installed: the hook allows without fetching anything.
+        stop = self.wrapper(PLUGIN_VERSION, "hook", "stop")
+        self.assertEqual(stop.stdout.strip(), '{"continue":true}')
+        self.assertFalse(self.data.exists())
+        # Installed but not linked: the hook runs and still links nothing.
+        self.install("--no-link")
+        self.wrapper(PLUGIN_VERSION, "hook", "session-start")
+        self.assertFalse(os.path.lexists(self.link()))
+        self.assertIn("hook session-start", self.calls.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()
