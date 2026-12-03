@@ -33,7 +33,7 @@ When you would wait for a run to move on, never sleep, sleep in a loop, poll on 
 
 Commands that ask for confirmation at an interactive terminal, and `artifact prune`, are the operator's; [the command reference](cli.md#operator-only-commands) lists them. Do not run them yourself, answer their prompts, or pipe input into them. Show the exact command and wait for the operator to report the result.
 
-A plugin install does not put `haydn` on the operator's `PATH`. When you show an operator command, replace its leading `haydn` with the absolute path of this skill's `scripts/haydn`, and keep `--store` if the run uses one.
+The plugin links `${XDG_BIN_HOME:-~/.local/bin}/haydn` to its version, so the operator can usually run `haydn` as shown. When `command -v haydn` is missing or `haydn --version` does not report this plugin's version, replace the leading `haydn` with the absolute path of this skill's `scripts/haydn`. Keep `--store` if the run uses one.
 
 You may still `pause` a run, `cancel` an attempt, read `history`, and report usage with `report_usage` yourself. Assign parallel work with `assign`, `integrate` its commit, and `retire_assignment` when `status` reports `assignment_held` ([parallel assignments](coordinator.md#parallel-assignments)).
 

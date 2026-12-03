@@ -23,11 +23,11 @@ Hosts that install skills into one shared directory (OpenCode, `.agents/skills`)
 - `libexec/`: the Haydn executables, only in packages built from source.
 - `AGENTS.md`: a section to add to a repository's `AGENTS.md` for agents that cannot load skills. It is not part of any package.
 
-Skills call Haydn through `scripts/haydn`, which also passes the coding-agent instruction file names (`AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`) to `discover`. The wrapper uses, in order: `HAYDN_BIN`; `libexec/haydn`; the release cache in `${HAYDN_HOME:-~/.local/share/haydn}/VERSION/bin`; `haydn` on `PATH` when it reports this version; and otherwise runs `install.sh` once to fill the cache.
+Skills call Haydn through `scripts/haydn`, which also passes the coding-agent instruction file names (`AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`) to `discover`. The wrapper uses, in order: `HAYDN_BIN`; `libexec/haydn`; the release cache in `${HAYDN_HOME:-~/.local/share/haydn}/VERSION/bin`; `haydn` on `PATH` when it reports this version; and otherwise runs `install.sh` once to fill the cache. `install.sh` also links `${XDG_BIN_HOME:-~/.local/bin}/haydn` to the cached version, so operator commands run as `haydn` in a terminal, and the wrapper re-points that link when the plugin moves to a new version. It never replaces a `haydn` that is not its own link, never edits shell profiles, and `HAYDN_NO_LINK=1` turns linking off. Hook calls never download or link.
 
 ## Operator commands
 
-`approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`, `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, and `external approve` ask for confirmation at an interactive terminal. The skills show you the exact command and wait; run it yourself.
+`approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`, `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, and `external approve` ask for confirmation at an interactive terminal. The skills show you the exact command and wait; run it yourself. `haydn` in your terminal is the link above; without it, run the wrapper `skills/haydn/scripts/haydn` by its absolute path.
 
 An agent may record a restriction proposal with `propose-restriction` when an error recurs. Proposals are advisory; `restrictions` lists them, and you adopt one by running `revise-policy` on its candidate policy.
 
