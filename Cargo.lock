@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "haydn-adapters-analysis"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "haydn-adapters-oci",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "haydn-adapters-git"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "haydn-adapters-system",
  "haydn-analysis",
@@ -380,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "haydn-adapters-oci"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "haydn-adapters-system",
  "haydn-core",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "haydn-adapters-sqlite"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "haydn-core",
  "rusqlite",
@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "haydn-adapters-system"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "haydn-core",
  "libc",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "haydn-analysis"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "schemars",
  "serde",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "haydn-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "haydn-adapters-analysis",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "haydn-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "haydn-analysis",
  "marked-yaml",
