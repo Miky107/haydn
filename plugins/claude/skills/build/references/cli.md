@@ -11,8 +11,8 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Can this machine run haydn and the repository's verifiers? | `doctor [--repo PATH] [--store PATH]`; each item is `ok`, `warning` or `missing` with a `fix` |
 | Which rules, verifiers, and instruction sources apply to a tree? | `discover --repo . --policy-ref REF [--scope PATH]... [--intent TERM] [--instruction-source PATH]...` |
 | Did the change touch anything that verifies it? | `integrity --repo . --base TREE_ID --candidate TREE_ID`: leads such as removed or changed tests, rewritten expectations, policy, pipeline, verifier inputs and `.haydn/` |
-| What has the team written down about this code, and is it still current? | `notes --repo . [--ref REF] [--query WORDS] [--path PATH]` |
-| Record a decision, a trap or the user's correction, anchored to the current commit | `notes add [--repo PATH] --id ID --kind decision\|trap\|correction [--path PATH]... TEXT` |
+| What has been written down about this code, privately or by the team, and is it still current? | `notes --repo . [--ref REF] [--query WORDS] [--path PATH]` |
+| Record a decision, a trap or the user's correction, anchored to the current commit; `--shared` writes the team's `.haydn/notes.toml` | `notes add [--repo PATH] [--shared] --id ID --kind decision\|trap\|correction [--path PATH]... [--] TEXT` |
 | Did an earlier run try this, and what failed? Searches recorded tasks, criteria, findings, commands and failing output | `runs search [--repository PATH] WORDS` |
 | Why is a path the way it is: commits, change requests, notes and citing documents | `trace [--repo PATH] [--ref REF] --path PATH [--lines FIRST,LAST]` |
 | Which documents cite the files a change touches | `mentions [--repo PATH] --base REF --candidate REF` |
