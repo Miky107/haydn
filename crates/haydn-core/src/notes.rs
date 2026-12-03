@@ -2,6 +2,14 @@
 //! `.haydn/notes.toml`, each anchored to the files it is about and the tree
 //! it was observed on. Haydn says whether those files changed since, so a
 //! note is read as a dated observation, never as current fact.
+//!
+//! A note carries no status, priority, owner or closure, on purpose. Notes
+//! say what was learned about code and whether that code has changed
+//! since; who does what next is an issue tracker's job. State on a note
+//! would need a migration of every notes file, would make `Freshness`
+//! meaningless (a closed note is not stale), and would duplicate the
+//! tracker. A backlog view, if one is wanted, renders these notes and
+//! stores nothing new.
 
 use std::collections::BTreeMap;
 use std::path::Path;

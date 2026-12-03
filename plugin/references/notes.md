@@ -20,3 +20,5 @@ scripts/haydn notes add --id retry-owner --kind decision --path src/queue -- "Th
 **When the user corrects you**, record a `correction` with the paths it concerns. When `earlier_corrections` names one, the mistake has recurred: follow the build skill's prevention playbook instead of relying on the note.
 
 Keep one fact per note, with its reason. Correct or remove a note that no longer holds. Never record a secret, a task's status, or something you only inferred. Notes change nothing that runs, so editing them does not require the operator.
+
+**Notes are not a backlog.** A note answers what was learned about this code and whether that code has changed since. Who does what next, with a status and a priority, belongs in the repository's issue tracker, which the haydn skill drafts updates for. When asked to keep future work, record the durable fact behind it (the `trap` a known bug sets, the `decision` that defers a follow-up) as a note, and put the work itself in the tracker. A preference about how the user works belongs in the host's own memory, not in a note about the code.
