@@ -1,6 +1,6 @@
 //! Git adapter: tree primitives for the repository port, read through the `git` executable.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -577,6 +577,32 @@ pub fn snapshot_working_tree(directory: &Path) -> Result<String> {
     git_with(&root, &["add", "--all"], &environment, None, 64 * 1024)?;
     let tree = git_with(&root, &["write-tree"], &environment, None, 4096)?;
     Ok(String::from_utf8(tree)?.trim().to_owned())
+}
+
+/// Whether the repository at `directory` ignores `path`, by its own ignore
+/// files and the user's, as `git add -A` would. A tracked path is not
+/// ignored.
+pub fn ignores(directory: &Path, path: &str) -> Result<bool> {
+    validate_path(path)?;
+    // HOME and XDG_CONFIG_HOME let the user's own ignore rules apply.
+    let environment: Vec<(&str, OsString)> = ["HOME", "XDG_CONFIG_HOME"]
+        .into_iter()
+        .filter_map(|name| Some((name, std::env::var_os(name)?)))
+        .collect();
+    let environment: Vec<(&str, &OsStr)> = environment
+        .iter()
+        .map(|(name, value)| (*name, value.as_os_str()))
+        .collect();
+    let answer = run(
+        directory,
+        &["check-ignore", "-q", "--", path],
+        &environment,
+        None,
+        4096,
+        Some(1),
+        DEADLINE,
+    )?;
+    Ok(answer.is_some())
 }
 
 /// `tree` with the file at `path` replaced by `bytes`, keeping its mode, or

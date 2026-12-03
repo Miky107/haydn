@@ -1212,10 +1212,13 @@ enum ChangeAction {
 
 #[derive(Subcommand)]
 enum NotesAction {
-    /// Append a note to `.haydn/notes.toml`, anchored to the current commit.
+    /// Append a note to the repository's private notes, anchored to the current commit.
     Add {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
+        /// Write to `.haydn/notes.toml` in the checkout, for the team to review and commit.
+        #[arg(long)]
+        shared: bool,
         #[arg(long)]
         id: String,
         #[arg(long, value_enum)]
@@ -2287,6 +2290,18 @@ fn read_notes(file: &Path) -> Result<Option<String>> {
     }
 }
 
+/// The repository's private notes file, beside the run store and outside
+/// every checkout, so no `git add` can reach it.
+fn private_notes(view: &dyn RepositoryView) -> Result<PathBuf> {
+    let checkout = view
+        .checkout()?
+        .ok_or("this repository has no checkout to keep private notes for")?;
+    Ok(default_path()?
+        .with_file_name("notes")
+        .join(notes::private_directory(&checkout.common_dir))
+        .join("notes.toml"))
+}
+
 fn run_store(path: Option<PathBuf>) -> Result<SqliteRunStore> {
     Ok(SqliteRunStore::new(path.map_or_else(default_path, Ok)?))
 }
@@ -2627,6 +2642,7 @@ fn run(cli: Cli) -> Result<()> {
             action:
                 Some(NotesAction::Add {
                     repo,
+                    shared,
                     id,
                     kind,
                     path,
@@ -2636,12 +2652,22 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let view = git::GitRepositories.open(&repo)?;
             let tree = view.tree(notes::CHECKOUT)?;
-            let file = view.root().join(notes::NOTES);
-            let existing = read_notes(&file)?.unwrap_or_default();
+            let working = view.root().join(notes::NOTES);
+            let private = private_notes(view.as_ref())?;
+            let (file, label, other, other_label) = if shared {
+                (&working, notes::NOTES, &private, notes::PRIVATE)
+            } else {
+                (&private, notes::PRIVATE, &working, notes::NOTES)
+            };
+            let existing = read_notes(file)?.unwrap_or_default();
             let kind = match kind {
                 NoteKind::Decision => notes::Kind::Decision,
                 NoteKind::Trap => notes::Kind::Trap,
                 NoteKind::Correction => notes::Kind::Correction,
+            };
+            let mut elsewhere = match read_notes(other)? {
+                Some(text) => notes::corrections(&text, other_label, &path)?,
+                None => Vec::new(),
             };
             let added = notes::NewNote {
                 id: id.clone(),
@@ -2649,15 +2675,30 @@ fn run(cli: Cli) -> Result<()> {
                 text,
                 paths: path,
             };
-            let (written, related) = notes::add(&existing, added, tree)?;
+            let (written, mut related) = notes::add(&existing, label, added, tree)?;
+            related.append(&mut elsewhere);
             if let Some(directory) = file.parent() {
-                std::fs::create_dir_all(directory)?;
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(if shared { 0o777 } else { 0o700 })
+                    .create(directory)?;
             }
-            std::fs::write(&file, written)?;
+            std::fs::write(file, written)?;
+            // The shared file is meant to be reviewed and committed, so writing
+            // it is never refused; but a later `git add -A` would sweep it into
+            // an unrelated change, so say so when nothing ignores it.
+            if shared && !git::ignores(view.root(), notes::NOTES)? {
+                eprintln!(
+                    "haydn: wrote {}, which this repository does not ignore; committing it is a choice to make deliberately",
+                    file.display()
+                );
+            }
             emit(&serde_json::json!({
                 "schema_version": 1,
                 "note": id,
-                "file": notes::NOTES,
+                "source": if shared { "shared" } else { "private" },
+                "file": if shared { notes::NOTES.to_owned() } else { file.display().to_string() },
                 "earlier_corrections": related,
             }))
         }
@@ -2706,12 +2747,17 @@ fn run(cli: Cli) -> Result<()> {
             };
             let view = git::GitRepositories.open(&repo)?;
             let working = read_notes(&view.root().join(notes::NOTES))?;
+            let private = read_notes(&private_notes(view.as_ref())?)?;
+            let outside = notes::Outside {
+                working: working.as_deref(),
+                private: private.as_deref(),
+            };
             emit(&trace::trace(
                 view.as_ref(),
                 &reference,
                 &path,
                 lines,
-                working.as_deref(),
+                outside,
             )?)
         }
         Command::Notes {
@@ -2723,12 +2769,17 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let view = git::GitRepositories.open(&repo)?;
             let working = read_notes(&view.root().join(notes::NOTES))?;
+            let private = read_notes(&private_notes(view.as_ref())?)?;
+            let outside = notes::Outside {
+                working: working.as_deref(),
+                private: private.as_deref(),
+            };
             emit(&notes::notes(
                 view.as_ref(),
                 &reference,
                 query.as_deref(),
                 path.as_deref(),
-                working.as_deref(),
+                outside,
             )?)
         }
         Command::Generated {

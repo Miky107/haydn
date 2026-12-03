@@ -59,28 +59,25 @@ pub struct NewNote {
     pub paths: Vec<String>,
 }
 
-/// The notes file with `note` appended, anchored to `tree`, and the earlier
-/// corrections that share one of its paths.
-pub fn add(existing: &str, note: NewNote, tree: String) -> Result<(String, Vec<String>)> {
-    let file: File = toml::from_str(existing).map_err(|error| format!("{NOTES}: {error}"))?;
+/// The notes file `label` with `note` appended, anchored to `tree`, and the
+/// earlier corrections in it that share one of the note's paths.
+pub fn add(
+    existing: &str,
+    label: &str,
+    note: NewNote,
+    tree: String,
+) -> Result<(String, Vec<String>)> {
+    let file = parse(existing, label)?;
     if note.id.trim().is_empty() || note.text.trim().is_empty() {
         return Err("a note needs an id and a text".into());
     }
     if file.note.iter().any(|own| own.id == note.id) {
-        return Err(format!("a note named {} exists; correct it in {NOTES}", note.id).into());
+        return Err(format!("a note named {} exists; correct it in {label}", note.id).into());
     }
     for path in &note.paths {
         validate_path(path)?;
     }
-    let related = file
-        .note
-        .iter()
-        .filter(|own| {
-            own.kind == Some(Kind::Correction)
-                && own.paths.iter().any(|own| overlaps(own, &note.paths))
-        })
-        .map(|own| own.id.clone())
-        .collect();
+    let related = related(&file, &note.paths);
     let entry = toml::to_string(&BTreeMap::from([(
         "note",
         vec![Note {
@@ -98,10 +95,34 @@ pub fn add(existing: &str, note: NewNote, tree: String) -> Result<(String, Vec<S
     written.push_str(&entry);
     if written.len() > LIMIT {
         return Err(
-            format!("{NOTES} would exceed 256 KiB; remove notes that no longer hold").into(),
+            format!("{label} would exceed 256 KiB; remove notes that no longer hold").into(),
         );
     }
     Ok((written, related))
+}
+
+/// The corrections in the notes file `label` that share one of `paths`, so
+/// that a correction kept in one location still counts when the next is
+/// written to the other.
+pub fn corrections(text: &str, label: &str, paths: &[String]) -> Result<Vec<String>> {
+    Ok(related(&parse(text, label)?, paths))
+}
+
+fn related(file: &File, paths: &[String]) -> Vec<String> {
+    file.note
+        .iter()
+        .filter(|own| {
+            own.kind == Some(Kind::Correction) && own.paths.iter().any(|own| overlaps(own, paths))
+        })
+        .map(|own| own.id.clone())
+        .collect()
+}
+
+fn parse(text: &str, label: &str) -> Result<File> {
+    if text.len() > LIMIT {
+        return Err(format!("{label} exceeds 256 KiB").into());
+    }
+    Ok(toml::from_str(text).map_err(|error| format!("{label}: {error}"))?)
 }
 
 fn overlaps(own: &str, paths: &[String]) -> bool {
@@ -122,9 +143,22 @@ pub enum Freshness {
     Unanchored,
 }
 
+/// Where a note is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// The repository's `.haydn/notes.toml`, which the team reviews and
+    /// versions.
+    Shared,
+    /// The operator's own file outside every checkout, shared by the
+    /// repository's linked worktrees.
+    Private,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Entry {
     pub id: String,
+    pub source: Source,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<Kind>,
     pub text: String,
@@ -135,12 +169,12 @@ pub struct Entry {
     pub changed: Vec<String>,
 }
 
-/// Where the notes file was read.
+/// Where the shared notes file was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SharedFrom {
-    /// The checkout's own file, which `notes add` writes and may not be
-    /// committed yet.
+    /// The checkout's own file, which `notes add --shared` writes and may not
+    /// be committed yet.
     WorkingDirectory,
     /// The file as the reference's tree records it.
     Tree,
@@ -153,8 +187,8 @@ pub enum SharedFrom {
 pub struct Notes {
     pub schema_version: u32,
     pub tree: String,
-    /// Where the notes file was read; anchors and freshness always come from
-    /// trees.
+    /// Where the shared notes file was read; anchors and freshness always
+    /// come from trees.
     pub shared_from: SharedFrom,
     pub notes: Vec<Entry>,
     /// Notes the query or path left out.
@@ -164,55 +198,112 @@ pub struct Notes {
 /// The reference that names the checkout itself rather than a recorded tree.
 pub const CHECKOUT: &str = "HEAD";
 
-/// The notes on `reference`, keeping those that mention every word of
-/// `query` and concern `path`, when given.
+/// The notes files the caller read outside the repository's trees.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Outside<'a> {
+    /// The checkout's own `.haydn/notes.toml`, when it exists.
+    pub working: Option<&'a str>,
+    /// The repository's private notes file, when it exists.
+    pub private: Option<&'a str>,
+}
+
+/// What the private notes file is called in messages.
+pub const PRIVATE: &str = "private notes";
+
+/// The directory, under Haydn's own state directory, that keeps the private
+/// notes of the repository whose common Git directory is `common_dir`.
 ///
-/// `working` is the checkout's own notes file, read by the caller when it
-/// exists. `notes add` writes there, so a note must be readable before it is
-/// committed. It is used only when `reference` is [`CHECKOUT`]: another
-/// reference names a tree, and that tree's file is what it says. Only this
-/// one file is read from the working directory; anchors and freshness still
-/// come from trees, as for every other command. Reading the file here
-/// rather than widening `RepositoryView` keeps the trait tree-only: its
-/// `working` view identifies files but cannot return their contents.
+/// Every linked worktree of a repository shares its common directory, so
+/// they share one private file, while a checkout's path would give each
+/// worktree its own. The name starts with the repository's directory so a
+/// person can find it, and ends with a digest of the whole path so two
+/// repositories with one name stay apart. A clone at another path is
+/// another repository here.
+pub fn private_directory(common_dir: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let named = match common_dir.file_name().and_then(|name| name.to_str()) {
+        Some(".git") | None => common_dir.parent().and_then(Path::file_name),
+        Some(_) => common_dir.file_name(),
+    };
+    let name: String = named
+        .and_then(|name| name.to_str())
+        .unwrap_or("repository")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let digest = Sha256::digest(common_dir.as_os_str().as_encoded_bytes());
+    let digest: String = digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{}-{digest}", name.trim_start_matches('.'))
+}
+
+/// The notes on `reference`, keeping those that mention every word of
+/// `query` and concern `path`, when given: the shared notes first, then the
+/// private ones.
+///
+/// `outside.working` is the checkout's own shared notes file, read by the
+/// caller when it exists. `notes add --shared` writes there, so a note must
+/// be readable before it is committed. It is used only when `reference` is
+/// [`CHECKOUT`]: another reference names a tree, and that tree's file is
+/// what it says. Only this one file is read from the working directory;
+/// anchors and freshness still come from trees, as for every other command.
+/// Reading the file here rather than widening `RepositoryView` keeps the
+/// trait tree-only: its `working` view identifies files but cannot return
+/// their contents.
+///
+/// `outside.private` is the repository's private file, read for every
+/// reference. Its notes are anchored to trees like the shared ones.
 pub fn notes(
     repository: &dyn RepositoryView,
     reference: &str,
     query: Option<&str>,
     path: Option<&str>,
-    working: Option<&str>,
+    outside: Outside<'_>,
 ) -> Result<Notes> {
     let tree = repository.tree(reference)?;
     let now = files(repository, &tree)?;
-    let (text, shared_from) = match (working.filter(|_| reference == CHECKOUT), now.get(NOTES)) {
-        (Some(text), _) => (text.to_owned(), SharedFrom::WorkingDirectory),
+    let (shared, shared_from) = match (
+        outside.working.filter(|_| reference == CHECKOUT),
+        now.get(NOTES),
+    ) {
+        (Some(text), _) => (Some(text.to_owned()), SharedFrom::WorkingDirectory),
         (None, Some(object)) => (
-            String::from_utf8(repository.blob(object, LIMIT)?)?,
+            Some(String::from_utf8(repository.blob(object, LIMIT)?)?),
             SharedFrom::Tree,
         ),
-        (None, None) => {
-            return Ok(Notes {
-                schema_version: 1,
-                tree,
-                shared_from: SharedFrom::None,
-                notes: Vec::new(),
-                omitted: 0,
-            });
-        }
+        (None, None) => (None, SharedFrom::None),
     };
-    if text.len() > LIMIT {
-        return Err(format!("{NOTES} exceeds 256 KiB").into());
+    let mut kept = Vec::new();
+    for (source, label, text) in [
+        (Source::Shared, NOTES, shared.as_deref()),
+        (Source::Private, PRIVATE, outside.private),
+    ] {
+        if let Some(text) = text {
+            kept.extend(
+                parse(text, label)?
+                    .note
+                    .into_iter()
+                    .map(|note| (source, note)),
+            );
+        }
     }
-    let file: File = toml::from_str(&text).map_err(|error| format!("{NOTES}: {error}"))?;
     let words: Vec<String> = query
         .unwrap_or_default()
         .split_whitespace()
         .map(str::to_lowercase)
         .collect();
-    let total = file.note.len();
+    let total = kept.len();
     let mut entries = Vec::new();
     let mut earlier: BTreeMap<String, Option<BTreeMap<String, String>>> = BTreeMap::new();
-    for note in file.note {
+    for (source, note) in kept {
         let searched = format!("{} {} {}", note.id, note.text, note.paths.join(" ")).to_lowercase();
         let concerns = path.is_none_or(|path| {
             note.paths
@@ -260,6 +351,7 @@ pub fn notes(
         };
         entries.push(Entry {
             id: note.id,
+            source,
             kind: note.kind,
             text: note.text,
             paths: note.paths,
@@ -324,7 +416,8 @@ text = "Prefer plain functions."
         let file: File = toml::from_str(RELEASED).unwrap();
         assert_eq!(file.note.len(), 3);
         assert_eq!(file.note[2].kind, None);
-        let (written, related) = add(RELEASED, correction("next", "src"), "tree".into()).unwrap();
+        let (written, related) =
+            add(RELEASED, NOTES, correction("next", "src"), "tree".into()).unwrap();
         assert!(related.is_empty());
         assert!(written.starts_with(RELEASED.trim_end()));
         let file: File = toml::from_str(&written).unwrap();
@@ -332,11 +425,41 @@ text = "Prefer plain functions."
     }
 
     #[test]
+    fn a_file_written_by_0_4_0_reads_as_the_private_file_too() {
+        let slice = ["tests/codegen-llvm/gpu_offload".to_owned()];
+        assert!(corrections(RELEASED, PRIVATE, &slice).unwrap().is_empty());
+        let (written, _) = add(RELEASED, PRIVATE, correction("next", "src"), "t".into()).unwrap();
+        assert_eq!(
+            corrections(&written, PRIVATE, &["src".into()]).unwrap(),
+            ["next"]
+        );
+        let error = corrections("[[note]]\nid = 1\n", PRIVATE, &[]).unwrap_err();
+        assert!(error.to_string().starts_with(PRIVATE), "{error}");
+    }
+
+    #[test]
+    fn private_notes_are_kept_per_repository_not_per_checkout() {
+        let main = private_directory(Path::new("/work/rust/.git"));
+        assert!(main.starts_with("rust-"), "{main}");
+        assert_eq!(main, private_directory(Path::new("/work/rust/.git")));
+        let bare = private_directory(Path::new("/srv/rust.git"));
+        assert!(bare.starts_with("rust.git-"), "{bare}");
+        let other = private_directory(Path::new("/elsewhere/rust/.git"));
+        assert!(other.starts_with("rust-"));
+        assert_ne!(main, other);
+        let odd = private_directory(Path::new("/w/my repo/.git"));
+        assert!(odd.starts_with("my-repo-"), "{odd}");
+        assert!(!odd.contains('/'));
+    }
+
+    #[test]
     fn a_note_appends_as_written_and_names_earlier_corrections() {
-        let (first, related) = add("", correction("one", "src/queue"), "tree".into()).unwrap();
+        let (first, related) =
+            add("", NOTES, correction("one", "src/queue"), "tree".into()).unwrap();
         assert!(related.is_empty());
         let (second, related) = add(
             &first,
+            NOTES,
             correction("two", "src/queue/retry.rs"),
             "tree".into(),
         )
@@ -345,7 +468,7 @@ text = "Prefer plain functions."
         let file: File = toml::from_str(&second).unwrap();
         assert_eq!(file.note.len(), 2);
         assert_eq!(file.note[0].text, "Say \"why\" here.");
-        assert!(add(&second, correction("one", "src"), "tree".into()).is_err());
-        assert!(add("", correction("three", "../outside"), "tree".into()).is_err());
+        assert!(add(&second, NOTES, correction("one", "src"), "tree".into()).is_err());
+        assert!(add("", NOTES, correction("three", "../outside"), "tree".into()).is_err());
     }
 }

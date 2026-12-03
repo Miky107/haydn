@@ -57,7 +57,7 @@ pub fn trace(
     reference: &str,
     path: &str,
     lines: Option<(u32, u32)>,
-    working_notes: Option<&str>,
+    outside: notes::Outside<'_>,
 ) -> Result<Trace> {
     validate_path(path)?;
     if lines.is_some_and(|(first, last)| first == 0 || last < first) {
@@ -76,7 +76,7 @@ pub fn trace(
             date: commit.date,
         })
         .collect();
-    let notes = notes::notes(repository, reference, None, Some(path), working_notes)?.notes;
+    let notes = notes::notes(repository, reference, None, Some(path), outside)?.notes;
     let (citations, unsearched) = citations(repository, &tree, path)?;
     Ok(Trace {
         schema_version: 1,

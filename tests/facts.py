@@ -3,9 +3,11 @@ repository notes with their freshness.
 """
 
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from conformance import Fixture
 
@@ -15,6 +17,11 @@ class FactTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-facts-")
         self.addCleanup(folder.cleanup)
         self.fixture = Fixture(folder.name)
+        # Private notes go to Haydn's state directory; keep each test's own.
+        self.state = Path(folder.name) / "state-home"
+        patched = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.state)})
+        patched.start()
+        self.addCleanup(patched.stop)
         self.base = self.fixture.tree({
             "src/cart.py": "total = 1\n",
             "tests/cart_test.py": "assert True\n",
@@ -63,12 +70,12 @@ class FactTests(unittest.TestCase):
         files = {"src/cart.py": "total = 1\n", "README.md": "See cart.py.\n"}
         commit(self.fixture.tree(files), "feat: add the cart (#12)")
         added = json.loads(self.fixture.cli(
-            "notes", "add", "--id", "why", "--kind", "correction", "--path", "src",
+            "notes", "add", "--shared", "--id", "why", "--kind", "correction", "--path", "src",
             "Totals include refunds.").stdout)
         self.assertEqual(added["earlier_corrections"], [])
         again = json.loads(self.fixture.cli(
-            "notes", "add", "--id", "again", "--kind", "correction", "--path", "src/cart.py",
-            "Refunds again.").stdout)
+            "notes", "add", "--shared", "--id", "again", "--kind", "correction",
+            "--path", "src/cart.py", "Refunds again.").stdout)
         self.assertEqual(again["earlier_corrections"], ["why"])
         noted = self.fixture.tree({**files, ".haydn/notes.toml": notes.read_text(encoding="utf-8")})
         commit(noted, "docs: note refunds", "-p", "HEAD")
@@ -83,8 +90,12 @@ class FactTests(unittest.TestCase):
     def test_a_shared_note_is_read_where_it_was_written_before_any_commit(self):
         git = self.fixture.git
         git("update-ref", "HEAD", git("commit-tree", self.base, "-m", "base"))
-        self.fixture.cli("notes", "add", "--id", "why", "--kind", "trap", "--path", "src",
-                         "Totals skip nothing.")
+        added = self.fixture.cli("notes", "add", "--shared", "--id", "why", "--kind", "trap",
+                                 "--path", "src", "Totals skip nothing.")
+        [warning] = added.stderr.splitlines()
+        self.assertIn(str(self.fixture.repo.resolve() / ".haydn/notes.toml"), warning)
+        self.assertIn("does not ignore", warning)
+        self.assertEqual(json.loads(added.stdout)["source"], "shared")
         report = self.report("notes")
         self.assertEqual(([note["id"] for note in report["notes"]], report["shared_from"]),
                          (["why"], "working_directory"))
@@ -103,6 +114,44 @@ class FactTests(unittest.TestCase):
         report = self.report("notes")
         self.assertEqual(([note["id"] for note in report["notes"]], report["shared_from"]),
                          (["sum"], "tree"))
+
+
+    def test_a_private_note_is_read_at_once_in_every_worktree_and_stays_out_of_the_checkout(self):
+        git = self.fixture.git
+        git("update-ref", "refs/heads/main", git("commit-tree", self.base, "-m", "base"))
+        git("symbolic-ref", "HEAD", "refs/heads/main")
+        added = self.fixture.cli("notes", "add", "--id", "why", "--kind", "correction",
+                                 "--path", "src", "Totals include refunds.")
+        self.assertEqual(added.stderr, "")
+        added = json.loads(added.stdout)
+        self.assertEqual(added["source"], "private")
+        self.assertTrue(Path(added["file"]).is_relative_to(self.state / "haydn" / "notes"))
+        self.assertFalse((self.fixture.repo / ".haydn").exists())
+        self.assertEqual(git("status", "--porcelain", "--untracked-files=all"), "")
+        linked = self.fixture.repo.parent / "linked"
+        git("worktree", "add", "-q", "-b", "other", str(linked), "main")
+        for repo in (self.fixture.repo, linked):
+            report = self.report("notes", "--repo", str(repo))
+            self.assertEqual(
+                [(n["id"], n["source"], n["freshness"]) for n in report["notes"]],
+                [("why", "private", "unchanged")], repo)
+            self.assertEqual(report["shared_from"], "none")
+        # A correction kept privately still counts when the next one is shared.
+        again = json.loads(self.fixture.cli(
+            "notes", "add", "--repo", str(linked), "--shared", "--id", "again",
+            "--kind", "correction", "--path", "src/cart.py", "Refunds again.").stdout)
+        self.assertEqual(again["earlier_corrections"], ["why"])
+        traced = json.loads(self.fixture.cli("trace", "--path", "src/cart.py").stdout)
+        self.assertEqual([note["id"] for note in traced["notes"]], ["why"])
+
+    def test_a_shared_note_in_an_ignoring_repository_warns_nothing(self):
+        git = self.fixture.git
+        ignoring = self.fixture.tree({".gitignore": ".haydn/notes.toml\n"})
+        git("update-ref", "HEAD", git("commit-tree", ignoring, "-m", "ignore notes"))
+        added = self.fixture.cli("notes", "add", "--shared", "--id", "why", "--kind", "trap",
+                                 "Totals skip nothing.")
+        self.assertEqual(added.stderr, "")
+        self.assertEqual([note["id"] for note in self.report("notes")["notes"]], ["why"])
 
 
     def test_environment_facts_read_what_the_repository_declares(self):
