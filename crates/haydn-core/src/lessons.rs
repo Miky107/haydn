@@ -62,7 +62,7 @@ impl fmt::Display for Level {
 }
 
 /// One rule of a project's table, as its policy declares it
-/// (`[[rules]]` of the policy file).
+/// (`[[rules]]` of the policy the project's home keeps).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
@@ -103,19 +103,10 @@ impl Rule {
     }
 }
 
-/// The text of a lesson as it is compared: lowercase, whitespace collapsed,
-/// without a final full stop. The same function the operator's memory
-/// compares lessons with, so one text is one lesson everywhere.
-pub fn normalize(text: &str) -> String {
-    let lowered = text.to_lowercase();
-    let words: Vec<&str> = lowered.split_whitespace().collect();
-    words.join(" ").trim_end_matches('.').to_owned()
-}
-
 /// The identity of a rule: a digest of its normalized text, so restating a
 /// rule at another level replaces it.
 pub fn rule_id(text: &str) -> String {
-    Sha256::digest(normalize(text).as_bytes())[..6]
+    Sha256::digest(crate::operator::normalize(text).as_bytes())[..6]
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
@@ -196,7 +187,7 @@ mod tests {
     #[test]
     fn a_lesson_is_the_same_whatever_its_case_spacing_or_final_stop() {
         assert_eq!(
-            normalize("  Never   call the Parser directly. "),
+            crate::operator::normalize("  Never   call the Parser directly. "),
             "never call the parser directly"
         );
         assert_eq!(

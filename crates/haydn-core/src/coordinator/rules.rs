@@ -348,7 +348,8 @@ pub struct RulesView {
     pub run_id: String,
     pub rules: Vec<RuleLine>,
     pub doc_only: usize,
-    /// What the operator adds to the policy to adopt the proposed rules.
+    /// What the operator adds to the project's policy, the one Haydn keeps in
+    /// its home, to adopt the proposed rules.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub adopt: String,
 }
@@ -392,7 +393,8 @@ pub fn rules_view(context: RunContext<'_>, run_id: &str) -> Result<RulesView> {
     })
 }
 
-/// The `[[rules]]` entry that adopts `rule` into the policy file.
+/// The `[[rules]]` entry that adopts `rule` into the policy the project's
+/// home keeps.
 pub fn policy_block(rule: &Rule) -> String {
     let mut block = format!(
         "[[rules]]\ntext = {}\nlevel = \"{}\"\n",

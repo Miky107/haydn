@@ -190,17 +190,17 @@ pub fn corrections(text: &str, label: &str, paths: &[String]) -> Result<Vec<Stri
 }
 
 /// The corrections in the notes file `label` that say what `text` says
-/// (compared as [`crate::lessons::normalize`] does) about the same paths:
+/// (compared as [`crate::operator::normalize`] does) about the same paths:
 /// the earlier occurrences of one mistake. A note about no path matches
 /// another about none.
 pub fn repeats(existing: &str, label: &str, text: &str, paths: &[String]) -> Result<Vec<String>> {
-    let wanted = crate::lessons::normalize(text);
+    let wanted = crate::operator::normalize(text);
     Ok(parse(existing, label)?
         .note
         .iter()
         .filter(|own| {
             own.kind == Some(Kind::Correction)
-                && crate::lessons::normalize(&own.text) == wanted
+                && crate::operator::normalize(&own.text) == wanted
                 && (own.paths.is_empty() && paths.is_empty()
                     || own.paths.iter().any(|own| overlaps(own, paths)))
         })
