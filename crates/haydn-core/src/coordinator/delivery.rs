@@ -599,7 +599,7 @@ pub(super) fn record_delivery(
                     .is_some_and(|environment| !environment.approved)
         }) {
             presentation.push_str(
-                "\nThis candidate writes or changes the environment that verified it: review .haydn/ before you confirm.",
+                "\nThis candidate writes or changes the environment that verified it: review the home's policy and environment files before you confirm.",
             );
         }
         if !operator.confirm(&presentation, "deliver")? {

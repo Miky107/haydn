@@ -9,7 +9,7 @@ Name the route, command or view; the starting state and its data; the input and,
 ## Write the check
 
 1. Reuse the project's end-to-end tooling and fixtures when it has them.
-2. Write a script under `.haydn/` that starts the application and anything it needs inside the container ([services](environment.md#services-the-tests-need)), waits until it answers, drives it as the user would, and exits non-zero on the first wrong result, printing what it saw.
+2. Write a script in the project's home (`scripts/haydn home`; the run sees it as `.haydn/NAME`) that starts the application and anything it needs inside the container ([services](environment.md#services-the-tests-need)), waits until it answers, drives it as the user would, and exits non-zero on the first wrong result, printing what it saw.
 3. Listen on `127.0.0.1` only; there is no network. Replace an outside service with the repository's own fake, and say that you did.
 4. A browser needs a headless build in the image (Debian's `chromium` package works under these limits), run with `--no-sandbox --disable-dev-shm-usage` and its profile under `/tmp`. Give it at least 1024 MiB and 512 processes.
 5. Prove it fails before your change, then `check NAME --source FILE -- sh .haydn/SCRIPT`.

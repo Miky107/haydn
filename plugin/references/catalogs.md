@@ -8,7 +8,7 @@ A **catalog** is a tree with a `catalog.toml` index. It can be the built-in cata
 
 ## Pinning in the root policy
 
-Only the root `.haydn.toml` may pin a preset or extensions, and each pin must carry a `version`, a `digest`, or both. A pin with a `catalog` reads that directory of the policy tree; without one, the built-in catalog applies.
+Only the root `policy.toml` may pin a preset or extensions, and each pin must carry a `version`, a `digest`, or both. A pin with a `catalog` reads that directory of the policy tree; without one, the built-in catalog applies.
 
 ```toml
 schema_version = 1

@@ -161,6 +161,8 @@ The digest binds the answer to the presentation the operator saw. A stale digest
 
 Use the same run when the operator adopts another policy tree. Present the policy ref and reason. The operator confirms the revision at a local interactive terminal.
 
+A policy lives in the project's Haydn home, not in its repository (`scripts/haydn home` prints the directory). A run pins the home's last commit. What you write in the home afterwards is a proposal: it never binds a gate until the operator adopts it with `--adopt-home`, which records the files as a new commit of the home after the confirmation. `--policy-ref REF::home=COMMIT` pins a commit of the home that already exists.
+
 ```sh
 scripts/haydn revise-policy --run RUN_UUID --revision REVISION --request-id REQUEST_UUID \
   --policy-ref POLICY_REF --reason "OPERATOR_REASON"
@@ -168,7 +170,7 @@ scripts/haydn revise-policy --run RUN_UUID --revision REVISION --request-id REQU
 
 The result lists added, removed and changed verifiers. Unstarted attempts of verifiers the new policy no longer binds are retired; launched ones are reconciled. Reserve again under the new policy.
 
-A `.haydn.toml` in a subdirectory declares verifiers and a `[workflow]` for that directory. It replaces an outer verifier of the same id only when it governs the whole scope; otherwise the verifier is listed in `policy_conflicts` and reserving it stays `pending` until the operator revises the policy or the scope. When the policy declares `[workflow]` stages, `status` adds a `workflow_step` to `select_verifier`: the next declared check without a successful receipt. Reserve it yourself; the workflow launches nothing.
+A nested policy (`scopes/DIR/policy.toml` in the project's home) declares verifiers and a `[workflow]` for the directory `DIR`. It replaces an outer verifier of the same id only when it governs the whole scope; otherwise the verifier is listed in `policy_conflicts` and reserving it stays `pending` until the operator revises the policy or the scope. When the policy declares `[workflow]` stages, `status` adds a `workflow_step` to `select_verifier`: the next declared check without a successful receipt. Reserve it yourself; the workflow launches nothing.
 
 ## Propose a restriction
 
@@ -197,7 +199,7 @@ scripts/haydn propose-restriction --run RUN_UUID --revision REVISION --request-i
 
 ## Inspect configured case coverage
 
-For an approved repository binding that already emits flat TAP 13, a `[verifications.case_report]` table in `.haydn.toml` can declare case names and verifier input paths. A verifier in `required_verifiers` without this table satisfies delivery on a clean exit; its check reads `command_succeeded_without_case_detail`, and the delivery `evidence` and receipt record `case_detail` `none` for it. A verifier that declares the table must report every required case passing, with at least one verifier input, or delivery stays pending with `case_evidence_pending` or `verifier_inputs_unavailable`. `discover` names each required verifier without the table in `warnings` with `severity` `info`, and a missing verifier input with `blocking`. Adding the table is a policy change for the operator.
+For an approved repository binding that already emits flat TAP 13, a `[verifications.case_report]` table in `policy.toml` can declare case names and verifier input paths. A verifier in `required_verifiers` without this table satisfies delivery on a clean exit; its check reads `command_succeeded_without_case_detail`, and the delivery `evidence` and receipt record `case_detail` `none` for it. A verifier that declares the table must report every required case passing, with at least one verifier input, or delivery stays pending with `case_evidence_pending` or `verifier_inputs_unavailable`. `discover` names each required verifier without the table in `warnings` with `severity` `info`, and a missing verifier input with `blocking`. Adding the table is a policy change for the operator.
 
 ```toml
 [verifications.case_report]

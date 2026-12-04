@@ -194,12 +194,13 @@ work in a repository:
 
 1. At session start the agent is told which run is open, or to open one before
    it changes files.
-2. It runs the repository's check in an image built from `.haydn/Dockerfile`.
-   When the repository has none, the agent writes it from the repository's own
-   build setup.
+2. It runs the repository's check in an image built from the `Containerfile` in
+   the project's Haydn home (`haydn home` prints it), outside the repository.
+   When the home has none, the agent writes it from the repository's own build
+   setup.
 3. Haydn approves the container run and records delivery by itself. It asks you
-   when the check would run on your machine, when the change writes or modifies
-   `.haydn/`, or when it leaves the run's scope. Merging and pushing stay yours.
+   when the check would run on your machine, when the policy or environment in
+   the home changed, or when the change leaves the run's scope. Merging and pushing stay yours.
 4. A new session on the same checkout and branch continues the run.
 
 To confirm things yourself, set `approval = "manual"` under `[verification]`,
