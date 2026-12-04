@@ -169,15 +169,18 @@ pub(super) fn hold(context: RunContext<'_>, directory: &Path) -> Result<Held> {
 }
 
 /// `here` is the branch `bound` was renamed to: same worktree, another name
-/// that is not the default branch, and the head the run recorded is
-/// contained in this head.
+/// that is not the default branch, the name the run recorded is gone, and the
+/// head the run recorded is contained in this head. A branch that merely
+/// starts from the same commit while the old one still exists is another
+/// branch.
 fn renamed(repository: &dyn RepositoryView, bound: &Checkout, here: &Checkout) -> bool {
-    let (Some(old), Some(new)) = (&bound.head, &here.head) else {
+    let (Some(old), Some(new), Some(name)) = (&bound.head, &here.head, &bound.branch) else {
         return false;
     };
     here.branch.is_some()
         && here.branch != bound.branch
         && here.branch != here.default_branch
+        && repository.tree(&format!("refs/heads/{name}")).is_err()
         && repository.is_ancestor(old, new).unwrap_or(false)
 }
 
@@ -197,7 +200,7 @@ pub(super) fn resolve(context: RunContext<'_>, directory: &Path, reading: bool) 
             let mut message = none.to_owned();
             if let Some(line) = held.mismatched.first() {
                 message.push_str(&format!(
-                    "; this worktree holds run {} opened on {}, whose recorded head this branch does not contain, so it is not picked: name it with --run, or leave the binding to the operator",
+                    "; this worktree holds run {} opened on {}, and this branch is not shown to be its rename (the old name must be gone and its recorded head an ancestor of this one), so it is not picked: name it with --run, or leave the binding to the operator",
                     line.run_id,
                     line.branch.as_deref().unwrap_or("a detached head"),
                 ));

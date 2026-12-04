@@ -165,9 +165,27 @@ class ContextTests(ResumeCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("no run is open for this checkout and branch", done.stderr)
         self.assertIn(f"run {run}", done.stderr)
-        self.assertIn("does not contain", done.stderr)
+        self.assertIn("not shown to be its rename", done.stderr)
         after = self.json_in(self.fixture.repo, "status", "--store", self.store, "--run", run)
         self.assertEqual(before["revision"], after["revision"])
+
+    def test_a_new_branch_from_the_same_commit_is_not_a_rename(self):
+        run = self.start()
+        # The old name still exists, so this is another branch, and it is its own context.
+        self.fixture.git("switch", "-q", "-c", "task/next")
+        done = self.run_in(self.fixture.repo, "continue", "--store", self.store, check=False)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("not shown to be its rename", done.stderr)
+        other = self.start()
+        self.assertNotEqual(other, run)
+        self.assertEqual(self.resume()["resume"]["run_id"], other)
+
+    def test_a_renamed_branch_keeps_its_run_so_start_opens_no_second_one(self):
+        run = self.start()
+        self.fixture.git("branch", "-m", "task/a", "task/renamed")
+        refused = self.json_in(self.fixture.repo, "start", "--store", self.store)
+        self.assertEqual(refused["disposition"], "conflict", refused)
+        self.assertIn(run, refused["reason"])
 
     def test_the_resume_point_is_read_from_the_store_alone(self):
         self.start()
