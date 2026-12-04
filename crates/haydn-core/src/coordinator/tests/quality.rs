@@ -136,10 +136,12 @@ fn a_rejected_attempt_is_a_bundle_artifact_linked_from_the_run_once() {
             world.context(),
             &payloads,
             &run,
-            "node:n1",
-            "base-commit",
-            "head-commit",
-            "the approach was wrong",
+            &held::Rejected {
+                subject: "node:n1",
+                base: "base-commit",
+                head: "head-commit",
+                reason: "the approach was wrong",
+            },
             bytes,
         )
         .unwrap()

@@ -3947,10 +3947,12 @@ fn bundle_attempt(
             context,
             &FsArtifactStore::beside(records.path())?,
             run,
-            subject,
-            &base,
-            &head,
-            reason,
+            &coordinator::quality::Rejected {
+                subject,
+                base: &base,
+                head: &head,
+                reason,
+            },
             &bytes,
         )
     })();

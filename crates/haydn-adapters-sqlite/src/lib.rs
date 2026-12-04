@@ -2162,7 +2162,7 @@ mod tests {
     fn a_format_14_store_upgrades_and_keeps_its_approvals_table() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = format_1(directory.path())?;
-        let steps = &MIGRATIONS[..MIGRATIONS.len() - 3];
+        let steps = &MIGRATIONS[..13];
         let held = upgrade_with(&path, steps)?;
         assert_eq!(held.to_format, 14);
         assert_eq!(status(&path)?.format, Some(14));
@@ -2179,7 +2179,7 @@ mod tests {
     fn a_format_15_store_upgrades_to_16_with_an_empty_flaky_ledger() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = format_1(directory.path())?;
-        let steps = &MIGRATIONS[..MIGRATIONS.len() - 2];
+        let steps = &MIGRATIONS[..14];
         assert_eq!(upgrade_with(&path, steps)?.to_format, 15);
         let upgraded = upgrade(&path)?;
         assert_eq!((upgraded.from_format, upgraded.to_format), (15, FORMAT));
@@ -2193,7 +2193,7 @@ mod tests {
     fn a_format_16_store_upgrades_to_17_and_keeps_its_flaky_ledger() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = format_1(directory.path())?;
-        let steps = &MIGRATIONS[..MIGRATIONS.len() - 1];
+        let steps = &MIGRATIONS[..15];
         assert_eq!(upgrade_with(&path, steps)?.to_format, 16);
         rusqlite::Connection::open(&path)?.execute(
             "INSERT INTO case_ledger(verifier, case_name, flaky, first_ms, last_ms)
@@ -2201,8 +2201,52 @@ mod tests {
             [],
         )?;
         let upgraded = upgrade(&path)?;
-        assert_eq!((upgraded.from_format, upgraded.to_format), (16, 17));
+        assert_eq!((upgraded.from_format, upgraded.to_format), (16, FORMAT));
         assert_eq!(SqliteRunStore::new(path).ledger()?[0].flaky, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_format_17_store_upgrades_to_18_and_keeps_survivors_when_pruning() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = format_1(directory.path())?;
+        upgrade_with(&path, &MIGRATIONS[..16])?;
+        assert_eq!(status(&path)?.format, Some(17));
+        let upgraded = upgrade(&path)?;
+        assert_eq!((upgraded.from_format, upgraded.to_format), (17, 18));
+        let record = |key: &str, observation: Observation| SessionRecord {
+            key: key.into(),
+            session: String::new(),
+            run_id: None,
+            event: Event {
+                observation,
+                repo: Some("p-key".into()),
+                tree: None,
+                at_ms: 1,
+            },
+        };
+        let tx = SqliteRunStore::new(path.clone()).begin()?;
+        tx.save_session_event(&record("old", Observation::Stop))?;
+        tx.save_session_event(&record(
+            "mutation",
+            Observation::Mutation {
+                result: haydn_core::quality::Mutation {
+                    run: "r".into(),
+                    verifier: "unit".into(),
+                    sites: Default::default(),
+                    survivors: Vec::new(),
+                    killed: Vec::new(),
+                },
+            },
+        ))?;
+        tx.prune_session_events(100)?;
+        let kept: Vec<String> = tx
+            .session_events(None, None, Some("p-key"))?
+            .into_iter()
+            .map(|held| held.key)
+            .collect();
+        assert_eq!(kept, ["mutation"]);
+        tx.commit()?;
         Ok(())
     }
 

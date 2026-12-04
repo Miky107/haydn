@@ -547,18 +547,31 @@ pub fn target_of(context: RunContext<'_>, run_id: &str) -> Result<Option<String>
     Ok(run.delivery_policy.map(|policy| policy.target_ref))
 }
 
+/// What a bundle holds: the attempt it saves and why it was rejected.
+#[derive(Clone, Copy)]
+pub struct Rejected<'a> {
+    /// `node:ID`, `assignment:ID` or `arm:ARENA/ARM`.
+    pub subject: &'a str,
+    pub base: &'a str,
+    pub head: &'a str,
+    pub reason: &'a str,
+}
+
 /// Keep a rejected attempt's bundle in the store and link it from the run.
 /// The bytes are an artifact of the run, so the store's retention applies.
 pub fn link_bundle(
     context: RunContext<'_>,
     artifacts: &dyn ArtifactStore,
     run_id: &str,
-    subject: &str,
-    base: &str,
-    head: &str,
-    reason: &str,
+    rejected: &Rejected<'_>,
     bytes: &[u8],
 ) -> Result<Bundle> {
+    let Rejected {
+        subject,
+        base,
+        head,
+        reason,
+    } = *rejected;
     const LIMIT: usize = 256 * 1024 * 1024;
     if bytes.len() > LIMIT {
         return Err("the bundle is larger than 256 MiB".into());
