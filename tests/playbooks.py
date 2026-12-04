@@ -79,11 +79,10 @@ class PlaybookCase(unittest.TestCase):
     # Haydn's home.
 
     def operator_dir(self):
-        return self.data / "haydn" / "playbooks"
+        return self.data / "haydn" / "operator" / "playbooks"
 
     def project_dir(self):
-        root = self.fixture.git("rev-list", "--max-parents=0", "HEAD").splitlines()[0]
-        return self.data / "haydn" / "repos" / f"repo-{root}" / "playbooks"
+        return self.fixture.home() / "playbooks"
 
     def put(self, directory, name, text):
         directory.mkdir(parents=True, exist_ok=True)
