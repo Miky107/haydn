@@ -5,21 +5,21 @@
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
-use haydn_adapters_system::gates as home;
+use haydn_adapters_git::{self as git, gates as files};
 use haydn_core::Result;
 use haydn_core::coordinator;
 use haydn_core::gate_integrity::{self as gate, Approvals, Direction, Effect, Proposal, Rule};
 use haydn_core::repository::RepositoryView;
 use serde::Serialize;
 
-use super::{authorized, clock, emit, repositories, run_context, run_store};
+use super::{authorized, clock, emit, run_context, run_store};
 
 const COMMITS: usize = 50;
 
 #[derive(Subcommand)]
 pub enum Action {
     /// Propose a gate class (`--class C --glob G`), a skip or suppression rule
-    /// (`--rule ID --pattern RE --reason R --seed LINE`) or a key direction
+    /// (`--pattern RE --reason R --seed LINE`) or a key direction
     /// (`--direction NAME=up|down|truthy`) for the user to confirm.
     Propose(Propose),
     /// List the gate changes of a run or of the work since the default branch,
@@ -61,11 +61,9 @@ pub struct Propose {
     /// A path glob of the class; repeat for several.
     #[arg(long)]
     glob: Vec<String>,
-    /// The id of a rule over added lines.
-    #[arg(long, requires_all = ["pattern", "reason", "seed"])]
-    rule: Option<String>,
-    /// The regular expression the rule matches against an added line.
-    #[arg(long)]
+    /// A rule over added lines: the regular expression it matches against an
+    /// added line of a gate class. With `--reason` and `--seed`.
+    #[arg(long, requires_all = ["reason", "seed"])]
     pattern: Option<String>,
     /// Why a match matters.
     #[arg(long)]
@@ -107,10 +105,9 @@ pub fn run(action: Action) -> Result<()> {
             store,
             commits,
         } => {
-            let store = run_store(store)?;
-            let view = repositories(Some(&store))?.open(&repo)?;
-            let (policy, _) = gate::home(view.as_ref())?;
-            let counted = gate::calibrate(view.as_ref(), &policy, commits)?;
+            let view = open(&repo, store)?;
+            let (policy, _) = gate::home(&view)?;
+            let counted = gate::calibrate(&view, &policy, commits)?;
             emit(&Calibrated {
                 classes_declared: policy.declared(),
                 note: (!policy.declared()).then_some(gate::NOT_DECLARED),
@@ -151,7 +148,7 @@ struct Report<'a> {
 
 /// The trees a command measures, and the repository's gate files.
 struct Measured {
-    view: Box<dyn RepositoryView>,
+    view: git::Repository,
     base: String,
     candidate: String,
     approvals: Approvals,
@@ -160,24 +157,26 @@ struct Measured {
 
 fn measure(range: &Range) -> Result<Measured> {
     let store = run_store(range.store.clone())?;
-    let view = repositories(Some(&store))?.open(&range.repo)?;
+    let view = open(&range.repo, range.store.clone())?;
     let base = match (&range.run, &range.base) {
         (Some(run), _) => coordinator::run_baseline(run_context(&store)?, run)?,
-        (None, Some(base)) => view.tree(base)?,
+        // The project's own tree, not the snapshot that carries its home: the
+        // candidate below is the working copy as it is.
+        (None, Some(base)) => raw_tree(&view, base)?,
         (None, None) => {
             let default = view
                 .checkout()?
                 .and_then(|checkout| checkout.default_branch)
                 .unwrap_or_else(|| "main".to_owned());
-            view.tree(&default)?
+            raw_tree(&view, &default)?
         }
     };
     let candidate = match &range.candidate {
-        Some(reference) => view.tree(reference)?,
+        Some(reference) => raw_tree(&view, reference)?,
         None => haydn_adapters_git::snapshot_working_tree(&range.repo)?,
     };
-    let (policy, approvals) = gate::home(view.as_ref())?;
-    let mut inventory = gate::measure(view.as_ref(), &policy, &base, &candidate)?;
+    let (policy, approvals) = gate::home(&view)?;
+    let mut inventory = gate::measure(&view, &policy, &base, &candidate)?;
     inventory
         .effects
         .extend(gate::case_effects(&base, &candidate));
@@ -249,8 +248,12 @@ fn approve(range: &Range, named: &[String]) -> Result<()> {
     let mut approvals = found.approvals.clone();
     let covered: Vec<Effect> = open.iter().map(|effect| (*effect).clone()).collect();
     approvals.approve(&covered, clock()?.now_ms());
-    let file = file(found.view.as_ref(), range.store.as_deref(), home::APPROVALS)?;
-    home::write(&file, &approvals.to_text()?)?;
+    let home = found.view.home()?;
+    home.write(files::APPROVALS_FILE, approvals.to_text()?.as_bytes())?;
+    home.record(
+        files::APPROVALS_FILE,
+        "feat: record an approval of gate changes",
+    )?;
     emit(&serde_json::json!({
         "approved": covered.iter().map(|effect| serde_json::json!({
             "id": effect.id(), "class": effect.class, "change": effect.describe(),
@@ -261,13 +264,13 @@ fn approve(range: &Range, named: &[String]) -> Result<()> {
 
 fn propose(arguments: Propose) -> Result<()> {
     let store = run_store(arguments.store.clone())?;
-    let view = repositories(Some(&store))?.open(&arguments.repo)?;
-    let (current, _) = gate::home(view.as_ref())?;
-    let proposal = match (&arguments.rule, &arguments.direction, &arguments.class) {
-        (Some(id), None, _) => Proposal::Rule {
+    let view = open(&arguments.repo, arguments.store.clone())?;
+    let (current, _) = gate::home(&view)?;
+    let proposal = match (&arguments.pattern, &arguments.direction, &arguments.class) {
+        (Some(pattern), None, _) => Proposal::Rule {
             rule: Rule {
-                id: id.clone(),
-                pattern: arguments.pattern.clone().unwrap_or_default(),
+                id: String::new(),
+                pattern: pattern.clone(),
                 reason: arguments.reason.clone().unwrap_or_default(),
                 class: arguments.class.clone(),
             },
@@ -292,30 +295,50 @@ fn propose(arguments: Propose) -> Result<()> {
             class: class.clone(),
             globs: arguments.glob.clone(),
         },
-        _ => return Err("propose one thing: --class with --glob, --rule, or --direction".into()),
+        _ => {
+            return Err("propose one thing: --class with --glob, --pattern, or --direction".into());
+        }
     };
-    let (next, text) = gate::propose(view.as_ref(), &current, &proposal, arguments.commits)?;
+    let adopted = gate::propose(&view, &current, &proposal, arguments.commits)?;
+    let text = adopted.text.clone();
     let confirmed = authorized(&store, clock()?, arguments.run.as_deref(), |operator| {
         operator.confirm(&text, "adopt")
     })?;
     if !confirmed {
         return emit(&serde_json::json!({ "adopted": false, "proposal": text }));
     }
-    let file = file(view.as_ref(), arguments.store.as_deref(), home::POLICY)?;
-    home::write(&file, &next.to_text()?)?;
+    let home = view.home()?;
+    match &adopted.rule {
+        Some(rule) => {
+            let mut table = home
+                .read(haydn_core::home::POLICY_FILE)?
+                .unwrap_or_default();
+            table.push_str(&files::policy_entry(rule));
+            home.write(haydn_core::home::POLICY_FILE, table.as_bytes())?;
+            home.record(haydn_core::home::POLICY_FILE, "feat: adopt a gate rule")?;
+        }
+        None => {
+            home.write(files::POLICY_FILE, adopted.policy.to_text()?.as_bytes())?;
+            home.record(files::POLICY_FILE, "feat: adopt gate classes")?;
+        }
+    }
     emit(&serde_json::json!({ "adopted": true, "proposal": text }))
 }
 
-/// One of the repository's gate files in Haydn's home.
-fn file(view: &dyn RepositoryView, store: Option<&std::path::Path>, name: &str) -> Result<PathBuf> {
-    let checkout = view
-        .checkout()?
-        .ok_or("this repository has no checkout to keep gate files for")?;
-    let store = run_store(store.map(std::path::Path::to_path_buf))?;
-    Ok(home::directory(&home_root(&store), &checkout.common_dir).join(name))
+/// The tree a reference's commit leaves, without the home's files.
+fn raw_tree(view: &git::Repository, reference: &str) -> Result<String> {
+    view.lineage(reference, 1)?
+        .into_iter()
+        .next()
+        .map(|step| step.tree)
+        .ok_or_else(|| format!("{reference} names no commit").into())
 }
 
-/// The directory under which every repository's gate files live.
-pub fn home_root(store: &haydn_adapters_sqlite::SqliteRunStore) -> PathBuf {
-    store.path().with_file_name("gates")
+/// The repository at `repo`, with the gate files an older release kept beside
+/// the run store carried into its home.
+fn open(repo: &std::path::Path, store: Option<PathBuf>) -> Result<git::Repository> {
+    let store = run_store(store)?;
+    let view = git::Repository::open(repo)?;
+    view.carry_over_gates_from(&store.path().with_file_name("gates"))?;
+    Ok(view)
 }

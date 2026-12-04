@@ -413,7 +413,6 @@ fn a_policy_rejects_unknown_classes_bad_patterns_and_undeclared_rule_classes() {
 #[test]
 fn the_policy_round_trips_through_its_text() {
     let mut policy = policy();
-    policy.rules.push(rule());
     policy
         .directions
         .insert("max-flaky".to_owned(), Direction::Up);
@@ -444,6 +443,7 @@ fn effect(file: &str, key: &str, old: &str, new: &str) -> Effect {
         new: new.to_owned(),
         line: String::new(),
         rule: String::new(),
+        why: String::new(),
     }
 }
 
@@ -497,6 +497,7 @@ fn a_matched_line_binds_the_approval_to_its_text() {
         new: String::new(),
         line: text.to_owned(),
         rule: "--no-verify".to_owned(),
+        why: String::new(),
     };
     let mut approvals = Approvals::default();
     approvals.approve(&[line("git push --no-verify")], 1);
@@ -636,4 +637,39 @@ fn the_report_shows_each_change_with_its_approval_state_and_what_it_could_not_re
     // Nothing found, but the commit messages were not read: say so, never "clean".
     let text = report_text(&quiet, "base", "candidate").unwrap();
     assert!(text.contains("commit messages not read"), "{text}");
+}
+
+#[test]
+fn a_gate_rule_is_an_entry_of_the_rules_table_and_back() {
+    let entry = rule().to_table("@skip");
+    assert_eq!(entry.level, crate::lessons::Level::Lint);
+    assert!(entry.check.is_none() && entry.problem().is_none());
+    assert!(
+        entry
+            .qualification
+            .as_deref()
+            .unwrap()
+            .starts_with("gate-seed:")
+    );
+    let back = Rule::from_table(&entry).unwrap();
+    assert_eq!(back.id, entry.id());
+    assert_eq!((back.pattern, back.class), (rule().pattern, rule().class));
+    // The table's own rules, without a gate match, are not gate rules.
+    let plain = crate::lessons::Rule {
+        gate: None,
+        ..entry.clone()
+    };
+    assert!(Rule::from_table(&plain).is_none());
+    let policy = policy().with_rules(&[entry]).unwrap();
+    assert_eq!(policy.rules.len(), 1);
+}
+
+#[test]
+fn a_gate_rule_with_a_check_or_a_bad_pattern_is_refused_by_the_table() {
+    let mut entry = rule().to_table("@skip");
+    entry.check = Some("lint".to_owned());
+    assert!(entry.problem().unwrap().contains("drop `check`"));
+    let mut broken = rule().to_table("@skip");
+    broken.gate.as_mut().unwrap().pattern = "(".to_owned();
+    assert!(broken.problem().unwrap().contains("does not compile"));
 }

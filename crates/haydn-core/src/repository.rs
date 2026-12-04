@@ -159,9 +159,15 @@ pub trait RepositoryView: SnapshotReader {
         Err("this repository offers no history".into())
     }
 
-    /// The project's gate policy (ADR 0093), kept in Haydn's home, as text.
+    /// The project's gate classes and directions (ADR 0093), kept in Haydn's home, as text.
     fn gate_policy(&self) -> Result<Option<String>> {
         Ok(None)
+    }
+
+    /// The rules of the project's table that match gate lines (ADR 0093),
+    /// from the policy Haydn's home keeps.
+    fn gate_rules(&self) -> Result<Vec<crate::lessons::Rule>> {
+        Ok(Vec::new())
     }
 
     /// The approvals of gate changes (ADR 0093), kept in Haydn's home, as text.

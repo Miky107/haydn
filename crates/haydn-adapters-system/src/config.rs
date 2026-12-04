@@ -42,6 +42,22 @@ pub fn data_dir() -> Result<PathBuf> {
     Ok(base.join("haydn"))
 }
 
+/// Where the run store lives by default: `$XDG_STATE_HOME/haydn`, else
+/// `$HOME/.local/state/haydn`.
+pub fn state_dir() -> Result<PathBuf> {
+    let base = match std::env::var_os("XDG_STATE_HOME").filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => home()
+            .ok_or("HOME is unavailable")?
+            .join(".local")
+            .join("state"),
+    };
+    if !base.is_absolute() {
+        return Err("state directory must be absolute".into());
+    }
+    Ok(base.join("haydn"))
+}
+
 /// The user's config, or the empty config when there is no file to read.
 pub fn load_default() -> Result<UserConfig> {
     match default_path()? {

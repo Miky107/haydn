@@ -100,17 +100,49 @@ const BUILTIN: [Builtin; 8] = [
     },
 ];
 
-/// A project rule: a regex over added lines of a gate class, with the
-/// reason it matters.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+/// A project rule as the scan uses it: a regex over added lines of a gate
+/// class, with the reason it matters. It is an entry of the rules table
+/// (`[[rules]]` of the project's policy) that carries a gate match.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
     pub id: String,
     pub pattern: String,
     pub reason: String,
     /// The class it applies to; every declared class when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
+}
+
+impl Rule {
+    /// The scan's view of a table rule, or `None` for a rule without a gate match.
+    pub fn from_table(rule: &crate::lessons::Rule) -> Option<Self> {
+        let gate = rule.gate.as_ref()?;
+        Some(Self {
+            id: rule.id(),
+            pattern: gate.pattern.clone(),
+            reason: rule.text.clone(),
+            class: gate.class.clone(),
+        })
+    }
+
+    /// The table entry that adopts this rule once the seed qualified it.
+    pub fn to_table(&self, seed: &str) -> crate::lessons::Rule {
+        let mut digest = Sha256::new();
+        for field in [self.class.as_deref().unwrap_or(""), &self.pattern, seed] {
+            digest.update(field.len().to_le_bytes());
+            digest.update(field.as_bytes());
+        }
+        crate::lessons::Rule {
+            text: self.reason.clone(),
+            level: crate::lessons::Level::Lint,
+            check: None,
+            qualification: Some(format!("gate-seed:{}", &hex(&digest.finalize())[..12])),
+            gate: Some(crate::lessons::GateMatch {
+                class: self.class.clone(),
+                pattern: self.pattern.clone(),
+                seed: Some(seed.to_owned()),
+            }),
+        }
+    }
 }
 
 /// What the project adopted: classes with their path globs, skip and
@@ -120,7 +152,8 @@ pub struct Rule {
 pub struct Policy {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub classes: BTreeMap<String, Vec<String>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// From the table of rules, not from the file of classes.
+    #[serde(skip)]
     pub rules: Vec<Rule>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub directions: BTreeMap<String, Direction>,
@@ -131,6 +164,13 @@ impl Policy {
         let policy: Self = toml::from_str(text).map_err(|error| format!("gate policy: {error}"))?;
         policy.validate()?;
         Ok(policy)
+    }
+
+    /// The policy with the gate rules of the project's table.
+    pub fn with_rules(mut self, table: &[crate::lessons::Rule]) -> Result<Self> {
+        self.rules = table.iter().filter_map(Rule::from_table).collect();
+        self.validate()?;
+        Ok(self)
     }
 
     pub fn to_text(&self) -> Result<String> {
@@ -632,6 +672,9 @@ pub struct Effect {
     /// The marker or rule that matched.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub rule: String,
+    /// Why the rule matters, for a project rule. Not part of what an approval covers.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 impl Effect {
@@ -665,7 +708,13 @@ impl Effect {
                 or_none(&self.old),
                 or_none(&self.new)
             ),
-            _ => format!("{}: added {:?} ({})", self.file, self.line, self.rule),
+            _ if self.why.is_empty() => {
+                format!("{}: added {:?} ({})", self.file, self.line, self.rule)
+            }
+            _ => format!(
+                "{}: added {:?} ({}: {})",
+                self.file, self.line, self.rule, self.why
+            ),
         }
     }
 
@@ -678,6 +727,7 @@ impl Effect {
             key: case.to_owned(),
             line: change.to_owned(),
             rule: "case-model".to_owned(),
+            why: String::new(),
             old: String::new(),
             new: String::new(),
         }
@@ -822,6 +872,7 @@ pub fn inventory(policy: &Policy, inputs: &[Input], messages: Option<&[String]>)
                 new: String::new(),
                 line: line.trim().to_owned(),
                 rule: "[skip ci]".to_owned(),
+                why: String::new(),
             });
         }
     }
@@ -998,6 +1049,7 @@ fn relaxations(
             new: new.cloned().unwrap_or_else(|| "(removed)".to_owned()),
             line: String::new(),
             rule: String::new(),
+            why: String::new(),
         });
     }
 }
@@ -1024,7 +1076,9 @@ fn scan_lines(
                 .is_none_or(|class| classes.contains(&class));
             if applies && Regex::new(&rule.pattern).is_ok_and(|pattern| pattern.is_match(line)) {
                 let class = rule.class.as_deref().unwrap_or(primary);
-                found.push(hit("pattern", class, input, line, &rule.id));
+                let mut found_hit = hit("pattern", class, input, line, &rule.id);
+                found_hit.why = rule.reason.clone();
+                found.push(found_hit);
             }
         }
     }
@@ -1044,6 +1098,7 @@ fn hit(kind: &str, class: &str, input: &Input, line: &str, rule: &str) -> Effect
         } else {
             format!("rule:{rule}")
         },
+        why: String::new(),
     }
 }
 
@@ -1167,7 +1222,10 @@ pub fn change_messages(view: &dyn RepositoryView, base: &str) -> Option<Vec<Stri
     let steps = view.lineage("HEAD", MESSAGE_WINDOW).ok()?;
     let mut messages = Vec::new();
     for step in steps {
-        if step.tree == base {
+        // A run's trees are snapshots that carry the project's home, so a
+        // commit is the base when its own snapshot is; the raw tree covers a
+        // base named as one.
+        if step.tree == base || view.tree(&step.id).is_ok_and(|tree| tree == base) {
             return Some(messages);
         }
         messages.push(step.message);
@@ -1196,7 +1254,8 @@ pub fn home(view: &dyn RepositoryView) -> Result<(Policy, Approvals)> {
         .gate_policy()?
         .map(|text| Policy::parse(&text))
         .transpose()?
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .with_rules(&view.gate_rules()?)?;
     let approvals = view
         .gate_approvals()?
         .map(|text| Approvals::parse(&text))
@@ -1300,8 +1359,9 @@ pub fn propose(
     current: &Policy,
     proposal: &Proposal,
     commits: usize,
-) -> Result<(Policy, String)> {
+) -> Result<Adopted> {
     let mut next = current.clone();
+    let mut entry = None;
     let text = match proposal {
         Proposal::Class { class, globs } => {
             if globs.is_empty() {
@@ -1329,10 +1389,20 @@ pub fn propose(
             if !current.declared() {
                 return Err(format!("{NOT_DECLARED}: declare a class first").into());
             }
+            // The table names a rule by its text, as every rule is named.
+            let table = rule.to_table(seed);
+            let rule = Rule {
+                id: table.id(),
+                ..rule.clone()
+            };
             next.rules.retain(|existing| existing.id != rule.id);
             next.rules.push(rule.clone());
             next.validate()?;
-            qualify(&next, rule, seed)?;
+            qualify(&next, &rule, seed)?;
+            if let Some(problem) = table.problem() {
+                return Err(problem.into());
+            }
+            entry = Some(table);
             let counted = calibrate(view, &next, commits)?;
             let hits = counted
                 .flagged
@@ -1355,7 +1425,19 @@ pub fn propose(
             )
         }
     };
-    Ok((next, text))
+    Ok(Adopted {
+        policy: next,
+        rule: entry,
+        text,
+    })
+}
+
+/// What the user is asked to adopt: the policy of classes and directions, the
+/// table entry of a rule, and the paragraph that says what it authorizes.
+pub struct Adopted {
+    pub policy: Policy,
+    pub rule: Option<crate::lessons::Rule>,
+    pub text: String,
 }
 
 /// A rule is qualified when a patch that adds its seed line is flagged, and

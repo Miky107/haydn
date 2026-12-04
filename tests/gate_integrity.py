@@ -5,10 +5,12 @@ same key between the base and the candidate, and a weakening holds delivery
 until the user confirms it.
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import unittest
 
 from report_gates import ReportCase, policy
@@ -27,6 +29,14 @@ FILES = {
 class GateCase(ReportCase):
     def setUp(self):
         super().setUp()
+        # Haydn's home: the project's gate files live under the data directory.
+        self.data = self.folder / "data"
+        self.env["XDG_DATA_HOME"] = str(self.data)
+        previous = os.environ.get("XDG_DATA_HOME")
+        os.environ["XDG_DATA_HOME"] = str(self.data)
+        self.addCleanup(
+            lambda: os.environ.__setitem__("XDG_DATA_HOME", previous)
+            if previous is not None else os.environ.pop("XDG_DATA_HOME", None))
         self.base = self.commit(policy([]), files=FILES)
         self.run = self.start()
 
@@ -150,8 +160,8 @@ class RelaxedValueTests(GateCase):
 
 
 class ProjectRuleTests(GateCase):
-    PROPOSE = ("--rule", "skip-marker", "--class", "tests", "--pattern", r"^\s*@skip\b",
-               "--reason", "a skipped test checks nothing")
+    REASON = "a skipped test checks nothing"
+    PROPOSE = ("--class", "tests", "--pattern", r"^\s*@skip\b", "--reason", REASON)
 
     def setUp(self):
         super().setUp()
@@ -166,8 +176,9 @@ class ProjectRuleTests(GateCase):
         self.assertIn("Calibration: it would have flagged 0 line(s)", adopted["proposal"])
         self.change({"tests/test_a.py": "@skip\ndef test_a():\n    assert True\n"})
         [effect] = self.effects()
-        self.assertEqual((effect["kind"], effect["rule"]), ("pattern", "rule:skip-marker"))
-        self.assertEqual(effect["line"], "@skip")
+        self.assertEqual(effect["kind"], "pattern")
+        self.assertRegex(effect["rule"], r"^rule:[0-9a-f]{12}$")
+        self.assertEqual((effect["line"], effect["why"]), ("@skip", self.REASON))
         self.assertTrue(self.inventory()["blocks_delivery"])
 
     def test_a_rule_that_misses_its_own_seed_is_not_offered_to_the_user(self):
@@ -327,26 +338,94 @@ class ChatApprovalTests(GateCase):
             "jobs.test.timeout-minutes": False, "report.fail_under": False})
 
 
-class RepositoryTests(GateCase):
-    def test_nothing_is_written_into_the_repository(self):
-        before = self.gate_files()
+class HomeTests(GateCase):
+    """The gate files live in the project's home, and the rules in its table."""
+
+    def home(self):
+        [home] = (self.data / "haydn" / "repos").glob("*")
+        return home
+
+    def adopt_rule(self):
         self.declare()
-        self.fixture.confirm(
+        return self.fixture.confirm(
             ("gates", "propose", *ProjectRuleTests.PROPOSE, "--seed", "@skip",
              "--store", self.fixture.store), "adopt")
+
+    def test_nothing_is_written_into_the_repository(self):
+        before = self.gate_files()
+        self.adopt_rule()
         self.change({"ci/pipeline.yml": CI.replace("10", "30")})
         self.inventory()
         self.approve()
         self.gates("calibrate")
-        after = self.gate_files()
-        self.assertEqual(
-            sorted(set(after) - set(before)),
-            [], "gates wrote files into the checkout")
+        self.assertEqual(sorted(set(self.gate_files()) - set(before)), [])
         self.assertEqual(self.fixture.git("status", "--porcelain"), "")
-        state = Path(self.fixture.store).parent / "gates"
-        self.assertEqual(
-            sorted(path.name for path in state.rglob("*") if path.is_file()),
-            ["gate-approvals.toml", "gates.toml"])
+        self.assertFalse((Path(self.fixture.store).parent / "gates").exists(),
+                         "nothing is kept beside the run store any more")
+
+    def test_classes_approvals_and_the_rule_are_in_the_home(self):
+        self.adopt_rule()
+        self.change({"ci/pipeline.yml": CI.replace("10", "30")})
+        self.approve()
+        home = self.home()
+        classes = (home / "gates.toml").read_text()
+        self.assertIn("ci/*.yml", classes)
+        self.assertNotIn("[[rules]]", classes)
+        policy = (home / "policy.toml").read_text()
+        self.assertIn("[[rules]]", policy)
+        self.assertIn(ProjectRuleTests.REASON, policy)
+        self.assertIn("[rules.gate]", policy)
+        self.assertIn('level = "lint"', policy)
+        self.assertTrue((home / "gate-approvals.toml").is_file())
+        committed = self.fixture.git  # the repository's history is untouched
+        self.assertEqual(committed("log", "--format=%s", "-1"), "change")
+
+    def test_an_approval_is_not_part_of_the_pinned_policy(self):
+        """Approving changes the home's state, never the snapshot a run is pinned to."""
+        self.declare()
+        self.change({"ci/pipeline.yml": CI.replace("10", "30")})
+
+        def pinned():
+            return self.cli("discover", "--repo", ".", "--policy-ref", "HEAD").stdout
+        before = pinned()
+        self.approve()
+        self.assertEqual(before, pinned())
+
+    def legacy_directory(self):
+        common = Path(self.fixture.git("rev-parse", "--git-common-dir"))
+        common = (self.fixture.repo / common).resolve()
+        digest = hashlib.sha256(str(common).encode()).hexdigest()[:16]
+        return Path(self.fixture.store).parent / "gates" / f"{common.parent.name}-{digest}"
+
+    def test_files_kept_beside_the_store_are_carried_into_the_home_with_their_approvals(self):
+        self.declare()
+        self.change({"ci/pipeline.yml": CI.replace("10", "30")})
+        self.approve()
+        home = self.home()
+        approvals = (home / "gate-approvals.toml").read_text()
+        # What the previous release kept, where it kept it.
+        legacy = self.legacy_directory()
+        legacy.mkdir(parents=True)
+        (legacy / "gate-approvals.toml").write_text(approvals)
+        (legacy / "gates.toml").write_text(
+            '[classes]\nci = ["ci/*.yml"]\ntests = ["tests/**"]\n\n'
+            '[[rules]]\nid = "skip-marker"\npattern = "^\\\\s*@skip"\n'
+            'reason = "a skipped test checks nothing"\nclass = "tests"\n')
+        shutil.rmtree(self.data)
+        found = self.inventory()
+        self.assertTrue(found["classes_declared"], found)
+        [change] = found["changes"]
+        self.assertTrue(change["approved"], "the approval survived the move")
+        self.assertFalse(found["blocks_delivery"])
+        home = self.home()
+        self.assertIn("[rules.gate]", (home / "policy.toml").read_text())
+        self.assertIn("gate-seed:migrated", (home / "policy.toml").read_text())
+        # The carried rule now flags a new match, and a second read changes nothing.
+        self.change({"tests/test_a.py": "@skip\n"})
+        flagged = [item for item in self.inventory()["changes"] if item["kind"] == "pattern"]
+        self.assertEqual(len(flagged), 1, flagged)
+        self.assertEqual((home / "policy.toml").read_text().count("[[rules]]"), 1)
+        self.assertTrue(legacy.is_dir(), "the old files are left where they were")
 
 
 if __name__ == "__main__":

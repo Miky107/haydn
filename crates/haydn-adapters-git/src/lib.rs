@@ -25,6 +25,7 @@ use haydn_core::{
     worktree::Checkout,
 };
 
+pub mod gates;
 mod history;
 pub mod home;
 pub mod operator;
@@ -466,6 +467,21 @@ impl RepositoryView for Repository {
             });
         }
         Ok(steps)
+    }
+
+    fn gate_policy(&self) -> Result<Option<String>> {
+        self.carry_over_gates()?;
+        self.home()?.read(gates::POLICY_FILE)
+    }
+
+    fn gate_rules(&self) -> Result<Vec<haydn_core::lessons::Rule>> {
+        self.carry_over_gates()?;
+        gates::rules(self.home()?.read(haydn_core::home::POLICY_FILE)?.as_deref())
+    }
+
+    fn gate_approvals(&self) -> Result<Option<String>> {
+        self.carry_over_gates()?;
+        self.home()?.read(gates::APPROVALS_FILE)
     }
 
     fn check_ref_name(&self, reference: &str) -> Result<()> {

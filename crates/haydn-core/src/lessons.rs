@@ -75,6 +75,25 @@ pub struct Rule {
     /// receipt of its qualification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qualification: Option<String>,
+    /// A rule over the lines a change adds to a gate class (ADR 0093). Haydn's
+    /// own scan enforces it, so it needs no verifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<GateMatch>,
+}
+
+/// What a gate rule matches: a regular expression over added lines of the
+/// files of a gate class, and the line a patch that adds it must be flagged for.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GateMatch {
+    /// A declared gate class; every declared class when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    pub pattern: String,
+    /// The line the qualification flagged. Absent for a rule carried over
+    /// from before the table held gate rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<String>,
 }
 
 impl Rule {
@@ -89,6 +108,18 @@ impl Rule {
             || self.text.chars().any(char::is_control)
         {
             return Some("a rule's text takes 1 to 500 printable characters".to_owned());
+        }
+        if let Some(gate) = &self.gate {
+            if self.check.is_some() {
+                return Some("a gate rule is enforced by Haydn's scan: drop `check`".to_owned());
+            }
+            if !self.level.enforced() {
+                return Some("a gate rule is enforced: use a level above doc".to_owned());
+            }
+            if let Err(error) = regex::Regex::new(&gate.pattern) {
+                return Some(format!("the gate rule's pattern does not compile: {error}"));
+            }
+            return None;
         }
         match (self.level.enforced(), &self.check) {
             (true, None) => Some(format!(
@@ -204,6 +235,7 @@ mod tests {
             level,
             check: check.map(str::to_owned),
             qualification: None,
+            gate: None,
         };
         assert!(rule(Level::Doc, None).problem().is_none());
         assert!(rule(Level::Lint, Some("lint")).problem().is_none());

@@ -19,6 +19,8 @@ pub const POLICY_FILE: &str = "policy.toml";
 pub const NOTES_FILE: &str = "notes.toml";
 /// The ratchet of a project, owned by `ratchet`.
 pub const RATCHET_FILE: &str = "ratchet.toml";
+/// The user's approvals of gate changes (ADR 0093); state, not policy.
+pub const GATE_APPROVALS_FILE: &str = "gate-approvals.toml";
 /// What Haydn knows about the project on this device; never shared.
 pub const PROJECT_FILE: &str = "project.toml";
 /// Nested policies: `scopes/DIR/policy.toml` governs `DIR`.
@@ -27,7 +29,14 @@ pub const SCOPES: &str = "scopes";
 /// Files of the home that are never part of a pinned snapshot: they change
 /// without the policy changing, and pinning them would invalidate every
 /// receipt each time a note is written.
-pub const STATE_FILES: &[&str] = &[NOTES_FILE, RATCHET_FILE, PROJECT_FILE, ".gitignore", "home"];
+pub const STATE_FILES: &[&str] = &[
+    NOTES_FILE,
+    RATCHET_FILE,
+    PROJECT_FILE,
+    GATE_APPROVALS_FILE,
+    ".gitignore",
+    "home",
+];
 
 /// The home directory that holds a lever's own files, one directory per lever.
 pub const LEVERS: &str = "levers";

@@ -260,6 +260,7 @@ pub(super) fn propose(
         level,
         check,
         qualification: None,
+        gate: None,
     };
     if let Some(problem) = rule.problem() {
         return Ok(reject(problem));
@@ -334,6 +335,9 @@ pub struct RuleLine {
     /// The attempt that showed the check catches a fault.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub qualification: Option<String>,
+    /// What a gate rule matches (ADR 0093); Haydn's scan enforces it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate: Option<crate::lessons::GateMatch>,
     /// `policy`, or `proposed` in this run and not adopted yet.
     pub source: &'static str,
     /// Only written down: nothing fails when it is broken.
@@ -379,6 +383,7 @@ pub fn rules_view(context: RunContext<'_>, run_id: &str) -> Result<RulesView> {
             level: rule.level,
             check: rule.check.clone(),
             qualification: rule.qualification.clone(),
+            gate: rule.gate.clone(),
             source: if entry.proposed { "proposed" } else { "policy" },
             doc_only: rule.level == Level::Doc,
             standing,
@@ -407,6 +412,16 @@ pub fn policy_block(rule: &Rule) -> String {
     }
     if let Some(attempt) = &rule.qualification {
         let _ = writeln!(block, "qualification = {}", toml_string(attempt));
+    }
+    if let Some(gate) = &rule.gate {
+        block.push_str("\n[rules.gate]\n");
+        if let Some(class) = &gate.class {
+            let _ = writeln!(block, "class = {}", toml_string(class));
+        }
+        let _ = writeln!(block, "pattern = {}", toml_string(&gate.pattern));
+        if let Some(seed) = &gate.seed {
+            let _ = writeln!(block, "seed = {}", toml_string(seed));
+        }
     }
     block.push('\n');
     block
