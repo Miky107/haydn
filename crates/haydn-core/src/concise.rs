@@ -416,8 +416,21 @@ pub fn summary_schema(command: &str, mut schema: Value) -> Value {
                 .collect()
         })
         .unwrap_or_default();
+    // A summary is a projection: no field below the top is required.
+    fn relax(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                if object.get("required").is_some_and(Value::is_array) {
+                    object.remove("required");
+                }
+                object.values_mut().for_each(relax);
+            }
+            Value::Array(items) => items.iter_mut().for_each(relax),
+            _ => {}
+        }
+    }
+    relax(&mut schema);
     if let Some(object) = schema.as_object_mut() {
-        object.remove("required");
         if let Some(Value::Object(properties)) = object.get_mut("properties") {
             let scalars: Vec<String> = properties
                 .iter()
