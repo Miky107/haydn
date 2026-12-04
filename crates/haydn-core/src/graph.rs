@@ -103,6 +103,14 @@ pub enum Kind {
     Integrate,
     Fix,
     Custom,
+    /// A migration's first step: add the new interface beside the old.
+    Expand,
+    /// Move one consumer to the new interface.
+    Migrate,
+    /// Remove the old interface, once every consumer has moved.
+    Contract,
+    /// A question, asked of a ruling, a decision record or the operator.
+    Decision,
 }
 
 impl Kind {
@@ -117,12 +125,40 @@ impl Kind {
             Self::Integrate => "integrate",
             Self::Fix => "fix",
             Self::Custom => "custom",
+            Self::Expand => "expand",
+            Self::Migrate => "migrate",
+            Self::Contract => "contract",
+            Self::Decision => "decision",
         }
     }
 
     /// The kinds whose work is a commit that makes criteria true.
     fn commits(self) -> bool {
-        matches!(self, Self::Implement | Self::Fix)
+        matches!(
+            self,
+            Self::Implement | Self::Fix | Self::Expand | Self::Migrate | Self::Contract
+        )
+    }
+
+    /// The three steps of a migration.
+    pub fn migrates(self) -> bool {
+        matches!(self, Self::Expand | Self::Migrate | Self::Contract)
+    }
+
+    /// Nodes that build: fog hides them until the decisions they rest on
+    /// are answered.
+    pub fn builds(self) -> bool {
+        matches!(
+            self,
+            Self::Implement
+                | Self::Fix
+                | Self::Check
+                | Self::Integrate
+                | Self::Custom
+                | Self::Expand
+                | Self::Migrate
+                | Self::Contract
+        )
     }
 }
 
@@ -140,9 +176,13 @@ impl FromStr for Kind {
             "integrate" => Self::Integrate,
             "fix" => Self::Fix,
             "custom" => Self::Custom,
+            "expand" => Self::Expand,
+            "migrate" => Self::Migrate,
+            "contract" => Self::Contract,
+            "decision" => Self::Decision,
             other => {
                 return Err(format!(
-                    "unknown node kind {other:?}: research, design, implement, check, review, interrogate, integrate, fix or custom"
+                    "unknown node kind {other:?}: research, design, implement, check, review, interrogate, integrate, fix, custom, expand, migrate, contract or decision"
                 ));
             }
         })
@@ -404,7 +444,50 @@ pub struct Node {
     /// The node it replaced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<String>,
+    /// The migration an expand, migrate or contract node belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migration: Option<String>,
+    /// What a resolved decision was answered, and by whom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Answer>,
     pub progress: Progress,
+}
+
+/// Who answered a decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Authority {
+    /// The user's ruling, quoted by the host.
+    Ruling,
+    /// A decision record the run kept.
+    Record,
+    /// The operator, in the chat.
+    Operator,
+}
+
+impl FromStr for Authority {
+    type Err = String;
+
+    fn from_str(word: &str) -> std::result::Result<Self, String> {
+        match word {
+            "ruling" => Ok(Self::Ruling),
+            "record" => Ok(Self::Record),
+            "operator" => Ok(Self::Operator),
+            other => Err(format!(
+                "unknown authority {other:?}: ruling, record or operator"
+            )),
+        }
+    }
+}
+
+/// A decision's answer. An answer without an authority is a guess.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Answer {
+    pub text: String,
+    pub by: Authority,
+    /// The ruling or record that gave it; none for the operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
 }
 
 impl Node {
@@ -507,6 +590,8 @@ pub enum Why {
     ReadAfterWrite { read: String, written: String },
     /// Both write overlapping paths; the earlier goes first.
     WriteAfterWrite { mine: String, theirs: String },
+    /// A migration's order: migrate follows expand, contract follows both.
+    Migration { migration: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -569,6 +654,25 @@ pub fn dependencies(nodes: &[Node], at: usize) -> Vec<Dependency> {
             node: id,
             why: Why::Declared,
         });
+    }
+    if let Some(migration) = node.migration.as_deref() {
+        for other in nodes.iter().filter(|other| {
+            live(other) && other.migration.as_deref() == Some(migration) && other.id != node.id
+        }) {
+            let before = match node.kind {
+                Kind::Migrate => other.kind == Kind::Expand,
+                Kind::Contract => matches!(other.kind, Kind::Expand | Kind::Migrate),
+                _ => false,
+            };
+            if before {
+                add(Dependency {
+                    node: other.id.clone(),
+                    why: Why::Migration {
+                        migration: migration.to_owned(),
+                    },
+                });
+            }
+        }
     }
     for earlier in nodes[..at].iter().filter(|earlier| live(earlier)) {
         if let Some((read, written)) = any_overlap(&node.reads, &earlier.writes) {
@@ -821,6 +925,7 @@ pub fn ready(nodes: &[Node], obs: &dyn Observations, limits: Limits) -> Ready {
         .collect();
     let tail = spans(nodes).map(|spans| spans.through);
     let mut enabled: Vec<usize> = (0..nodes.len())
+        .filter(|&at| nodes[at].kind != Kind::Decision)
         .filter(|&at| state(&nodes[at], counts[at]) == State::Enabled)
         .collect();
     enabled.sort_by_key(|&at| {
@@ -880,8 +985,16 @@ pub enum Recommendation {
 
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Plan {
-    /// Live nodes in the plan, finished ones included.
+    /// Live nodes in the plan, finished ones included, fog excluded.
     pub nodes: usize,
+    /// Build nodes still to do whose decisions are answered.
+    pub clear: usize,
+    /// Build nodes still to do that wait, directly or through others, on an
+    /// unanswered decision. They are not planned: no work, no span.
+    pub fog: usize,
+    /// Each node in fog and the decisions that hold it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub in_fog: Vec<Fog>,
     /// T1: the sum of the estimates of the work still to do.
     pub work: u64,
     /// T∞: the longest chain of estimates through that work.
@@ -897,6 +1010,24 @@ pub struct Plan {
 /// Work, span and the recommendation: sequential when the parallelism is
 /// below `sequential_below`. `None` when the nodes wait for each other.
 pub fn plan(nodes: &[Node], sequential_below: f64) -> Option<Plan> {
+    let in_fog = fog(nodes);
+    let fogged: BTreeSet<&str> = in_fog.iter().map(|found| found.node.as_str()).collect();
+    // A node in fog counts for nothing until its decisions are answered.
+    let planned: Vec<Node> = nodes
+        .iter()
+        .map(|node| {
+            let mut node = node.clone();
+            if fogged.contains(node.id.as_str()) {
+                node.estimate = 0;
+            }
+            node
+        })
+        .collect();
+    let nodes = planned.as_slice();
+    let clear = nodes
+        .iter()
+        .filter(|node| node.kind.builds() && open_work(node) && !fogged.contains(node.id.as_str()))
+        .count();
     let spans = spans(nodes)?;
     let parallelism = if spans.span == 0 {
         0.0
@@ -919,7 +1050,13 @@ pub fn plan(nodes: &[Node], sequential_below: f64) -> Option<Plan> {
     }
     path.reverse();
     Some(Plan {
-        nodes: nodes.iter().filter(|node| live(node)).count(),
+        nodes: nodes
+            .iter()
+            .filter(|node| live(node) && !fogged.contains(node.id.as_str()))
+            .count(),
+        clear,
+        fog: in_fog.len(),
+        in_fog,
         work: spans.total,
         span: spans.span,
         parallelism,
@@ -931,6 +1068,68 @@ pub fn plan(nodes: &[Node], sequential_below: f64) -> Option<Plan> {
             Recommendation::FanOut
         },
     })
+}
+
+// ---------------------------------------------------------------------
+// Decisions and fog
+
+/// A build node and the unanswered decisions it waits on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Fog {
+    pub node: String,
+    /// The unanswered decisions among everything it waits on, in creation
+    /// order.
+    pub blocked_by: Vec<String>,
+}
+
+fn open_work(node: &Node) -> bool {
+    matches!(node.progress, Progress::Open | Progress::Fired { .. })
+}
+
+fn unanswered(node: &Node) -> bool {
+    node.kind == Kind::Decision && matches!(node.progress, Progress::Open | Progress::Fired { .. })
+}
+
+/// The build nodes still to do that depend, directly or through other
+/// nodes, on a decision nobody answered. A retired decision asks nothing.
+pub fn fog(nodes: &[Node]) -> Vec<Fog> {
+    let preds = predecessors(nodes);
+    let mut found = Vec::new();
+    for at in 0..nodes.len() {
+        let node = &nodes[at];
+        if !live(node) || !node.kind.builds() || !open_work(node) {
+            continue;
+        }
+        let mut seen = vec![false; nodes.len()];
+        let mut stack = preds[at].clone();
+        while let Some(next) = stack.pop() {
+            if !std::mem::replace(&mut seen[next], true) {
+                stack.extend(preds[next].iter().copied());
+            }
+        }
+        let blocked_by: Vec<String> = (0..nodes.len())
+            .filter(|&other| seen[other] && unanswered(&nodes[other]))
+            .map(|other| nodes[other].id.clone())
+            .collect();
+        if !blocked_by.is_empty() {
+            found.push(Fog {
+                node: node.id.clone(),
+                blocked_by,
+            });
+        }
+    }
+    found
+}
+
+/// The decisions to ask now: unanswered ones whose parents are answered.
+/// They are asked one at a time, in creation order.
+pub fn frontier(nodes: &[Node], obs: &dyn Observations) -> Vec<String> {
+    let counts = counters(nodes, obs);
+    (0..nodes.len())
+        .filter(|&at| nodes[at].kind == Kind::Decision)
+        .filter(|&at| state(&nodes[at], counts[at]) == State::Enabled)
+        .map(|at| nodes[at].id.clone())
+        .collect()
 }
 
 // ---------------------------------------------------------------------
@@ -965,6 +1164,9 @@ pub struct Proposal {
     /// The rule and subject that prescribed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// The migration an expand, migrate or contract node belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migration: Option<String>,
 }
 
 fn text(value: &str, limit: usize) -> bool {
@@ -995,7 +1197,14 @@ fn default_outputs(proposal: &Proposal, id: &str, nodes: &[Node]) -> Vec<Output>
                 node: after.clone(),
             })
             .collect(),
-        Kind::Implement | Kind::Fix | Kind::Check | Kind::Custom => Vec::new(),
+        Kind::Implement
+        | Kind::Fix
+        | Kind::Check
+        | Kind::Custom
+        | Kind::Expand
+        | Kind::Migrate
+        | Kind::Contract
+        | Kind::Decision => Vec::new(),
     }
 }
 
@@ -1018,6 +1227,7 @@ pub fn node_from(nodes: &[Node], proposal: Proposal) -> std::result::Result<Node
         outputs,
         replaces,
         origin,
+        migration,
     } = proposal.clone();
     let id = match id {
         Some(id) if valid_name(&id) => id,
@@ -1032,6 +1242,34 @@ pub fn node_from(nodes: &[Node], proposal: Proposal) -> std::result::Result<Node
     }
     if !text(&title, 200) {
         return Err("a node title is 1 to 200 printable characters".to_owned());
+    }
+    match (kind.migrates(), &migration) {
+        (true, Some(name)) if valid_name(name) => {}
+        (true, _) => {
+            return Err(format!(
+                "a {} node belongs to a migration: add `--migration ID` (1 to 128 letters, digits and - _ .)",
+                kind.as_str()
+            ));
+        }
+        (false, Some(_)) => {
+            return Err("`--migration` applies to expand, migrate and contract nodes".to_owned());
+        }
+        (false, None) => {}
+    }
+    if kind == Kind::Decision {
+        if !reads.is_empty() || !writes.is_empty() || !slots.is_empty() || !outputs.is_empty() {
+            return Err(
+                "a decision asks a question: it reads, writes and owes nothing, and waits only for its parent (`--parent`)"
+                    .to_owned(),
+            );
+        }
+        if let Some(parent) = after.iter().find(|parent| {
+            !index_of(nodes, parent).is_some_and(|at| nodes[at].kind == Kind::Decision)
+        }) {
+            return Err(format!(
+                "a decision's parent is a decision, and {parent} is not"
+            ));
+        }
     }
     if !(1..=MAX_ESTIMATE).contains(&estimate) {
         return Err(format!("an estimate is a size from 1 to {MAX_ESTIMATE}"));
@@ -1112,9 +1350,9 @@ pub fn node_from(nodes: &[Node], proposal: Proposal) -> std::result::Result<Node
             _ => {}
         }
     }
-    if outputs.is_empty() {
+    if outputs.is_empty() && kind != Kind::Decision {
         return Err(match kind {
-            Kind::Implement | Kind::Fix => format!(
+            Kind::Implement | Kind::Fix | Kind::Expand | Kind::Migrate | Kind::Contract => format!(
                 "a {} node names the criteria it makes true: add `--criterion ID`",
                 kind.as_str()
             ),
@@ -1141,6 +1379,8 @@ pub fn node_from(nodes: &[Node], proposal: Proposal) -> std::result::Result<Node
         outputs,
         origin,
         replaces,
+        migration,
+        answer: None,
         progress: Progress::Open,
     };
     let mut grown: Vec<Node> = nodes.to_vec();
@@ -1212,9 +1452,10 @@ pub fn dependents(nodes: &[Node], id: &str) -> Vec<String> {
     (0..nodes.len())
         .filter(|&at| live(&nodes[at]))
         .filter(|&at| {
-            dependencies(nodes, at)
-                .iter()
-                .any(|dependency| dependency.node == id && dependency.why == Why::Declared)
+            dependencies(nodes, at).iter().any(|dependency| {
+                dependency.node == id
+                    && matches!(dependency.why, Why::Declared | Why::Migration { .. })
+            })
         })
         .map(|at| nodes[at].id.clone())
         .collect()
@@ -1546,6 +1787,7 @@ pub fn prescribe(
                 outputs,
                 replaces: None,
                 origin: Some(origin),
+                migration: None,
             });
         }
     }
@@ -1785,6 +2027,7 @@ mod tests {
             outputs: vec![Output::Criterion { id: "C".to_owned() }],
             replaces: None,
             origin: None,
+            migration: None,
         }
     }
 
@@ -2809,5 +3052,143 @@ mod tests {
         let seen = Seen::default();
         assert_eq!(ready(&nodes, &seen, open()), ready(&nodes, &seen, open()));
         assert_eq!(counters(&nodes, &seen), counters(&nodes, &seen));
+    }
+
+    fn migration_node(id: &str, kind: Kind, migration: &str) -> Proposal {
+        let mut node = proposal(id, kind);
+        node.migration = Some(migration.to_owned());
+        node
+    }
+
+    #[test]
+    fn a_contract_waits_for_every_migrate_of_its_migration() {
+        let mut nodes = Vec::new();
+        add(&mut nodes, migration_node("expand", Kind::Expand, "m1"));
+        add(&mut nodes, migration_node("move-a", Kind::Migrate, "m1"));
+        add(&mut nodes, migration_node("move-b", Kind::Migrate, "m1"));
+        add(&mut nodes, migration_node("other", Kind::Migrate, "m2"));
+        add(&mut nodes, migration_node("contract", Kind::Contract, "m1"));
+        let seen = Seen::default();
+        // The migrate nodes wait for the expand; the contract for all of them.
+        assert_eq!(state_of(&nodes, &seen, "move-a"), State::Dormant);
+        set(&mut nodes, "expand", done("c0"));
+        assert_eq!(state_of(&nodes, &seen, "move-a"), State::Enabled);
+        assert_eq!(state_of(&nodes, &seen, "other"), State::Enabled);
+        set(&mut nodes, "move-a", done("c1"));
+        assert_eq!(state_of(&nodes, &seen, "contract"), State::Dormant);
+        // `other` belongs to another migration and never held it.
+        set(&mut nodes, "move-b", done("c2"));
+        assert_eq!(state_of(&nodes, &seen, "contract"), State::Enabled);
+    }
+
+    #[test]
+    fn a_migrate_that_is_retired_cannot_unblock_the_contract() {
+        let mut nodes = Vec::new();
+        add(&mut nodes, migration_node("move", Kind::Migrate, "m1"));
+        add(&mut nodes, migration_node("contract", Kind::Contract, "m1"));
+        assert_eq!(dependents(&nodes, "move"), vec!["contract".to_owned()]);
+    }
+
+    #[test]
+    fn a_migration_step_names_its_migration_and_no_other_node_does() {
+        let nodes = Vec::new();
+        assert!(node_from(&nodes, proposal("c", Kind::Contract)).is_err());
+        let mut stray = proposal("i", Kind::Implement);
+        stray.migration = Some("m".to_owned());
+        assert!(node_from(&nodes, stray).is_err());
+        assert!(node_from(&nodes, migration_node("e", Kind::Expand, "m")).is_ok());
+    }
+
+    fn decision(id: &str, parent: Option<&str>) -> Proposal {
+        let mut node = proposal(id, Kind::Decision);
+        node.outputs = Vec::new();
+        node.after = parent.map(str::to_owned).into_iter().collect();
+        node
+    }
+
+    fn answer(nodes: &mut [Node], id: &str) {
+        let at = index_of(nodes, id).unwrap();
+        nodes[at].answer = Some(Answer {
+            text: "yes".to_owned(),
+            by: Authority::Operator,
+            reference: None,
+        });
+        nodes[at].progress = Progress::Done { commit: None };
+    }
+
+    #[test]
+    fn only_the_frontier_of_decisions_is_asked() {
+        let mut nodes = Vec::new();
+        add(&mut nodes, decision("d1", None));
+        add(&mut nodes, decision("d2", Some("d1")));
+        add(&mut nodes, decision("d3", Some("d1")));
+        add(&mut nodes, decision("d4", Some("d2")));
+        let seen = Seen::default();
+        assert_eq!(frontier(&nodes, &seen), vec!["d1"]);
+        answer(&mut nodes, "d1");
+        assert_eq!(frontier(&nodes, &seen), vec!["d2", "d3"]);
+        answer(&mut nodes, "d2");
+        assert_eq!(frontier(&nodes, &seen), vec!["d3", "d4"]);
+        // A decision is asked, never launched.
+        assert!(ready(&nodes, &seen, open()).ready.is_empty());
+    }
+
+    #[test]
+    fn a_decision_asks_and_owes_nothing_and_hangs_under_a_decision() {
+        let mut nodes = Vec::new();
+        add(&mut nodes, proposal("work", Kind::Implement));
+        let mut bad = decision("d", None);
+        bad.writes = vec!["src".to_owned()];
+        assert!(node_from(&nodes, bad).is_err());
+        assert!(node_from(&nodes, decision("d", Some("work"))).is_err());
+    }
+
+    #[test]
+    fn fog_runs_from_an_open_decision_through_everything_that_waits() {
+        let mut nodes = Vec::new();
+        add(&mut nodes, decision("d1", None));
+        add(&mut nodes, decision("d2", Some("d1")));
+        let mut direct = proposal("direct", Kind::Implement);
+        direct.after = vec!["d2".to_owned()];
+        add(&mut nodes, direct);
+        let mut through = proposal("through", Kind::Implement);
+        through.after = vec!["direct".to_owned()];
+        add(&mut nodes, through);
+        add(&mut nodes, proposal("clear", Kind::Implement));
+        let mut design = proposal("design", Kind::Design);
+        design.after = vec!["d1".to_owned()];
+        add(&mut nodes, design);
+        let found = fog(&nodes);
+        let names: Vec<&str> = found.iter().map(|found| found.node.as_str()).collect();
+        assert_eq!(names, vec!["direct", "through"]);
+        assert_eq!(found[1].blocked_by, vec!["d1", "d2"]);
+        // Answering the root leaves the child decision holding them.
+        answer(&mut nodes, "d1");
+        assert_eq!(fog(&nodes)[0].blocked_by, vec!["d2"]);
+        answer(&mut nodes, "d2");
+        assert!(fog(&nodes).is_empty());
+    }
+
+    #[test]
+    fn the_plan_counts_clear_and_fog_and_plans_no_fog() {
+        let mut nodes = Vec::new();
+        add(&mut nodes, decision("d", None));
+        let mut foggy = proposal("foggy", Kind::Implement);
+        foggy.after = vec!["d".to_owned()];
+        foggy.estimate = 50;
+        add(&mut nodes, foggy);
+        let mut sunny = proposal("sunny", Kind::Implement);
+        sunny.estimate = 3;
+        add(&mut nodes, sunny);
+        let planned = plan(&nodes, 1.5).unwrap();
+        assert_eq!((planned.clear, planned.fog), (1, 1));
+        assert_eq!(planned.in_fog[0].blocked_by, vec!["d"]);
+        // 1 for the decision and 3 for the clear node: the 50 is not planned.
+        assert_eq!(planned.work, 4);
+        assert!(!planned.critical_path.contains(&"foggy".to_owned()));
+        answer(&mut nodes, "d");
+        let cleared = plan(&nodes, 1.5).unwrap();
+        assert_eq!((cleared.clear, cleared.fog), (2, 0));
+        assert_eq!(cleared.work, 53);
     }
 }

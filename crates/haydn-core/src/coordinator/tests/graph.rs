@@ -17,6 +17,7 @@ fn proposal(id: &str, kind: Kind) -> Proposal {
         outputs: Vec::new(),
         replaces: None,
         origin: None,
+        migration: None,
     }
 }
 
