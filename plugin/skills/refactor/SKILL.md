@@ -13,6 +13,7 @@ Done when behavior is shown unchanged and the structure is better for a named re
 4. **Subtract first.** Remove dead code and duplicate routes the change would otherwise carry (`haydn:principle-subtract-first`); a route you replace is deleted once its callers move (`haydn:principle-migrate-then-delete`).
 5. **Move in verifiable steps.** Each step builds and passes before the next. Keep behavior changes out; when one is required, separate it so each can be attributed.
 6. **Measure** with the repository's complexity meter or analyzer through `check`, on both sides (`haydn:measure`). A lower number is not the goal: trace each decision from the same caller and check that it did not just move out of sight.
+   `scripts/haydn quality signals` shows a co-change missed or decisions scattered over units (`haydn:taste`); a simpler formulation worth competing is `haydn:judo`. Correctness and security concerns go through `haydn:interrogate`.
 7. **Expectations stay.** A rewritten assertion or snapshot means behavior changed; treat it as one (`haydn:principle-never-weaken-checks`).
 8. **Verify and evaluate** the final candidate (`haydn:evaluate`), then report what got simpler and what the evidence covers.
 

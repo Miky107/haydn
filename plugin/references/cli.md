@@ -92,6 +92,13 @@ Contents: [output size](#output-size) · [read-only facts](#read-only-facts) · 
 | Wait until a pull request's checks finish, at most N minutes | `change watch [--repo PATH] --change N [--minutes 30]` |
 | Files a check printed between evidence markers, such as screenshots | `evidence [--run RUN_UUID] [--attempt ATTEMPT_UUID] --to NEW_DIR` |
 | What did the run verify on its latest tree, and what is open, as Markdown | `report [--run RUN_UUID]` |
+| What design signals does a change show: co-change missed, new cross-module coupling, scatter, size crossings, scattered conditionals? Records nothing | `quality signals [--repo PATH] [--store PATH] [--run RUN_UUID] [--base REF] [--candidate REF]` |
+| Which files usually change with one path, from the history? | `quality coupling PATH [--repo PATH] [--ref REF]` |
+| Which principles does the taste standard hold, and which decided pairs does this project's corpus have? | `taste list [--repo PATH]`; `taste show ID [--path PATH]... [--kind KIND]` |
+| File a decided pair that no judo arena recorded | `taste record --principle ID --before COMMIT:PATH:LINE --after COMMIT:PATH:LINE --verdict accepted\|rejected --reason TEXT --source judo-outcome\|ruling\|operator-correction [--words REF] [--applies GLOB]... [--kind KIND]...` |
+| Is a judge calibrated on this project's corpus? Prints the pairs in both orders, then scores the returned verdicts | `taste calibrate --judge MODEL [--verdicts -]` |
+| What does a judge read for a judo arena, and where do its two orders go? | `taste judge prepare --experiment E`; `taste judge record --experiment E < verdicts.json` |
+| Which shapes did two projects on this device decide the same way? | `taste promote` |
 | Record the reviewers, approvals and checks the provider shows for the change request | `external approvals [--store PATH] --run RUN_UUID --request-id UUID --change OWNER/REPO#N` |
 | What would a commit, the index, the working tree or a patch need before delivery? | `preview [--store PATH] --run RUN_UUID --request-id UUID (--subject TREE_ID \| --staged \| --working-tree [--include PATH]... \| --patch FILE --base TREE_ID)` |
 
@@ -193,6 +200,8 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 ## Automatic decisions
 
 `continue` approves a reserved attempt for a container runner and records a delivery that meets its policy, without a confirmation. It builds the runner from the `Containerfile` (or `Dockerfile`) in the project's home, with the first of docker or podman that answers, ([environment](environment.md)), or uses the image of `setup runner`. A host process is always approved by the operator. Delivery waits for the operator when the home's policy or environment files differ from the ones the run pinned. Either decision becomes manual with `approval = "manual"` under the root `[verification]` table, `confirmation = "manual"` under `[delivery]`, or `approval` or `delivery = "manual"` under `[automation]` in the operator's user config.
+
+Design signals are findings: only a size crossing holds delivery, until `log --kind decision` names the path. Thresholds are the policy's `[design]` table (`window`, `bulk_commit_files`, `min_support`, `min_confidence`, `module_depth`, `size_threshold`, `size_growth_percent`, `scattered_units`, `decision_score`, `calibration_agreement`, `calibration_min_entries`). The taste corpus, the calibrations and the operator's promoted entries live in Haydn's state directory under `taste/`, keyed by project, never in the repository. A lever tagged `level = "architecture"` is an architecture rule.
 
 ## Gates and host hooks
 

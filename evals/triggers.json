@@ -1172,5 +1172,47 @@
    "what is a statechart",
    "make a bar chart of weekly signups"
   ]
+ },
+ "taste": {
+  "should": [
+   "is this change well designed or does it just work",
+   "the diff touches a file that usually changes with another one, did we miss it",
+   "this file just crossed a thousand lines, what should I do",
+   "does this change fit the taste of this codebase",
+   "I rejected that abstraction last time, file it so the judge learns my preference",
+   "calibrate the judge against the decisions we recorded for this project",
+   "an architecture rule that the domain never imports an adapter, how do I enforce it",
+   "a special case spread across several functions, is that a design problem"
+  ],
+  "should_not": [
+   "which of these two libraries should we use",
+   "run the tests for both branches",
+   "how many analyzer findings did this add",
+   "review this pull request for security problems",
+   "what is good taste in music",
+   "summarize this paragraph",
+   "translate 'good morning' to French",
+   "format this file"
+  ]
+ },
+ "judo": {
+  "should": [
+   "this works but the special case feels heavy, find a simpler formulation and compare it",
+   "try to make this branching disappear and keep it only if it is actually simpler",
+   "compete a simpler version of this function against the current one",
+   "use code judo on this conditional logic",
+   "have a judge pick the simpler of the existing code and my rewrite, in both orders",
+   "adopt the simpler formulation only if the judge is calibrated"
+  ],
+  "should_not": [
+   "build two whole implementations of the cache and compare them",
+   "refactor the billing module",
+   "which date library should we pick",
+   "what is the complexity of this module",
+   "review this branch before I merge",
+   "learn judo moves for the dojo",
+   "summarize this paragraph",
+   "translate 'good morning' to French"
+  ]
  }
 }

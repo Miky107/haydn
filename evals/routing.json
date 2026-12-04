@@ -211,5 +211,17 @@
   "draw the states of this checkout flow and mark where it can go wrong",
   "make a statechart of the retry logic",
   "model this flow and check the rules we agreed on"
+ ],
+ "taste": [
+  "judge the taste of this change against the standard and the corpus",
+  "file this decided pair in the taste corpus",
+  "calibrate the taste judge against the recorded corpus",
+  "taste signals for this change: co-change missed and a size crossing"
+ ],
+ "judo": [
+  "this works but the special case is heavy, compete a simpler formulation",
+  "code judo: make this branching disappear and judge both orders",
+  "run a judo arena of the current implementation against a simpler one",
+  "adopt the simpler formulation if the judge prefers it in both orders"
  ]
 }

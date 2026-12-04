@@ -13,10 +13,11 @@ Trigger → the skill to load before acting.
 
 - Research first, before any action: PRs, history, comments, docs, the web; record each finding with `scripts/haydn log --kind finding "TEXT" --source SRC` → `haydn:principle-research-first`.
 - The bar is the run's recorded criteria (`scripts/haydn status`); with none, a touched unit that ends above its bar and no better than on base, by checks with declared reports, is a finding.
-- Tests, snapshots, expected outputs, CI or lint settings changed → `haydn:principle-never-weaken-checks`; read their diff before anything else.
+- Tests, snapshots, expected outputs, CI or lint settings changed → `haydn:principle-never-weaken-checks`, their diff first.
 - A finding is only suspected: prove it with `scripts/haydn check VERIFIER --probe-file LOCAL=PATH`, or report it as a hypothesis → `haydn:interrogate`.
 - A claim about complexity, analyzer findings, tests or coverage cites a recorded `scripts/haydn check VERIFIER` run of a tool the repository declares → `haydn:measure`.
 - A claim that consumers are unaffected → `haydn:impact`.
+- Design quality or taste is in question, or working code looks heavier than needed → `haydn:taste`, then `haydn:judo` to compete a simpler formulation.
 - A runtime value matters: observe it, never deduce it → `haydn:why`.
 - A finding is about what a user sees → `haydn:environment`, an application check.
 - No check covers a behavior, or the change touches concurrency or retries → build an instrument: `haydn:lever`, `haydn:drive` for an app, `haydn:formal` for a model.
