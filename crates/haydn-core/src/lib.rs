@@ -44,6 +44,7 @@ pub mod performance;
 pub mod playbook;
 pub mod protocol;
 pub mod recall;
+pub mod quality;
 pub mod receipts;
 pub mod redact;
 pub mod reflect;

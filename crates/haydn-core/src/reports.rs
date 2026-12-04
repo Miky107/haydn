@@ -18,6 +18,7 @@ pub mod lcov;
 pub mod lines;
 pub mod metrics;
 pub mod properties;
+pub mod pairs;
 pub mod sarif;
 mod xml;
 
@@ -36,6 +37,8 @@ pub enum Format {
     Junit,
     /// LCOV tracefile: line coverage, held to a patch-coverage bar.
     Lcov,
+    /// Duplicate pairs (ADR 0099): regions of code a tool found alike.
+    Duplicates,
 }
 
 impl Format {
@@ -45,6 +48,7 @@ impl Format {
             Self::Sarif => "sarif",
             Self::Junit => "junit",
             Self::Lcov => "lcov",
+            Self::Duplicates => "duplicates",
         }
     }
 }
@@ -74,6 +78,7 @@ pub enum Report {
     Sarif(sarif::Report),
     Junit(junit::Report),
     Lcov(lcov::Report),
+    Duplicates(pairs::Report),
 }
 
 pub fn parse(format: Format, text: &str) -> Result<Report> {
@@ -82,6 +87,7 @@ pub fn parse(format: Format, text: &str) -> Result<Report> {
         Format::Sarif => Report::Sarif(sarif::parse(text)?),
         Format::Junit => Report::Junit(junit::parse(text)?),
         Format::Lcov => Report::Lcov(lcov::parse(text)?),
+        Format::Duplicates => Report::Duplicates(pairs::parse(text)?),
     })
 }
 
@@ -297,6 +303,7 @@ pub enum Delta {
     Sarif(sarif::Delta),
     Junit(junit::Delta),
     Lcov(lcov::Delta),
+    Duplicates(pairs::Delta),
 }
 
 /// One reason a candidate is worse than its base.
@@ -410,6 +417,9 @@ pub fn compare(
         }
         (Report::Junit(base), Report::Junit(candidate)) => junit::compare(base, candidate, context),
         (Report::Lcov(_), Report::Lcov(candidate)) => lcov::compare(candidate, context),
+        (Report::Duplicates(base), Report::Duplicates(candidate)) => {
+            pairs::compare(base, candidate, context)?
+        }
         _ => return Err("the two reports are in different formats".to_owned()),
     };
     Ok(Evaluation {
