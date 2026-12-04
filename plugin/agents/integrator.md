@@ -13,6 +13,8 @@ A task packet: the run, the integration branch, and the integrate node. Its `--a
 
 ## Work
 
+Hold the slot to integrate: `scripts/haydn graph slot take BRANCH --agent ID` first, `graph slot release BRANCH --agent ID` last, and pass `--agent ID` to `integrate`. A slot held by another agent waits; an orphaned one is reclaimed with `graph reclaim slot:BRANCH`.
+
 Read `scripts/haydn graph show`. For each done node the integrate node waits on, one at a time, in creation order:
 
 1. `scripts/haydn assignment add --into BRANCH --branch slice/NODE --writes PATH` with the node's declared paths (and `--reads`). On `assignment_not_admitted`, land the pending writer first.
