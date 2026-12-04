@@ -10,12 +10,40 @@ use std::collections::BTreeMap;
 
 use super::ports::{ArtifactStore, SessionRecord};
 use super::*;
-use crate::detect::{Event, Observation};
 use crate::detect::EntryKind as Entry_;
-use crate::quality::{
-    self, Bundle, Decision, Mutation, Resolved, Standing, Survivor, standing,
-};
+use crate::detect::{Event, Observation};
+use crate::quality::{self, Bundle, Decision, Mutation, Resolved, Standing, Survivor, standing};
 use crate::reports::lines;
+
+/// The run's `[mutants]` and `[quality]` policy.
+pub fn policy(context: RunContext<'_>, run_id: &str) -> Result<quality::Policy> {
+    let records = context.store.read()?;
+    Ok(load_run(records.as_ref(), run_id)?
+        .ok_or("unknown run")?
+        .quality)
+}
+
+/// The verifier and examples of an open criterion that carries examples.
+pub fn criterion_examples(
+    context: RunContext<'_>,
+    run_id: &str,
+    criterion: &str,
+) -> Result<Option<(String, quality::Examples)>> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    Ok(run
+        .criteria
+        .iter()
+        .filter(|found| found.id == criterion && found.dropped.is_none())
+        .find_map(|found| match &found.proof {
+            Proof::Check {
+                verifier,
+                examples: Some(examples),
+                ..
+            } => Some((verifier.clone(), examples.clone())),
+            _ => None,
+        }))
+}
 
 /// The verifier name under which the operator waives a survivor, as for a
 /// report verifier's debt.
@@ -181,7 +209,11 @@ fn survey_of(
         resolved: evaluated.resolved,
         ..Survey::default()
     };
-    for held in evaluated.standings.into_iter().filter(|held| held.resolved.is_none()) {
+    for held in evaluated
+        .standings
+        .into_iter()
+        .filter(|held| held.resolved.is_none())
+    {
         let region = candidate.region(&held.survivor);
         let touches = region.is_some_and(|(from, to)| {
             changed
@@ -231,6 +263,10 @@ pub fn record_mutation(
     let Some(project) = view.project_key() else {
         return Ok(None);
     };
+    let candidate = view.tree(candidate)?;
+    let candidate = candidate.as_str();
+    let base = view.tree(base)?;
+    let base = base.as_str();
     let files = Candidate::new(view.as_ref(), candidate)?;
     let evaluated = evaluate(tx.as_ref(), &project, run_id, &files, Some(&result))?;
     let now = context.clock.now_ms();
@@ -255,7 +291,11 @@ pub fn record_mutation(
     )?;
     for (at, resolved) in evaluated.resolved.iter().enumerate() {
         save(
-            format!("resolved:{}:{}:{held}:{at}", resolved.id, resolved.how.as_str()),
+            format!(
+                "resolved:{}:{}:{held}:{at}",
+                resolved.id,
+                resolved.how.as_str()
+            ),
             Observation::SurvivorResolved {
                 resolved: resolved.clone(),
             },
@@ -349,7 +389,11 @@ pub(super) fn delivery(
         }
     }
     if let Some(survey) = survey(records, view, run, subject)? {
-        let owed = survey.open_in_change.iter().filter(|held| !held.waived).count();
+        let owed = survey
+            .open_in_change
+            .iter()
+            .filter(|held| !held.waived)
+            .count();
         if let Some(allowed) = run.report_bars.survivors()
             && owed > allowed
         {
@@ -380,12 +424,14 @@ pub(super) fn survivor_debt(
     run: &Run,
     id: &str,
 ) -> Result<Option<crate::reports::Debt>> {
-    Ok(open_survivor(records, repositories, run, id)?.map(|survivor| crate::reports::Debt {
-        id: survivor.id,
-        unit: survivor.path,
-        detail: format!("{} → {}", survivor.before, survivor.after),
-        value: "open".to_owned(),
-    }))
+    Ok(
+        open_survivor(records, repositories, run, id)?.map(|survivor| crate::reports::Debt {
+            id: survivor.id,
+            unit: survivor.path,
+            detail: format!("{} → {}", survivor.before, survivor.after),
+            value: "open".to_owned(),
+        }),
+    )
 }
 
 fn open_survivor(

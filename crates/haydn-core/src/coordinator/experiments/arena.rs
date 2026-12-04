@@ -342,6 +342,9 @@ pub struct ArmView {
     /// Rank among arms that passed the filter; ties share a rank.
     pub measured_rank: Option<u32>,
     pub judgment_rank: Option<u32>,
+    /// The commits of the arm, kept as a git bundle once it lost (ADR 0099).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<crate::quality::Bundle>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -820,6 +823,13 @@ pub(in crate::coordinator) fn status(
                     .contains(&arm.id)
                     .then(|| judgment_rank(&arm.id))
                     .flatten(),
+                bundle: run
+                    .bundles
+                    .iter()
+                    .find(|bundle| {
+                        bundle.subject == format!("arm:{}/{}", arena.experiment_id, arm.id)
+                    })
+                    .cloned(),
             })
             .collect(),
         measures: measurement.rankings,

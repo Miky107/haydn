@@ -1408,6 +1408,10 @@ pub struct NodeView {
     /// The lease of a fired node, read at the clock now (ADR 0097).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lease: Option<Reading>,
+    /// The attempt's commits, kept as a git bundle when it failed or was
+    /// retired (ADR 0099).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<crate::quality::Bundle>,
 }
 
 /// One integration slot and its lease.
@@ -1515,6 +1519,11 @@ pub fn show(context: RunContext<'_>, run_id: &str) -> Result<GraphView> {
                 reason,
                 origin: node.origin.clone(),
                 lease,
+                bundle: run
+                    .bundles
+                    .iter()
+                    .find(|bundle| bundle.subject == format!("node:{}", node.id))
+                    .cloned(),
             }
         })
         .collect();

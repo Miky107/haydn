@@ -1526,6 +1526,10 @@ enum GraphAction {
         /// The agent giving up; refused unless it owns the node.
         #[arg(long)]
         agent: Option<String>,
+        /// The branch of the attempt; its commits are kept as a git bundle
+        /// in Haydn's state, never in the repository's refs.
+        #[arg(long)]
+        branch: Option<String>,
         node: String,
         reason: String,
     },
@@ -1539,6 +1543,10 @@ enum GraphAction {
         /// retired by its owner only.
         #[arg(long)]
         agent: Option<String>,
+        /// The branch of the attempt; its commits are kept as a git bundle
+        /// in Haydn's state, never in the repository's refs.
+        #[arg(long)]
+        branch: Option<String>,
         node: String,
         reason: String,
     },
@@ -3916,6 +3924,124 @@ fn check_once(
     })
 }
 
+/// Keep the commits of a rejected attempt as a git bundle in Haydn's state
+/// and link it from the run. A bundle that cannot be made is reported and
+/// never fails the command that rejected the attempt.
+#[allow(clippy::too_many_arguments)]
+fn bundle_attempt(
+    records: &SqliteRunStore,
+    run: &str,
+    here: &Path,
+    subject: &str,
+    branch: &str,
+    target: &str,
+    reason: &str,
+) {
+    let made = (|| -> Result<haydn_core::quality::Bundle> {
+        let context = run_context(records)?;
+        let checkout = coordinator::working_checkout(context, run, here)?;
+        let head = git::commit_of(&checkout, branch)?;
+        let base = git::merge_base(&checkout, target, &head)?;
+        let bytes = git::create_bundle(&checkout, &base, &head)?;
+        coordinator::quality::link_bundle(
+            context,
+            &FsArtifactStore::beside(records.path())?,
+            run,
+            subject,
+            &base,
+            &head,
+            reason,
+            &bytes,
+        )
+    })();
+    match made {
+        Ok(bundle) => eprintln!(
+            "bundled {subject} ({} → {}): restore with {}",
+            &bundle.base[..bundle.base.len().min(12)],
+            &bundle.head[..bundle.head.len().min(12)],
+            haydn_core::quality::restore_command("BUNDLE", "BRANCH")
+                + " (the file is listed by `haydn graph show` and `haydn experiments`)"
+        ),
+        Err(error) => eprintln!("no bundle for {subject}: {error}"),
+    }
+}
+
+fn bundle_node(records: &SqliteRunStore, run: &str, here: &Path, node: &str, branch: Option<&str>) {
+    let Some(branch) = branch else {
+        return;
+    };
+    let Ok(context) = run_context(records) else {
+        return;
+    };
+    let Ok(Some(reason)) = coordinator::quality::node_end(context, run, node) else {
+        return;
+    };
+    let target = coordinator::quality::target_of(context, run)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "HEAD".to_owned());
+    bundle_attempt(
+        records,
+        run,
+        here,
+        &format!("node:{node}"),
+        branch,
+        &target,
+        &reason,
+    );
+}
+
+/// Bundle every retired assignment, among them the arms that lost an arena.
+fn bundle_rejected(records: &SqliteRunStore, run: &str, here: &Path) {
+    let Ok(context) = run_context(records) else {
+        return;
+    };
+    for rejection in coordinator::quality::unbundled(context, run).unwrap_or_default() {
+        bundle_attempt(
+            records,
+            run,
+            here,
+            &rejection.subject,
+            &rejection.branch,
+            &rejection.target_ref,
+            &rejection.reason,
+        );
+    }
+}
+
+/// Add the file a bundle is kept in, and the native command that restores
+/// it, to every bundle in `value`. Haydn does not run the command.
+fn annotate_bundles(value: &mut serde_json::Value, artifacts: &FsArtifactStore) {
+    match value {
+        serde_json::Value::Object(object) => {
+            let kept = ["subject", "base", "head"]
+                .iter()
+                .all(|key| object.contains_key(*key));
+            if let (true, Some(digest)) = (
+                kept,
+                object.get("digest").and_then(serde_json::Value::as_str),
+            ) && let Ok(file) = artifacts.file_of(digest)
+            {
+                let file = file.display().to_string();
+                object.insert(
+                    "restore".to_owned(),
+                    haydn_core::quality::restore_command(&file, "BRANCH").into(),
+                );
+                object.insert("file".to_owned(), file.into());
+            }
+            object
+                .values_mut()
+                .for_each(|item| annotate_bundles(item, artifacts));
+        }
+        serde_json::Value::Array(items) => {
+            items
+                .iter_mut()
+                .for_each(|item| annotate_bundles(item, artifacts));
+        }
+        _ => {}
+    }
+}
+
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum ExamplesFormatArg {
     Gherkin,
@@ -3939,8 +4065,9 @@ struct MutantArguments {
     store: Option<PathBuf>,
     #[arg(long)]
     run: Option<String>,
-    /// The check each mutant runs, as for `check`.
-    verifier: String,
+    /// The check each mutant runs, as for `check`; the criterion's own
+    /// verifier with `--examples`.
+    verifier: Option<String>,
     /// The tree the change starts from; the run's baseline when omitted.
     #[arg(long)]
     base: Option<String>,
@@ -3948,8 +4075,13 @@ struct MutantArguments {
     max: u64,
     /// A file or directory whose added lines hold the logic to break; repeat
     /// for each. Name code, not its tests, prose or data.
-    #[arg(long = "path", required = true)]
+    #[arg(long = "path", required_unless_present = "examples")]
     paths: Vec<String>,
+    /// Instead of the change's lines, change the expected value of each
+    /// example the criterion declares (`criterion add --examples`) and see
+    /// whether its check notices.
+    #[arg(long, conflicts_with = "paths")]
+    examples: Option<String>,
     #[arg(long, requires = "command")]
     source: Option<String>,
     #[arg(last = true, requires = "source")]
@@ -3962,6 +4094,11 @@ struct MutantReport {
     schema_version: u32,
     run_id: String,
     candidate: String,
+    /// How many sites were mutated, killed, survived and failed to build.
+    sites: haydn_core::quality::Sites,
+    /// `weak: N sites` under the policy minimum: never strong evidence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    weak: Option<String>,
     /// Mutants the check failed on.
     caught: Vec<MutantOutcome>,
     /// Mutants the check passed: changed logic no case covers.
@@ -3982,6 +4119,16 @@ struct MutantReport {
     /// The check on the unmutated copy, run first in the same sandbox: a
     /// failure counts as a kill only when this passed.
     control: serde_json::Value,
+    /// Open survivors of this project, from this and earlier runs, that
+    /// touch the change.
+    open_survivors: Vec<coordinator::quality::OpenSurvivor>,
+    /// Open survivors of the project elsewhere.
+    open_elsewhere: usize,
+    /// Survivors closed by this result, with how.
+    resolved: Vec<haydn_core::quality::Resolved>,
+    /// Adapter paths the change touches, which no mutation bar applies to.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    adapters_exempt: Vec<String>,
     /// The check on the candidate itself, run last so the run ends on it.
     candidate_check: CheckReport,
 }
@@ -3997,24 +4144,81 @@ struct MutantOutcome {
     status: haydn_core::honest::MutantStatus,
 }
 
-fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
+/// What `mutants --examples` reports: an example whose expected value was
+/// changed and still passed checks nothing.
+#[derive(Serialize)]
+struct ExamplesReport {
+    schema_version: u32,
+    run_id: String,
+    criterion: String,
+    examples: String,
+    /// Examples whose changed expectation made the check fail.
+    checked: Vec<ExampleOutcome>,
+    /// Examples the check still passed on: each checks nothing.
+    unchecked: Vec<ExampleOutcome>,
+    undecided: Vec<ExampleOutcome>,
+    candidate_check: CheckReport,
+}
+
+#[derive(Serialize)]
+struct ExampleOutcome {
+    criterion: String,
+    #[serde(flatten)]
+    example: haydn_core::quality::ExampleMutant,
+    tree: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<serde_json::Value>,
+}
+
+fn survivor_of(mutant: &haydn_core::mutation::Mutant) -> haydn_core::quality::Survivor {
+    haydn_core::quality::Survivor {
+        id: mutant.id.clone(),
+        path: mutant.path.clone(),
+        anchor: mutant.anchor.clone(),
+        anchor_lines: mutant.anchor_lines,
+        operator: mutant.operator.clone(),
+        occurrence: mutant.occurrence,
+        line: mutant.line,
+        before: mutant.before.clone(),
+        after: mutant.after.clone(),
+    }
+}
+
+fn run_mutants(arguments: MutantArguments) -> Result<serde_json::Value> {
     let records = run_store(arguments.store.clone())?;
     let context = run_context(&records)?;
     let here = std::env::current_dir()?;
-    let run = coordinator::latest_run(context, &here, arguments.run)?;
+    let run = coordinator::latest_run(context, &here, arguments.run.clone())?;
     let checkout = coordinator::working_checkout(context, &run, &here)?;
     let candidate = git::snapshot_working_tree(&checkout)?;
-    let base = match arguments.base {
+    let base = match arguments.base.clone() {
         Some(base) => base,
         None => coordinator::run_baseline(context, &run)?,
     };
     let view = git::GitRepositories.open(&checkout)?;
+    if let Some(criterion) = arguments.examples.clone() {
+        return Ok(serde_json::to_value(run_examples(
+            &arguments,
+            &records,
+            &run,
+            &checkout,
+            &candidate,
+            view.as_ref(),
+            &criterion,
+        )?)?);
+    }
+    let verifier = arguments
+        .verifier
+        .clone()
+        .ok_or("name the verifier each mutant runs")?;
+    let policy = coordinator::quality::policy(context, &run)?;
     let found = haydn_core::mutation::mutants(
         view.as_ref(),
         &base,
         &candidate,
         usize::try_from(arguments.max)?,
         &arguments.paths,
+        &policy,
     )?;
     let (mut caught, mut survived, mut undecided) = (Vec::new(), Vec::new(), Vec::new());
     let mut tally = haydn_core::honest::MutantTally::default();
@@ -4024,7 +4228,7 @@ fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
             return Ok(None);
         }
         Ok(
-            coordinator::latest_results(context, &run, &arguments.verifier, tree)?
+            coordinator::latest_results(context, &run, &verifier, tree)?
                 .and_then(|latest| latest.results),
         )
     };
@@ -4034,7 +4238,7 @@ fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
         arguments.store.as_deref(),
         &run,
         check_choice(
-            arguments.verifier.clone(),
+            verifier.clone(),
             arguments.source.clone(),
             arguments.command.clone(),
             false,
@@ -4051,7 +4255,7 @@ fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
     for mutant in found {
         let tree = git::variant_tree(&checkout, &candidate, &mutant.path, &mutant.bytes)?;
         let choice = check_choice(
-            arguments.verifier.clone(),
+            verifier.clone(),
             arguments.source.clone(),
             arguments.command.clone(),
             false,
@@ -4101,9 +4305,9 @@ fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
         }
     }
     let choice = check_choice(
-        arguments.verifier,
-        arguments.source,
-        arguments.command,
+        verifier.clone(),
+        arguments.source.clone(),
+        arguments.command.clone(),
         false,
     );
     let candidate_check = check_once(
@@ -4114,10 +4318,31 @@ fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
         &candidate,
         false,
     )?;
-    Ok(MutantReport {
+    let sites = haydn_core::quality::Sites::from_counts(&tally);
+    let survey = coordinator::quality::record_mutation(
+        context,
+        &run,
+        &base,
+        &candidate,
+        haydn_core::quality::Mutation {
+            run: run.clone(),
+            verifier,
+            sites,
+            survivors: survived
+                .iter()
+                .map(|entry| survivor_of(&entry.mutant))
+                .collect(),
+            killed: caught.iter().map(|entry| entry.mutant.id.clone()).collect(),
+        },
+    )?
+    .unwrap_or_default();
+    let changed = haydn_core::reports::lines::between(view.as_ref(), &base, &candidate)?;
+    Ok(serde_json::to_value(MutantReport {
         schema_version: 1,
         run_id: run,
         candidate,
+        weak: sites.weak(policy.min_sites),
+        sites,
         caught,
         survived,
         undecided,
@@ -4125,6 +4350,89 @@ fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
         tally,
         label: (!case_level).then_some(haydn_core::honest::CASE_COUNT_UNKNOWN),
         control: serde_json::to_value(&control.attempt)?,
+        open_survivors: survey.open_in_change,
+        open_elsewhere: survey.open_elsewhere,
+        resolved: survey.resolved,
+        adapters_exempt: policy.adapters_in(changed.keys().map(String::as_str)),
+        candidate_check,
+    })?)
+}
+
+fn run_examples(
+    arguments: &MutantArguments,
+    records: &SqliteRunStore,
+    run: &str,
+    checkout: &Path,
+    candidate: &str,
+    view: &dyn RepositoryView,
+    criterion: &str,
+) -> Result<ExamplesReport> {
+    let context = run_context(records)?;
+    let (own, examples) = coordinator::quality::criterion_examples(context, run, criterion)?
+        .ok_or("the criterion is open and declares examples: `criterion add --examples FILE --examples-format F --expect COLUMN`")?;
+    let verifier = arguments.verifier.clone().unwrap_or(own);
+    let object = view
+        .entries(candidate)?
+        .into_iter()
+        .find(|entry| entry.path == examples.path && entry.is_regular())
+        .ok_or("the examples file is not in the working tree")?
+        .object;
+    let text = String::from_utf8(view.blob(&object, 1024 * 1024)?)
+        .map_err(|_| "the examples file is not UTF-8 text")?;
+    let found =
+        haydn_core::quality::example_mutants(&examples, &text, usize::try_from(arguments.max)?)?;
+    let (mut checked, mut unchecked, mut undecided) = (Vec::new(), Vec::new(), Vec::new());
+    for example in found {
+        let tree = git::variant_tree(checkout, candidate, &examples.path, &example.bytes)?;
+        let choice = check_choice(
+            verifier.clone(),
+            arguments.source.clone(),
+            arguments.command.clone(),
+            false,
+        );
+        let attempt = check_once(
+            records,
+            arguments.store.as_deref(),
+            run,
+            choice,
+            &tree,
+            true,
+        )?;
+        let outcome = attempt.attempt.get("outcome").cloned();
+        let entry = ExampleOutcome {
+            criterion: criterion.to_owned(),
+            example,
+            tree,
+            outcome: outcome.clone().filter(|outcome| !outcome.is_null()),
+        };
+        match outcome.as_ref().and_then(serde_json::Value::as_str) {
+            Some("command_failed") => checked.push(entry),
+            Some("command_succeeded") => unchecked.push(entry),
+            _ => undecided.push(entry),
+        }
+    }
+    let choice = check_choice(
+        verifier,
+        arguments.source.clone(),
+        arguments.command.clone(),
+        false,
+    );
+    let candidate_check = check_once(
+        records,
+        arguments.store.as_deref(),
+        run,
+        choice,
+        candidate,
+        false,
+    )?;
+    Ok(ExamplesReport {
+        schema_version: 1,
+        run_id: run.to_owned(),
+        criterion: criterion.to_owned(),
+        examples: examples.path,
+        checked,
+        unchecked,
+        undecided,
         candidate_check,
     })
 }
@@ -4992,7 +5300,10 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Experiments { store, run } => {
             let store = run_store(store)?;
-            emit(&coordinator::experiment_report(run_context(&store)?, &run)?)
+            let mut shown =
+                serde_json::to_value(coordinator::experiment_report(run_context(&store)?, &run)?)?;
+            annotate_bundles(&mut shown, &FsArtifactStore::beside(store.path())?);
+            emit(&shown)
         }
         Command::ProposeRestriction {
             store,
@@ -5506,7 +5817,9 @@ fn run(cli: Cli) -> Result<()> {
                     let run = coordinator::current_run(context, &here, run)?;
                     emit(&coordinator::retire_assignment(
                         context, &run, assignment, reason,
-                    )?)
+                    )?)?;
+                    bundle_rejected(&records, &run, &here);
+                    Ok(())
                 }
             }
         }
@@ -5643,7 +5956,9 @@ fn run(cli: Cli) -> Result<()> {
                     {
                         printed["taste_entry"] = serde_json::Value::String(entry);
                     }
-                    emit(&printed)
+                    emit(&printed)?;
+                    bundle_rejected(&records, &run, &here);
+                    Ok(())
                 }
             }
         }
@@ -5714,7 +6029,11 @@ fn run(cli: Cli) -> Result<()> {
                         },
                     )?)
                 }
-                GraphAction::Show { .. } => emit(&coordinator::show_graph(context, &run)?),
+                GraphAction::Show { .. } => {
+                    let mut shown = serde_json::to_value(coordinator::show_graph(context, &run)?)?;
+                    annotate_bundles(&mut shown, &FsArtifactStore::beside(records.path())?);
+                    emit(&shown)
+                }
                 GraphAction::Next { .. } => emit(&coordinator::next(context, &run)?),
                 GraphAction::Plan { .. } => emit(&coordinator::plan(context, &run)?),
                 GraphAction::Packet { node, .. } => {
@@ -5778,16 +6097,28 @@ fn run(cli: Cli) -> Result<()> {
                     node,
                     reason,
                     agent,
+                    branch,
                     ..
-                } => emit_transition(&coordinator::fail_node(context, &run, node, reason, agent)?),
+                } => {
+                    let response =
+                        coordinator::fail_node(context, &run, node.clone(), reason, agent)?;
+                    emit_transition(&response)?;
+                    bundle_node(&records, &run, &here, &node, branch.as_deref());
+                    Ok(())
+                }
                 GraphAction::Retire {
                     node,
                     reason,
                     agent,
+                    branch,
                     ..
-                } => emit_transition(&coordinator::retire_node(
-                    context, &run, node, reason, agent,
-                )?),
+                } => {
+                    let response =
+                        coordinator::retire_node(context, &run, node.clone(), reason, agent)?;
+                    emit_transition(&response)?;
+                    bundle_node(&records, &run, &here, &node, branch.as_deref());
+                    Ok(())
+                }
                 GraphAction::Rules => Ok(()),
             }
         }

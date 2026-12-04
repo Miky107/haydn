@@ -142,6 +142,19 @@ pub struct Sites {
 }
 
 impl Sites {
+    /// The sites a `mutants` run tallied: only a kill or a survivor is a
+    /// verdict. A mutant that did not build, ran out of time or ran beside an
+    /// unmutated copy that did not pass gave none (ADR 0092, ADR 0099).
+    pub fn from_counts(tally: &crate::honest::MutantTally) -> Self {
+        let no_verdict = tally.non_compiling + tally.timed_out + tally.invalid;
+        Self {
+            mutated: tally.killed + tally.survived + no_verdict,
+            killed: tally.killed,
+            survived: tally.survived,
+            failed_to_build: no_verdict,
+        }
+    }
+
     /// Sites that gave evidence: the check passed or failed on them.
     pub fn evaluated(&self) -> usize {
         self.killed + self.survived
