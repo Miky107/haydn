@@ -248,6 +248,8 @@ Arm a checkpoint on a transition instead with `"transition":"delivery"` or `"tra
 
 Split parallel work into assignments that declare the paths they write, inside the run's scope. An assignment is admitted only when its writes overlap no active assignment and every prerequisite assignment has integrated; otherwise `assignment_not_admitted` lists the overlaps and pending prerequisites, and nothing is recorded.
 
+An assignment may also declare `--reads PATH...`: it is not admitted while an active assignment writes an overlapping path (`pending_writers` names them). `haydn graph` builds on this: its nodes declare reads and writes, dependencies between them are inferred, and a node fires only when every input slot holds a receipt. `haydn graph plan` reports work, span and whether fanning out pays; `graph next` returns what to launch; `graph done` finishes a node only when its receipts exist.
+
 ```json
 {"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"assign","target_ref":"refs/heads/BRANCH","writes":["src/parser"],"resources":[],"prerequisites":[]}}
 ```

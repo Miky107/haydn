@@ -124,7 +124,8 @@
  ],
  "parallel": [
   "work these three tickets in parallel",
-  "split this into slices and run them unattended"
+  "split this into slices and run them unattended",
+  "plan the work as a graph and fan out workers where it pays"
  ],
  "arena": [
   "compete two whole implementations as arms and have an independent judge choose",

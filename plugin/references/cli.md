@@ -55,7 +55,11 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Run one check on the working copy and wait for the result | `check [--store PATH] [--run RUN_UUID] VERIFIER [--subject TREE_ID] [--probe-file LOCAL=PATH]... [--network] [--source FILE -- COMMAND ARGS...]` |
 | Withdraw a publication admission | `publish revoke [--run RUN_UUID]` |
 | Which changed logic do the checks miss? Mutates added lines and runs the check on each | `mutants [--run RUN_UUID] VERIFIER [--base TREE] [--max 8] [--source FILE -- COMMAND ARGS...]` |
-| Admit a slice of parallel work, or retire it | `assignment add [--run RUN_UUID] --into BRANCH --branch WORK_BRANCH --writes PATH... [--after ID]...`; `assignment retire [--run RUN_UUID] --assignment ID REASON` |
+| Admit a slice of parallel work, or retire it | `assignment add [--run RUN_UUID] --into BRANCH --branch WORK_BRANCH --writes PATH... [--reads PATH]... [--after ID]...`; `assignment retire [--run RUN_UUID] --assignment ID REASON` |
+| Tag a journal entry so a graph slot or receipt can name it | `log TEXT [--kind note\|decision\|finding] [--tag TAG] [--run RUN_UUID]`; `--tag request` records the run's request, `--tag intent:CRITERION` on a finding breaks intent |
+| Add a node to the run graph | `graph add [--store PATH] [--run RUN_UUID] --kind KIND --estimate N [--id ID] [--after NODE]... [--slot SLOT]... [--reads PATH]... [--writes PATH]... [--family F] [--criterion ID]... [--output OUT]... [--replaces NODE] TITLE` |
+| What does the graph hold, what is ready, and is fanning out worth it? | `graph show`, `graph next`, `graph plan`, `graph rules` (each takes `--store` and `--run`) |
+| Brief, launch, finish or withdraw a node | `graph packet NODE`; `graph fire NODE --agent ID [--family F]`; `graph done NODE [--commit COMMIT]`; `graph fail NODE REASON`; `graph retire NODE REASON` |
 | Where does a run stand, and what runs next? | `status [--store PATH] [--run RUN_UUID]` |
 | Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] [--run RUN_UUID] [--request-id ID] [--max-transitions N]` |
 | Which review findings does a run hold, and how was each settled? | `findings [--store PATH] --run RUN_UUID` |
