@@ -129,6 +129,8 @@ pub fn start_run(
     repository: &Path,
     scope: Vec<String>,
     instruction_files: Vec<String>,
+    kind: Option<crate::kinds::WorkKind>,
+    description: Option<String>,
 ) -> Result<Response> {
     if context.store.exists()
         && let Ok(open) = current_run(context, repository, None)
@@ -153,6 +155,8 @@ pub fn start_run(
             budgets: Vec::new(),
             deadlines: Vec::new(),
             existing_work: None,
+            work_kind: kind,
+            description,
         },
     };
     dispatch(context, request, None, false)
@@ -418,11 +422,16 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
     let records = context.store.read()?;
     let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
     let mut out = String::new();
+    if let Some(kind) = run.kind {
+        match &run.description {
+            Some(description) => writeln!(out, "Kind: {} ({description})\n", kind.as_str())?,
+            None => writeln!(out, "Kind: {}\n", kind.as_str())?,
+        }
+    }
     let Some(subject) = super::unmet::latest_subject(&run).map(str::to_owned) else {
-        return Ok(format!(
-            "Nothing was checked in this run yet.\n{}",
-            super::observe::journal(records.as_ref(), &run.id)?
-        ));
+        out.push_str("Nothing was checked in this run yet.\n");
+        out.push_str(&super::observe::journal(records.as_ref(), &run.id)?);
+        return Ok(out);
     };
     let short = |tree: &str| tree.chars().take(12).collect::<String>();
     out.push_str(&super::report_gate::improved_text(&run, &subject));

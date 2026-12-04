@@ -141,6 +141,8 @@ fn an_assignment_writes_only_inside_the_run_scope() {
                 budgets: Vec::new(),
                 deadlines: Vec::new(),
                 existing_work: None,
+                work_kind: None,
+                description: None,
             },
         },
         None,

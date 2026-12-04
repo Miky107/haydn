@@ -449,6 +449,14 @@ enum Command {
         scope: Vec<String>,
         #[arg(long)]
         instruction_file: Vec<String>,
+        /// What the work is: a bugfix or a feature must show its checks failing
+        /// first, a refactor that behavior is unchanged, a perf change a
+        /// measurement, and a oneliner stays within one file and a few lines.
+        /// Without a kind the run holds the gates every run has.
+        #[arg(long, value_enum)]
+        kind: Option<Kind>,
+        /// What a oneliner changes, such as "typo in the error message".
+        description: Option<String>,
     },
     /// Summarize, for people, what the run verified on its latest tree and
     /// what is still open; paste it into a pull request or a ticket.
@@ -1549,6 +1557,28 @@ impl From<Require> for haydn_core::reports::Condition {
         match require {
             Require::NoRegression => Self::NoRegression,
             Require::BoyScout => Self::BoyScout,
+        }
+    }
+}
+
+/// The kind of work a run declares at `start` (ADR 0072).
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Kind {
+    Bugfix,
+    Feature,
+    Refactor,
+    Perf,
+    Oneliner,
+}
+
+impl From<Kind> for haydn_core::kinds::WorkKind {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Bugfix => Self::Bugfix,
+            Kind::Feature => Self::Feature,
+            Kind::Refactor => Self::Refactor,
+            Kind::Perf => Self::Perf,
+            Kind::Oneliner => Self::Oneliner,
         }
     }
 }
@@ -2995,6 +3025,8 @@ fn run(cli: Cli) -> Result<()> {
             repo,
             scope,
             instruction_file,
+            kind,
+            description,
         } => {
             let records = run_store(store)?;
             let repository = repo.canonicalize()?;
@@ -3003,6 +3035,8 @@ fn run(cli: Cli) -> Result<()> {
                 &repository,
                 scope,
                 instruction_file,
+                kind.map(Into::into),
+                description,
             )?)
         }
         Command::Check(check) => {

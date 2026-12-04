@@ -55,6 +55,63 @@ pub fn between(repository: &dyn RepositoryView, base: &str, candidate: &str) -> 
     Ok(changed)
 }
 
+/// How many lines the change from `old` to `new` rewrites: for each stretch
+/// of changed lines, the larger of the lines it removes and the lines it
+/// adds, so editing one line is one line, not two.
+pub fn churn(old: &str, new: &str) -> u32 {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    let prefix = old
+        .iter()
+        .zip(&new)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(left, right)| left == right)
+        .count();
+    let (old_mid, new_mid) = (
+        &old[prefix..old.len() - suffix],
+        &new[prefix..new.len() - suffix],
+    );
+    let count = |lines: usize| u32::try_from(lines).unwrap_or(u32::MAX);
+    if (old_mid.len() + 1).saturating_mul(new_mid.len() + 1) > TABLE_LIMIT {
+        return count(old_mid.len().max(new_mid.len()));
+    }
+    let width = new_mid.len() + 1;
+    let mut table = vec![0u32; (old_mid.len() + 1) * width];
+    for i in (0..old_mid.len()).rev() {
+        for j in (0..new_mid.len()).rev() {
+            table[i * width + j] = if old_mid[i] == new_mid[j] {
+                table[(i + 1) * width + j + 1] + 1
+            } else {
+                table[(i + 1) * width + j].max(table[i * width + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let (mut added, mut removed, mut total) = (0usize, 0usize, 0usize);
+    while i < old_mid.len() || j < new_mid.len() {
+        if i < old_mid.len() && j < new_mid.len() && old_mid[i] == new_mid[j] {
+            total += added.max(removed);
+            (added, removed) = (0, 0);
+            i += 1;
+            j += 1;
+        } else if j < new_mid.len()
+            && (i == old_mid.len() || table[i * width + j + 1] >= table[(i + 1) * width + j])
+        {
+            added += 1;
+            j += 1;
+        } else {
+            removed += 1;
+            i += 1;
+        }
+    }
+    count(total + added.max(removed))
+}
+
 /// Whether `[start, end]` meets any of `ranges`.
 pub fn intersects(ranges: &[(u32, u32)], start: u32, end: u32) -> bool {
     ranges
@@ -187,6 +244,21 @@ mod tests {
     fn identical_text_touches_nothing_and_a_new_file_is_whole() {
         assert!(ranges(&lines(3), &lines(3)).is_empty());
         assert_eq!(ranges("", &lines(3)), vec![(1, 3)]);
+    }
+
+    #[test]
+    fn churn_counts_a_rewritten_line_once_and_separate_stretches_apart() {
+        let old = lines(12);
+        assert_eq!(churn(&old, &old), 0);
+        assert_eq!(churn(&old, &old.replace("line 4\n", "changed\n")), 1);
+        assert_eq!(churn(&old, &old.replace("line 4\n", "a\nb\nc\n")), 3);
+        assert_eq!(churn(&old, &old.replace("line 3\n", "")), 1);
+        // One line removed here and another added there: two stretches.
+        let moved = old
+            .replace("line 3\n", "")
+            .replace("line 9\n", "line 9\nextra\n");
+        assert_eq!(churn(&old, &moved), 2);
+        assert_eq!(churn("", &lines(3)), 3);
     }
 
     #[test]

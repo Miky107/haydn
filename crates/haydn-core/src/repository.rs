@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::artifacts::RetentionPolicy;
 use crate::gates::{GateModes, HookPolicy};
 use crate::isolation::{RuntimeReadiness, VerificationPolicy};
-use crate::{Result, cases, catalog, commands, generated, limits, reports};
+use crate::{Result, cases, catalog, commands, generated, kinds, limits, reports};
 
 mod workflow;
 pub use workflow::{BoundWorkflow, Stage, Workflow};
@@ -276,6 +276,8 @@ struct Bindings {
     retention: Option<RetentionPolicy>,
     /// `[report.bars]`: the bars a report gate holds touched units to.
     report: Option<ReportPolicy>,
+    /// `[work_kinds]`: what a `oneliner` may change (ADR 0072).
+    work_kinds: Option<kinds::Limits>,
     /// The preset beneath this policy, pinned by version or digest.
     preset: Option<catalog::PresetPin>,
     /// Extensions beneath this policy, each pinned by version or digest.
@@ -366,6 +368,7 @@ fn discover_tree(
         workflow: None,
         retention: None,
         report_bars: reports::Bars::default(),
+        work_kind_limits: kinds::Limits::default(),
         catalog: None,
         verification: None,
         gates: GateModes::default(),
@@ -600,6 +603,9 @@ fn merge_policies(
                     Ok(bars) => discovery.report_bars = bars,
                     Err(error) => discovery.diagnostics.push(format!("{source}: {error}")),
                 }
+            }
+            if let Some(limits) = bindings.work_kinds {
+                discovery.work_kind_limits = limits;
             }
             if let Some((applied, conflicts)) = bindings.applied {
                 for conflict in &conflicts {
@@ -964,6 +970,9 @@ pub struct RepositoryPolicy {
     /// The bars of `[report.bars]`; the defaults when the policy sets none.
     #[serde(skip_serializing_if = "reports::Bars::is_default")]
     pub report_bars: reports::Bars,
+    /// What `[work_kinds]` lets a oneliner change; the defaults when unset.
+    #[serde(skip_serializing_if = "kinds::Limits::is_default")]
+    pub work_kind_limits: kinds::Limits,
     /// The preset and extensions the root policy applied beneath itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub catalog: Option<catalog::Applied>,

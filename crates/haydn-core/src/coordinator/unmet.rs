@@ -101,6 +101,9 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
         let agent = reason != super::criteria::UNATTESTED;
         push(GateClass::Criteria, &requirement, reason, agent);
     }
+    for (requirement, reason) in super::kinds::shortfalls(run, latest_subject(run)) {
+        push(GateClass::Criteria, &requirement, reason, true);
+    }
     let Some(policy) = &run.delivery_policy else {
         return unmet;
     };
@@ -142,7 +145,7 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
         let gate = delivery::gate_of(run, required).unwrap_or(GateClass::Verification);
         push(gate, required, reason, true);
     }
-    if policy.independent_review {
+    if policy.independent_review && !super::kinds::waives_review(run) {
         let reason = match subject {
             Some(subject) => review_for_delivery(run, subject).err(),
             None => Some("review_missing"),

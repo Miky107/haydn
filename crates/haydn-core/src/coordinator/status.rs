@@ -21,6 +21,12 @@ pub struct StatusReport {
     run_id: String,
     store_id: Option<String>,
     revision: String,
+    /// The kind of work declared at `start`, which selects delivery gates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<crate::kinds::WorkKind>,
+    /// What a oneliner changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
     ownership: Ownership,
     status: RunStatus,
     /// Armed and held checkpoints, in the order they were armed.
@@ -351,6 +357,8 @@ pub fn status(
         run_id: run.id.clone(),
         store_id: records.store_id()?,
         revision: run.revision.to_string(),
+        kind: run.kind,
+        description: run.description.clone(),
         status: RunStatus::of(&run, &ownership, records.archive(run_id)?.is_some()),
         holds,
         current_attempt: attempt.map(|attempt| CurrentAttempt {

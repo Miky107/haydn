@@ -21,6 +21,7 @@ pub mod gates;
 pub mod generated;
 pub mod hooks;
 pub mod isolation;
+pub mod kinds;
 pub mod limits;
 pub mod mutation;
 pub mod notes;

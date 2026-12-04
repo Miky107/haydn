@@ -262,6 +262,30 @@ pub fn hint(reason: &str) -> &'static str {
         "criterion_never_failed" => {
             "Its check never failed in this run; run it on a tree without the change, or add the criterion as existing behavior."
         }
+        "bugfix_not_red_to_green" => {
+            "A bugfix needs a criterion whose check failed on the base tree and passes on the candidate; run it on the base with `haydn check VERIFIER --subject BASE_TREE`, then on the candidate."
+        }
+        "feature_needs_criteria" => {
+            "A feature needs the behavior recorded first; add each with `haydn criterion add`."
+        }
+        "feature_not_red_first" => {
+            "Its check never failed before it passed; run it on a tree without the change, then on the candidate."
+        }
+        "refactor_needs_checks" => {
+            "A refactor needs the checks that show behavior unchanged; add one with `haydn criterion add --check VERIFIER` or require a verifier."
+        }
+        "refactor_not_on_both_trees" => {
+            "The same check must pass on the base tree and the candidate; run `haydn check VERIFIER --subject BASE_TREE` and on the candidate."
+        }
+        "refactor_outcomes_changed" => {
+            "A refactor must leave every test outcome as it was; the JUnit delta shows cases that changed or disappeared."
+        }
+        "perf_not_measured" => {
+            "A perf change needs a baseline-versus-candidate measurement: `haydn performance record` for both roles, or the same check run twice on each tree."
+        }
+        "oneliner_too_large" => {
+            "A oneliner changes one file and a few lines; the blocker says how far this one goes."
+        }
         "report_not_compared" => {
             "The verifier's receipt has not been compared with the base's; run `haydn check VERIFIER`."
         }

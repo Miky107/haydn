@@ -220,6 +220,99 @@ fn observed(attempt: &Attempt, verifier: &str, case: Option<&str>) -> Option<boo
     }
 }
 
+impl Criterion {
+    /// The check that proves it by passing and, when it needs a first
+    /// failure, failing: not one that compares a report, not an attestation,
+    /// not behavior that already held, and not one the operator dropped.
+    fn failing_first(&self) -> Option<(&str, Option<&str>)> {
+        match &self.proof {
+            Proof::Check {
+                verifier,
+                case,
+                require: None,
+            } if !self.existing_behavior && self.dropped.is_none() => {
+                Some((verifier, case.as_deref()))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Whether the criterion's check failed on a tree other than `subject` and
+/// then passed on `subject`, by the very same command. `on` limits where it
+/// must have failed; `ordered` asks that the failing attempt came first.
+fn red_to_green(
+    run: &Run,
+    verifier: &str,
+    case: Option<&str>,
+    subject: &str,
+    on: Option<&str>,
+    ordered: bool,
+) -> bool {
+    let counts = |attempt: &Attempt| {
+        !attempt.probe && (attempt.source == ".haydn.toml" || run.bindings.is_empty())
+    };
+    run.attempts.iter().enumerate().any(|(late, green)| {
+        counts(green)
+            && green.subject == subject
+            && observed(green, verifier, case) == Some(true)
+            && run.attempts.iter().enumerate().any(|(early, red)| {
+                counts(red)
+                    && red.subject != subject
+                    && on.is_none_or(|tree| red.subject == tree)
+                    && red.binding == green.binding
+                    && (!ordered || early < late)
+                    && observed(red, verifier, case) == Some(false)
+            })
+    })
+}
+
+/// Whether some criterion's check failed on the run's base tree and passes
+/// on `subject`: a defect shown, then fixed.
+pub(super) fn fixes_a_defect(run: &Run, subject: &str) -> bool {
+    run.criteria.iter().any(|criterion| {
+        criterion.failing_first().is_some_and(|(verifier, case)| {
+            red_to_green(run, verifier, case, subject, Some(&run.baseline), false)
+        })
+    })
+}
+
+/// The criteria whose checks did not fail before they passed on `subject`.
+pub(super) fn passed_without_failing_first(run: &Run, subject: &str) -> Vec<String> {
+    run.criteria
+        .iter()
+        .filter(|criterion| {
+            criterion.failing_first().is_some_and(|(verifier, case)| {
+                !red_to_green(run, verifier, case, subject, None, true)
+            })
+        })
+        .map(|criterion| criterion.id.clone())
+        .collect()
+}
+
+/// Whether the run holds an open criterion.
+pub(super) fn any_open(run: &Run) -> bool {
+    run.criteria
+        .iter()
+        .any(|criterion| criterion.dropped.is_none())
+}
+
+/// The verifiers the open criteria are proved by.
+pub(super) fn verifiers(run: &Run) -> Vec<&str> {
+    let mut found: Vec<&str> = run
+        .criteria
+        .iter()
+        .filter(|criterion| criterion.dropped.is_none())
+        .filter_map(|criterion| match &criterion.proof {
+            Proof::Check { verifier, .. } => Some(verifier.as_str()),
+            Proof::Attestation { .. } => None,
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
 /// Why `criterion` is unmet on `subject`, or `None` when it is met.
 fn shortfall(run: &Run, criterion: &Criterion, subject: Option<&str>) -> Option<&'static str> {
     match &criterion.proof {
@@ -257,7 +350,7 @@ fn shortfall(run: &Run, criterion: &Criterion, subject: Option<&str>) -> Option<
             let Some(first) = passed.next() else {
                 return Some(UNVERIFIED);
             };
-            if criterion.existing_behavior {
+            if criterion.existing_behavior || run.kind == Some(crate::kinds::WorkKind::Oneliner) {
                 return None;
             }
             // A check that never failed shows nothing about new behavior, and

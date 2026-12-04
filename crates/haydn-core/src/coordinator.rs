@@ -16,6 +16,7 @@ mod findings;
 mod generation;
 mod hook;
 mod kept;
+mod kinds;
 mod lease;
 mod limits;
 mod obligations;
@@ -217,6 +218,15 @@ struct Run {
     /// The bars of `[report.bars]` when the run opened or its policy last changed.
     #[serde(default, skip_serializing_if = "crate::reports::Bars::is_default")]
     report_bars: crate::reports::Bars,
+    /// The kind of work declared at `start`; none keeps the gates every run has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<crate::kinds::WorkKind>,
+    /// What a oneliner changes, in its own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    /// What `[work_kinds]` lets a oneliner change when the run opened or its policy last changed.
+    #[serde(default, skip_serializing_if = "crate::kinds::Limits::is_default")]
+    work_kind_limits: crate::kinds::Limits,
     /// Each report verifier's comparison with its base, newest last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     report_gates: Vec<report_gate::ReportGate>,
@@ -1128,12 +1138,29 @@ fn submit(
             budgets,
             deadlines,
             existing_work,
+            work_kind: kind,
+            description,
         } => {
             if run_id.is_some() || expected_revision.is_some() {
                 return Ok(refuse(
                     Disposition::Conflict,
                     "opening a run takes no existing run or revision",
                 ));
+            }
+            if description.is_some() && kind.is_none() {
+                return Ok(reject(
+                    "a description goes with a kind; run `haydn start --kind oneliner \"what it changes\"`",
+                ));
+            }
+            if kind == Some(crate::kinds::WorkKind::Oneliner) && description.is_none() {
+                return Ok(reject(
+                    "a oneliner says what it changes; run `haydn start --kind oneliner \"what it changes\"`",
+                ));
+            }
+            if let Some(text) = &description
+                && let Err(why) = crate::kinds::description(text)
+            {
+                return Ok(reject(why));
             }
             let repo = context.repositories.open(&repository)?;
             let baseline = repo.tree(&baseline)?;
@@ -1190,6 +1217,9 @@ fn submit(
                 kept_inputs: Vec::new(),
                 retention: discovery.retention,
                 report_bars: discovery.report_bars,
+                kind,
+                description,
+                work_kind_limits: discovery.work_kind_limits,
                 report_gates: Vec::new(),
                 report_waivers: Vec::new(),
                 qualifications: Vec::new(),

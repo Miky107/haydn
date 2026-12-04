@@ -703,6 +703,8 @@ impl World {
                     budgets,
                     deadlines,
                     existing_work: None,
+                    work_kind: None,
+                    description: None,
                 },
             },
             None,

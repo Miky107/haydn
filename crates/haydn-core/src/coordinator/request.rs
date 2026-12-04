@@ -133,6 +133,12 @@ pub(super) enum Input {
         /// run must preserve.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         existing_work: Option<String>,
+        /// The kind of work, which selects delivery gates (ADR 0072).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        work_kind: Option<crate::kinds::WorkKind>,
+        /// What a oneliner changes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
     },
     Reserve {
         verifier: String,

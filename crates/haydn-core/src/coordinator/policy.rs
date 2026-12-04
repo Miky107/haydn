@@ -236,6 +236,7 @@ pub(super) fn apply_policy_change(
     run.policy_conflicts = discovery.conflicts;
     run.gates = discovery.gates;
     run.report_bars = discovery.report_bars;
+    run.work_kind_limits = discovery.work_kind_limits;
     run.hooks = discovery.hooks;
     let policy_revision = PolicyRevision {
         request_id: request_id.to_owned(),

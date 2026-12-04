@@ -179,7 +179,9 @@ pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
         "external_approvals" | "external_checks" => Some(GateClass::ExternalApprovals),
         "delivery_policy" | "target" | "policy" | "task_revision" => None,
         _ if requirement.starts_with("finding:") => Some(GateClass::Findings),
-        _ if requirement.starts_with("criterion:") => Some(GateClass::Criteria),
+        _ if requirement.starts_with("criterion:") || requirement.starts_with("kind:") => {
+            Some(GateClass::Criteria)
+        }
         _ if requirement.starts_with("ratchet:") => Some(GateClass::Verification),
         _ if run
             .bindings
@@ -398,6 +400,17 @@ fn acceptance(
     for (requirement, reason) in super::criteria::unmet(run, Some(&subject)) {
         evidence.block(requirement, reason);
     }
+    for (requirement, reason) in super::kinds::shortfalls(run, Some(&subject)) {
+        evidence.block(requirement, reason);
+    }
+    if let Some(hint) = super::kinds::too_large(repository, run, &subject)? {
+        evidence.blockers.push(DeliveryBlocker {
+            requirement: "kind:oneliner".to_owned(),
+            reason: super::kinds::TOO_LARGE.to_owned(),
+            hint,
+            isolation: None,
+        });
+    }
     if super::task::pending(run) {
         evidence.block("task_revision", "operator_decision_pending");
     }
@@ -463,7 +476,7 @@ fn acceptance(
             }
         }
     }
-    if policy.independent_review {
+    if policy.independent_review && !super::kinds::waives_review(run) {
         match review_for_delivery(run, &evidence.subject) {
             Ok(id) => evidence.independent_evaluation_id = Some(id.to_owned()),
             Err(reason) => evidence.block("independent_review", reason),
