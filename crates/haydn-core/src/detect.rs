@@ -44,6 +44,9 @@ pub enum Detector {
     ResearchFirst,
     RepeatedCorrection,
     DocOnlyRepeat,
+    /// What a starting session was told, kept so it is not told again
+    /// (ADR 0081).
+    SessionAdvice,
 }
 
 /// A detector's decision and what it was about. A decision with a scope
@@ -785,9 +788,12 @@ pub fn role_for(description: &str) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
-/// A delegation launched without a Haydn role while a run is bound.
+/// A delegation launched without a Haydn role while a run is bound. The
+/// same advice is given once per session: a second delegation that fits the
+/// same role hears nothing more.
 pub fn generic_delegate(
     situation: &Situation,
+    events: &[Event],
     subagent_type: Option<&str>,
     description: &str,
 ) -> Verdict {
@@ -796,18 +802,23 @@ pub fn generic_delegate(
     let Some(run) = situation.run().filter(|_| generic) else {
         return Verdict::allow(SELF);
     };
+    let role = role_for(description);
+    let scope = format!("{}:{}", run.id, role.unwrap_or("any"));
+    if events.iter().any(|event| event.decided(SELF, &scope)) {
+        return Verdict::allow(SELF);
+    }
     let roles = ROLES
         .iter()
         .map(|(name, _)| format!("`{name}`"))
         .collect::<Vec<_>>()
         .join(", ");
-    let advice = match role_for(description) {
+    let advice = match role {
         Some(role) => format!("this work fits `{role}`; launch it with that agent type"),
         None => format!("launch it with the Haydn role that fits: {roles}"),
     };
     Verdict {
         detector: SELF,
-        scope: String::new(),
+        scope,
         decision: Decision::Inject(format!(
             "Haydn run {} is open, and this delegated agent has no Haydn role: {advice}, so it works within the run's criteria and scope.",
             run.id
@@ -909,6 +920,25 @@ pub fn doc_only_repeat(events: &[Event]) -> Verdict {
         };
     }
     Verdict::allow(SELF)
+}
+
+/// The scope under which a message to a starting session is kept: its
+/// digest, so the same words are the same scope.
+pub fn advice_scope(message: &str) -> String {
+    let digest = crate::artifacts::digest(message.as_bytes());
+    digest["sha256:".len()..]
+        .chars()
+        .take(16)
+        .collect::<String>()
+}
+
+/// Whether the session was already told `message`. A session that has just
+/// been compacted lost it from its context, so the caller says it again.
+pub fn already_told(events: &[Event], message: &str) -> bool {
+    let scope = advice_scope(message);
+    events
+        .iter()
+        .any(|event| event.decided(Detector::SessionAdvice, &scope))
 }
 
 /// What to say after an edit was recorded.
@@ -1232,25 +1262,52 @@ mod tests {
     }
 
     #[test]
+    fn the_same_delegation_advice_is_given_once_per_session() {
+        let situation = bound(vec![], false, "t");
+        let first = generic_delegate(&situation, &[], None, "Review the diff");
+        assert!(!first.allows());
+        let told = [decided(Detector::GenericDelegate, &first.scope)];
+        assert!(generic_delegate(&situation, &told, None, "Audit the diff").allows());
+        // Advice for another role is new.
+        assert!(!generic_delegate(&situation, &told, None, "Fix the parser").allows());
+    }
+
+    #[test]
+    fn a_message_already_told_is_not_told_again() {
+        let message = "Haydn run r is open for this checkout.";
+        let told = [decided(Detector::SessionAdvice, &advice_scope(message))];
+        assert!(already_told(&told, message));
+        assert!(!already_told(
+            &told,
+            "Haydn has open runs for this repository."
+        ));
+        assert!(!already_told(&[], message));
+        assert_eq!(advice_scope(message).len(), 16);
+    }
+
+    #[test]
     fn a_generic_delegate_under_a_run_is_pointed_to_a_role() {
         let situation = bound(vec![], false, "t");
         for kind in [None, Some("general-purpose"), Some("")] {
-            let verdict = generic_delegate(&situation, kind, "Review the diff for regressions");
+            let verdict =
+                generic_delegate(&situation, &[], kind, "Review the diff for regressions");
             assert!(message(&verdict).contains("`haydn-reviewer`"), "{kind:?}");
             assert!(matches!(verdict.decision, Decision::Inject(_)));
-            assert_eq!(verdict.scope, "");
+            // The advice is kept per run and role, so it is not repeated.
+            assert_eq!(verdict.scope, "run-1:haydn-reviewer");
         }
         assert!(
-            message(&generic_delegate(&situation, None, "Fix the parser"))
+            message(&generic_delegate(&situation, &[], None, "Fix the parser"))
                 .contains("`haydn-implementer`")
         );
         assert!(
-            message(&generic_delegate(&situation, None, "hello")).contains("`haydn-investigator`")
+            message(&generic_delegate(&situation, &[], None, "hello"))
+                .contains("`haydn-investigator`")
         );
-        assert!(generic_delegate(&situation, Some("haydn-reviewer"), "review").allows());
-        assert!(generic_delegate(&situation, Some("Explore"), "find files").allows());
-        assert!(generic_delegate(&with(Binding::None, None), None, "review").allows());
-        assert!(generic_delegate(&with(Binding::Ambiguous, None), None, "review").allows());
+        assert!(generic_delegate(&situation, &[], Some("haydn-reviewer"), "review").allows());
+        assert!(generic_delegate(&situation, &[], Some("Explore"), "find files").allows());
+        assert!(generic_delegate(&with(Binding::None, None), &[], None, "review").allows());
+        assert!(generic_delegate(&with(Binding::Ambiguous, None), &[], None, "review").allows());
     }
 
     #[test]

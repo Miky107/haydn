@@ -375,6 +375,7 @@ pub(super) fn observe(
             ..
         } => vec![detect::generic_delegate(
             &situation,
+            &events,
             subagent_type.as_deref(),
             description,
         )],
@@ -853,6 +854,59 @@ pub(super) fn researched_text(records: &dyn Records, run: &Run) -> Result<String
     }
     out.push('\n');
     Ok(out)
+}
+
+/// What a starting session is told that it was not already told in this
+/// session (ADR 0081). A message is kept once said, so a session that
+/// resumes or restarts is not given the same words twice. A session the
+/// host has just compacted lost them from its context, so it hears them
+/// again. Without a session identifier nothing is known, so nothing is held back.
+pub(super) fn fresh_advice(
+    store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
+    clock: &dyn Clock,
+    cwd: &Path,
+    session: Option<&str>,
+    compacted: bool,
+    messages: Vec<String>,
+) -> Result<Vec<String>> {
+    let Some(session) = session.filter(|_| !messages.is_empty() && store.exists()) else {
+        return Ok(messages);
+    };
+    let repo = repositories
+        .open(cwd)
+        .ok()
+        .map(|repository| repository.root().to_string_lossy().into_owned());
+    let tx = store.begin()?;
+    let events = session_events(tx.as_ref(), session, None, repo.as_deref())?;
+    let filing = Filing {
+        tx: tx.as_ref(),
+        session,
+        run: None,
+        repo: repo.as_deref(),
+        tree: None,
+        at_ms: clock.now_ms(),
+    };
+    let mut fresh = Vec::new();
+    for message in messages {
+        if !compacted && detect::already_told(&events, &message) {
+            continue;
+        }
+        let scope = detect::advice_scope(&message);
+        filing.file(
+            format!(
+                "decision:{}:{scope}",
+                detector_name(Detector::SessionAdvice)
+            ),
+            Observation::Decision {
+                detector: Detector::SessionAdvice,
+                scope,
+            },
+        )?;
+        fresh.push(message);
+    }
+    tx.commit()?;
+    Ok(fresh)
 }
 
 /// What a starting session still owes: reminders a stop left behind, each

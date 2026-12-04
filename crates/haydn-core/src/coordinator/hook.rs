@@ -99,7 +99,7 @@ pub fn hook(
             },
             observer,
         ),
-        (HookEvent::SessionStart { .. }, verdict) => {
+        (HookEvent::SessionStart { compacted }, verdict) => {
             if observer.answers {
                 observe::announce_answers(store, repositories, clock, cwd, observer.session)?;
             }
@@ -109,6 +109,26 @@ pub fn hook(
             {
                 observe::record_model(store, repositories, clock, cwd, session, model)?;
             }
+            // What the session was already told is not told again (ADR 0081).
+            let verdict = match verdict {
+                HookVerdict::Advise(said) => {
+                    let fresh = observe::fresh_advice(
+                        store,
+                        repositories,
+                        clock,
+                        cwd,
+                        observer.session,
+                        *compacted,
+                        said.lines().map(str::to_owned).collect(),
+                    )?;
+                    if fresh.is_empty() {
+                        HookVerdict::Allow
+                    } else {
+                        HookVerdict::Advise(fresh.join("\n"))
+                    }
+                }
+                other => other,
+            };
             let reminders = if store.exists() {
                 observe::start_reminders(store, repositories, clock, cwd, observer.session)?
             } else {
