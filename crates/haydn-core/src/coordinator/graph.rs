@@ -60,6 +60,7 @@ impl<'a> Seen<'a> {
                 because,
                 instead,
                 tag: Some(tag),
+                ..
             } = record.event.observation
             {
                 journal.push((
@@ -116,6 +117,11 @@ impl graph::Observations for Seen<'_> {
                         Outcome::Failing
                     }
                 }),
+            // A comparison is passing once its measurements and verdict are
+            // there; until then nothing was observed, so it is not failing.
+            Proof::Comparison { .. } => criteria::shortfall(self.run, criterion, Some(subject))
+                .is_none()
+                .then_some(Outcome::Passing),
         }
     }
 
@@ -485,6 +491,7 @@ pub(super) fn fire(
                 because: None,
                 instead: None,
                 tag: Some(format!("fired:{node}")),
+                attached: crate::detect::Attached::default(),
             },
             repo: None,
             tree: None,

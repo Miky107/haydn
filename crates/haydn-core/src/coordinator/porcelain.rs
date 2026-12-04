@@ -164,6 +164,7 @@ pub fn start_run(
 }
 
 /// Admit one slice of parallel work.
+#[allow(clippy::too_many_arguments)]
 pub fn assign(
     context: RunContext<'_>,
     run_id: &str,

@@ -100,6 +100,7 @@ fn an_assignment_that_reads_what_active_work_writes_waits_for_it() {
                 resources: Vec::new(),
                 prerequisites: Vec::new(),
                 work_branch: None,
+                arm: None,
             },
         )
     };
@@ -142,6 +143,7 @@ fn a_glob_that_leaves_the_repository_is_not_read() {
             resources: Vec::new(),
             prerequisites: Vec::new(),
             work_branch: None,
+            arm: None,
         },
     );
     assert!(matches!(refused.disposition, Disposition::Rejected(_)));

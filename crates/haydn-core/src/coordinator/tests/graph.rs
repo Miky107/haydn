@@ -69,6 +69,7 @@ fn log(world: &World, run: &str, text: &str, tag: &str) {
             instead: None,
             tag: Some(tag.into()),
         },
+        &|_| None,
     )
     .unwrap();
 }

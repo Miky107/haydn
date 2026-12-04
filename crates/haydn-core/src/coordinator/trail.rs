@@ -272,6 +272,7 @@ fn event_row(
             because,
             instead,
             attached,
+            tag: _,
         } if own => row(
             match entry {
                 EntryKind::Note => "note",
@@ -498,6 +499,7 @@ mod tests {
                         receipt: Some("a1".to_owned()),
                         result: Some(CheckResult::Failed),
                     },
+                    tag: None,
                 },
             ),
             // Not part of the trail: a detector's note, another run's entry.
@@ -518,6 +520,7 @@ mod tests {
                     because: None,
                     instead: None,
                     attached: Attached::default(),
+                    tag: None,
                 },
             ),
             record(90, Some("r"), Observation::Report),
@@ -628,6 +631,7 @@ mod tests {
                 because: None,
                 instead: None,
                 attached: Attached::default(),
+                tag: None,
             },
         ));
         let text = render(&rows("r", &records, &[]), TrailFormat::Markdown);
