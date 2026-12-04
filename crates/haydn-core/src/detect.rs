@@ -47,6 +47,7 @@ pub enum Detector {
     /// What a starting session was told, kept so it is not told again
     /// (ADR 0081).
     SessionAdvice,
+    NoRecord,
 }
 
 /// A detector's decision and what it was about. A decision with a scope
@@ -214,8 +215,8 @@ pub enum Observation {
         /// The hypothesis a decision keeps despite its receipts (ADR 0079).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hypothesis: Option<String>,
-        /// Where a finding came from (ADR 0080): a pull request, a commit,
-        /// a URL or `path:line`.
+        /// Where a finding came from (ADR 0080, ADR 0086): a pull request, a
+        /// commit, a URL, `path:line` or `transcript:SESSION_ID`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
     },
@@ -260,6 +261,9 @@ pub enum Observation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         asked: Option<String>,
     },
+    /// `haydn recall` ran: the agent looked at the project's whole record
+    /// before saying what it holds (ADR 0086).
+    Recall,
     /// A check finished on the event's tree. The attempt holds the receipt
     /// and the result; the event puts it in time for the trail.
     Check { verifier: String, attempt: String },
@@ -291,6 +295,7 @@ impl Observation {
             Self::Decision { .. } => "decision",
             Self::Answers => "answers",
             Self::Model { .. } => "model",
+            Self::Recall => "recall",
         }
     }
 }
@@ -703,40 +708,120 @@ fn is_decision(observation: &Observation) -> bool {
 }
 
 /// Reminders a stop left for the next hook that can reach the model: those
-/// still unanswered by a logged decision and not yet delivered.
+/// still unanswered and not yet delivered.
 pub fn pending_reminders(events: &[Event]) -> Vec<Verdict> {
-    const SELF: Detector = Detector::UnrecordedChoice;
+    let mut pending = pending_of(events, Detector::UnrecordedChoice, REMINDER, is_decision);
+    pending.extend(pending_of(events, Detector::NoRecord, NO_RECORD, is_recall));
+    pending
+}
+
+fn is_recall(observation: &Observation) -> bool {
+    matches!(observation, Observation::Recall)
+}
+
+fn pending_of(
+    events: &[Event],
+    detector: Detector,
+    message: &str,
+    answers: fn(&Observation) -> bool,
+) -> Vec<Verdict> {
     let delivered = |scope: &str| {
         events
             .iter()
-            .any(|event| event.decided(SELF, &format!("delivered:{scope}")))
+            .any(|event| event.decided(detector, &format!("delivered:{scope}")))
     };
     let mut pending = Vec::new();
     for (at, event) in events.iter().enumerate() {
         let Observation::Decision {
-            detector: SELF,
+            detector: seen,
             scope,
         } = &event.observation
         else {
             continue;
         };
-        if scope.starts_with("delivered:") || delivered(scope) {
+        if *seen != detector || scope.starts_with("delivered:") || delivered(scope) {
             continue;
         }
-        let answered = events[at..]
-            .iter()
-            .any(|later| is_decision(&later.observation));
+        let answered = events[at..].iter().any(|later| answers(&later.observation));
         pending.push(Verdict {
-            detector: SELF,
+            detector,
             scope: format!("delivered:{scope}"),
             decision: if answered {
                 Decision::Allow
             } else {
-                Decision::Inject(REMINDER.to_owned())
+                Decision::Inject(message.to_owned())
             },
         });
     }
     pending
+}
+
+/// Whether prose says that something was never recorded, or that there is
+/// no record of it.
+pub fn says_no_record(reply: &str) -> bool {
+    const PHRASES: [&str; 26] = [
+        "never recorded",
+        "never been recorded",
+        "never logged",
+        "not recorded",
+        "not been recorded",
+        "wasn't recorded",
+        "isn't recorded",
+        "weren't recorded",
+        "nothing recorded",
+        "nothing was recorded",
+        "nothing is recorded",
+        "no record",
+        "no records",
+        "no recorded",
+        "no trace of",
+        "no hay registro",
+        "no hay registros",
+        "no existe registro",
+        "no existen registros",
+        "sin registro",
+        "nunca se registró",
+        "nunca se registro",
+        "nunca fue registrado",
+        "no se registró",
+        "no quedó registrado",
+        "no está registrado",
+    ];
+    let lowered = reply.to_lowercase();
+    let words: Vec<&str> = lowered
+        .split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '’'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let words: Vec<String> = words.iter().map(|word| word.replace('’', "'")).collect();
+    PHRASES.iter().any(|phrase| {
+        let wanted: Vec<&str> = phrase.split(' ').collect();
+        words.windows(wanted.len()).any(|window| {
+            window
+                .iter()
+                .zip(&wanted)
+                .all(|(seen, wanted)| seen == wanted)
+        })
+    })
+}
+
+const NO_RECORD: &str = "Haydn: your last reply says something was never recorded, and no `haydn recall` ran in this session. Run `haydn recall` and sweep the shared record (PRs, issues, channels, docs, error tracking, with your own tools) before saying there is no record, and keep what you find with `haydn log --kind finding --source SRC`.";
+
+/// A reply that says nothing was recorded, in a session that did not run
+/// `haydn recall`. It only reminds, once per session.
+pub fn no_record(events: &[Event], reply: &str) -> Verdict {
+    const SELF: Detector = Detector::NoRecord;
+    const SCOPE: &str = "no-record";
+    if !says_no_record(reply)
+        || events.iter().any(|event| is_recall(&event.observation))
+        || events.iter().any(|event| event.decided(SELF, SCOPE))
+    {
+        return Verdict::allow(SELF);
+    }
+    Verdict {
+        detector: SELF,
+        scope: SCOPE.to_owned(),
+        decision: Decision::Inject(NO_RECORD.to_owned()),
+    }
 }
 
 /// The Haydn roles a delegation can name, with the words that point to each.
@@ -988,6 +1073,7 @@ pub fn at_stop(
         stale_report(situation, events),
         cited_without_loading(situation, events, reply, shipped),
         unrecorded_choice(situation, events, reply),
+        no_record(events, reply),
     ]
     .into_iter()
     .filter(|verdict| !verdict.allows())
@@ -1409,6 +1495,7 @@ mod tests {
                 text: "keep the flag".to_owned(),
                 because: Some("callers use it".to_owned()),
                 instead: None,
+                source: None,
                 attached: Attached::default(),
                 tag: None,
                 hypothesis: None,
@@ -1424,6 +1511,7 @@ mod tests {
                 text: "keep the flag".to_owned(),
                 because: None,
                 instead: None,
+                source: None,
                 attached: Attached::default(),
                 tag: None,
                 hypothesis: None,
@@ -1454,6 +1542,7 @@ mod tests {
                 text: "c".to_owned(),
                 because: Some("b".to_owned()),
                 instead: None,
+                source: None,
                 attached: Attached::default(),
                 tag: None,
                 hypothesis: None,
@@ -1615,6 +1704,83 @@ mod tests {
     }
 
     #[test]
+    fn prose_that_says_nothing_was_recorded_is_recognized() {
+        for said in [
+            "That was never recorded anywhere.",
+            "There is no record of that decision.",
+            "I found no records for this.",
+            "Nothing was recorded about the outage.",
+            "It wasn't recorded, as far as I can tell.",
+            "It wasn’t recorded.",
+            "No hay registro de ese cambio.",
+            "Eso nunca se registró.",
+        ] {
+            assert!(says_no_record(said), "{said}");
+        }
+        for said in [
+            "I recorded the decision.",
+            "The recorder is on the shelf.",
+            "There is a record of it in the journal.",
+            "Records exist for each run.",
+            "Done.",
+        ] {
+            assert!(!says_no_record(said), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_reply_with_no_record_and_no_recall_injects_once_per_session() {
+        let said = "There is no record of that.";
+        let verdict = no_record(&[], said);
+        assert_eq!(verdict.detector, Detector::NoRecord);
+        let Decision::Inject(text) = &verdict.decision else {
+            panic!("{verdict:?}");
+        };
+        assert!(text.contains("haydn recall"));
+        assert!(text.contains("sweep the shared record"));
+        assert!(!verdict.scope.is_empty());
+        // Said once: the decision the caller records silences the next one.
+        let told = [decided(Detector::NoRecord, &verdict.scope)];
+        assert!(no_record(&told, said).allows());
+        // A reply that claims nothing of the sort is left alone.
+        assert!(no_record(&[], "All done.").allows());
+    }
+
+    #[test]
+    fn a_recall_in_the_session_keeps_the_detector_silent() {
+        let said = "Nothing was recorded for that.";
+        let recalled = [event(Observation::Recall)];
+        assert!(no_record(&recalled, said).allows());
+        // Recall after the reply answers a reminder still waiting to be delivered.
+        let stop = [
+            decided(Detector::NoRecord, "no-record"),
+            event(Observation::Recall),
+        ];
+        let pending = pending_reminders(&stop);
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].allows());
+        // Without one, the reminder waits for the next hook and goes out once.
+        let waiting = [decided(Detector::NoRecord, "no-record")];
+        let pending = pending_reminders(&waiting);
+        assert!(matches!(pending[0].decision, Decision::Inject(_)));
+        let delivered = [
+            waiting[0].clone(),
+            decided(Detector::NoRecord, &pending[0].scope),
+        ];
+        assert!(pending_reminders(&delivered).is_empty());
+    }
+
+    #[test]
+    fn the_stop_aggregate_includes_the_no_record_reminder() {
+        let none = with(Binding::None, None);
+        let verdicts = at_stop(&none, &[], Some("There is no record of it."), None);
+        assert_eq!(
+            verdicts.iter().map(|v| v.detector).collect::<Vec<_>>(),
+            [Detector::NoRecord]
+        );
+    }
+
+    #[test]
     fn observations_round_trip_through_their_stored_form() {
         for observation in [
             Observation::Edit {
@@ -1645,6 +1811,7 @@ mod tests {
                 text: "c".to_owned(),
                 because: Some("b".to_owned()),
                 instead: Some("i".to_owned()),
+                source: None,
                 attached: Attached {
                     commit: Some("c0".to_owned()),
                     receipt: Some("a1".to_owned()),
@@ -1674,6 +1841,7 @@ mod tests {
                 doc_rule: Some("r".to_owned()),
                 step: None,
             },
+            Observation::Recall,
             Observation::Decision {
                 detector: Detector::StaleReport,
                 scope: "t".to_owned(),

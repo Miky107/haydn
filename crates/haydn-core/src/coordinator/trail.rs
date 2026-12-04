@@ -497,6 +497,7 @@ mod tests {
                     text: "keep the\tflag\nfor now".to_owned(),
                     because: Some("callers use it".to_owned()),
                     instead: Some("remove it".to_owned()),
+                    source: None,
                     attached: Attached {
                         commit: Some("c0ffee".to_owned()),
                         receipt: Some("a1".to_owned()),
@@ -524,6 +525,7 @@ mod tests {
                     text: "elsewhere".to_owned(),
                     because: None,
                     instead: None,
+                    source: None,
                     attached: Attached::default(),
                     tag: None,
                     hypothesis: None,
@@ -637,6 +639,7 @@ mod tests {
                 text: "a | b".to_owned(),
                 because: None,
                 instead: None,
+                source: None,
                 attached: Attached::default(),
                 tag: None,
                 hypothesis: None,

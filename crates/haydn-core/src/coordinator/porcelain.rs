@@ -640,7 +640,11 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
         }
         out.push_str(&super::interrogation::report_text(&run));
         push_section(&mut out, &super::rules::report_text(&run, now));
-        out.push_str(&super::observe::journal(records.as_ref(), &run.id)?);
+        out.push_str(&super::observe::journal(
+            records.as_ref(),
+            &run.id,
+            context.repositories.open(&run.repository).ok().as_deref(),
+        )?);
         out.push_str(&super::resume::sections(
             records.as_ref(),
             &run,
@@ -776,8 +780,12 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
     }
     out.push_str(&super::interrogation::report_text(&run));
     out.push_str(&super::babysit_run::report_text(&run));
-    out.push_str(&super::observe::journal(records.as_ref(), &run.id)?);
     let repository = repository_for_run(context.repositories, &run).ok();
+    out.push_str(&super::observe::journal(
+        records.as_ref(),
+        &run.id,
+        repository.as_deref(),
+    )?);
     out.push_str(&super::resume::sections(
         records.as_ref(),
         &run,

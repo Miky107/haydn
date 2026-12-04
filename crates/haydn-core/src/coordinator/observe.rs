@@ -253,6 +253,7 @@ fn session_events(
                         entry: EntryKind::Decision,
                         ..
                     } | Observation::Correction { .. }
+                    | Observation::Recall
                 )
                 || record.event.at_ms.saturating_add(LOOKBACK_MS) >= since
         })
@@ -488,6 +489,29 @@ pub fn record_report(
     tx.commit()
 }
 
+/// `haydn recall` ran in `repo`: the agent looked at the project's whole
+/// record. It is filed under the run bound there, when one is, and under
+/// the checkout, and the detector for "there is no record" reads it.
+pub fn record_recall(context: RunContext<'_>, run: Option<&str>, repo: Option<&str>) -> Result<()> {
+    if !context.store.exists() {
+        return Ok(());
+    }
+    let tx = context.store.begin()?;
+    let now = context.clock.now_ms();
+    tx.save_session_event(&SessionRecord {
+        key: format!("recall:{now}"),
+        session: String::new(),
+        run_id: run.map(str::to_owned),
+        event: Event {
+            observation: Observation::Recall,
+            repo: repo.map(str::to_owned),
+            tree: None,
+            at_ms: now,
+        },
+    })?;
+    tx.commit()
+}
+
 /// One entry of the run journal.
 pub struct LogEntry {
     pub kind: EntryKind,
@@ -505,7 +529,8 @@ pub struct LogEntry {
     pub hypothesis: Option<String>,
     /// Quote the user's last turn as a ruling.
     pub quote_last_user_turn: bool,
-    /// Where a finding came from; a finding needs one (ADR 0080).
+    /// Where a finding came from; a finding needs one (ADR 0080). A
+    /// transcript source is `transcript:SESSION_ID`.
     pub source: Option<String>,
 }
 
@@ -595,6 +620,9 @@ pub fn record_log(
                 crate::research::SHAPES
             )
             .into());
+        }
+        (EntryKind::Finding, Some(source)) if crate::recall::transcript_session(source).is_some() => {
+            Some(crate::recall::transcript_source(source)?.to_owned())
         }
         (EntryKind::Finding, Some(source)) => Some(match &repository {
             Some(repository) => crate::research::check(repository.as_ref(), source)?,
@@ -774,10 +802,30 @@ pub fn record_log(
 /// The report's sections for a run's journal, empty when it has no
 /// entries: decisions made without asking, with their reason and the
 /// alternative not taken, then notes and findings.
-pub(super) fn journal(records: &dyn Records, run: &str) -> Result<String> {
+pub(super) fn journal(
+    records: &dyn Records,
+    run: &str,
+    repository: Option<&dyn RepositoryView>,
+) -> Result<String> {
     use std::fmt::Write as _;
     let (mut decided, mut others) = (String::new(), String::new());
-    for record in records.session_events(None, Some(run), None)? {
+    let events = records.session_events(None, Some(run), None)?;
+    // What a record of the store says, which can confirm a summary taken from a transcript.
+    let store: Vec<String> = events
+        .iter()
+        .filter_map(|record| match &record.event.observation {
+            Observation::Journal {
+                entry: EntryKind::Finding,
+                text,
+                source: Some(source),
+                ..
+            } if crate::recall::transcript_session(source).is_none() => Some(text.clone()),
+            Observation::Ruling { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    let names_a_commit = |word: &str| repository.is_some_and(|view| view.commit(word).is_ok());
+    for record in events {
         let Observation::Journal {
             entry: kind,
             text,
@@ -806,7 +854,15 @@ pub(super) fn journal(records: &dyn Records, run: &str) -> Result<String> {
         } else if kind == EntryKind::Finding && source.is_some() {
             // Listed under "Researched", ahead of what improved.
         } else {
-            writeln!(others, "- {}: {text}", kind.as_str())?;
+            // A summary an agent took from a transcript is never presented as a fact.
+            let label = source
+                .as_deref()
+                .filter(|source| crate::recall::transcript_session(source).is_some())
+                .filter(|_| !crate::recall::confirmed(&text, &store, &names_a_commit))
+                .map_or_else(String::new, |source| {
+                    format!(" ({}; {source})", crate::recall::UNVERIFIED)
+                });
+            writeln!(others, "- {}: {text}{label}", kind.as_str())?;
         }
     }
     let mut out = String::new();
