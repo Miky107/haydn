@@ -170,6 +170,8 @@ fn enforce(
     if !run.hooks.enabled {
         return Ok(HookVerdict::Allow);
     }
+    // A waiver that ends is judged now, as delivery and the report judge it.
+    run.as_of_ms.set(Some(clock.now_ms()));
     if let Some(reason) = worktree_block(repositories, &run, cwd, event) {
         return Ok(HookVerdict::Block(reason));
     }

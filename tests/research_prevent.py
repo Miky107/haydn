@@ -440,6 +440,37 @@ class DebtWaiverExpiryTests(Case):
         self.assertEqual(after.get("criterion:C1"), "report_debt", after)
         self.assertIn("expired on 2027-01-20", self.report(clock=NOON + 6 * DAY))
 
+    def test_status_and_the_stop_hook_judge_the_end_as_delivery_does(self):
+        self.commit(policy([METER]), files=FIXTURE_FILES)
+        self.base = self.fixture.git("rev-parse", "HEAD^{tree}")
+        self.run_id = self.start()
+        self.criterion("C1", "meter", "boy_scout")
+        self.write("src/code.txt", "unit f 3\nunit g 12 \nunit h 14\n")
+        checked = self.check("meter")
+        debt = checked["report"]["debts"][0]["id"]
+        self.fixture.confirm((
+            "criterion", "waive", "--store", self.fixture.store, "--verifier", "meter",
+            "--debt", debt, "--reason", "g is rewritten in the next task", "--expires", "2027-01-20",
+        ), "waive", env={**self.env, "HAYDN_TEST_CLOCK": str(NOON)})
+
+        def standing(clock):
+            status = json.loads(self.tool(
+                "status", "--store", self.fixture.store, "--run", self.run_id, clock=clock).stdout)
+            [criterion] = [c for c in status["criteria"] if c["id"] == "C1"]
+            return criterion["state"]
+
+        def stopped(clock):
+            payload = {"session_id": self.session, "cwd": str(self.fixture.repo),
+                       "hook_event_name": "Stop", "stop_hook_active": False}
+            done = self.tool("hook", "stop", "--store", self.fixture.store,
+                             payload=json.dumps(payload), clock=clock)
+            return json.loads(done.stdout).get("reason", "")
+
+        self.assertEqual(standing(NOON + DAY), "report_unqualified")
+        self.assertEqual(standing(NOON + 6 * DAY), "report_debt")
+        self.assertIn("(report_unqualified)", stopped(NOON + DAY))
+        self.assertIn("(report_debt)", stopped(NOON + 6 * DAY))
+
     def blockers_for(self, subject, clock):
         handoff = json.loads(self.tool(
             "handoff", "--store", self.fixture.store, "--repo", str(self.fixture.repo),

@@ -1,6 +1,7 @@
 //! `status --run`: where a run stands and the one command that moves it
 //! on. The next action derives only from the stored records, so the same
-//! records always yield the same action; only the lease reads the clock.
+//! records always yield the same action; only the lease and the end of a
+//! waiver read the clock.
 
 use std::path::Path;
 
@@ -323,6 +324,8 @@ pub fn status(
     }
     let records = context.store.read()?;
     let run = load_run(records.as_ref(), run_id)?.ok_or_else(missing)?;
+    // A waiver that ends is judged now, as delivery and the report judge it.
+    run.as_of_ms.set(Some(context.clock.now_ms()));
     let ownership = Ownership::from_records(&records.transfers(run_id)?);
     let attempt = super::current_attempt(&run);
     let holds = run
