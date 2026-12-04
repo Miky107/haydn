@@ -3655,8 +3655,22 @@ struct MutantReport {
     caught: Vec<MutantOutcome>,
     /// Mutants the check passed: changed logic no case covers.
     survived: Vec<MutantOutcome>,
-    /// Mutants that could not be judged, with why.
+    /// Mutants that could not be judged, with why: they did not build, ran
+    /// out of time, or failed where the unmutated copy did not pass.
     undecided: Vec<MutantOutcome>,
+    /// Every status counted apart, so the score never hides what it did
+    /// not measure.
+    tally: haydn_core::honest::MutantTally,
+    /// Killed over killed and survived, in percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    score: Option<f64>,
+    /// The verifier printed no case-level result, so a mutant that did not
+    /// build cannot be told from one the cases caught: "case count unknown".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'static str>,
+    /// The check on the unmutated copy, run first in the same sandbox: a
+    /// failure counts as a kill only when this passed.
+    control: serde_json::Value,
     /// The check on the candidate itself, run last so the run ends on it.
     candidate_check: CheckReport,
 }
@@ -3668,6 +3682,8 @@ struct MutantOutcome {
     tree: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     outcome: Option<serde_json::Value>,
+    /// What the mutant showed (ADR 0092): only `killed` counts as a kill.
+    status: haydn_core::honest::MutantStatus,
 }
 
 fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
@@ -3690,6 +3706,37 @@ fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
         &arguments.paths,
     )?;
     let (mut caught, mut survived, mut undecided) = (Vec::new(), Vec::new(), Vec::new());
+    let mut tally = haydn_core::honest::MutantTally::default();
+    let declared = arguments.source.is_none();
+    let results_of = |tree: &str| -> Result<Option<haydn_core::reports::cases::Results>> {
+        if !declared {
+            return Ok(None);
+        }
+        Ok(
+            coordinator::latest_results(context, &run, &arguments.verifier, tree)?
+                .and_then(|latest| latest.results),
+        )
+    };
+    // The unmutated copy runs first, in the same sandbox.
+    let control = check_once(
+        &records,
+        arguments.store.as_deref(),
+        &run,
+        check_choice(
+            arguments.verifier.clone(),
+            arguments.source.clone(),
+            arguments.command.clone(),
+            false,
+        ),
+        &candidate,
+        true,
+    )?;
+    let control_passed = control
+        .attempt
+        .get("outcome")
+        .and_then(serde_json::Value::as_str)
+        .map(|outcome| outcome == "command_succeeded");
+    let case_level = results_of(&candidate)?.is_some();
     for mutant in found {
         let tree = git::variant_tree(&checkout, &candidate, &mutant.path, &mutant.bytes)?;
         let choice = check_choice(
@@ -3707,14 +3754,38 @@ fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
             true,
         )?;
         let outcome = checked.attempt.get("outcome").cloned();
+        let word = outcome.as_ref().and_then(serde_json::Value::as_str);
+        let ran_cases = results_of(&tree)?.is_some_and(|results| results.run_count() > 0);
+        let settled = matches!(
+            word,
+            Some("command_failed" | "command_succeeded" | "deadline_exceeded" | "hung")
+        ) || word == Some("launch_unavailable");
+        let status = if settled {
+            haydn_core::honest::mutant_status(&haydn_core::honest::MutantRun {
+                mutant_failed: word == Some("command_failed"),
+                timed_out: matches!(word, Some("deadline_exceeded" | "hung")),
+                // A failure with no case-level result next to a control that
+                // had one never reached the cases: it did not build or load.
+                did_not_build: matches!(word, Some("launch_unavailable"))
+                    || (word == Some("command_failed") && case_level && !ran_cases),
+                control_passed,
+            })
+        } else {
+            // Nothing settled: not a survivor, not a kill.
+            haydn_core::honest::MutantStatus::Invalid
+        };
+        tally.add(status);
         let entry = MutantOutcome {
             mutant,
             tree,
             outcome: outcome.clone().filter(|outcome| !outcome.is_null()),
+            status,
         };
-        match outcome.as_ref().and_then(serde_json::Value::as_str) {
-            Some("command_failed") => caught.push(entry),
-            Some("command_succeeded") => survived.push(entry),
+        match status {
+            haydn_core::honest::MutantStatus::Killed => caught.push(entry),
+            haydn_core::honest::MutantStatus::Survived if word == Some("command_succeeded") => {
+                survived.push(entry)
+            }
             _ => undecided.push(entry),
         }
     }
@@ -3739,6 +3810,10 @@ fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
         caught,
         survived,
         undecided,
+        score: tally.score(),
+        tally,
+        label: (!case_level).then_some(haydn_core::honest::CASE_COUNT_UNKNOWN),
+        control: serde_json::to_value(&control.attempt)?,
         candidate_check,
     })
 }
