@@ -46,6 +46,10 @@ struct Note {
     /// The tree the note was observed on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tree: Option<String>,
+    /// File globs the note applies to when it crosses to other projects as a
+    /// lesson; without any it applies everywhere.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    applies_when: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -69,6 +73,7 @@ pub struct NewNote {
     pub kind: Kind,
     pub text: String,
     pub paths: Vec<String>,
+    pub applies_when: Vec<String>,
 }
 
 /// The notes file `label` with `note` appended, anchored to `tree`, and the
@@ -101,6 +106,7 @@ pub fn add(
             text: note.text,
             paths: note.paths,
             tree: Some(tree),
+            applies_when: note.applies_when,
         }],
     )]))?;
     let mut written = existing.trim_end().to_owned();
@@ -161,6 +167,19 @@ pub fn merge(existing: &str, incoming: &str, label: &str) -> Result<(String, usi
         );
     }
     Ok((written, count))
+}
+
+/// The method lessons a notes file holds: corrections and lessons tied to
+/// no file, with where each applies. These are what may cross projects.
+pub fn lessons(text: &str) -> Result<Vec<(String, Vec<String>)>> {
+    Ok(parse(text, NOTES)?
+        .note
+        .into_iter()
+        .filter(|note| {
+            matches!(note.kind, Some(Kind::Correction | Kind::Lesson)) && note.paths.is_empty()
+        })
+        .map(|note| (note.text, note.applies_when))
+        .collect())
 }
 
 /// The corrections in the notes file `label` that share one of `paths`, so
@@ -379,6 +398,7 @@ mod tests {
             kind: Kind::Correction,
             text: "Say \"why\" here.".into(),
             paths: vec![path.into()],
+            applies_when: Vec::new(),
         }
     }
 
@@ -450,8 +470,22 @@ text = "Prefer plain functions."
             kind: Kind::Lesson,
             text: "Write the failing check first.".into(),
             paths,
+            applies_when: vec!["*.rs".into()],
         };
-        assert!(add("", NOTES, lesson(vec![]), "t".into()).is_ok());
+        let (file, _) = add("", NOTES, lesson(vec![]), "t".into()).unwrap();
+        assert_eq!(
+            lessons(&file).unwrap(),
+            [(
+                "Write the failing check first.".to_owned(),
+                vec!["*.rs".to_owned()]
+            )]
+        );
+        let (file, _) = add(&file, NOTES, correction("c", "src"), "t".into()).unwrap();
+        assert_eq!(
+            lessons(&file).unwrap().len(),
+            1,
+            "a note about a path stays"
+        );
         assert!(add("", NOTES, lesson(vec!["src".into()]), "t".into()).is_err());
     }
 

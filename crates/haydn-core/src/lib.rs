@@ -29,6 +29,7 @@ pub mod levers;
 pub mod limits;
 pub mod mutation;
 pub mod notes;
+pub mod operator;
 pub mod outbound;
 pub mod output;
 pub mod performance;
