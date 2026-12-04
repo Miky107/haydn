@@ -384,6 +384,14 @@ pub fn reply(point: HookPoint, verdict: HookVerdict) -> Option<HookOutput> {
 /// The reply where the host can ask the user; elsewhere an ask is a deny,
 /// so a host that does not know the word never lets the command through.
 pub fn reply_for(point: HookPoint, verdict: HookVerdict, can_ask: bool) -> Option<HookOutput> {
+    // Whatever Haydn tells the agent passes the redactor (ADR 0101).
+    let clean = |text: String| crate::redact::redact(&text).0;
+    let verdict = match verdict {
+        HookVerdict::Block(text) => HookVerdict::Block(clean(text)),
+        HookVerdict::Advise(text) => HookVerdict::Advise(clean(text)),
+        HookVerdict::Ask(text) => HookVerdict::Ask(clean(text)),
+        other => other,
+    };
     let verdict = match verdict {
         HookVerdict::Ask(reason) if point == HookPoint::PreToolUse && can_ask => {
             return Some(HookOutput::Deny(Deny {
@@ -458,6 +466,19 @@ mod tests {
         serde_json::from_str::<HookInput>(payload)
             .unwrap()
             .event(point.parse().unwrap())
+    }
+
+    #[test]
+    fn what_the_agent_is_told_never_holds_a_secret() {
+        let token = format!("{}{}", "ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6");
+        for verdict in [
+            HookVerdict::Block(format!("no {token}")),
+            HookVerdict::Advise(format!("see {token}")),
+        ] {
+            let output = reply_for(HookPoint::PreToolUse, verdict, false).unwrap();
+            let text = serde_json::to_string(&output).unwrap();
+            assert!(!text.contains(&token) && text.contains("[redacted:github_token]"));
+        }
     }
 
     #[test]

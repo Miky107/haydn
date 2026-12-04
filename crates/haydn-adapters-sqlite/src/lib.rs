@@ -569,7 +569,7 @@ impl Records for Session {
         for row in rows {
             let (key, session, run_id, repo, detail, tree, at) = row?;
             // A record a newer release wrote in a shape this one does not know is skipped.
-            let Ok(observation) = serde_json::from_str(&detail) else {
+            let Some(observation) = decode(&detail) else {
                 continue;
             };
             records.push(SessionRecord {
@@ -611,7 +611,7 @@ impl Records for Session {
         let mut records = Vec::new();
         for row in rows {
             let (key, session, run_id, repo, detail, tree, at) = row?;
-            let Ok(observation) = serde_json::from_str(&detail) else {
+            let Some(observation) = decode(&detail) else {
                 continue;
             };
             records.push(SessionRecord {
@@ -799,6 +799,22 @@ fn require_owned(connection: &Connection, run: &str) -> Result<()> {
     Ok(())
 }
 
+/// The observation as the store keeps it: every string passes the redactor
+/// (ADR 0101), so no record holds a secret whoever wrote it.
+fn encode(observation: &haydn_core::detect::Observation) -> Result<String> {
+    let mut value = serde_json::to_value(observation)?;
+    haydn_core::redact::scrub_value(&mut value);
+    Ok(value.to_string())
+}
+
+/// A stored observation, redacted again on the way out, so a record an
+/// older release wrote with a secret is never served.
+fn decode(detail: &str) -> Option<haydn_core::detect::Observation> {
+    let mut value: serde_json::Value = serde_json::from_str(detail).ok()?;
+    haydn_core::redact::scrub_value(&mut value);
+    serde_json::from_value(value).ok()
+}
+
 impl Transaction for Session {
     fn save_run(&self, id: &str, revision: i64, event: &str, state: &str) -> Result<()> {
         let connection = &self.0;
@@ -873,7 +889,7 @@ impl Transaction for Session {
                 record.run_id,
                 record.event.repo,
                 record.event.observation.kind(),
-                serde_json::to_string(&record.event.observation)?,
+                encode(&record.event.observation)?,
                 record.event.tree,
                 i64::try_from(record.event.at_ms)?,
             ],
@@ -908,7 +924,7 @@ impl Transaction for Session {
                 approval.id,
                 approval.digest,
                 approval.word,
-                approval.summary,
+                haydn_core::redact::redact(&approval.summary).0,
                 approval.checkout,
                 approval.tree,
                 approval.run_id,
@@ -1990,6 +2006,62 @@ mod tests {
             .map(|found| format!("{}:{}", found.session, found.event.observation.kind()))
             .collect();
         assert_eq!(kinds, ["s1:read", "s2:read", "s1:reads_reported"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_secret_in_a_session_event_is_never_stored_or_served() -> Result<()> {
+        use haydn_core::detect::{EntryKind, Observation};
+        let token = format!("{}{}", "ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6");
+        let directory = tempfile::tempdir()?;
+        let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
+        let tx = store.begin()?;
+        let journal = Observation::Journal {
+            entry: EntryKind::Decision,
+            text: format!("chose x with {token}"),
+            because: Some(format!("token {token}")),
+            instead: None,
+            attached: Default::default(),
+            tag: None,
+            hypothesis: None,
+        };
+        tx.save_session_event(&record("s", "j", Some("run"), journal))?;
+        tx.save_session_event(&record(
+            "s",
+            "u",
+            Some("run"),
+            Observation::UserTurn {
+                text: format!("use {token}"),
+            },
+        ))?;
+        tx.save_session_event(&record(
+            "s",
+            "r",
+            Some("run"),
+            Observation::Ruling {
+                text: token.clone(),
+                source: haydn_core::detect::RulingSource::Marked,
+                asked: Some(token.clone()),
+            },
+        ))?;
+        tx.commit()?;
+        let connection = rusqlite::Connection::open(store.path())?;
+        let mut statement = connection.prepare("SELECT detail FROM session_events")?;
+        let stored: Vec<String> = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<_, rusqlite::Error>>()?;
+        assert_eq!(stored.len(), 3);
+        assert!(stored.iter().all(|detail| !detail.contains(&token)));
+        let served = store.read()?.run_events("run")?;
+        assert_eq!(served.len(), 3);
+        assert!(format!("{served:?}").contains("[redacted:github_token]"));
+        assert!(!format!("{served:?}").contains(&token));
+        // A record an older release stored with a secret is redacted on the way out.
+        connection.execute(
+            "UPDATE session_events SET detail=?1 WHERE key='u'",
+            [format!(r#"{{"kind":"user_turn","text":"{token}"}}"#)],
+        )?;
+        assert!(!format!("{:?}", store.read()?.run_events("run")?).contains(&token));
         Ok(())
     }
 
