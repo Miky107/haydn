@@ -59,6 +59,12 @@ pub trait RepositoryProvider {
     fn locate(&self, _path: &Path) -> Option<Located> {
         None
     }
+
+    /// The key of the project whose objects live in `common_dir`: the same in
+    /// every clone (ADR 0071, ADR 0086). `None` when it cannot be told.
+    fn project_key(&self, _common_dir: &Path) -> Option<String> {
+        None
+    }
 }
 
 /// The checkout a path is in, and the branch it has checked out.
@@ -184,6 +190,91 @@ pub trait RepositoryView: SnapshotReader {
     /// or the repository's object store.
     fn patched(&self, _base: &str, _patch: &[u8]) -> Result<Listing> {
         Err("this repository cannot apply patches".into())
+    }
+
+    /// The local branches other than `default`, each with its newest commit and
+    /// how many commits it holds that `default` does not (ADR 0086).
+    fn branches(&self, _default: &str) -> Result<Vec<BranchInfo>> {
+        Err("this repository offers no branch listing".into())
+    }
+
+    /// What Git says about one change against `default`: where it stands
+    /// and whether `default` merged or reverted it (ADR 0086).
+    fn lineage(&self, _query: &LineageQuery<'_>) -> Result<Lineage> {
+        Err("this repository offers no lineage".into())
+    }
+
+    /// The tree of HEAD and the tree of the working copy as it stands, without
+    /// touching the index or the checkout.
+    fn working_state(&self) -> Result<WorkingState> {
+        Err("this repository offers no working-tree state".into())
+    }
+}
+
+/// A local branch as `branches` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchInfo {
+    pub name: String,
+    pub tip: String,
+    /// When the tip was committed, in Unix epoch milliseconds.
+    pub tip_ms: u64,
+    /// Commits reachable from the branch and not from the default branch.
+    pub ahead: u32,
+    /// The checkout that has the branch checked out, when one does.
+    pub checkout: Option<PathBuf>,
+}
+
+/// What a change is asked about: its branch or published head, the trees
+/// its receipts verified, and the tree its run started from.
+#[derive(Clone, Debug, Default)]
+pub struct LineageQuery<'a> {
+    /// The default branch's name.
+    pub default: &'a str,
+    /// The change's local branch, when it has one.
+    pub branch: Option<&'a str>,
+    /// The head a provider reported for the change, which names the work
+    /// once its branch is gone.
+    pub head: Option<&'a str>,
+    /// The trees passing receipts verified.
+    pub verified: &'a [String],
+    /// The tree the work started from.
+    pub base_tree: Option<&'a str>,
+}
+
+/// What Git says about a change against the default branch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lineage {
+    /// The commit the change's branch or published head names.
+    pub tip: Option<String>,
+    pub tip_ms: Option<u64>,
+    /// The default branch's newest commit.
+    pub default_tip: Option<String>,
+    /// Commits of the change that `default` does not hold.
+    pub ahead: u32,
+    /// The tip is reachable from the default branch.
+    pub reachable: bool,
+    /// A commit of the default branch introduced the change's whole diff:
+    /// the change was squashed or rebased into it.
+    pub squashed_into: Option<String>,
+    /// A commit of the default branch has exactly the tree a passing receipt verified.
+    pub tree_on_default: Option<String>,
+    /// A later commit on the default branch undoes the change.
+    pub reverted_by: Option<String>,
+    /// Files the change's commits touch, when it is still ahead.
+    pub changed: Vec<String>,
+}
+
+/// The tree of HEAD and the tree of the working copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkingState {
+    pub head_tree: Option<String>,
+    pub working_tree: String,
+}
+
+impl WorkingState {
+    /// The working copy holds changes that no commit has.
+    pub fn dirty(&self) -> bool {
+        self.head_tree.as_deref() != Some(self.working_tree.as_str())
     }
 }
 

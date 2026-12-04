@@ -28,6 +28,8 @@ use haydn_core::{
 pub mod home;
 pub mod operator;
 mod playbook_home;
+pub mod catalogs;
+mod history;
 mod working;
 
 pub use playbook_home::PlaybookHomes;
@@ -65,6 +67,10 @@ impl RepositoryProvider for GitRepositories {
 
     fn locate(&self, path: &Path) -> Option<Located> {
         locate(path)
+    }
+
+    fn project_key(&self, common_dir: &Path) -> Option<String> {
+        history::project_key(common_dir)
     }
 }
 
@@ -425,6 +431,21 @@ impl RepositoryView for Repository {
             std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(&data), &destination)?;
         }
         Ok(())
+    }
+
+    fn branches(&self, default: &str) -> Result<Vec<haydn_core::repository::BranchInfo>> {
+        history::branches(&self.root, default)
+    }
+
+    fn lineage(
+        &self,
+        query: &haydn_core::repository::LineageQuery<'_>,
+    ) -> Result<haydn_core::repository::Lineage> {
+        history::lineage(&self.root, query)
+    }
+
+    fn working_state(&self) -> Result<haydn_core::repository::WorkingState> {
+        history::working_state(&self.root)
     }
 
     fn head(&self) -> Result<Option<String>> {
