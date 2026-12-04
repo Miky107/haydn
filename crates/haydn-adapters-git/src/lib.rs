@@ -274,6 +274,71 @@ impl RepositoryView for Repository {
         Ok(patch)
     }
 
+    fn commit_files(
+        &self,
+        reference: &str,
+        exclude: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<haydn_core::coupling::CommitFiles>> {
+        let resolve = |name: &str| -> Result<String> {
+            if name.is_empty() || name.starts_with('-') || name.len() > 512 {
+                return Err("invalid Git reference".into());
+            }
+            let revision = format!("{name}^{{commit}}");
+            let id = git(
+                &self.root,
+                &["rev-parse", "--verify", "--end-of-options", &revision],
+                4096,
+            )?;
+            let id = String::from_utf8(id)?.trim().to_owned();
+            validate_object(&id)?;
+            Ok(id)
+        };
+        let tip = resolve(reference)?;
+        let range = match exclude {
+            Some(base) => format!("{}..{tip}", resolve(base)?),
+            None => tip,
+        };
+        let count = format!("--max-count={limit}");
+        let output = git(
+            &self.root,
+            &[
+                "log",
+                "-z",
+                "--no-merges",
+                "--name-only",
+                "--no-renames",
+                "--no-show-signature",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--format=%x1e%H%x1f%B%x1f",
+                &count,
+                &range,
+                "--",
+            ],
+            32 * 1024 * 1024,
+        )?;
+        let text = String::from_utf8_lossy(&output);
+        let mut commits = Vec::new();
+        for record in text.split('\u{1e}').filter(|record| !record.is_empty()) {
+            let (id, rest) = record
+                .split_once('\u{1f}')
+                .ok_or("invalid Git log record")?;
+            validate_object(id)?;
+            let (message, files) = rest.rsplit_once('\u{1f}').ok_or("invalid Git log record")?;
+            commits.push(haydn_core::coupling::CommitFiles {
+                id: id.to_owned(),
+                message: message.trim_end().to_owned(),
+                files: files
+                    .split('\0')
+                    .filter(|file| !file.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            });
+        }
+        Ok(commits)
+    }
+
     fn check_ref_name(&self, reference: &str) -> Result<()> {
         git(&self.root, &["check-ref-format", reference], 4096)?;
         Ok(())

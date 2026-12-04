@@ -142,6 +142,18 @@ pub trait RepositoryView: SnapshotReader {
         Err("this repository offers no commit patches".into())
     }
 
+    /// The files each non-merge commit reachable from `reference` changed,
+    /// newest first, at most `limit` of them, leaving out the commits
+    /// reachable from `exclude`. Renames count as a delete and an add.
+    fn commit_files(
+        &self,
+        _reference: &str,
+        _exclude: Option<&str>,
+        _limit: usize,
+    ) -> Result<Vec<crate::coupling::CommitFiles>> {
+        Err("this repository offers no history".into())
+    }
+
     /// The checkout this view reads and the branch it has checked out.
     fn checkout(&self) -> Result<Option<crate::worktree::Checkout>> {
         Ok(None)

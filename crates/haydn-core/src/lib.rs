@@ -13,6 +13,7 @@ pub mod commands;
 pub mod concise;
 pub mod contract;
 pub mod coordinator;
+pub mod coupling;
 pub mod detect;
 pub mod doctor;
 pub mod environment;
