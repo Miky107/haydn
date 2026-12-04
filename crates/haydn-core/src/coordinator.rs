@@ -26,7 +26,6 @@ pub mod ports;
 mod preview;
 mod publish;
 mod receipt;
-mod reports;
 mod request;
 mod response;
 mod restrictions;
@@ -52,7 +51,6 @@ use serde::{Deserialize, Serialize};
 use crate::Result;
 use crate::cases::ReportState;
 use crate::checkpoint::{self, Checkpoint, Control, State, Step, Transition};
-use crate::dependencies;
 use crate::isolation::IsolationWarning;
 use crate::repository::{
     Binding, BoundWorkflow, Change, DeliveryPolicy, PolicyConflict, RepositoryProvider,
@@ -111,10 +109,6 @@ pub use preview::{PreviewReport, preview};
 pub use publish::{PublishDecision, admit_publication, revoke_publication};
 pub use receipt::Outcome;
 use receipt::Receipt;
-pub use reports::{
-    Metrics, compare_references, dependency_evidence, repository_metrics, repository_syntax,
-    structural_references,
-};
 pub use request::schema as request_schema;
 use request::{Input, Request};
 pub use response::Response;
@@ -160,8 +154,6 @@ struct Run {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     scope_revisions: Vec<ScopeRevision>,
     bindings: Vec<Binding>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    dependency_rules: Vec<dependencies::Rule>,
     policy_sources: Vec<String>,
     command_sources: Vec<String>,
     diagnostics: Vec<String>,
@@ -598,20 +590,6 @@ pub fn approve(
         write!(
             presentation,
             "\nStanding approval: also run this verifier, on this runner, for up to {uses} later candidates of this run without asking again. It ends if the verifier, policy, run paths or task change, and `haydn revoke-standing` withdraws it"
-        )?;
-    }
-    if let Some(report) = &attempt.binding.metric_report {
-        write!(
-            presentation,
-            "\nMetric report {}",
-            serde_json::to_string(report)?
-        )?;
-    }
-    if let Some(report) = &attempt.binding.syntax_report {
-        write!(
-            presentation,
-            "\nSyntax report {}",
-            serde_json::to_string(report)?
         )?;
     }
     if !operator.confirm(&presentation, "approve")? {
@@ -1152,7 +1130,6 @@ fn submit(
                 instruction_files,
                 scope_revisions: Vec::new(),
                 bindings: discovery.verifications,
-                dependency_rules: discovery.dependency_rules,
                 policy_sources: discovery.policy_sources,
                 command_sources: discovery.command_sources,
                 diagnostics: discovery.diagnostics,

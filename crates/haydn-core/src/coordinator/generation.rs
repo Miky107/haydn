@@ -6,12 +6,12 @@ use std::path::Path;
 
 use crate::Result;
 use crate::generated::{self, Check, OUTPUT_FILE_LIMIT, Status};
-use crate::repository::{Binding, RepositoryProvider, RepositoryView, policy_on_tree};
+use crate::repository::{Binding, Change, RepositoryProvider, RepositoryView, policy_on_tree};
 
 use super::ports::RunStore;
 use super::receipt::Outcome;
-use super::reports::{comparison_run, report_stdout};
-use super::{Attempt, AttemptState, Run, approved_attempt};
+use super::receipt::Receipt;
+use super::{Attempt, AttemptState, Run, approved_attempt, in_scope, load_run};
 
 /// The regeneration check of a synthesized verifier; `None` for any other
 /// verifier.
@@ -136,4 +136,50 @@ pub fn generated_evidence(
         regenerations,
         diagnostics,
     })
+}
+
+pub(super) fn report_stdout<'a>(attempt: &'a Attempt, kind: &str) -> Result<&'a str> {
+    let exit = exact_receipt(attempt)
+        .filter(|receipt| receipt.outcome == Outcome::CommandSucceeded)
+        .and_then(Receipt::exit)
+        .filter(|exit| exit.exit_code == 0)
+        .ok_or_else(|| format!("{kind} attempt has no successful exact receipt"))?;
+    Ok(exit
+        .stdout
+        .as_ref()
+        .filter(|stdout| !stdout.truncated)
+        .map(|stdout| stdout.text.as_str())
+        .ok_or_else(|| format!("{kind} receipt stdout is unavailable or truncated"))?)
+}
+
+fn exact_receipt(attempt: &Attempt) -> Option<&Receipt> {
+    attempt.receipt.as_ref().filter(|receipt| {
+        attempt.disposition == AttemptState::Finished
+            && receipt.attempt_id == attempt.id
+            && receipt.subject == attempt.subject
+            && receipt.exit().is_some_and(|exit| {
+                exit.argv == attempt.binding.argv && exit.runner == attempt.runner
+            })
+    })
+}
+
+pub(super) fn comparison_run(
+    store: &dyn RunStore,
+    run_id: &str,
+    repository: &dyn RepositoryView,
+    baseline: &str,
+    changes: &[Change],
+) -> Result<Run> {
+    let connection = store.read()?;
+    let run = load_run(connection.as_ref(), run_id)?.ok_or("selected run does not exist")?;
+    if run.repository != repository.root() || run.baseline != baseline {
+        return Err("selected run does not match the repository and baseline tree".into());
+    }
+    if changes
+        .iter()
+        .any(|change| !in_scope(&change.path, &run.scope))
+    {
+        return Err("comparison changes paths outside the selected run scope".into());
+    }
+    Ok(run)
 }

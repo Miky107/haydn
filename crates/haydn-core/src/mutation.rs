@@ -9,7 +9,6 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::Result;
-use crate::integrity::is_test_path;
 use crate::repository::RepositoryView;
 
 const FILE_LIMIT: usize = 1024 * 1024;
@@ -77,13 +76,16 @@ fn mutate(line: &str) -> Option<(String, String)> {
     })
 }
 
-/// At most `limit` mutants of the lines `candidate` adds to code files,
-/// spread over the files in path order.
+/// At most `limit` mutants of the lines `candidate` adds to the files under
+/// `paths`, spread over the files in path order. The caller names the paths
+/// that hold the logic to break: Haydn knows no language, so it cannot tell
+/// code from tests, prose or data.
 pub fn mutants(
     repository: &dyn RepositoryView,
     base: &str,
     candidate: &str,
     limit: usize,
+    paths: &[String],
 ) -> Result<Vec<Mutant>> {
     let base = repository.tree(base)?;
     let tree = repository.tree(candidate)?;
@@ -105,7 +107,7 @@ pub fn mutants(
         let Some(object) = entries.get(&path) else {
             continue;
         };
-        if is_test_path(&path) || path.starts_with(".haydn/") || !looks_like_code(&path) {
+        if path.starts_with(".haydn/") || !under(&path, paths) {
             continue;
         }
         let Ok(bytes) = repository.blob(object, FILE_LIMIT) else {
@@ -181,31 +183,12 @@ pub fn mutants(
     Ok(chosen)
 }
 
-/// Files that hold code rather than data or prose.
-fn looks_like_code(path: &str) -> bool {
-    let extension = path.rsplit_once('.').map(|(_, extension)| extension);
-    !matches!(
-        extension,
-        None | Some(
-            "md" | "txt"
-                | "rst"
-                | "json"
-                | "yaml"
-                | "yml"
-                | "toml"
-                | "lock"
-                | "csv"
-                | "svg"
-                | "png"
-                | "jpg"
-                | "gif"
-                | "html"
-                | "css"
-                | "xml"
-                | "ini"
-                | "cfg"
-        )
-    )
+/// Whether `path` is one of `paths` or lies in a directory among them.
+fn under(path: &str, paths: &[String]) -> bool {
+    paths.iter().any(|prefix| {
+        let prefix = prefix.trim_end_matches('/');
+        path == prefix || path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 #[cfg(test)]
@@ -226,5 +209,15 @@ mod tests {
         assert!(mutate("let trueish = 1;").is_none());
         assert!(mutate("x => y").is_none());
         assert!(is_comment("   // a == b"));
+    }
+
+    #[test]
+    fn only_the_named_files_and_directories_are_mutated() {
+        let paths = ["src/cart.py".to_owned(), "lib/".to_owned()];
+        assert!(under("src/cart.py", &paths));
+        assert!(under("lib/total.rs", &paths));
+        assert!(!under("src/cart.pyc", &paths));
+        assert!(!under("library/x.rs", &paths));
+        assert!(!under("tests/cart.py", &paths));
     }
 }

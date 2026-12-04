@@ -4,12 +4,10 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::ownership;
 use crate::artifacts::RetentionPolicy;
 use crate::gates::{GateModes, HookPolicy};
 use crate::isolation::{RuntimeReadiness, VerificationPolicy};
-use crate::{Result, cases, catalog, commands, dependencies, generated, limits, provider_report};
-use haydn_analysis::ports::SnapshotReader;
+use crate::{Result, cases, catalog, commands, generated, limits};
 
 mod workflow;
 pub use workflow::{BoundWorkflow, Stage, Workflow};
@@ -54,6 +52,12 @@ pub fn validate_instruction_files(names: &[String]) -> Result<()> {
 
 pub trait RepositoryProvider {
     fn open(&self, path: &Path) -> Result<Box<dyn RepositoryView>>;
+}
+
+/// The text of tracked files on a tree, each with its path; `None` for a
+/// path that is missing or not text.
+pub trait SnapshotReader {
+    fn text_sources(&self, tree: &str, paths: &[&str]) -> Result<Vec<(String, Option<String>)>>;
 }
 
 /// Read-only access to one version-controlled repository, expressed as tree primitives.
@@ -234,8 +238,6 @@ struct Bindings {
     schema_version: u32,
     #[serde(default)]
     verifications: Vec<Binding>,
-    #[serde(default)]
-    dependency_rules: Vec<dependencies::Rule>,
     delivery: Option<DeliveryPolicy>,
     /// Budgets every run opened on this policy applies.
     #[serde(default)]
@@ -243,9 +245,6 @@ struct Bindings {
     /// Generated outputs; each declaration also runs as verifier `generated.ID`.
     #[serde(default)]
     generated: Vec<generated::Declaration>,
-    /// Units that own a contract or decision, for `surface` and `similar`.
-    #[serde(default)]
-    owners: Vec<ownership::Owner>,
     /// The order in which the agent runs this policy's checks.
     workflow: Option<Workflow>,
     /// How long published payloads outlive their archived runs.
@@ -286,69 +285,6 @@ pub fn policy_schema() -> schemars::Schema {
     schemars::schema_for!(Bindings)
 }
 
-/// What `read-source` reports: one file's text on one tree.
-#[derive(Serialize, JsonSchema)]
-pub struct SourceText {
-    pub schema_version: u32,
-    pub content: String,
-    pub tree: String,
-    pub path: String,
-}
-
-impl SourceText {
-    pub fn read(repository: &dyn RepositoryView, reference: &str, path: &str) -> Result<Self> {
-        let tree = repository.tree(reference)?;
-        Ok(Self {
-            schema_version: 1,
-            content: repository.policy_file(&tree, path)?,
-            tree,
-            path: path.to_owned(),
-        })
-    }
-}
-
-/// What `review` reports: the changes between two pinned trees.
-#[derive(Serialize, JsonSchema)]
-pub struct TreeDiff {
-    pub schema_version: u32,
-    pub repository: PathBuf,
-    pub base: String,
-    pub candidate: String,
-    pub changes: Vec<Change>,
-    pub method: String,
-    /// How the changes touch generated outputs the base policy declares.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub generated: Option<generated::Classification>,
-}
-
-impl TreeDiff {
-    pub fn compute(repository: &dyn RepositoryView, base: &str, candidate: &str) -> Result<Self> {
-        let base = repository.tree(base)?;
-        let candidate = repository.tree(candidate)?;
-        let changes = repository.changes(&base, &candidate)?;
-        let declarations = policy_on_tree(repository, &base, &[], &[])?.generated;
-        Ok(Self {
-            schema_version: 1,
-            repository: repository.root().to_path_buf(),
-            generated: (!declarations.is_empty())
-                .then(|| {
-                    generated::classify_trees(
-                        repository,
-                        &declarations,
-                        &base,
-                        &candidate,
-                        &changes,
-                    )
-                })
-                .transpose()?,
-            changes,
-            base,
-            candidate,
-            method: "git-tree-diff".to_owned(),
-        })
-    }
-}
-
 /// Discover the policy and command sources for a reference, including command discovery.
 pub fn discover(
     repository: &dyn RepositoryView,
@@ -367,23 +303,6 @@ pub fn discover(
 }
 
 /// Discover the policy recorded on an already resolved tree.
-/// The root policy's `[[owners]]` on TREE; `None` without a root policy.
-pub fn owner_registry(
-    repository: &dyn RepositoryView,
-    tree: &str,
-) -> Result<Option<Vec<ownership::Owner>>> {
-    let entries = repository.entries(tree)?;
-    let Some(entry) = entries
-        .iter()
-        .find(|entry| entry.path == POLICY && entry.is_regular())
-    else {
-        return Ok(None);
-    };
-    let (bindings, _) = read_bindings(repository, tree, entry, "", &[], &[])
-        .map_err(|error| format!("{POLICY}: {error}"))?;
-    Ok(Some(bindings.owners))
-}
-
 pub fn policy_on_tree(
     repository: &dyn RepositoryView,
     tree: &str,
@@ -412,7 +331,6 @@ fn discover_tree(
         policy_sources: Vec::new(),
         command_sources: Vec::new(),
         verifications: Vec::new(),
-        dependency_rules: Vec::new(),
         delivery: None,
         budgets: Vec::new(),
         generated: Vec::new(),
@@ -475,20 +393,6 @@ fn discover_tree(
         found
     });
     discovery.warnings = delivery_warnings(&discovery);
-    discovery.dependency_rules.retain(|rule| {
-        let (found, criterion) = present(&rule.criterion);
-        if !found {
-            discovery.diagnostics.push(format!(
-                "dependency rule {} has an unavailable criterion file: {criterion}",
-                rule.id
-            ));
-        }
-        found
-            && discovery
-                .verifications
-                .iter()
-                .any(|binding| binding.id == rule.verifier && binding.dependency_report.is_some())
-    });
     if files.len() > 1 {
         discovery.policy_scopes = files
             .iter()
@@ -660,7 +564,6 @@ fn merge_policies(
         };
         declared.extend(own.into_iter().map(|binding| (directory.clone(), binding)));
         if directory.is_empty() {
-            discovery.dependency_rules = bindings.dependency_rules;
             discovery.budgets = bindings.budgets;
             discovery.generated = bindings.generated;
             discovery.retention = bindings.retention;
@@ -773,15 +676,13 @@ fn read_bindings(
             || config.handoff.is_some()
             || !config.budgets.is_empty()
             || !config.generated.is_empty()
-            || !config.dependency_rules.is_empty()
-            || !config.owners.is_empty()
             || config.preset.is_some()
             || !config.extensions.is_empty()
         {
             return Err(
                 "a nested policy declares only verifications, a workflow and \
                  tighter gates; delivery, retention, verification, hooks, outbound, \
-                 handoff, budgets, generated outputs, owners, dependency rules, presets and extensions \
+                 handoff, budgets, generated outputs, presets and extensions \
                  belong to the root policy"
                     .into(),
             );
@@ -826,7 +727,6 @@ fn read_bindings(
         return Err("regeneration belongs to [[generated]] declarations".into());
     }
     generated::validate(&config.generated)?;
-    ownership::validate(&config.owners)?;
     config
         .verifications
         .extend(config.generated.iter().map(generated::Declaration::binding));
@@ -840,27 +740,6 @@ fn read_bindings(
     limits::validate_budgets(&config.budgets)?;
     if let Some(retention) = config.retention {
         retention.validate()?;
-    }
-    let mut rule_ids = BTreeSet::new();
-    if config.dependency_rules.len() > dependencies::MAX_RULES {
-        return Err("dependency rule count exceeds the policy limit".into());
-    }
-    for rule in &config.dependency_rules {
-        rule.validate()?;
-        if !rule_ids.insert(rule.id.as_str()) {
-            return Err(format!("duplicate dependency rule id {}", rule.id).into());
-        }
-        if !config
-            .verifications
-            .iter()
-            .any(|binding| binding.id == rule.verifier && binding.dependency_report.is_some())
-        {
-            return Err(format!(
-                "dependency rule {} requires a declared graph verifier",
-                rule.id
-            )
-            .into());
-        }
     }
     if let Some(workflow) = &config.workflow {
         let declared = inherited
@@ -958,15 +837,9 @@ pub struct Binding {
     pub criterion: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_report: Option<Box<cases::Binding>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metric_report: Option<Box<provider_report::Binding>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dependency_report: Option<Box<provider_report::Binding>>,
     /// Set only on the verifier synthesized from a `[[generated]]` declaration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regeneration: Option<Box<generated::Regeneration>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub syntax_report: Option<Box<provider_report::Binding>>,
     /// Policy requires a new execution even when a receipt's inputs match.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh_execution: bool,
@@ -1029,8 +902,6 @@ pub struct RepositoryPolicy {
     pub policy_sources: Vec<String>,
     pub command_sources: Vec<String>,
     pub verifications: Vec<Binding>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub dependency_rules: Vec<dependencies::Rule>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery: Option<DeliveryPolicy>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1151,7 +1022,12 @@ pub struct PolicyConflict {
     pub sources: Vec<String>,
 }
 
-pub use haydn_analysis::source::Change;
+/// One path a change between two trees touches, with Git's status letter.
+#[derive(Clone, Serialize, JsonSchema)]
+pub struct Change {
+    pub status: String,
+    pub path: String,
+}
 
 impl Binding {
     pub fn covers_path(&self, path: &str) -> bool {
@@ -1175,10 +1051,7 @@ impl Binding {
     pub fn validate(&self) -> Result<()> {
         if [
             self.case_report.is_some(),
-            self.metric_report.is_some(),
-            self.dependency_report.is_some(),
             self.regeneration.is_some(),
-            self.syntax_report.is_some(),
         ]
         .into_iter()
         .filter(|present| *present)
@@ -1186,23 +1059,6 @@ impl Binding {
             > 1
         {
             return Err("a verifier stdout can declare one report format".into());
-        }
-        for report in [
-            self.metric_report.as_deref(),
-            self.dependency_report.as_deref(),
-            self.syntax_report.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            report.validate()?;
-        }
-        if self
-            .syntax_report
-            .as_ref()
-            .is_some_and(|report| report.schema_version != haydn_analysis::syntax_protocol::VERSION)
-        {
-            return Err("unsupported syntax report protocol version".into());
         }
         if let Some(report) = &self.case_report {
             report.validate()?;

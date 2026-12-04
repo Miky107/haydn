@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use sha2::Digest;
 
-use haydn_analysis::ports::SnapshotReader;
 
 use haydn_adapters_system::github::OriginRemote;
 use haydn_adapters_system::process;
@@ -19,7 +18,8 @@ use haydn_core::{
     Result,
     coordinator::ports::Refs,
     repository::{
-        Change, Commit, EntryKind, Listing, RepositoryProvider, RepositoryView, TreeEntry,
+        Change, Commit, EntryKind, Listing, RepositoryProvider, RepositoryView, SnapshotReader,
+        TreeEntry,
         Unresolved,
         UnresolvedReason::{self, *},
         text_sources, validate_path,

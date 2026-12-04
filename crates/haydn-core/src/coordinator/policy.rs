@@ -228,7 +228,6 @@ pub(super) fn apply_policy_change(
     let discovery = change.discovery;
     let previous_policy_tree = std::mem::replace(&mut run.policy_tree, policy_tree);
     run.bindings = discovery.verifications;
-    run.dependency_rules = discovery.dependency_rules;
     run.policy_sources = discovery.policy_sources;
     run.command_sources = discovery.command_sources;
     run.diagnostics = discovery.diagnostics;

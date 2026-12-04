@@ -329,16 +329,6 @@ fn input_deltas(binding: &Binding, changes: &[Change], objects: &Objects) -> Vec
             declared.push((InputRole::CaseConfiguration, Some(case), paths));
         }
     }
-    for report in [
-        &binding.metric_report,
-        &binding.dependency_report,
-        &binding.syntax_report,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        declared.push((InputRole::VerifierInput, None, &report.verifier_inputs));
-    }
     let mut deltas = Vec::new();
     for (role, case, inputs) in declared {
         for change in changes.iter().filter(|change| {

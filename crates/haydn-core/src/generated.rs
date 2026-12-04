@@ -191,9 +191,6 @@ impl Declaration {
             argv: self.argv.clone(),
             criterion: format!("{POLICY}#{}", self.verifier_id()),
             case_report: None,
-            metric_report: None,
-            dependency_report: None,
-            syntax_report: None,
             fresh_execution: false,
             resources: None,
             regeneration: Some(Box::new(Regeneration {

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, output::Output, provider_report::valid_tag};
+use crate::{Result, output::Output};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -291,6 +291,12 @@ fn parse_point(
 
 fn directive_word(directive: &str) -> &str {
     directive.split_ascii_whitespace().next().unwrap_or("")
+}
+
+/// A name a report gives a case or configuration: non-empty, without
+/// surrounding space or control characters, at most 256 bytes.
+pub fn valid_tag(tag: &str) -> bool {
+    !tag.is_empty() && tag.trim() == tag && tag.len() <= 256 && !tag.chars().any(char::is_control)
 }
 
 #[cfg(test)]

@@ -304,7 +304,6 @@ pub(super) fn apply_scope_change(
     }
     let previous_scope = std::mem::replace(&mut run.scope, scope);
     run.bindings = change.discovery.verifications;
-    run.dependency_rules = change.discovery.dependency_rules;
     run.policy_sources = change.discovery.policy_sources;
     run.command_sources = change.discovery.command_sources;
     run.diagnostics = change.discovery.diagnostics;

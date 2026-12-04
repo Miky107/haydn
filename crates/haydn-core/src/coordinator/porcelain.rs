@@ -357,10 +357,7 @@ pub fn reserve_check(
                 argv,
                 criterion: source.clone(),
                 case_report: None,
-                metric_report: None,
-                dependency_report: None,
                 regeneration: None,
-                syntax_report: None,
                 fresh_execution: false,
                 resources: network.then(|| crate::isolation::Resources {
                     network: Some(true),

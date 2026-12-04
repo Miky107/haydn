@@ -7,7 +7,6 @@ use schemars::JsonSchema;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-use haydn_analysis::source::SourceLines;
 
 use crate::{
     Result,
@@ -348,7 +347,7 @@ fn declared_directory(root: &str, text: &str) -> Option<String> {
 }
 
 fn instructions(path: &str, text: &str) -> Vec<Candidate> {
-    let source = SourceLines::from_text(Some(text));
+    let source = SourceLines::new(text);
     let mut candidates = Vec::new();
     let mut heading = String::new();
     let mut in_heading = false;
@@ -670,4 +669,28 @@ fn workflow_reference(path: &str, node: &Node, kind: &'static str, job: &str) ->
     item.reference = Some(reference.as_str().to_owned());
     item.unresolved.push("referenced_ci_definition");
     Some(item)
+}
+
+/// Line numbers of byte offsets in one text.
+struct SourceLines<'a> {
+    text: &'a str,
+    newlines: Vec<usize>,
+}
+
+impl<'a> SourceLines<'a> {
+    fn new(text: &'a str) -> Self {
+        let newlines = text
+            .bytes()
+            .enumerate()
+            .filter_map(|(index, byte)| (byte == b'\n').then_some(index))
+            .collect();
+        Self { text, newlines }
+    }
+
+    /// The 1-based line holding `offset`, if it is a character boundary.
+    fn line_at(&self, offset: usize) -> Option<usize> {
+        self.text
+            .is_char_boundary(offset)
+            .then(|| self.newlines.partition_point(|index| *index < offset) + 1)
+    }
 }

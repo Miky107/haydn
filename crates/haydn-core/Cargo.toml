@@ -5,7 +5,6 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-haydn-analysis.workspace = true
 marked-yaml.workspace = true
 pulldown-cmark.workspace = true
 schemars.workspace = true

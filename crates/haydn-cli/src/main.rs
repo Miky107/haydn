@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use haydn_adapters_analysis::{self as analysis, lsp};
 use haydn_adapters_git as git;
 use haydn_adapters_oci::{OciBackend, OciCli, OciRunnerOptions, OciRuntime, PathProbe};
 use haydn_adapters_sqlite::{self as sqlite, SqliteRunStore, default_path};
@@ -20,8 +19,6 @@ use haydn_adapters_system::{
     terminal::TerminalOperator,
     trials,
 };
-use haydn_analysis::definitions::{self, DefinitionSide, Occurrence};
-use haydn_core::analysis::units;
 use haydn_core::automation::{Automation, Mode};
 use haydn_core::catalog::{self, report};
 use haydn_core::coordinator::{
@@ -39,7 +36,7 @@ use haydn_core::repository::{self, RepositoryProvider as _, RepositoryView};
 use haydn_core::subject::Selection;
 use haydn_core::user_config::{RepositoryRunner, RunnerChoice, RunnerSettings, UserConfig};
 use haydn_core::{Result, checkpoint, commands, contract, coordinator, isolation, review};
-use haydn_core::{integrity, notes, ticket, trace};
+use haydn_core::{notes, ticket};
 
 #[derive(Parser)]
 #[command(name = "haydn", version, about = "Repository engineering workflows")]
@@ -67,126 +64,6 @@ enum Command {
         #[arg(long)]
         instruction_file: Vec<String>,
     },
-    /// Inspect an identified Git diff without executing external diff drivers.
-    Review {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        base: String,
-        #[arg(long)]
-        candidate: String,
-    },
-    /// Compare changed Git files through the bundled structural provider.
-    Structural {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        base: String,
-        #[arg(long)]
-        candidate: String,
-        #[arg(long)]
-        run: Option<String>,
-        #[arg(long, requires = "run")]
-        store: Option<PathBuf>,
-    },
-    /// List exported declarations two exact Git trees add, remove or change.
-    Surface {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        base: String,
-        #[arg(long)]
-        candidate: String,
-    },
-    /// Score existing functions against new or changed ones by normalized syntax shape.
-    Similar {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        base: String,
-        #[arg(long)]
-        candidate: String,
-        /// Minimum Jaccard score of a reported match, from 0 to 1.
-        #[arg(long, default_value_t = units::DEFAULT_THRESHOLD)]
-        threshold: f64,
-        /// Minimum normalized node count of a compared function.
-        #[arg(long, default_value_t = units::DEFAULT_MIN_SIZE)]
-        min_size: usize,
-        /// Maximum unchanged files searched besides the changed ones.
-        #[arg(long, default_value_t = units::DEFAULT_MAX_FILES)]
-        max_files: usize,
-    },
-    /// Compare definitions at named source positions in two exact Git trees.
-    Definitions {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        base: String,
-        #[arg(long)]
-        candidate: String,
-        /// Repository-relative source path in the baseline.
-        #[arg(long)]
-        path: String,
-        /// Candidate source path when it differs from the baseline path.
-        #[arg(long)]
-        candidate_path: Option<String>,
-        /// Zero-based UTF-8 byte offset in the baseline file.
-        #[arg(long)]
-        base_byte: usize,
-        /// Zero-based UTF-8 byte offset in the candidate file.
-        #[arg(long)]
-        candidate_byte: usize,
-        /// Additional tracked source or header to expose on both sides. Repeat as needed.
-        #[arg(long)]
-        context: Vec<String>,
-        #[arg(long, value_enum)]
-        language: lsp::Language,
-        /// Tracked Clang compilation database path on both selected trees.
-        #[arg(long)]
-        compile_db: Option<String>,
-        /// Absolute repository root recorded by the database producer.
-        #[arg(long, requires = "compile_db")]
-        compile_root: Option<PathBuf>,
-        /// Absolute executable path inside the selected local runner image.
-        #[arg(long)]
-        clangd_bin: String,
-        /// Parent directory for temporary snapshots. It must be shared with the container engine.
-        #[arg(long)]
-        scratch_dir: Option<PathBuf>,
-        #[command(flatten)]
-        runner: RunnerOptions,
-    },
-    /// Compare per-function complexity using applicable repository receipts or bundled meters.
-    Complexity {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        base: String,
-        #[arg(long)]
-        candidate: String,
-        #[arg(long)]
-        run: Option<String>,
-        #[arg(long, requires = "run")]
-        store: Option<PathBuf>,
-    },
-    /// Compare package selections recorded by lockfiles in two exact Git trees.
-    Packages {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        base: String,
-        #[arg(long)]
-        candidate: String,
-    },
-    /// List changes between two trees that can weaken what verifies the candidate.
-    Integrity {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        base: String,
-        #[arg(long)]
-        candidate: String,
-    },
     /// Read the repository's notes and say whether the files each is about changed since.
     #[command(args_conflicts_with_subcommands = true)]
     Notes {
@@ -203,33 +80,11 @@ enum Command {
         #[arg(long)]
         path: Option<String>,
     },
-    /// Report the commits that changed a path, the change requests they name,
-    /// the notes about it and the documents that mention it.
-    Trace {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long = "ref", default_value = "HEAD")]
-        reference: String,
-        #[arg(long)]
-        path: String,
-        /// Follow only these lines, as FIRST,LAST.
-        #[arg(long, value_delimiter = ',')]
-        lines: Vec<u32>,
-    },
     /// Check a ticket before publishing it: its sections, criteria with
     /// proofs, and that each cited `path:line` exists on the tree.
     Ticket {
         #[command(subcommand)]
         action: TicketAction,
-    },
-    /// List the documents that mention files a change touches.
-    Mentions {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        base: String,
-        #[arg(long)]
-        candidate: String,
     },
     /// Classify generated outputs a change touches and compare recorded regenerations.
     Generated {
@@ -243,30 +98,6 @@ enum Command {
         run: Option<String>,
         #[arg(long, requires = "run")]
         store: Option<PathBuf>,
-    },
-    /// Compare repository dependency graphs recorded for two exact Git trees.
-    Dependencies {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        base: String,
-        #[arg(long)]
-        candidate: String,
-        #[arg(long)]
-        run: String,
-        #[arg(long)]
-        store: Option<PathBuf>,
-        #[arg(long)]
-        full: bool,
-    },
-    /// Read an exact repository source from an identified Git tree.
-    ReadSource {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        tree: String,
-        #[arg(long)]
-        path: String,
     },
     /// Report this build's version, contract version, commands, and schemas.
     Version {
@@ -622,12 +453,6 @@ enum Command {
         store: Option<PathBuf>,
         #[arg(long)]
         run: Option<String>,
-    },
-    /// Report the images, services and tool versions the repository already
-    /// declares, to write a verification environment from.
-    Environment {
-        #[command(subcommand)]
-        action: EnvironmentAction,
     },
     /// Write the files a check printed between evidence markers, such as a
     /// screenshot, into a new directory to look at.
@@ -1160,17 +985,6 @@ enum TicketAction {
         spec: bool,
         /// The ticket in Markdown; standard input when absent.
         file: Option<PathBuf>,
-    },
-}
-
-#[derive(Subcommand)]
-enum EnvironmentAction {
-    /// What CI, development containers, compose files and version files say.
-    Facts {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long = "ref", default_value = "HEAD")]
-        reference: String,
     },
 }
 
@@ -1933,6 +1747,10 @@ struct MutantArguments {
     base: Option<String>,
     #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u64).range(1..=40))]
     max: u64,
+    /// A file or directory whose added lines hold the logic to break; repeat
+    /// for each. Name code, not its tests, prose or data.
+    #[arg(long = "path", required = true)]
+    paths: Vec<String>,
     #[arg(long, requires = "command")]
     source: Option<String>,
     #[arg(last = true, requires = "source")]
@@ -1981,6 +1799,7 @@ fn run_mutants(arguments: MutantArguments) -> Result<MutantReport> {
         &base,
         &candidate,
         usize::try_from(arguments.max)?,
+        &arguments.paths,
     )?;
     let (mut caught, mut survived, mut undecided) = (Vec::new(), Vec::new(), Vec::new());
     for mutant in found {
@@ -2448,196 +2267,6 @@ fn run(cli: Cli) -> Result<()> {
                 Some(isolation::RuntimeReadiness::probe(&PathProbe::from_env()));
             emit(&discovery)
         }
-        Command::Review {
-            repo,
-            base,
-            candidate,
-        } => emit(&repository::TreeDiff::compute(
-            &git::Repository::open(&repo)?,
-            &base,
-            &candidate,
-        )?),
-        Command::Structural {
-            repo,
-            base,
-            candidate,
-            run,
-            store,
-        } => {
-            let store = run.as_ref().map(|_| run_store(store)).transpose()?;
-            emit(&coordinator::structural_references(
-                analysis::providers(),
-                analysis::units(),
-                &git::Repository::open(&repo)?,
-                &base,
-                &candidate,
-                store
-                    .as_ref()
-                    .zip(run.as_deref())
-                    .map(|(store, run)| (store as &dyn coordinator::ports::RunStore, run)),
-            )?)
-        }
-        Command::Surface {
-            repo,
-            base,
-            candidate,
-        } => emit(&units::surface_references(
-            analysis::units(),
-            &git::Repository::open(&repo)?,
-            &base,
-            &candidate,
-        )?),
-        Command::Similar {
-            repo,
-            base,
-            candidate,
-            threshold,
-            min_size,
-            max_files,
-        } => emit(&units::similar_references(
-            analysis::units(),
-            &git::Repository::open(&repo)?,
-            &base,
-            &candidate,
-            &units::Settings {
-                threshold,
-                min_size,
-                max_files,
-            },
-        )?),
-        Command::Definitions {
-            repo,
-            base,
-            candidate,
-            path,
-            candidate_path,
-            base_byte,
-            candidate_byte,
-            context,
-            language,
-            compile_db,
-            compile_root,
-            clangd_bin,
-            scratch_dir,
-            runner,
-        } => {
-            let candidate_path = candidate_path.as_deref().unwrap_or(&path);
-            if context.len() > definitions::MAX_CONTEXT_FILES {
-                return Err("definition comparison accepts up to 16 context files".into());
-            }
-            for path in context
-                .iter()
-                .map(String::as_str)
-                .chain([path.as_str(), candidate_path])
-            {
-                repository::validate_path(path)?;
-            }
-            let runtime = runner
-                .oci()?
-                .ok_or("definition comparison requires a local runner image")?;
-            let scratch = scratch_dir
-                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-                .ok_or("definition comparison requires a shared scratch directory")?;
-            let provider = lsp::Clangd::new(runtime, clangd_bin, language, scratch)?;
-            let repository = git::Repository::open(&repo)?;
-            let database = compile_db.as_deref().map(|path| {
-                let root = compile_root.as_deref().unwrap_or(repository.root());
-                (path, root)
-            });
-            let before = Occurrence {
-                tree: &repository.tree(&base)?,
-                path: &path,
-                byte: base_byte,
-            };
-            let after = Occurrence {
-                tree: &repository.tree(&candidate)?,
-                path: candidate_path,
-                byte: candidate_byte,
-            };
-            let before_provider = provider.configure(&repository, before, database);
-            let after_provider = provider.configure(&repository, after, database);
-            let binding = serde_json::to_string_pretty(&definitions::Approval {
-                repository: repository.root(),
-                baseline: before,
-                candidate: after,
-                context: &context,
-                provider: provider.binding(),
-                compile_database: database,
-                baseline_configuration: before_provider.binding(),
-                candidate_configuration: after_provider.binding(),
-            })?;
-            let presentation = format!("Approve one local definition comparison?\n{binding}");
-            emit(&if TerminalOperator.confirm(&presentation, "analyze")? {
-                definitions::compare(
-                    &repository,
-                    repository.root(),
-                    DefinitionSide {
-                        occurrence: before,
-                        provider: &before_provider,
-                    },
-                    DefinitionSide {
-                        occurrence: after,
-                        provider: &after_provider,
-                    },
-                    &context,
-                )?
-            } else {
-                definitions::DefinitionReport::cancelled()
-            })
-        }
-        Command::Complexity {
-            repo,
-            base,
-            candidate,
-            run,
-            store,
-        } => {
-            let repository = git::Repository::open(&repo)?;
-            let store = run.as_ref().map(|_| run_store(store)).transpose()?;
-            let metrics = match (&store, &run) {
-                (Some(store), Some(run)) => coordinator::Metrics::Run { store, run },
-                _ => coordinator::Metrics::Bundled,
-            };
-            emit(&coordinator::compare_references(
-                analysis::providers(),
-                &repository,
-                &base,
-                &candidate,
-                metrics,
-            )?)
-        }
-        Command::Packages {
-            repo,
-            base,
-            candidate,
-        } => emit(&haydn_core::packages::compare(
-            &git::Repository::open(&repo)?,
-            &base,
-            &candidate,
-        )?),
-        Command::Dependencies {
-            repo,
-            base,
-            candidate,
-            run,
-            store,
-            full,
-        } => emit(&coordinator::dependency_evidence(
-            run_context(&run_store(store)?)?,
-            &run,
-            &repo,
-            &base,
-            &candidate,
-            full,
-        )?),
-        Command::Integrity {
-            repo,
-            base,
-            candidate,
-        } => {
-            let view = git::GitRepositories.open(&repo)?;
-            emit(&integrity::integrity(view.as_ref(), &base, &candidate)?)
-        }
         Command::Notes {
             action:
                 Some(NotesAction::Add {
@@ -2726,40 +2355,6 @@ fn run(cli: Cli) -> Result<()> {
             emit(&checked)?;
             if ok { Ok(()) } else { std::process::exit(1) }
         }
-        Command::Mentions {
-            repo,
-            base,
-            candidate,
-        } => {
-            let view = git::GitRepositories.open(&repo)?;
-            emit(&trace::mentions(view.as_ref(), &base, &candidate)?)
-        }
-        Command::Trace {
-            repo,
-            reference,
-            path,
-            lines,
-        } => {
-            let lines = match lines.as_slice() {
-                [] => None,
-                [first, last] => Some((*first, *last)),
-                _ => return Err("give --lines FIRST,LAST".into()),
-            };
-            let view = git::GitRepositories.open(&repo)?;
-            let working = read_notes(&view.root().join(notes::NOTES))?;
-            let private = read_notes(&private_notes(view.as_ref())?)?;
-            let outside = notes::Outside {
-                working: working.as_deref(),
-                private: private.as_deref(),
-            };
-            emit(&trace::trace(
-                view.as_ref(),
-                &reference,
-                &path,
-                lines,
-                outside,
-            )?)
-        }
         Command::Notes {
             action: None,
             repo,
@@ -2801,11 +2396,6 @@ fn run(cli: Cli) -> Result<()> {
                 &candidate,
             )?)
         }
-        Command::ReadSource { repo, tree, path } => emit(&repository::SourceText::read(
-            &git::Repository::open(&repo)?,
-            &tree,
-            &path,
-        )?),
         Command::Version { json: _ } => emit(&contract::version(&command_paths())),
         Command::Schema { name } => emit(&contract::schema(&name)?),
         Command::ReviewSchema => emit(&review::schema()),
@@ -3178,12 +2768,6 @@ fn run(cli: Cli) -> Result<()> {
                     )?)
                 }
             }
-        }
-        Command::Environment {
-            action: EnvironmentAction::Facts { repo, reference },
-        } => {
-            let view = git::GitRepositories.open(&repo)?;
-            emit(&environment::facts(view.as_ref(), &reference)?)
         }
         Command::Evidence {
             store,

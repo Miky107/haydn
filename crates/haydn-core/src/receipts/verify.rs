@@ -488,7 +488,7 @@ mod tests {
         staged: &'static str,
     }
 
-    impl haydn_analysis::ports::SnapshotReader for Repository {
+    impl crate::repository::SnapshotReader for Repository {
         fn text_sources(&self, _: &str, _: &[&str]) -> Result<Vec<(String, Option<String>)>> {
             unimplemented!()
         }
