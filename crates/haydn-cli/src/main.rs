@@ -4738,7 +4738,7 @@ fn run(cli: Cli) -> Result<()> {
             let repository = repo.canonicalize()?;
             let records = run_store(store)?;
             let provider = provider_approvals(Some(change), &repository);
-            emit(&coordinator::next(
+            emit(&coordinator::babysit_next(
                 run_context(&records)?,
                 provider.as_ref(),
                 &repository,
@@ -4761,7 +4761,7 @@ fn run(cli: Cli) -> Result<()> {
             let context = run_context(&records)?;
             let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
             let provider = provider_approvals(Some(change), &repository);
-            emit(&coordinator::rerun(
+            emit(&coordinator::babysit_rerun(
                 context,
                 provider.as_ref(),
                 &repository,
@@ -5551,11 +5551,10 @@ fn external(action: ExternalAction) -> Result<()> {
         }
         ExternalAction::ApproveGroup { store, run } => {
             let store = run_store(store)?;
-            emit(&coordinator::approve_group(
-                run_context(&store)?,
-                &TerminalOperator,
-                &run,
-            )?)
+            let hint = run.clone();
+            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
+                coordinator::approve_group(run_context(&store)?, operator, &run)
+            })?)
         }
         ExternalAction::Approve {
             store,

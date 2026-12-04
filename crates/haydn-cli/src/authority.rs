@@ -33,6 +33,20 @@ impl Operator for Authority {
             Self::Chat(operator) => operator.confirm(presentation, word),
         }
     }
+
+    /// At a terminal the operator names the replies to approve. In the chat
+    /// one answer covers the whole presentation, so it is all or nothing;
+    /// approving some replies there is `external approve` for each.
+    fn choose(&self, presentation: &str, count: usize) -> Result<Vec<usize>> {
+        match self {
+            Self::Terminal(operator) => operator.choose(presentation, count),
+            Self::Chat(operator) => Ok(if operator.confirm(presentation, "approve")? {
+                (0..count).collect()
+            } else {
+                Vec::new()
+            }),
+        }
+    }
 }
 
 impl Authority {

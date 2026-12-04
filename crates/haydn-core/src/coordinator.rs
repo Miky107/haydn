@@ -95,7 +95,8 @@ pub use automatic::{
 };
 pub use babysit::{Mode as BabysitMode, ReplyKind, ReplyRecord};
 pub use babysit_run::{
-    ClaimJudgment, NextReport, RerunReport, approve_group, claim_attempt, draft_reply, next, rerun,
+    ClaimJudgment, NextReport as BabysitNext, RerunReport, approve_group, claim_attempt,
+    draft_reply, next as babysit_next, rerun as babysit_rerun,
 };
 pub use chat_approval::{
     ChatApproval, ChatOperator, ChatState, LIFETIME_MS as APPROVAL_LIFETIME_MS, Reply, answer,
