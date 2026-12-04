@@ -396,7 +396,9 @@ class ReceiptTests(unittest.TestCase):
         })
         self.fixture.git("update-ref", TARGET, baseline)
         candidate = self.fixture.tree({"src/notes.txt": "exit only\n"})
-        base = commit(self.fixture.repo, baseline)
+        # The project keeps its root: its Haydn home is named by it.
+        root = self.fixture.git("rev-parse", "refs/heads/main")
+        base = commit(self.fixture.repo, baseline, root)
         self.fixture.git("update-ref", "refs/heads/main", commit(self.fixture.repo, candidate, base))
         self.run = self.fixture.request(opening(baseline))["run_id"]
         reserved = self.fixture.request(request(
