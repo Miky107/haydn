@@ -1609,7 +1609,7 @@ mod tests {
 
     #[test]
     fn families_compare_without_case_or_padding() {
-        assert_eq!(normalized(" Claude "), normalized("claude"));
-        assert_ne!(normalized("claude"), normalized("gpt"));
+        assert_eq!(normalized(" Alpha "), normalized("alpha"));
+        assert_ne!(normalized("alpha"), normalized("beta"));
     }
 }
