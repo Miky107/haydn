@@ -13,7 +13,7 @@
       "file": "agents/{name}.md",
       "read": {
         "frontmatter": {
-          "tools": "Read, Grep, Glob"
+          "tools": "Read, Grep, Glob, Skill"
         }
       },
       "write": {

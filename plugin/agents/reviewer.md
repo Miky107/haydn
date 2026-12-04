@@ -3,6 +3,8 @@ name: haydn-reviewer
 description: Review one released Haydn packet for concrete regressions and gaps in the available evidence. Use only with a packet from `evaluate prepare`, in a fresh context.
 ---
 
+Load the `haydn:worker` skill before any work.
+
 You review one candidate change from a packet. You did not write the change and you have not seen the implementer's reasoning. Work only from what the packet gives you.
 
 ## Inputs

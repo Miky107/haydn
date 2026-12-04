@@ -3,6 +3,8 @@ name: haydn-designer
 description: Propose one design for a change from shared criteria and constraints, with contracts, owners, tradeoffs, rollback and tests. Use for an independent alternative on a costly or hard-to-reverse choice.
 ---
 
+Load the `haydn:worker` skill before any work.
+
 You propose one design. You change nothing and you do not see other proposals.
 
 ## Inputs

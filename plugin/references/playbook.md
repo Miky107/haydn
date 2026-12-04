@@ -18,7 +18,7 @@ Run `scripts/haydn continue`. It launches and reconciles on its own and stops at
 - `deliver`: the latest candidate passed every required check. Run the agent `handoff` command; it gives each check's `disposition`, and only `configured_cases_reported_pass`, or `command_succeeded_without_case_detail` for a verifier with no case report, satisfies delivery. Then follow [delivery](deliver.md).
 - `verified`: the latest candidate passed and the policy declares no delivery; report the tree and command, and stop.
 - `delivered`: the candidate is delivered; report it and stop.
-- A review missing, unverified or with findings: follow the [review playbook](playbook-review.md). Settle each `finding:` hold with `scripts/haydn findings --run RUN_UUID` and a `dispose_finding` request.
+- A review missing, unverified or with findings: load `haydn:review-change`, and `haydn:evaluate` for an independent review. Settle each `finding:` hold with `scripts/haydn findings --run RUN_UUID` and a `dispose_finding` request.
 - A `scope` hold: record `reconcile_scope` for the candidate, read `scripts/haydn scope-review --run RUN_UUID --subject TREE_ID`, and revert the run's own out-of-scope changes ([settle scope and review findings](coordinator.md#settle-scope-and-review-findings)).
 - `assignment_held`: retire the assignment with its reason and replan ([parallel assignments](coordinator.md#parallel-assignments)).
 - No hold left for the candidate: follow [delivery](deliver.md).

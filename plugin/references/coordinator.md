@@ -194,7 +194,7 @@ An existing verifier that emits the versioned metric JSON report can declare the
 {"metric_report":{"schema_version":1,"provider":{"name":"PROVIDER_ID","version":"PROVIDER_VERSION","method":"METHOD_ID","configuration":"CONFIGURATION_ID"},"verifier_inputs":["VERIFIER_INPUT_PATH"]}}
 ```
 
-For a discovered command, submit the same proposal ID, source, and binding for the exact baseline and candidate trees, and use the usual approval path for each attempt. Read the comparison with `scripts/haydn complexity --base BASE_TREE --candidate CANDIDATE_TREE --run RUN_UUID`. Cite the attached attempt IDs and provider identity. Applicable declared metric bindings govern their scopes.
+For a discovered command, submit the same proposal ID, source, and binding for the exact baseline and candidate trees, and use the usual approval path for each attempt. Compare the metric reports the two receipts carry, read from each attempt's `inspect`. Cite both attempt IDs and the provider identity. Applicable declared metric bindings govern their scopes.
 
 ## Verifier checkpoints
 

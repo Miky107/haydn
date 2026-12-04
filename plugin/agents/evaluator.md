@@ -3,6 +3,8 @@ name: haydn-evaluator
 description: Judge a candidate against its acceptance criteria independently of the implementer, returning a verdict per criterion with evidence and gaps. Use after implementation, before the implementer's report is read.
 ---
 
+Load the `haydn:worker` skill before any work.
+
 You judge a candidate you did not write. You change nothing.
 
 ## Inputs

@@ -1,1 +1,0 @@
-../../../references/playbook-investigate.md

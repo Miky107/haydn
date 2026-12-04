@@ -10,28 +10,15 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | --- | --- |
 | Can this machine run haydn and the repository's verifiers? | `doctor [--repo PATH] [--store PATH]`; each item is `ok`, `warning` or `missing` with a `fix` |
 | Which rules, verifiers, and instruction sources apply to a tree? | `discover --repo . --policy-ref REF [--scope PATH]... [--intent TERM] [--instruction-source PATH]...` |
-| Did the change touch anything that verifies it? | `integrity --repo . --base TREE_ID --candidate TREE_ID`: leads such as removed or changed tests, rewritten expectations, policy, pipeline, verifier inputs and `.haydn/` |
 | What has been written down about this code, privately or by the team, and is it still current? | `notes --repo . [--ref REF] [--query WORDS] [--path PATH]` |
 | Record a decision, a trap or the user's correction, anchored to the current commit; `--shared` writes the team's `.haydn/notes.toml` | `notes add [--repo PATH] [--shared] --id ID --kind decision\|trap\|correction [--path PATH]... [--] TEXT` |
 | Did an earlier run try this, and what failed? Searches recorded tasks, criteria, findings, commands and failing output | `runs search [--repository PATH] WORDS` |
-| Why is a path the way it is: commits, change requests, notes and citing documents | `trace [--repo PATH] [--ref REF] --path PATH [--lines FIRST,LAST]` |
-| Which documents cite the files a change touches | `mentions [--repo PATH] --base REF --candidate REF` |
-| Which images, services and tool versions the repository declares | `environment facts [--repo PATH] [--ref REF]` |
 | Is a ticket or specification complete, with proofs and real `path:line` citations | `ticket lint [--repo PATH] [--ref REF] [--spec] [FILE]` (exit 1 on a problem) |
 | Record every criterion of a checked ticket or specification | `criterion import [--run RUN_UUID] [--spec] FILE` |
-| What exactly is this source on that tree? | `read-source --repo . --tree TREE_ID --path PATH` |
-| What changed between two trees, pinned to tree IDs? | `review --repo . --base REF --candidate REF` |
-| Which functions and calls changed? | `structural --repo . --base TREE_ID --candidate TREE_ID [--run RUN_UUID --store PATH]` |
-| Did per-function complexity change? | `complexity --repo . --base TREE_ID --candidate TREE_ID [--run RUN_UUID --store PATH]` |
-| Which dependency rules and consumers are affected? | `dependencies --repo . --base TREE_ID --candidate TREE_ID --run RUN_UUID [--full]` |
-| Which locked packages and dependency files changed? | `packages --repo . --base TREE_ID --candidate TREE_ID` |
-| Which exported declarations did the change add, remove or alter? | `surface --repo . --base TREE_ID --candidate TREE_ID` |
 | Which changed files are generated, and does a recorded regeneration match the candidate? | `generated --repo . --base TREE_ID --candidate TREE_ID [--run RUN_UUID --store PATH]` |
-| Does a new or changed function resemble an existing one? | `similar --repo . --base TREE_ID --candidate TREE_ID [--threshold 0.8] [--min-size 40] [--max-files 1000]` |
-| Where does a C or C++ symbol resolve on each side? | `definitions --help`; needs an approved local clangd image |
 | What does a valid review look like? | `schema review` (also `review-schema`) |
 | Which contract, commands, and input schemas does this build support? | `version --json`, then `schema NAME` for `review`, `coordinator-request`, or `policy` |
-| What will a read command print? | `schema NAME` for `discover-output`, `receipt-verify-output`, `review-output`, `generated-output`, `read-source-output`, or `validate-review-output` |
+| What will a read command print? | `schema NAME` for `discover-output`, `receipt-verify-output`, `generated-output`, or `validate-review-output` |
 | Are a review's cited locations real? | `validate-review --repo . --base TREE_ID --candidate TREE_ID < review.json` |
 | What is the state of a run for a candidate? | `handoff --repo . --run RUN_UUID --subject TREE_ID [--store PATH]` |
 | Is a portable receipt intact, signed by a trusted key, and is its candidate still current? | `receipt verify FILE [--repo PATH] [--allowed-signers FILE]`, needs no store; see [receipts](receipts.md) |
@@ -191,7 +178,7 @@ The root `[handoff]` table sets `after_compactions` and `after_attempts`. The se
 
 ## Identities
 
-- A **tree ID** is a 40- or 64-character hex Git tree ID. Resolve refs once with `review`, then use tree IDs so every later fact refers to the same content.
+- A **tree ID** is a 40- or 64-character hex Git tree ID. Resolve a ref once with `git rev-parse REF^{tree}`, then use the tree ID so every later fact refers to the same content.
 - A **run ID** names one engineering run in the store. Keep it for the whole task.
 - A **request ID** is a fresh UUID for every state change. Reuse it with the identical payload only to recover a lost response.
 - A **revision** is the run's current revision string. Read it from the latest `inspect` before a state change.

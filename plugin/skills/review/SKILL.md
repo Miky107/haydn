@@ -1,24 +1,65 @@
 ---
 name: review
-description: Reviews a change, branch, diff or pull request for intent, weakened checks, risk, design, security and performance, with findings tied to exact locations. Use when asked to review, audit, check a PR, assess security or performance, or measure whether something got faster (revisa, audita, seguridad, rendimiento). Reports findings and edits nothing unless asked.
+description: Entry point for judging a change someone wrote: routes to the change, security and performance reviews, with findings at exact locations. Use before merge or when asked for an opinion on a diff (revisa, audita, seguridad, rendimiento). Edits nothing unless asked.
 ---
 
 # Review
 
-A finding names an exact location, the condition that triggers it and its consequence.
+Review a candidate: a finding names an exact location, the condition that triggers it and its consequence. Edits nothing unless asked. `scripts/haydn` is in this skill's directory. Where it cannot run, do the step with your own tools and mark that evidence as unrecorded.
 
-These steps are yours to follow with or without the tool. Where a step names a `scripts/haydn` command and it cannot run (not a Git repository, no commit, no executable), do the step with your own tools and mark that evidence as unrecorded.
+## Non-negotiables
 
-`scripts/haydn` is in this skill's own directory. Before choosing, run `scripts/haydn extension list --repo . --policy-ref HEAD`; a team playbook that covers the request comes first, read with `extension show`.
+Each line is a trigger and the skill to load with the Skill tool before acting on it.
 
-| The request | Playbook |
+- Tests, snapshots, expected outputs, CI or lint settings changed → `haydn:principle-never-weaken-checks`; read their diff before anything else.
+- A finding is only suspected: prove it with `scripts/haydn check VERIFIER --probe-file LOCAL=PATH`, or report it as a hypothesis → `haydn:interrogate`.
+- A claim about complexity, analyzer findings, tests or coverage cites a recorded `scripts/haydn check VERIFIER` run of a tool the repository declares → `haydn:measure`.
+- A claim that consumers are unaffected → `haydn:impact`.
+- A runtime value matters: observe it, never deduce it → `haydn:why`.
+- A finding is about what a user sees → `haydn:environment`, an application check.
+- The run's policy requires an independent review, or the review is done → `haydn:evaluate`.
+- Before reporting, every cited location passes `scripts/haydn validate-review`.
+
+## Playbooks
+
+Before choosing, run `scripts/haydn extension list --repo . --policy-ref HEAD`; a team playbook that covers the request comes first (`extension show`).
+
+| The request | Skill |
 | --- | --- |
-| Review a branch, diff or pull request | [review](references/playbook-review.md) |
-| Authentication, authorization, secrets, input handling, dependencies | [security](references/playbook-security.md) |
-| Faster, cheaper, or a performance claim | [performance](references/playbook-performance.md) |
+| Review a branch, diff or pull request | `haydn:review-change` |
+| Authentication, authorization, secrets, input handling, dependencies | `haydn:security` |
+| Faster, cheaper, or a performance claim | `haydn:performance` |
 
-Follow the matching playbook before you act: it is a section of this skill (also a file under `references/`). Copy its steps into your task list, and mark each with its evidence or why it does not apply. [Review cases](references/cases-review.md) say what to do in common situations and which command gives each fact. [Principles](references/principles.md) apply to all of them; [roles](references/roles.md) say when to delegate.
+Load the playbook, copy its steps into your task list, and mark each with its evidence or why it does not apply.
 
-When a finding is about what a user sees, [check the running application](references/app-checks.md) instead of inferring it.
+## Principles
 
-For a run that requires independent review, follow the packet contract in the review playbook.
+Read the leaf skill before applying a principle; apply the one that can change a decision. A repository rule always wins.
+
+- `haydn:principle-state-assumptions`: readings that give different results.
+- `haydn:principle-subtract-first`: before adding a file, module or dependency.
+- `haydn:principle-one-owner`: a rule that already lives somewhere.
+- `haydn:principle-name-the-data`: types and invalid states first.
+- `haydn:principle-values-then-effects`: decisions mixed with effects.
+- `haydn:principle-pattern-needs-scenario`: before an abstraction.
+- `haydn:principle-readable-call-site`: extracting or naming a function.
+- `haydn:principle-smallest-change`: every changed line has a criterion.
+- `haydn:principle-preserve-consumers`: changing what others use.
+- `haydn:principle-migrate-then-delete`: replacing a route you own.
+- `haydn:principle-real-artifact`: before saying it works.
+- `haydn:principle-test-can-fail`: adding or trusting a test.
+- `haydn:principle-never-weaken-checks`: a check loosened.
+- `haydn:principle-explain-the-number`: before quoting a measurement.
+- `haydn:principle-unknown-is-a-result`: what is unverified.
+- `haydn:principle-research-first`: before choosing an approach.
+- `haydn:principle-new-fact-per-attempt`: two failed fixes, one premise.
+- `haydn:principle-fix-at-the-boundary`: a mistake that recurs.
+
+## Report
+
+- Name each principle or technique skill that changed a decision, and what it changed. Cite only skills loaded this session.
+- Every fact cites its command output or receipt; mark the rest as inference or unverified.
+
+## Subagents
+
+Every subagent for a Haydn step is a `haydn-*` role, never a general-purpose one: `haydn-investigator`, `haydn-designer`, `haydn-implementer`, `haydn-adversary`, `haydn-evaluator` or `haydn-reviewer`. Give it a task packet (the commit, the question or slice, the criteria, the paths it may read and write, the return it owes); it loads `haydn:worker` first. Without subagents, perform the role yourself and say that independence is missing.

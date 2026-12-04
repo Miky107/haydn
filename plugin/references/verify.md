@@ -8,12 +8,12 @@ Keep the same store for the whole run. Exact request shapes are in [coordinator 
 
 ## 1. Pin the inputs
 
-Establish the baseline, the policy ref that holds the approved rules, the candidate tree, and the authorized paths. Resolve refs to tree IDs with `scripts/haydn review --repo . --base BASE --candidate CANDIDATE`. Commit the candidate on its own branch, never on the delivery target or policy ref: moving those refs holds delivery with `target_changed` or `policy_changed`. That branch is the `task/NAME` you switched to when you started the run; stay on it until delivery, because returning to the default branch reports `default_branch`.
+Establish the baseline, the policy ref that holds the approved rules, the candidate tree, and the authorized paths. Resolve a ref to its tree ID with `git rev-parse REF^{tree}`; the receipts of `check` record the tree each one ran on. Commit the candidate on its own branch, never on the delivery target or policy ref: moving those refs holds delivery with `target_changed` or `policy_changed`. That branch is the `task/NAME` you switched to when you started the run; stay on it until delivery, because returning to the default branch reports `default_branch`.
 
 ## 2. Find the repository's verifier
 
 1. Run `scripts/haydn discover --repo . --policy-ref POLICY_TREE --scope PATH` for the affected paths. Add `--intent TERM` to narrow the search. Add `--instruction-source PATH` only for a Markdown guide that the task or the repository names.
-2. Read the cited source with `scripts/haydn read-source --repo . --tree POLICY_TREE --path PATH`. Confirm the command's working directory, setup, and conditions before you use it.
+2. Read the cited source (`git show POLICY_REF:PATH`). Confirm the command's working directory, setup, and conditions before you use it.
 3. Prefer a declared verifier binding. Propose a new binding only from a command the repository already documents, quoting that source. Never invent a command.
 
 ## 3. Open or select the run

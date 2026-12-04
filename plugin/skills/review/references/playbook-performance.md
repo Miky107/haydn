@@ -1,1 +1,0 @@
-../../../references/playbook-performance.md

@@ -10,7 +10,7 @@ Run `scripts/haydn status --run RUN_UUID` and follow its `next_action` ([the run
 - **Findings:** list them with `scripts/haydn findings --run RUN_UUID`, and record each as corrected or unresolved with `dispose_finding` ([settle scope and review findings](coordinator.md#settle-scope-and-review-findings)). Only the operator refutes or defers one.
 - **Worktree:** `default_branch` or `branch_changed` under `worktree` is yours to clear, not the operator's to waive: switch the checkout back to the run's branch, or to a branch of its own if the run opened on the default branch, then read `status` again.
 - **Criteria:** `status` lists each one's `state`. Meet a `criterion_unverified` or `criterion_never_failed` one with the verifier; show the operator the `criterion attest` command for a `criterion_unattested` one. Before delivery, reread the ticket and add any requirement that has no criterion.
-- **Missing evidence:** route to the [verification](verify.md) or [review](playbook-review.md) steps.
+- **Missing evidence:** route to the [verification](verify.md) or review (`haydn:review-change`) steps.
 - **Refs:** `target_changed` or `policy_changed` after you committed the candidate on the target or policy ref: move your commit to its own branch and restore the ref to the run's baseline commit. If someone else moved it, stop and report.
 
 Then run `scripts/haydn handoff --repo . --run RUN_UUID --subject TREE_ID` for the exact candidate. Its `delivery` is `delivery_ready` or `delivery_pending`.

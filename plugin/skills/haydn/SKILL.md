@@ -1,46 +1,58 @@
 ---
 name: haydn
-description: Operates the haydn command-line tool - runs, recorded verification, delivery and exact facts about Git trees. Use when the session start names a Haydn run or declared verifiers, when the user says continue or resume (continúa, retoma), names a run, asks to verify and record a receipt, check a candidate, deliver or ship a change, or asks what changed between trees or what applies. Not needed to answer a general question, and planning, building and reviewing have their own skills (plan, build, review) that call this one.
+description: Operates the haydn CLI: runs, recorded checks, criteria, receipts, delivery and publishing. Use when the session start names a run or declared verifiers, to verify and record a receipt, or to deliver a change (continúa, retoma). Planning, building and reviewing have their own entry points (plan, build, review).
 ---
 
 # Operate Haydn
 
-`scripts/haydn` here records facts and holds delivery until evidence exists. Output is JSON.
+`scripts/haydn` here records facts and holds delivery until evidence exists. Every command prints one JSON document. Keep going while the next action is yours; in `next_action`, `haydn` means this skill's `scripts/haydn`.
 
-## Find the work in progress first
+## Non-negotiables
 
-Never ask the user for a run ID or to repeat setup.
+Each line is a trigger and the skill or reference to load before acting on it.
 
-1. The session start may name an open run for this checkout and branch. When it says that run is the only one and the request concerns it, run `scripts/haydn status` and follow its `next_action` ([working with a run](references/run.md)).
-2. When it lists several runs, or runs of another branch, ask which one. Never pick by directory or recency.
-3. When it said nothing and the request refers to earlier work, run `scripts/haydn runs list` and ask.
+- The session start, a run or "continue" → `haydn:recall`. Never ask for a run ID, never pick a run by recency.
+- A task changes files and no run is open: on the default branch `git switch -c task/NAME`, then `scripts/haydn start` before the first edit, and record every criterion → `haydn:red-green`.
+- A claim that a check, test or coverage passed cites a recorded `scripts/haydn check VERIFIER` receipt on the named tree → `haydn:measure`.
+- `check` reports `no_runner` about a missing environment → `haydn:environment`; write it yourself. A missing container engine is the user's.
+- You think you are done → `haydn:evaluate`.
+- A pull request, its CI or its threads → `haydn:ship`.
+- Parallel slices → `haydn:parallel`.
+- The user corrects you → `haydn:prevent`.
+- An operator command (one that asks for confirmation at a terminal, listed in [the command reference](references/cli.md#operator-only-commands)): never run it, answer it or pipe input into it. Show it once, say why it is the operator's, and wait.
 
-Keep going while the next action is yours. In `next_action`, `haydn` means this skill's `scripts/haydn`.
+## What to read
 
-## Use a command before you reason
-
-Take facts from commands: `discover` for rules and verifiers, `review` for what changed between trees, `read-source` for a file on a tree. [The command reference](references/cli.md) lists them all.
+| The need | Reference |
+| --- | --- |
+| Resume a run, report status, wait without sleeping | [working with a run](references/run.md), [run playbook](references/playbook.md) |
+| Verify a candidate step by step, receipts, cases | [verification](references/verify.md) |
+| Deliver a verified candidate | [delivery](references/deliver.md) |
+| Flags of any command | [the command reference](references/cli.md) |
+| Request shapes, criteria, budgets, scope, experiments, assignments | [coordinator requests](references/coordinator.md) |
+| Independent review packet | [review assignment](references/review-assignment.md) |
+| Notes about the code | [notes](references/notes.md) |
+| Which role to delegate to | [roles](references/roles.md) |
+| Portable receipts, presets and extensions | [receipts](references/receipts.md), [catalogs](references/catalogs.md) |
 
 ## Start a run and verify
 
-When a task changes files and no run is open, start one before you edit; without it nothing is recorded or guarded. No request JSON is needed.
-
-1. When `git branch --show-current` names the default branch, run `git switch -c task/NAME` and stay there until delivery.
-2. `scripts/haydn start` (add `--scope PATH` for each path the task may change).
-3. Record every ticket, document or user criterion: `scripts/haydn criterion add --id ID --check VERIFIER "behavior"`, or `--attest WHO` for what no check settles; `--existing` when it already holds.
-4. `scripts/haydn check VERIFIER` runs a declared verifier on the working copy and returns its outcome. Without one, find the documented command with `discover` and run `scripts/haydn check NAME --source FILE -- COMMAND ARGS`. A new criterion needs the same command to fail before your change and pass after it: run `check` first.
-5. Follow `next_action`; `verified` means no delivery is declared, otherwise [deliver](references/deliver.md). Report a change as verified only from a receipt.
-
-## Do not make the user set things up
-
-With a container runtime, `check` and `continue` approve, launch and record by themselves; do not ask the operator to approve. On `no_runner` about a missing environment, [write the environment](references/environment.md) yourself and try again.
-
-Ask the operator only when `next_action` names them. Show the command once, say why it is theirs, and wait. Merging and pushing stay theirs.
+1. `scripts/haydn start` (add `--scope PATH` for each path the task may change). No request JSON is needed.
+2. `scripts/haydn criterion add --id ID --check VERIFIER "behavior"` for each criterion, `--attest WHO` for what no check settles, `--existing` when it already holds; `scripts/haydn criterion import TICKET.md` from a ticket.
+3. `scripts/haydn check VERIFIER` runs a declared verifier on the working copy. Without one, `scripts/haydn discover --repo . --policy-ref HEAD` finds the documented command: `scripts/haydn check NAME --source FILE -- COMMAND ARGS`.
+4. Follow `next_action`: `verified` means no delivery is declared; otherwise [deliver](references/deliver.md). With a container runtime, `check` and `continue` approve, launch and record by themselves.
 
 ## Always
 
-- Report status as one line (state, what is missing, who acts), without internal IDs.
 - Never call a candidate passing without naming the tree and command, or the receipt.
 - Never sleep or poll; `check` waits, and `continue` or `status` resume.
-- Never run, answer or pipe input into an [operator command](references/cli.md#operator-only-commands).
 - A refusal or a coverage gap is a fact to report, not a gap to fill.
+
+## Report
+
+- Name each principle or technique skill that changed a decision, and what it changed. Cite only skills loaded this session.
+- Every fact cites its command output or receipt; mark the rest as inference or unverified.
+
+## Subagents
+
+Every subagent for a Haydn step is a `haydn-*` role, never a general-purpose one: `haydn-investigator`, `haydn-designer`, `haydn-implementer`, `haydn-adversary`, `haydn-evaluator` or `haydn-reviewer`. Give it a task packet (the commit, the question or slice, the criteria, the paths it may read and write, the return it owes); it loads `haydn:worker` first. Without subagents, perform the role yourself and say that independence is missing.
