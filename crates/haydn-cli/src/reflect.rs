@@ -87,7 +87,7 @@ pub struct Scope<'a> {
 pub fn run(scope: Scope<'_>, action: Option<Action>) -> Result<()> {
     let here = scope.repo.canonicalize()?;
     let run = coordinator::latest_run(scope.context, &here, scope.run.clone())?;
-    let home = git::Repository::open(&here)?.project_home()?;
+    let home = git::Repository::open(&here)?.home()?;
     let others = other_projects(&home)?;
     let elsewhere = others
         .iter()
@@ -281,9 +281,9 @@ fn write_atomically(path: &Path, content: &str) -> Result<()> {
 /// Every project's reflected lessons on this device other than this one's,
 /// read from `repos/*/reflect/lessons.toml`. Bridged from `task/haydn-home`,
 /// whose promotion reads each project's notes.
-fn other_projects(home: &git::ProjectHome) -> Result<Vec<Sightings>> {
+fn other_projects(home: &git::home::Home) -> Result<Vec<Sightings>> {
     let mut found = Vec::new();
-    let Ok(listing) = fs::read_dir(home.data.join("repos")) else {
+    let Ok(listing) = fs::read_dir(home.directory.parent().map(Path::to_path_buf).unwrap_or_default()) else {
         return Ok(found);
     };
     for entry in listing.flatten() {
@@ -292,13 +292,18 @@ fn other_projects(home: &git::ProjectHome) -> Result<Vec<Sightings>> {
         }
         if let Ok(text) = fs::read_to_string(entry.path().join("reflect").join("lessons.toml"))
             && let Ok(project) = Sightings::parse(&text)
-            && project.key != home.key
+            && project.key != home.key.key
         {
             found.push(project);
         }
     }
     found.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(found)
+}
+
+/// The operator's memory, outside every project.
+fn operator_directory() -> Result<PathBuf> {
+    git::operator::directory()
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>> {
@@ -321,11 +326,12 @@ struct Plan {
     refused: Vec<(String, &'static str)>,
 }
 
-fn plan(entry: &Entry, home: &git::ProjectHome, others: &[Sightings]) -> Result<Plan> {
+fn plan(entry: &Entry, home: &git::home::Home, others: &[Sightings]) -> Result<Plan> {
     let candidate = &entry.candidate;
+    let operator = operator_directory()?;
     let base = |root: Root| match root {
         Root::Home => home.directory.clone(),
-        Root::Operator => home.operator(),
+        Root::Operator => operator.clone(),
     };
     let mut edits = Vec::new();
     let mut place = |edit: Edit| {
@@ -345,8 +351,8 @@ fn plan(entry: &Entry, home: &git::ProjectHome, others: &[Sightings]) -> Result<
             projects.push(lessons.1);
             let promotion = reflect::promote(
                 &projects,
-                read_optional(&home.operator().join("lessons.toml"))?.as_deref(),
-                read_optional(&home.operator().join("counters.toml"))?.as_deref(),
+                read_optional(&operator_directory()?.join("lessons.toml"))?.as_deref(),
+                read_optional(&operator_directory()?.join("counters.toml"))?.as_deref(),
             )?;
             if !promotion.promoted.is_empty() {
                 place(Edit {
@@ -375,7 +381,7 @@ fn plan(entry: &Entry, home: &git::ProjectHome, others: &[Sightings]) -> Result<
             if promoted.is_empty() {
                 lessons.0
             } else {
-                home.operator().join("lessons.toml")
+                operator_directory()?.join("lessons.toml")
             }
         }
         Destination::Trigger => {
@@ -431,7 +437,7 @@ fn plan(entry: &Entry, home: &git::ProjectHome, others: &[Sightings]) -> Result<
 /// This project's lessons file with `text` added: the edit, where it goes
 /// and what the project now holds.
 fn sighted(
-    home: &git::ProjectHome,
+    home: &git::home::Home,
     text: &str,
     place: &mut impl FnMut(Edit) -> PathBuf,
 ) -> Result<(PathBuf, Sightings)> {
@@ -442,7 +448,7 @@ fn sighted(
     };
     let project = Sightings {
         name: home.name.clone(),
-        key: home.key.clone(),
+        key: home.key.key.clone(),
         lesson: held.lesson,
     }
     .with(text);
@@ -475,7 +481,7 @@ struct Applied {
 
 fn apply(
     scope: &Scope<'_>,
-    home: &git::ProjectHome,
+    home: &git::home::Home,
     others: &[Sightings],
     run: &str,
     ledger_path: &Path,
