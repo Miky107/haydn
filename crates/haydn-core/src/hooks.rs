@@ -113,7 +113,8 @@ pub struct ToolInput {
     /// The model an `Agent` call asks for.
     #[serde(default)]
     model: Option<String>,
-    /// What an `Agent` call tells the agent; read by the delegation lint and never kept.
+    /// What an `Agent` call tells the agent it launches; read by the delegation
+    /// lint and scanned for secrets, never kept.
     #[serde(default)]
     prompt: Option<String>,
 }

@@ -28,7 +28,7 @@ pub const SCHEMAS: [(&str, &str); 4] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 84] = [
+pub const OUTPUTS: [(&str, &str); 86] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("validate-review-output", "validate-review"),
@@ -116,6 +116,8 @@ pub const OUTPUTS: [(&str, &str); 84] = [
     ("taste-judge-record-output", "taste judge record"),
     ("taste-calibrate-output", "taste calibrate"),
     ("taste-promote-output", "taste promote"),
+    ("egress-list-output", "egress list"),
+    ("egress-verify-output", "egress verify"),
 ];
 
 /// The commands whose concise result has its own schema, `NAME-summary`,
@@ -232,6 +234,8 @@ pub fn schema(name: &str) -> Result<Schema> {
         "taste-judge-record-output" => output::<coordinator::Response>(),
         "taste-calibrate-output" => output::<crate::taste::Calibrate>(),
         "taste-promote-output" => output::<Vec<crate::taste::Promoted>>(),
+        "egress-list-output" => output::<crate::egress::Listing>(),
+        "egress-verify-output" => output::<crate::egress::Verification>(),
         _ => return Err(format!("unknown schema {name}; see haydn version").into()),
     })
 }

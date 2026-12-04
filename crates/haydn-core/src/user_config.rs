@@ -26,6 +26,13 @@ pub struct UserConfig {
     /// The `[memory]` table: budgets, lifetime and caps for notes (ADR 0096).
     #[serde(default)]
     pub memory: crate::memory::Policy,
+    /// The `[egress]` table: model tools, scanners and allow markers the
+    /// operator adds to what a repository declares (ADR 0101).
+    #[serde(default)]
+    pub egress: crate::egress::EgressPolicy,
+    /// The `[redact]` table: patterns the operator adds.
+    #[serde(default)]
+    pub redact: crate::redact::RedactPolicy,
 }
 
 /// The `[runner]` table: the verification runner the operator uses, so

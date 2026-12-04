@@ -10,6 +10,7 @@ pub mod approvals;
 pub mod artifacts;
 pub mod config;
 mod confine;
+pub mod egress;
 pub mod github;
 pub mod gitlab;
 pub mod grouping;

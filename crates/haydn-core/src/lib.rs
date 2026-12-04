@@ -18,6 +18,7 @@ pub mod coordinator;
 pub mod coupling;
 pub mod detect;
 pub mod doctor;
+pub mod egress;
 pub mod environment;
 pub mod evidence;
 pub mod gate_integrity;

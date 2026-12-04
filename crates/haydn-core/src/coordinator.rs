@@ -13,6 +13,7 @@ mod continuation;
 mod control;
 mod criteria;
 mod delivery;
+mod egress;
 mod evaluation;
 mod execution;
 mod experiments;

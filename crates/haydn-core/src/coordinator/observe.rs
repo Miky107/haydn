@@ -57,6 +57,8 @@ pub struct Observer<'a> {
     pub transcript: &'a dyn Fn() -> Option<String>,
     /// The host reports finished reads of files to `post-tool-use` (ADR 0094).
     pub reads: bool,
+    /// What the edge reads and writes: Git, scanners and the ledger.
+    pub egress: Option<&'a dyn crate::egress::Edge>,
 }
 
 /// A hook event that is recorded rather than enforced.
@@ -72,7 +74,7 @@ pub enum Observed {
         /// The model the launch asks for, when it names one.
         model: Option<String>,
         /// What the launch tells the agent: read for packet hashes and the
-        /// lint, never kept (ADR 0070).
+        /// lint, scanned for secrets, never kept (ADR 0070, ADR 0101).
         prompt: Option<String>,
     },
     /// A read tool finished on these absolute paths. Only the paths that are

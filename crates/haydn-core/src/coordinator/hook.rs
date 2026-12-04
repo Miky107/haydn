@@ -80,6 +80,10 @@ pub fn hook(
             "`haydn hook` is run by the host to report what happened, never by the agent: reporting events to itself would let it record answers the user never gave. Run the command you meant, or ask the user.".to_owned(),
         ));
     }
+    // No secret leaves through a path the hook sees; each send is recorded.
+    if let Some(verdict) = super::egress::gate(store, observer, cwd, event)? {
+        return Ok(verdict);
+    }
     if let HookEvent::Shell { command } = event
         && store.exists()
     {
@@ -682,7 +686,7 @@ pub(super) fn eligible_runs(records: &dyn Records) -> Result<Vec<Run>> {
 /// The run whose repository holds `cwd`: the innermost one, preferring
 /// one without a delivery for its latest candidate. Archived and
 /// transferred runs take no part.
-fn active_run(records: &dyn Records, cwd: &Path) -> Result<Option<Run>> {
+pub(super) fn active_run(records: &dyn Records, cwd: &Path) -> Result<Option<Run>> {
     let mut best: Option<Run> = None;
     for run in eligible_runs(records)? {
         if !cwd.starts_with(&run.repository) {

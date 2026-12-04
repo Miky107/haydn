@@ -523,6 +523,10 @@ struct Bindings {
     hooks: Option<HookPolicy>,
     /// What `haydn text check` holds back from text meant for third parties.
     outbound: Option<crate::outbound::OutboundPolicy>,
+    /// `[egress]`: what the hook's edge adds to its built-in scan (ADR 0101).
+    egress: Option<crate::egress::EgressPolicy>,
+    /// `[redact]`: patterns added to the built-in secret shapes (ADR 0101).
+    redact: Option<crate::redact::RedactPolicy>,
     /// When a session should hand its run to a fresh one.
     handoff: Option<crate::relay::HandoffPolicy>,
     /// How many graph nodes fire at once and when a plan is sequential.
@@ -880,6 +884,21 @@ fn merge_policies(
             discovery.verification = bindings.verification;
             discovery.hooks = bindings.hooks.unwrap_or_default();
             discovery.outbound = bindings.outbound;
+            let egress = bindings.egress.unwrap_or_default();
+            let redact = bindings.redact.unwrap_or_default();
+            discovery.diagnostics.extend(
+                egress
+                    .scanners
+                    .iter()
+                    .filter_map(|scanner| scanner.check().err())
+                    .chain(
+                        redact
+                            .patterns
+                            .iter()
+                            .filter_map(|pattern| pattern.check().err()),
+                    )
+                    .map(|problem| format!("{source}: {problem}")),
+            );
             discovery.handoff = bindings.handoff.unwrap_or_default();
             match bindings.graph.unwrap_or_default() {
                 graph if graph.check().is_ok() => discovery.graph = graph,
@@ -1006,6 +1025,8 @@ fn read_bindings(
             || config.verification.is_some()
             || config.hooks.is_some()
             || config.outbound.is_some()
+            || config.egress.is_some()
+            || config.redact.is_some()
             || config.handoff.is_some()
             || config.graph.is_some()
             || config.output.is_some()
@@ -1015,7 +1036,7 @@ fn read_bindings(
         {
             return Err(
                 "a nested policy declares only verifications, a workflow and \
-                 tighter gates; delivery, retention, report bars, mutants, quality, verification, hooks, outbound, \
+                 tighter gates; delivery, retention, report bars, mutants, quality, verification, hooks, outbound, egress, redact, \
                  handoff, graph, output, budgets, generated outputs and playbooks \
                  belong to the root policy"
                     .into(),

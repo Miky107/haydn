@@ -1,0 +1,614 @@
+//! The hook's edge (ADR 0101): before a send leaves the machine through a
+//! path the hook sees, scan what it carries, deny it when it holds a
+//! secret, and record every send it allows in the egress ledger.
+//!
+//! The sends are a push of commits, the body of a pull request, an issue
+//! or an API write, the prompt of another provider's command-line tool and
+//! the prompt of a delegated agent. The edge is always on, with or without
+//! a run. Nothing in a commit message, trailer or environment variable
+//! skips it; only the operator's confirmation of the exact finding, in the
+//! chat (ADR 0083), releases one send of exactly that content.
+
+use std::path::Path;
+
+use super::chat_approval::{self, ChatOperator};
+use super::hook::{HookEvent, HookVerdict};
+use super::observe::{Observed, Observer};
+use super::ports::{Operator, RunStore};
+use super::shell::{SCRIPT_RUNNERS, commands, program};
+use super::*;
+use crate::artifacts::RetentionPolicy;
+use crate::egress::ledger::{self, Draft, Release};
+use crate::egress::scan::{self, Content, Seeds};
+use crate::egress::{Edge, PushSpec, Rules, tables};
+use crate::redact;
+
+/// One send the hook can see in a command or a delegation.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Send {
+    /// A `git push`, whose content is the commits it would send.
+    Push(PushSpec),
+    /// A body or a prompt, which the whole command line carries.
+    Text {
+        sink: &'static str,
+        destination: String,
+        label: &'static str,
+        /// Files the command reads its body from.
+        files: Vec<String>,
+    },
+}
+
+impl Send {
+    fn sink(&self) -> &'static str {
+        match self {
+            Self::Push(_) => "push",
+            Self::Text { sink, .. } => sink,
+        }
+    }
+}
+
+/// The sends in a shell command line, found with the guard's grammar and
+/// wrapper detection. `model_clis` are the command-line tools of other
+/// model providers. It reads words, not the shell's meaning: a command
+/// written to hide its program is no more caught here than by the guard.
+pub(super) fn sends(line: &str, model_clis: &[String]) -> Vec<Send> {
+    let mut found = Vec::new();
+    visit(line, model_clis, &mut found, 0);
+    found
+}
+
+fn visit(line: &str, model_clis: &[String], found: &mut Vec<Send>, depth: usize) {
+    for command in commands(line) {
+        let name = program(&command).to_owned();
+        if SCRIPT_RUNNERS.contains(&name.as_str()) && depth < 4 {
+            for script in command
+                .iter()
+                .skip(1)
+                .filter(|word| word.contains(char::is_whitespace))
+            {
+                visit(script, model_clis, found, depth + 1);
+            }
+        }
+        match name.as_str() {
+            "git" => found.extend(git_push(&command).map(Send::Push)),
+            "gh" => found.extend(gh(&command)),
+            tool if model_clis.iter().any(|known| known == tool) => found.push(Send::Text {
+                sink: "model_cli",
+                destination: tool.to_owned(),
+                label: "prompt",
+                files: Vec::new(),
+            }),
+            _ => {}
+        }
+    }
+}
+
+/// The options of `git push` that take their value as the next word.
+const PUSH_VALUED: [&str; 6] = [
+    "--repo",
+    "-o",
+    "--push-option",
+    "--receive-pack",
+    "--exec",
+    "--signed",
+];
+
+fn git_push(command: &[String]) -> Option<PushSpec> {
+    let mut spec = PushSpec::default();
+    let mut words = command.iter().skip(1);
+    loop {
+        match words.next()?.as_str() {
+            "-C" => spec.directories.push(words.next()?.clone()),
+            "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+                words.next()?;
+            }
+            option if option.starts_with('-') => {}
+            "push" => break,
+            _ => return None,
+        }
+    }
+    let mut delete = false;
+    let mut positional = Vec::new();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--all" | "--mirror" => spec.all = true,
+            "--tags" => spec.tags = true,
+            "--delete" | "-d" => delete = true,
+            option if PUSH_VALUED.contains(&option) => {
+                words.next();
+            }
+            option if option.starts_with('-') => {}
+            other => positional.push(other.to_owned()),
+        }
+    }
+    // A deletion sends no content.
+    if delete {
+        return None;
+    }
+    let mut positional = positional.into_iter();
+    spec.remote = positional.next();
+    spec.refspecs = positional.collect();
+    Some(spec)
+}
+
+fn gh(command: &[String]) -> Option<Send> {
+    let mut repository = None;
+    let mut words: Vec<&str> = Vec::new();
+    let mut rest = command.iter().skip(1);
+    while let Some(word) = rest.next() {
+        match word.as_str() {
+            "-R" | "--repo" => repository = rest.next().cloned(),
+            other => words.push(other),
+        }
+    }
+    let in_repository = repository
+        .as_deref()
+        .map_or(String::new(), |repository| format!(" in {repository}"));
+    let target = |words: &[&str]| {
+        words
+            .get(2)
+            .filter(|word| !word.starts_with('-'))
+            .map_or(String::new(), |target| format!(" {target}"))
+    };
+    match words.as_slice() {
+        [
+            group @ ("pr" | "issue"),
+            action @ ("create" | "edit" | "comment" | "review"),
+            ..,
+        ] if *group == "pr" || *action != "review" => Some(Send::Text {
+            sink: "gh",
+            destination: format!("gh {group} {action}{}{in_repository}", target(&words)),
+            label: "body",
+            files: body_files(&words),
+        }),
+        ["api", ..] => {
+            let writes = words.iter().enumerate().any(|(at, word)| {
+                let method = |value: &str| matches!(value, "POST" | "PUT" | "PATCH" | "DELETE");
+                matches!(*word, "-f" | "-F" | "--field" | "--raw-field" | "--input")
+                    || word.starts_with("--field=")
+                    || word.starts_with("--raw-field=")
+                    || word.starts_with("--input=")
+                    || (matches!(*word, "-X" | "--method")
+                        && words
+                            .get(at + 1)
+                            .is_some_and(|value| method(&value.to_ascii_uppercase())))
+                    || word
+                        .strip_prefix("-X")
+                        .or_else(|| word.strip_prefix("--method="))
+                        .is_some_and(|value| method(&value.to_ascii_uppercase()))
+            });
+            writes.then(|| Send::Text {
+                sink: "gh_api",
+                destination: format!("gh api {}{in_repository}", endpoint(&words)),
+                label: "body",
+                files: body_files(&words),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The endpoint of a `gh api` call: the first word that is no option and
+/// no option's value.
+fn endpoint(words: &[&str]) -> String {
+    const VALUED: [&str; 12] = [
+        "-X",
+        "--method",
+        "-H",
+        "--header",
+        "-f",
+        "-F",
+        "--field",
+        "--raw-field",
+        "--input",
+        "-q",
+        "--jq",
+        "--hostname",
+    ];
+    let mut skip = false;
+    for word in words.iter().skip(1) {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        if VALUED.contains(word) {
+            skip = true;
+        } else if !word.starts_with('-') {
+            return (*word).to_owned();
+        }
+    }
+    String::new()
+}
+
+/// The files a `gh` command reads its text from: `--body-file`, `-F
+/// key=@file` and `--input`.
+fn body_files(words: &[&str]) -> Vec<String> {
+    let mut files = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        let next = words.get(at + 1).copied();
+        let file = match *word {
+            "--body-file" | "--input" => next.map(str::to_owned),
+            "-F" | "--field" => next
+                .and_then(|value| value.split_once("=@"))
+                .map(|(_, file)| file.to_owned()),
+            other => other
+                .strip_prefix("--body-file=")
+                .or_else(|| other.strip_prefix("--input="))
+                .map(str::to_owned),
+        };
+        files.extend(file.filter(|file| file != "-"));
+    }
+    files
+}
+
+/// The tables of one source of rules.
+type Source = (crate::egress::EgressPolicy, redact::RedactPolicy);
+
+/// The decision for `event`: `Some` denies; `None` lets it go on, after
+/// the send was scanned and recorded.
+pub(super) fn gate(
+    store: &dyn RunStore,
+    observer: &Observer<'_>,
+    cwd: &Path,
+    event: &HookEvent,
+) -> Result<Option<HookVerdict>> {
+    let Some(edge) = observer.egress else {
+        return Ok(None);
+    };
+    let (operator, project) = (
+        edge.operator(),
+        edge.project(cwd)
+            .map(|text| tables(&text))
+            .unwrap_or_default(),
+    );
+    // A work-tree policy can add model tools, patterns and markers; a
+    // scanner runs only from what the pushed commit holds.
+    let mut local = project.clone();
+    local.0.scanners.clear();
+    let base = Rules::merged([(&operator.0, &operator.1), (&local.0, &local.1)]);
+    let found: Vec<(Send, String)> = match event {
+        HookEvent::Shell { command } => sends(command, &base.model_clis)
+            .into_iter()
+            .map(|send| (send, command.clone()))
+            .collect(),
+        HookEvent::Observe(Observed::Delegate {
+            subagent_type,
+            description,
+            model,
+            prompt: Some(prompt),
+        }) => {
+            let destination = match (subagent_type.as_deref(), model.as_deref()) {
+                (Some(kind), Some(model)) => format!("subagent {kind} ({model})"),
+                (Some(kind), None) => format!("subagent {kind}"),
+                (None, Some(model)) => format!("subagent ({model})"),
+                (None, None) => "subagent".to_owned(),
+            };
+            let delegation = Send::Text {
+                sink: "subagent",
+                destination,
+                label: "prompt",
+                files: Vec::new(),
+            };
+            // The description travels with the prompt.
+            let text = if description.is_empty() {
+                prompt.clone()
+            } else {
+                format!("{description}\n{prompt}")
+            };
+            vec![(delegation, text)]
+        }
+        _ => return Ok(None),
+    };
+    let sources = Sources {
+        operator: &operator,
+        project: &project,
+        base: &base,
+    };
+    send_all(store, observer, edge, cwd, &sources, found)
+}
+
+struct Sources<'a> {
+    operator: &'a Source,
+    project: &'a Source,
+    base: &'a Rules,
+}
+
+fn send_all(
+    store: &dyn RunStore,
+    observer: &Observer<'_>,
+    edge: &dyn Edge,
+    cwd: &Path,
+    sources: &Sources<'_>,
+    sends: Vec<(Send, String)>,
+) -> Result<Option<HookVerdict>> {
+    let environment = redact::Rules::from_environment(edge.environment());
+    for (send, text) in sends {
+        let sink = send.sink();
+        let (destination, content, rules, plan) = match send {
+            Send::Push(spec) => {
+                let plan = match edge.plan_push(cwd, &spec) {
+                    Ok(Some(plan)) => plan,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        return Ok(Some(HookVerdict::Block(format!(
+                            "haydn egress: Haydn could not read what this push would send ({error}), so it cannot tell that no secret leaves. Fix what the error names, or ask the operator."
+                        ))));
+                    }
+                };
+                let committed = plan.policy.as_deref().map(tables).unwrap_or_default();
+                let rules = Rules::merged([
+                    (&sources.operator.0, &sources.operator.1),
+                    (&sources.project.0, &sources.project.1),
+                    (&committed.0, &committed.1),
+                ]);
+                (
+                    plan.destination.clone(),
+                    plan.content.clone(),
+                    rules,
+                    Some(plan),
+                )
+            }
+            Send::Text {
+                destination,
+                label,
+                files,
+                ..
+            } => {
+                let mut content = Content::text(label, text.as_str());
+                for (path, body) in edge.read_files(cwd, &files) {
+                    content.units.push(scan::Unit::Text {
+                        label: path,
+                        text: body,
+                    });
+                }
+                (destination, content, sources.base.clone(), None)
+            }
+        };
+        let secrets = environment
+            .clone()
+            .with_patterns(rules.patterns.iter().cloned());
+        let mut findings = scan::floor(&content, &secrets, &rules.allow_markers);
+        let mut scanned = vec!["built-in".to_owned()];
+        if let Some(plan) = &plan {
+            for scanner in &rules.scanners {
+                let seeds = Seeds::from_entropy(&edge.entropy());
+                match edge.scan(scanner, plan, &seeds) {
+                    Ok(outcome) if outcome.qualified => {
+                        scanned.push(scanner.name.clone());
+                        findings.extend(scan::scanner_findings(&scanner.name, &outcome, plan));
+                    }
+                    Ok(outcome) => scanned.push(format!(
+                        "{} (unqualified: {})",
+                        scanner.name,
+                        redact::redact(&outcome.note).0
+                    )),
+                    Err(error) => scanned.push(format!(
+                        "{} (unqualified: {})",
+                        scanner.name,
+                        redact::redact(&error.to_string()).0
+                    )),
+                }
+            }
+        }
+        findings.sort();
+        findings.dedup();
+        let (sha256, bytes) = content.digest();
+        let now = observer.clock.now_ms();
+        let record = |released: Option<Release>| -> Result<()> {
+            let run = if store.exists() {
+                super::hook::active_run(store.read()?.as_ref(), cwd)?.map(|run| run.id)
+            } else {
+                None
+            };
+            ledger::append(
+                edge.ledger(),
+                now,
+                RetentionPolicy::default().ms(),
+                Draft {
+                    sink: sink.to_owned(),
+                    destination: destination.clone(),
+                    sha256: sha256.clone(),
+                    bytes,
+                    run,
+                    session: observer.session.map(str::to_owned),
+                    scanned: scanned.join(", "),
+                    released,
+                },
+            )
+            .map(drop)
+        };
+        let failed = |error: Box<dyn std::error::Error>| {
+            HookVerdict::Block(format!(
+                "haydn egress: Haydn could not write the egress ledger ({error}), and a send leaves no receipt without it, so it is held. Fix what the error names, or ask the operator."
+            ))
+        };
+        if findings.is_empty() {
+            if let Err(error) = record(None) {
+                return Ok(Some(failed(error)));
+            }
+            continue;
+        }
+        let listed: Vec<String> = findings.iter().map(ToString::to_string).collect();
+        let noun = if findings.len() == 1 {
+            "finding"
+        } else {
+            "findings"
+        };
+        let presentation = format!(
+            "Send this {sink} content to {destination} though Haydn found {} {noun} in it: {}. Content sha256:{sha256}, {bytes} bytes. This covers exactly that content: any change to it is scanned again.",
+            findings.len(),
+            listed.join("; "),
+        );
+        let known = if store.exists() {
+            store.read()?.chat_approvals()?
+        } else {
+            Vec::new()
+        };
+        let run = if store.exists() {
+            super::hook::active_run(store.read()?.as_ref(), cwd)?.map(|run| run.id)
+        } else {
+            None
+        };
+        let operator = ChatOperator::new(
+            known,
+            cwd.display().to_string(),
+            String::new(),
+            run,
+            observer.clock,
+        );
+        let answer = operator.confirm(&presentation, "egress");
+        let changes = operator.changes();
+        chat_approval::settle(store, observer.clock, &changes)?;
+        match answer {
+            Ok(true) => {
+                let approval = changes
+                    .iter()
+                    .find(|change| change.state == chat_approval::ChatState::Used)
+                    .map(|change| change.id.clone())
+                    .unwrap_or_default();
+                let release = Release {
+                    approval,
+                    findings: listed,
+                };
+                if let Err(error) = record(Some(release)) {
+                    return Ok(Some(failed(error)));
+                }
+            }
+            Ok(false) => {
+                return Ok(Some(HookVerdict::Block(format!(
+                    "haydn egress: the operator refused to release this {sink} to {destination}. Remove {} and send again.",
+                    listed.join("; ")
+                ))));
+            }
+            Err(request) => {
+                return Ok(Some(HookVerdict::Block(format!(
+                    "haydn egress: this {sink} to {destination} would send {}: {}. Haydn names where and what kind, never the value. Remove the secret (and rotate it if it was ever real) and send again; or, if a finding is a false positive, the operator confirms exactly this content, once.\n{request}",
+                    if findings.len() == 1 {
+                        "a secret".to_owned()
+                    } else {
+                        format!("{} secrets", findings.len())
+                    },
+                    listed.join("; "),
+                ))));
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn defaults() -> Vec<String> {
+        crate::egress::MODEL_CLIS.map(str::to_owned).to_vec()
+    }
+
+    fn kinds(line: &str) -> Vec<String> {
+        sends(line, &defaults())
+            .into_iter()
+            .map(|send| match send {
+                Send::Push(spec) => format!(
+                    "push {} {}",
+                    spec.remote.unwrap_or_default(),
+                    spec.refspecs.join(",")
+                ),
+                Send::Text {
+                    sink, destination, ..
+                } => format!("{sink}: {destination}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pushes_are_found_through_options_wrappers_and_scripts() {
+        assert_eq!(kinds("git push origin main"), ["push origin main"]);
+        assert_eq!(kinds("git push"), ["push  "]);
+        assert_eq!(
+            kinds("git -C ../x -c a=b push -u origin HEAD:refs/heads/f"),
+            ["push origin HEAD:refs/heads/f"]
+        );
+        assert_eq!(kinds("sudo env A=b git push origin x"), ["push origin x"]);
+        assert_eq!(
+            kinds("sh -c 'cd r && git push origin x'"),
+            ["push origin x"]
+        );
+        assert_eq!(kinds("git add . && git commit -m x; git push"), ["push  "]);
+        assert!(kinds("git push --delete origin old").is_empty());
+        assert!(kinds("git pull origin main").is_empty());
+        assert!(kinds("git commit -m 'git push'").is_empty());
+        let spec = git_push(&[
+            "git".into(),
+            "push".into(),
+            "--all".into(),
+            "-o".into(),
+            "ci".into(),
+            "up".into(),
+        ])
+        .unwrap();
+        assert!(spec.all && spec.remote.as_deref() == Some("up"));
+    }
+
+    #[test]
+    fn gh_writes_are_found_and_reads_are_not() {
+        assert_eq!(
+            kinds("gh pr create --title t --body 'x'"),
+            ["gh: gh pr create"]
+        );
+        assert_eq!(kinds("gh pr comment 12 -b hi"), ["gh: gh pr comment 12"]);
+        assert_eq!(
+            kinds("gh -R o/r issue comment 7 --body-file notes.md"),
+            ["gh: gh issue comment 7 in o/r"]
+        );
+        assert_eq!(
+            kinds("gh pr review 3 --approve -b ok"),
+            ["gh: gh pr review 3"]
+        );
+        assert_eq!(kinds("gh issue create -t x -b y"), ["gh: gh issue create"]);
+        assert_eq!(
+            kinds("gh api repos/o/r/issues -f title=x"),
+            ["gh_api: gh api repos/o/r/issues"]
+        );
+        assert_eq!(
+            kinds("gh api -X PATCH repos/o/r/pulls/1 --input b.json"),
+            ["gh_api: gh api repos/o/r/pulls/1"]
+        );
+        assert_eq!(
+            kinds("gh api -XPOST repos/o/r/x"),
+            ["gh_api: gh api repos/o/r/x"]
+        );
+        for read in [
+            "gh pr view 1",
+            "gh pr list",
+            "gh issue view 2",
+            "gh api repos/o/r/pulls",
+            "gh issue review 1",
+            "gh pr merge 3",
+        ] {
+            assert!(kinds(read).is_empty(), "{read}");
+        }
+        let files = |line: &str| match sends(line, &[]).remove(0) {
+            Send::Text { files, .. } => files,
+            Send::Push(_) => unreachable!(),
+        };
+        assert_eq!(files("gh pr create --body-file b.md"), ["b.md"]);
+        assert_eq!(
+            files("gh api x -F body=@c.txt --input=d.json"),
+            ["c.txt", "d.json"]
+        );
+        assert!(files("gh pr create --body-file -").is_empty());
+    }
+
+    #[test]
+    fn other_providers_tools_are_found_by_policy() {
+        assert_eq!(kinds("codex exec 'fix the bug'"), ["model_cli: codex"]);
+        assert_eq!(
+            kinds("npx -y x; /usr/local/bin/gemini -p 'hi'"),
+            ["model_cli: gemini"]
+        );
+        assert_eq!(kinds("env K=v nohup codex exec x"), ["model_cli: codex"]);
+        assert!(kinds("ls codex").is_empty());
+        let more = ["aider".to_owned()];
+        assert_eq!(sends("aider --message hi", &more).len(), 1);
+        assert!(sends("codex exec hi", &more).is_empty());
+    }
+}

@@ -61,6 +61,11 @@ impl Report {
             })
             .collect()
     }
+
+    /// Every failing result, in a stable order.
+    pub fn findings(&self) -> impl Iterator<Item = &Finding> {
+        self.results.values().flatten()
+    }
 }
 
 pub fn parse(text: &str) -> Result<Report> {

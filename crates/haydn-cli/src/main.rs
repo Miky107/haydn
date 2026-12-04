@@ -488,6 +488,11 @@ enum Command {
         #[command(subcommand)]
         action: ArtifactAction,
     },
+    /// List what the hook let leave the machine, and verify the ledger's chain.
+    Egress {
+        #[command(subcommand)]
+        action: EgressAction,
+    },
     /// Lint text meant for third parties against the root policy's `[outbound]`, and
     /// scope agent-facing text (RULES.md, rules, skills) to the run: enforce what a
     /// check can, delete what the code says, keep judgment short.
@@ -1211,6 +1216,27 @@ enum RequestAction {
         store: Option<PathBuf>,
         #[arg(long)]
         request_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum EgressAction {
+    /// Print the ledger's entries, oldest first: when, which sink, where to,
+    /// and the sha256 and size of what was sent, never the content.
+    List {
+        /// Only the sends made under this run.
+        #[arg(long)]
+        run: Option<String>,
+        /// Only the sends since a UTC time (2026-12-01T00:00:00Z) or a span (7d, 12h).
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long)]
+        store: Option<PathBuf>,
+    },
+    /// Recompute the chain; exits 3 when an entry was edited, reordered or deleted.
+    Verify {
+        #[arg(long)]
+        store: Option<PathBuf>,
     },
 }
 
@@ -6515,6 +6541,37 @@ fn run(cli: Cli) -> Result<()> {
         Command::Performance { action } => performance(action),
         Command::Receipt { action } => receipt(action),
         Command::External { action } => external(action),
+        Command::Egress { action } => {
+            let (store, verify) = match &action {
+                EgressAction::List { store, .. } => (store.clone(), false),
+                EgressAction::Verify { store } => (store.clone(), true),
+            };
+            let ledger = haydn_adapters_system::egress::FileLedger::new(
+                run_store(store)?.path().with_file_name("egress"),
+            );
+            if verify {
+                let verification = haydn_core::egress::verify(&ledger)?;
+                let ok = verification.ok;
+                emit(&verification)?;
+                if !ok {
+                    std::process::exit(3);
+                }
+                return Ok(());
+            }
+            let EgressAction::List { run, since, .. } = action else {
+                return Ok(());
+            };
+            let since = since
+                .map(|text| {
+                    haydn_core::egress::since(&text, clock().map_or(0, |clock| clock.now_ms()))
+                })
+                .transpose()?;
+            emit(&haydn_core::egress::listing(
+                &ledger,
+                run.as_deref(),
+                since,
+            )?)
+        }
         Command::Transfer { action } => transfer(action),
         Command::Store { action } => match action {
             StoreAction::Status { store } => emit(&sqlite::status(run_store(store)?.path())?),
@@ -7755,6 +7812,11 @@ fn hook(
     }
     let store = store.or_else(|| std::env::var_os("HAYDN_RUN_STORE").map(PathBuf::from));
     let records = run_store(store.clone())?;
+    let operator = config::load_default().unwrap_or_default();
+    let edge = haydn_adapters_system::egress::SystemEdge::new(
+        records.path().with_file_name("egress"),
+        (operator.egress, operator.redact),
+    );
     let working_tree = |directory: &Path| git::snapshot_working_tree(directory).ok();
     let observer = coordinator::Observer {
         clock: clock()?,
@@ -7770,6 +7832,7 @@ fn hook(
         conflicts: &|directory| git::unmerged_paths(directory).unwrap_or_default(),
         transcript: &|| read_transcript(input.transcript_path.as_deref()),
         reads,
+        egress: Some(&edge),
     };
     let verdict = coordinator::hook(
         &records,

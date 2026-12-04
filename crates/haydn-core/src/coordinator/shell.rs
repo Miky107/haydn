@@ -9,7 +9,7 @@ const WRAPPERS: [&str; 9] = [
 
 /// The simple commands of a line: words split on separators outside quotes,
 /// with leading variable assignments dropped.
-fn commands(line: &str) -> Vec<Vec<String>> {
+pub(super) fn commands(line: &str) -> Vec<Vec<String>> {
     parse(line)
         .into_iter()
         .map(|(command, _)| command)
@@ -123,7 +123,7 @@ fn parse(line: &str) -> Vec<(Vec<String>, Option<bool>)> {
     commands
 }
 
-fn program(command: &[String]) -> &str {
+pub(super) fn program(command: &[String]) -> &str {
     command
         .first()
         .and_then(|word| word.rsplit('/').next())
@@ -166,7 +166,7 @@ fn git_call(command: Vec<String>) -> Option<(Vec<String>, String, Vec<String>)> 
 }
 
 /// Programs that run a script given as one word.
-const SCRIPT_RUNNERS: [&str; 12] = [
+pub(super) const SCRIPT_RUNNERS: [&str; 12] = [
     "sh",
     "bash",
     "zsh",
