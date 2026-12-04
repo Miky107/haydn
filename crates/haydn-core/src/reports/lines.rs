@@ -55,6 +55,40 @@ pub fn between(repository: &dyn RepositoryView, base: &str, candidate: &str) -> 
     Ok(changed)
 }
 
+/// The lines `candidate` adds net of those it removes against `base`,
+/// summed over the text files that differ. A file that is not text counts
+/// nothing: it has no lines to weigh.
+pub fn net(repository: &dyn RepositoryView, base: &str, candidate: &str) -> Result<i64> {
+    let objects = |tree: &str| -> Result<BTreeMap<String, String>> {
+        Ok(repository
+            .entries(tree)?
+            .into_iter()
+            .filter(|entry| entry.is_regular())
+            .map(|entry| (entry.path, entry.object))
+            .collect())
+    };
+    let count = |object: &str| -> i64 {
+        repository
+            .blob(object, FILE_LIMIT)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map_or(0, |text| i64::try_from(text.lines().count()).unwrap_or(0))
+    };
+    let (before, after) = (objects(base)?, objects(candidate)?);
+    let mut net = 0;
+    for path in before
+        .keys()
+        .chain(after.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let (old, new) = (before.get(path), after.get(path));
+        if old != new {
+            net += new.map_or(0, |object| count(object)) - old.map_or(0, |object| count(object));
+        }
+    }
+    Ok(net)
+}
+
 /// How many lines the change from `old` to `new` rewrites: for each stretch
 /// of changed lines, the larger of the lines it removes and the lines it
 /// adds, so editing one line is one line, not two.

@@ -182,6 +182,10 @@ pub struct ArmReport {
     pub attempt_id: String,
     pub filter: Filter,
     pub measured: Vec<MeasuredReport>,
+    /// The lines the arm's tree adds net of those it removes against the
+    /// shared base; the tiebreak between arms that tie otherwise (ADR 0102).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_added_lines: Option<i64>,
 }
 
 /// The hard filter: every recorded criterion met on the arm's own tree.
@@ -298,6 +302,10 @@ pub struct ArenaStatus {
     pub agreement: Agreement,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub divergence: Option<Divergence>,
+    /// Set when the arms tied on every criterion and every key metric and
+    /// the one with fewer net added lines won.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tiebreak: Option<Tiebreak>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub judge: Option<JudgeAttestation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -397,6 +405,14 @@ pub enum Agreement {
     },
     /// No instrument measured the arms, so the judgment ranks alone.
     JudgmentOnly { top: Option<String> },
+}
+
+/// The tie the deletion tiebreak settled: fewer net added lines wins.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct Tiebreak {
+    pub winner: String,
+    /// Each tied arm's net added lines.
+    pub net_added_lines: Vec<(String, i64)>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -572,6 +588,82 @@ fn ranked(scores: Vec<(String, u32)>, better: Better) -> Vec<Ranked> {
     ranks
 }
 
+/// The arms ranked first.
+fn leaders(ranking: &[Ranked]) -> BTreeSet<&str> {
+    ranking
+        .iter()
+        .filter(|entry| entry.rank == 1)
+        .map(|entry| entry.arm.as_str())
+        .collect()
+}
+
+/// The deletion tiebreak: arms that share first place in every ranking there
+/// is, and score alike on every judged item, are told apart by the net lines
+/// they add; the fewest wins. Nothing is decided when the leaders differ
+/// between rankings, when any leader lacks a count, or when the fewest is shared.
+fn tiebreak(
+    arena: &Arena,
+    judgment: Option<&Judgment>,
+    measured: Option<&[Ranked]>,
+    judged: Option<&[Ranked]>,
+) -> Option<Tiebreak> {
+    let (judgment, judged) = (judgment?, judged?);
+    let tied = leaders(judged);
+    if tied.len() < 2 || measured.is_some_and(|ranking| leaders(ranking) != tied) {
+        return None;
+    }
+    let labelled: Vec<(&ArenaArm, &str)> = arena
+        .arms
+        .iter()
+        .filter(|arm| tied.contains(arm.id.as_str()))
+        .map(|arm| (arm, arm.label.as_str()))
+        .collect();
+    let items: BTreeSet<&str> = judgment
+        .scores
+        .iter()
+        .map(|score| score.item.as_str())
+        .collect();
+    let score_of = |label: &str, item: &str| {
+        judgment
+            .scores
+            .iter()
+            .find(|score| score.label == label && score.item == item)
+            .map(|score| score.score)
+    };
+    if labelled.len() < 2 {
+        return None;
+    }
+    let alike = items.iter().all(|item| {
+        let first = score_of(labelled[0].1, item);
+        labelled
+            .iter()
+            .all(|(_, label)| score_of(label, item) == first)
+    });
+    if !alike {
+        return None;
+    }
+    let mut counts = Vec::new();
+    for (arm, _) in &labelled {
+        counts.push((arm.id.clone(), arm.report.as_ref()?.net_added_lines?));
+    }
+    let fewest = counts.iter().map(|(_, lines)| *lines).min()?;
+    let mut winners = counts.iter().filter(|(_, lines)| *lines == fewest);
+    let winner = winners.next()?.0.clone();
+    winners.next().is_none().then_some(Tiebreak {
+        winner,
+        net_added_lines: counts,
+    })
+}
+
+/// Give the tiebreak's winner first place alone, in a ranking it led.
+fn settle(ranking: &mut [Ranked], winner: &str) {
+    for entry in ranking.iter_mut().filter(|entry| entry.rank == 1) {
+        if entry.arm != winner {
+            entry.rank = 2;
+        }
+    }
+}
+
 /// The one arm ranked first, or none when two share the rank.
 fn top(ranking: &[Ranked]) -> Option<String> {
     let first: Vec<&Ranked> = ranking.iter().filter(|entry| entry.rank == 1).collect();
@@ -708,11 +800,11 @@ pub(in crate::coordinator) fn status(
     arena: &Arena,
     experiment: &Experiment,
 ) -> ArenaStatus {
-    let measurement = measure(arena);
+    let mut measurement = measure(arena);
     let judged = arena.scored.as_ref();
     let all_reported = arena.arms.iter().all(|arm| arm.report.is_some());
     let survivors: BTreeSet<String> = passing(arena).iter().map(|arm| arm.id.clone()).collect();
-    let judgment = judged.map(|judgment| {
+    let mut judgment = judged.map(|judgment| {
         let totals = totals_of(arena, judgment);
         ranked(
             totals
@@ -723,6 +815,20 @@ pub(in crate::coordinator) fn status(
         )
     });
     let divergence = judged.map(|judgment| divergence(run, arena, judgment));
+    let tiebreak = tiebreak(
+        arena,
+        judged,
+        measurement.overall.as_deref(),
+        judgment.as_deref(),
+    );
+    if let Some(found) = &tiebreak {
+        if let Some(ranking) = measurement.overall.as_deref_mut() {
+            settle(ranking, &found.winner);
+        }
+        if let Some(ranking) = judgment.as_deref_mut() {
+            settle(ranking, &found.winner);
+        }
+    }
     let measured_top = measurement.overall.as_deref().and_then(top);
     let judgment_top = judgment.as_deref().and_then(top);
     let agreement = match (&judgment, &measurement.overall) {
@@ -762,6 +868,7 @@ pub(in crate::coordinator) fn status(
         Verdict::AwaitingJudgment => {
             "Give `haydn arena packet` to a judge from another model family and record its scores with `haydn arena judge`.".to_owned()
         }
+        Verdict::Choose if tiebreak.is_some() => "The arms tied on every criterion and key metric; the one with fewer net added lines won (the tiebreak decided). Choose it with `haydn arena decide`, or record why another.".to_owned(),
         Verdict::Choose => match &agreement {
             Agreement::Disagree { .. } => "The rankings disagree: choose an arm that passed the filter, record `haydn log --kind decision` with the reason for overriding the other ranking, and pass that reason to `haydn arena decide --because`.".to_owned(),
             _ => "Choose an arm that passed the filter with `haydn arena decide`, then integrate its assignment.".to_owned(),
@@ -840,6 +947,7 @@ pub(in crate::coordinator) fn status(
         },
         agreement,
         divergence,
+        tiebreak,
         judge: judged.map(|judgment| judgment.judge.clone()),
         superseded_judgments: arena.superseded.clone(),
         decision: arena.decision.clone(),
@@ -1297,6 +1405,7 @@ pub(in crate::coordinator) fn report_arm(
         unmet,
     };
     let measured = measured_of(run, &tree);
+    let net_added = crate::reports::lines::net(view.as_ref(), &run.baseline, &tree).ok();
     let protocol_conditions = run
         .experiments
         .iter()
@@ -1351,6 +1460,7 @@ pub(in crate::coordinator) fn report_arm(
             attempt_id,
             filter,
             measured,
+            net_added_lines: net_added,
         });
     }
     record_run(tx, context.clock, run, "arena_arm_reported")?;
@@ -1622,6 +1732,84 @@ mod tests {
         ArenaArmSpec {
             id: id.to_owned(),
             description: "approach".to_owned(),
+        }
+    }
+
+    fn tied(net: [Option<i64>; 2], b_score: u8) -> (Arena, Judgment) {
+        let report = |net| ArmReport {
+            commit: "c".into(),
+            tree: "t".into(),
+            reported_at_ms: 0,
+            attempt_id: "a".into(),
+            filter: Filter {
+                passed: true,
+                unmet: Vec::new(),
+            },
+            measured: Vec::new(),
+            net_added_lines: net,
+        };
+        let arm = |id: &str, label: &str, net| ArenaArm {
+            id: id.into(),
+            label: label.into(),
+            report: Some(report(net)),
+        };
+        let arena = Arena {
+            experiment_id: "e".into(),
+            author_family: "f".into(),
+            arms: vec![arm("one", "A", net[0]), arm("two", "B", net[1])],
+            judgment: Vec::new(),
+            third_arm_reason: None,
+            user_request: None,
+            frozen: None,
+            scored: None,
+            superseded: Vec::new(),
+            decision: None,
+        };
+        let score = |label: &str, score| ArenaScore {
+            label: label.into(),
+            item: "criterion:c".into(),
+            score,
+            reason: String::new(),
+        };
+        let judgment = Judgment {
+            judge: JudgeAttestation {
+                family: "g".into(),
+                session: "s".into(),
+                evidence: "e".into(),
+            },
+            scores: vec![score("A", 4), score("B", b_score)],
+            recorded_at_ms: 0,
+        };
+        (arena, judgment)
+    }
+
+    fn judged_ranking(arena: &Arena, judgment: &Judgment) -> Vec<Ranked> {
+        ranked(
+            totals_of(arena, judgment).into_iter().collect(),
+            Better::Higher,
+        )
+    }
+
+    #[test]
+    fn a_tie_on_every_criterion_goes_to_the_arm_with_fewer_net_added_lines() {
+        let (arena, judgment) = tied([Some(30), Some(12)], 4);
+        let ranking = judged_ranking(&arena, &judgment);
+        let found = tiebreak(&arena, Some(&judgment), None, Some(&ranking)).unwrap();
+        assert_eq!(found.winner, "two");
+        let mut settled = ranking;
+        settle(&mut settled, "two");
+        assert_eq!(top(&settled).as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn no_tiebreak_when_a_criterion_separates_the_arms_or_the_lines_tie_or_are_unknown() {
+        let (arena, judgment) = tied([Some(30), Some(12)], 3);
+        let ranking = judged_ranking(&arena, &judgment);
+        assert!(tiebreak(&arena, Some(&judgment), None, Some(&ranking)).is_none());
+        for net in [[Some(5), Some(5)], [Some(5), None]] {
+            let (arena, judgment) = tied(net, 4);
+            let ranking = judged_ranking(&arena, &judgment);
+            assert!(tiebreak(&arena, Some(&judgment), None, Some(&ranking)).is_none());
         }
     }
 

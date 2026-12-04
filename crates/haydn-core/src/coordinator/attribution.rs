@@ -110,6 +110,10 @@ pub struct Attribution {
     candidate_matched: Counts,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     differences: Vec<Difference>,
+    /// `not comparable: KEY FIELDS differ` when the baseline and candidate
+    /// results were measured under different keys (ADR 0102).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    not_comparable: Option<String>,
     needed: Needed,
     observations: Vec<CaseObservation>,
 }
@@ -319,6 +323,7 @@ pub fn attribute(
         baseline_matched: Counts::default(),
         candidate_matched: Counts::default(),
         differences: Vec::new(),
+        not_comparable: None,
         needed: Needed::None,
         observations: Vec::new(),
     };
@@ -367,6 +372,7 @@ pub fn attribute(
     report.baseline_matched = judged.baseline;
     report.candidate_matched = judged.candidate;
     report.differences = judged.differences;
+    report.not_comparable = judged.not_comparable;
     Ok(report)
 }
 
@@ -376,6 +382,22 @@ struct Judgement {
     baseline: Counts,
     candidate: Counts,
     differences: Vec<Difference>,
+    not_comparable: Option<String>,
+}
+
+/// What a case result was observed under: the instrument (command and
+/// declared input files) and the runner it ran on.
+fn seen_key(seen: &Seen) -> Result<crate::comparability::Key> {
+    let binding = serde_json::to_vec(seen.binding)?;
+    Ok(crate::comparability::Key {
+        budget: None,
+        environment: seen.observation.runner.clone(),
+        evaluator: Some(match &seen.inputs {
+            Some(inputs) => format!("{}:{}", digest(&binding), fingerprint(inputs)?),
+            None => digest(&binding),
+        }),
+        model: None,
+    })
 }
 
 fn judge(baseline: &[&Seen], candidate: &[&Seen]) -> Judgement {
@@ -385,6 +407,7 @@ fn judge(baseline: &[&Seen], candidate: &[&Seen]) -> Judgement {
         baseline: Counts::default(),
         candidate: Counts::default(),
         differences: Vec::new(),
+        not_comparable: None,
     };
     if candidate.is_empty() {
         return judgement;
@@ -430,6 +453,10 @@ fn judge(baseline: &[&Seen], candidate: &[&Seen]) -> Judgement {
     } else if matched == 0 {
         let latest = usable(baseline).into_iter().last();
         judgement.differences = latest.map_or_else(Vec::new, |base| differences(base, reference));
+        judgement.not_comparable = latest
+            .and_then(|base| seen_key(base).ok().zip(seen_key(reference).ok()))
+            .and_then(|(base, cand)| base.compare(&cand).err())
+            .map(|error| error.label());
         (Verdict::ConditionsUnmatched, Needed::ObserveBaseline)
     } else if (base.passed > 0 && base.failed > 0) || (cand.passed > 0) {
         (Verdict::Intermittent, Needed::ControlTrigger)
