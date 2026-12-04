@@ -472,7 +472,7 @@ enum Command {
         action: ArtifactAction,
     },
     /// Lint text meant for third parties against the root policy's `[outbound]`, and
-    /// scope agent-facing text (AGENTS.md, rules, skills) to the run: enforce what a
+    /// scope agent-facing text (RULES.md, rules, skills) to the run: enforce what a
     /// check can, delete what the code says, keep judgment short.
     Text {
         #[command(subcommand)]
@@ -1211,7 +1211,7 @@ enum TextAction {
         policy_ref: String,
     },
     /// Ask the user to declare which globs are the project's agent-facing
-    /// text. Without `--glob`, list the suggestions and ask for nothing.
+    /// text. Without `--glob`, show what is declared and ask for nothing.
     Propose {
         /// A repository-relative glob; repeat for several.
         #[arg(long = "glob", value_name = "GLOB")]

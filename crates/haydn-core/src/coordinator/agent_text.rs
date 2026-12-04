@@ -37,12 +37,11 @@ pub(super) fn declared_globs(records: &dyn Records, repo: &str) -> Result<Vec<St
 pub struct Proposed {
     pub declared: bool,
     pub globs: Vec<String>,
-    /// Globs an agent may propose; Haydn declares none of them itself.
-    pub suggestions: Vec<&'static str>,
 }
 
 /// Ask the user to declare `globs` as the project's agent text. Without
-/// globs, list the suggestions and ask for nothing.
+/// globs, say what is declared and ask for nothing. Haydn suggests none: the
+/// agent proposes them from the project, and the user confirms.
 pub fn propose(
     context: RunContext<'_>,
     operator: &dyn Operator,
@@ -60,7 +59,6 @@ pub fn propose(
         return Ok(Proposed {
             declared: !globs.is_empty(),
             globs,
-            suggestions: rules::SUGGESTED.to_vec(),
         });
     }
     rules::validate_globs(&globs)?;
@@ -73,7 +71,6 @@ pub fn propose(
         return Ok(Proposed {
             declared: false,
             globs: Vec::new(),
-            suggestions: Vec::new(),
         });
     }
     let tx = context.store.begin()?;
@@ -94,7 +91,6 @@ pub fn propose(
     Ok(Proposed {
         declared: true,
         globs,
-        suggestions: Vec::new(),
     })
 }
 

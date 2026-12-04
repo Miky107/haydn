@@ -1957,8 +1957,8 @@ mod tests {
             path: path.to_owned(),
         };
         let tx = store.begin()?;
-        tx.save_session_event(&record("s1", "r1", Some("run"), read("AGENTS.md")))?;
-        tx.save_session_event(&record("s2", "r2", None, read("AGENTS.md")))?;
+        tx.save_session_event(&record("s1", "r1", Some("run"), read("RULES.md")))?;
+        tx.save_session_event(&record("s2", "r2", None, read("RULES.md")))?;
         tx.save_session_event(&record("s1", "m", None, ReadsReported))?;
         let mut elsewhere = record("s3", "r3", None, read("other.md"));
         elsewhere.event.repo = Some("/else".to_owned());
@@ -1969,7 +1969,7 @@ mod tests {
             "t",
             None,
             TextClasses {
-                globs: vec!["AGENTS.md".to_owned()],
+                globs: vec!["RULES.md".to_owned()],
             },
         );
         declared.event.at_ms = 1;

@@ -460,7 +460,7 @@ mod tests {
         assert!(
             event(
                 "pre-tool-use",
-                r#"{"cwd":"/r","tool_name":"Read","tool_input":{"file_path":"AGENTS.md"}}"#
+                r#"{"cwd":"/r","tool_name":"Read","tool_input":{"file_path":"RULES.md"}}"#
             )
             .is_none()
         );
@@ -492,13 +492,13 @@ mod tests {
     #[test]
     fn a_finished_read_is_an_observation_and_nothing_else_reads_are() {
         for payload in [
-            r#"{"cwd":"/r","tool_name":"Read","tool_input":{"file_path":"AGENTS.md"}}"#,
-            r#"{"cwd":"/r","tool_name":"read","tool_input":{"path":"AGENTS.md"}}"#,
-            r#"{"cwd":"/r","tool_name":"read","tool_input":{"filePath":"/r/AGENTS.md"}}"#,
+            r#"{"cwd":"/r","tool_name":"Read","tool_input":{"file_path":"RULES.md"}}"#,
+            r#"{"cwd":"/r","tool_name":"read","tool_input":{"path":"RULES.md"}}"#,
+            r#"{"cwd":"/r","tool_name":"read","tool_input":{"filePath":"/r/RULES.md"}}"#,
         ] {
             match event("post-tool-use", payload) {
                 Some(HookEvent::Observe(Observed::Read(paths))) => {
-                    assert_eq!(paths, [PathBuf::from("/r/AGENTS.md")], "{payload}");
+                    assert_eq!(paths, [PathBuf::from("/r/RULES.md")], "{payload}");
                 }
                 _ => panic!("expected a read: {payload}"),
             }

@@ -1,6 +1,6 @@
 //! Enforce, don't narrate (ADR 0094): the pure rules behind `haydn text`.
 //!
-//! Agent-facing text (AGENTS.md, rules, skills, spec documents) is the
+//! Agent-facing text (RULES.md, rules, skills, spec documents) is the
 //! project's declared globs. Within the scope of a run only, each claim in
 //! it is classified by the agent as one that restates the code, one a check
 //! could enforce, or irreducible judgment. A claim classified as
@@ -18,19 +18,6 @@ use sha2::{Digest, Sha256};
 
 use crate::Result;
 use crate::levers;
-
-/// Paths an agent may propose as agent-facing text. Haydn declares none by
-/// itself: the user confirms what the agent proposes.
-pub const SUGGESTED: [&str; 8] = [
-    "AGENTS.md",
-    "CLAUDE.md",
-    "**/AGENTS.md",
-    "**/CLAUDE.md",
-    ".claude/rules/**",
-    ".cursor/rules/**",
-    "docs/adr/**",
-    "docs/architecture*",
-];
 
 const MAX_GLOBS: usize = 64;
 /// A file larger than this is listed but never read for mentions.
@@ -352,33 +339,33 @@ mod tests {
         assert!(validate_globs(&[]).is_err());
         assert!(validate_globs(&globs(&["/etc/x"])).is_err());
         assert!(validate_globs(&globs(&["../x"])).is_err());
-        assert!(validate_globs(&globs(&["AGENTS.md", "docs/**"])).is_ok());
-        let g = globs(&["AGENTS.md", "**/CLAUDE.md", "plugin/skills/**", "docs/*.md"]);
-        assert!(is_agent_text(&g, "AGENTS.md"));
-        assert!(is_agent_text(&g, "CLAUDE.md"));
-        assert!(is_agent_text(&g, "a/b/CLAUDE.md"));
+        assert!(validate_globs(&globs(&["RULES.md", "docs/**"])).is_ok());
+        let g = globs(&["RULES.md", "**/GUIDE.md", "plugin/skills/**", "docs/*.md"]);
+        assert!(is_agent_text(&g, "RULES.md"));
+        assert!(is_agent_text(&g, "GUIDE.md"));
+        assert!(is_agent_text(&g, "a/b/GUIDE.md"));
         assert!(is_agent_text(&g, "plugin/skills/build/SKILL.md"));
         assert!(is_agent_text(&g, "docs/x.md"));
         assert!(!is_agent_text(&g, "docs/deep/x.md"));
         assert!(!is_agent_text(&g, "src/a.rs"));
-        assert!(!is_agent_text(&g, "sub/AGENTS.md"));
+        assert!(!is_agent_text(&g, "sub/RULES.md"));
     }
 
     #[test]
     fn a_read_is_kept_only_for_agent_text_inside_the_checkout() {
-        let g = globs(&["AGENTS.md", "docs/**"]);
+        let g = globs(&["RULES.md", "docs/**"]);
         let root = Path::new("/r");
         assert_eq!(
-            read_path(&g, root, Path::new("/r/AGENTS.md")).as_deref(),
-            Some("AGENTS.md")
+            read_path(&g, root, Path::new("/r/RULES.md")).as_deref(),
+            Some("RULES.md")
         );
         assert_eq!(
             read_path(&g, root, Path::new("/r/docs/a/b.md")).as_deref(),
             Some("docs/a/b.md")
         );
         assert_eq!(read_path(&g, root, Path::new("/r/src/main.rs")), None);
-        assert_eq!(read_path(&g, root, Path::new("/elsewhere/AGENTS.md")), None);
-        assert_eq!(read_path(&[], root, Path::new("/r/AGENTS.md")), None);
+        assert_eq!(read_path(&g, root, Path::new("/elsewhere/RULES.md")), None);
+        assert_eq!(read_path(&[], root, Path::new("/r/RULES.md")), None);
     }
 
     #[test]
@@ -394,9 +381,9 @@ mod tests {
 
     #[test]
     fn the_scope_rule_lists_touched_mentioning_and_opened_files_only() {
-        let g = globs(&["AGENTS.md", "docs/**"]);
+        let g = globs(&["RULES.md", "docs/**"]);
         let files = [
-            file("AGENTS.md", "Build with `make`."),
+            file("RULES.md", "Build with `make`."),
             file("docs/a.md", "The parser lives in src/parse.rs."),
             file("docs/b.md", "Nothing about any touched path."),
             file("docs/c.md", "Unrelated."),
@@ -404,13 +391,13 @@ mod tests {
         ];
         let mut facts = Facts::default();
         facts.touched.insert("src/parse.rs".into());
-        facts.touched.insert("AGENTS.md".into());
+        facts.touched.insert("RULES.md".into());
         facts.opened_in_run.insert("docs/c.md".into(), 2);
         facts.opened_total.insert("docs/c.md".into(), 5);
         facts.opened_total.insert("docs/b.md".into(), 9);
         let found = inventory(&g, &files, &facts);
         let paths: Vec<&str> = found.iter().map(|e| e.path.as_str()).collect();
-        assert_eq!(paths, ["AGENTS.md", "docs/a.md", "docs/c.md"]);
+        assert_eq!(paths, ["RULES.md", "docs/a.md", "docs/c.md"]);
         assert_eq!(found[1].reasons, [Why::Mentions("src/parse.rs".into())]);
         assert_eq!(found[2].reasons, [Why::Read]);
         assert_eq!((found[2].opened_in_run, found[2].opened_total), (2, 5));
@@ -418,7 +405,7 @@ mod tests {
             .iter()
             .map(|e| e.path.as_str())
             .collect();
-        assert_eq!(never, ["AGENTS.md", "docs/a.md"]);
+        assert_eq!(never, ["RULES.md", "docs/a.md"]);
     }
 
     #[test]

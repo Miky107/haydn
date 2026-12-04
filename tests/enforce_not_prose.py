@@ -194,10 +194,9 @@ class TextCase(unittest.TestCase):
 
 
 class DeclarationTests(TextCase):
-    def test_without_globs_nothing_is_in_scope_and_nothing_is_suggested_as_declared(self):
+    def test_without_globs_nothing_is_declared_or_in_scope(self):
         listed = json.loads(self.text("propose").stdout)
-        self.assertFalse(listed["declared"])
-        self.assertIn("AGENTS.md", listed["suggestions"])
+        self.assertEqual((listed["declared"], listed["globs"]), (False, []))
         self.assertEqual(self.inventory()["files"], [])
         refused = self.classify("AGENTS.md:2", "restates")
         self.assertNotEqual(refused.returncode, 0)

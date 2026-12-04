@@ -2025,14 +2025,14 @@ mod tests {
                 scope: "t".to_owned(),
             },
             Observation::Read {
-                path: "AGENTS.md".to_owned(),
+                path: "RULES.md".to_owned(),
             },
             Observation::ReadsReported,
             Observation::TextClasses {
-                globs: vec!["AGENTS.md".to_owned(), "docs/**".to_owned()],
+                globs: vec!["RULES.md".to_owned(), "docs/**".to_owned()],
             },
             Observation::Classified {
-                file: "AGENTS.md".to_owned(),
+                file: "RULES.md".to_owned(),
                 line: 2,
                 digest: "abc".to_owned(),
                 class: crate::agent_text::Class::Enforceable,
@@ -2054,26 +2054,26 @@ mod tests {
 
     #[test]
     fn editing_agent_text_in_a_run_informs_once_per_file() {
-        let globs = vec!["AGENTS.md".to_owned(), "docs/**".to_owned()];
+        let globs = vec!["RULES.md".to_owned(), "docs/**".to_owned()];
         let run = bound(Vec::new(), false, "t");
         let edited = [
-            "AGENTS.md".to_owned(),
+            "RULES.md".to_owned(),
             "src/a.rs".to_owned(),
             "docs/a.md".to_owned(),
         ];
         let verdicts = agent_text_edited(&run, &[], &globs, &edited);
         let scopes: Vec<&str> = verdicts.iter().map(|v| v.scope.as_str()).collect();
-        assert_eq!(scopes, ["AGENTS.md", "docs/a.md"]);
+        assert_eq!(scopes, ["RULES.md", "docs/a.md"]);
         for verdict in &verdicts {
             assert!(matches!(verdict.decision, Decision::Inject(_)));
             assert!(message(verdict).contains(crate::agent_text::BOY_SCOUT));
         }
-        let told = [decided(Detector::EnforceNotProse, "AGENTS.md")];
+        let told = [decided(Detector::EnforceNotProse, "RULES.md")];
         let again = agent_text_edited(&run, &told, &globs, &edited);
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].scope, "docs/a.md");
         // The same file twice in one call is one reminder; nothing without a run or globs.
-        let twice = ["AGENTS.md".to_owned(), "AGENTS.md".to_owned()];
+        let twice = ["RULES.md".to_owned(), "RULES.md".to_owned()];
         assert_eq!(agent_text_edited(&run, &[], &globs, &twice).len(), 1);
         assert!(agent_text_edited(&with(Binding::None, None), &[], &globs, &edited).is_empty());
         assert!(agent_text_edited(&run, &[], &[], &edited).is_empty());
