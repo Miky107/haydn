@@ -9,7 +9,7 @@ Done when every acceptance criterion has evidence on the candidate tree and the 
 
 1. **Read the rules and notes**: `scripts/haydn discover --repo . --policy-ref HEAD` for rules and verifiers, and read each rule you will rely on; `scripts/haydn notes --repo . --path PATH` for the paths you expect to touch.
 2. **Check the need.** Look for a supported path that already gives the outcome. If one does, show it and stop.
-3. **Fix the criteria.** Read the ticket, its comments and the documents it cites; list every behavior they require, including limits, errors, permissions and what must stay unchanged, each with the check or person that would prove it. Ask the user only about outcomes these sources leave open (`haydn:principle-state-assumptions`).
+3. **Fix the criteria.** Read the ticket, its comments and the documents it cites; list every behavior they require, including limits, errors, permissions and what must stay unchanged, each with the check or person that would prove it. Where they leave a reversible outcome open, choose it and record it with `assumption add` (`haydn:principle-state-assumptions`).
 4. **Design before editing** when a contract, owner or module boundary moves (`haydn:design`).
 5. **Place the code** with its current owner. Before keeping new code, search for code that already does it: grep for its names and messages, or a structural rule (ast-grep, semgrep) for its shape, and read each close match (`haydn:principle-subtract-first`).
 6. **Open the run and record every criterion** before editing (`haydn:red-green`). A criterion that lives only in this conversation does not hold delivery.

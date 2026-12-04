@@ -9,7 +9,7 @@ Done when another agent could implement each ticket without this conversation. `
 
 1. **Five answers first**: who is affected, what happens now (verified), what should happen, why now, and how anyone will see it is done.
 2. **Scope**: what is out, which systems and contracts it touches (`haydn:impact`), ordering constraints, the smallest version that delivers value, failure and recovery.
-3. **Read before asking**: the rules (`scripts/haydn discover --repo . --policy-ref HEAD --scope PATH`, then read each cited rule), the code, and the tracker for an existing ticket. Ask one question at a time, only what they cannot answer, with a recommendation.
+3. **Read first**: the rules (`scripts/haydn discover --repo . --policy-ref HEAD --scope PATH`, then read each cited rule), the code, and the tracker for an existing ticket. Decide what they leave open and record it with `assumption add`.
 4. **Design** when a contract, owner or boundary moves (`haydn:design`). Record the decision, the rejected alternatives and the open assumptions.
 5. **Slice vertically**: each slice is demonstrable alone, fits one session and states what blocks it. Preparatory refactors first; a wide mechanical change is expand, migrate, remove.
 6. **Write each ticket** with these headings as they are, the content in any language:

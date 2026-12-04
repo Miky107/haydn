@@ -49,7 +49,8 @@ class PackageTests(unittest.TestCase):
             source = (ROOT / "plugin/skills" / name / "SKILL.md").read_text()
             self.assertEqual((built / "skills" / name / "SKILL.md").read_text(), source, name)
         self.assertTrue((built / "skills/evaluate/references/reviewer.md").is_file())
-        self.assertFalse((built / "skills/worker/scripts").exists())
+        self.assertFalse((built / "skills/principle-one-owner/scripts").exists())
+        self.assertTrue((built / "skills/worker/scripts/haydn").is_file())
         self.assertTrue((built / "skills/build/scripts/haydn").stat().st_mode & 0o111)
 
     def test_oh_my_pi_names_skills_by_uri(self):

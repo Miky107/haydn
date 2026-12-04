@@ -1,13 +1,15 @@
 ---
 name: principle-state-assumptions
-description: Apply when a request has readings that give different results: name them and ask one question before editing.
+description: Apply when a request has readings that give different results: choose one, record it as an assumption, and go on.
 user-invocable: false
 ---
 
 # Say what you assume
 
-When a request admits more than one reading, name the readings before you edit. When they lead to different outcomes that the code, tests and documents do not settle, ask one question with your recommendation and wait. Take a reading yourself only when every reading gives the same outcome. Push back when a simpler way gives the same result.
+When a request admits more than one reading, name the readings before you edit. When the choice is reversible, take the reading the code, tests and documents support best, record it with `assumption add "CHOICE" --because "REASON" --instead "ALTERNATIVE"` (a Haydn command), and go on. Never ask the user about a reversible choice. Push back when a simpler way gives the same result.
 
-**Why:** a wrong reading is the most expensive mistake, because all the work after it is built on it, and the user cannot correct a choice they never saw.
+Only operator-authority actions stop for the user: waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes.
 
-**How:** to what precision, which users, what on failure? If the repository answers, cite it. If not, ask once and wait; do not choose and mention it afterwards.
+**Why:** an unstated reading is the most expensive mistake, because all the work after it is built on it. A recorded assumption shows which reading you took, so the user can overturn it without the work having waited for them.
+
+**How:** to what precision, which users, what on failure? If the repository answers, cite it. If not, choose, record the assumption with its reason and the alternative, and name it in the report.

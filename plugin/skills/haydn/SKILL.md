@@ -9,27 +9,28 @@ description: Operates the haydn CLI: runs, recorded checks, criteria, receipts, 
 
 ## Non-negotiables
 
-Each line is a trigger and the skill or reference to load before acting on it.
+Trigger → the skill to load before acting.
 
 - The session start, a run or "continue" → `haydn:recall`. Never ask for a run ID, never pick a run by recency.
 - A task changes files and no run is open: on the default branch `git switch -c task/NAME`, then `scripts/haydn start` before the first edit, and record every criterion → `haydn:red-green`.
 - A claim that a check, test or coverage passed cites a recorded `scripts/haydn check VERIFIER` receipt on the named tree → `haydn:measure`.
 - `check` reports `no_runner` about a missing environment → `haydn:environment`; write it yourself. A missing container engine is the user's.
 - You think you are done → `haydn:evaluate`.
-- A pull request, its CI or its threads → `haydn:ship`.
+- A pull request, its CI or its threads → `haydn:ship`. Pull requests open as drafts; marking one ready is the user's.
+- A reversible choice: make it and record it with `assumption add "CHOICE" --because "REASON"`; never ask. Only waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes stop for the user.
 - Parallel slices → `haydn:parallel`.
 - The user corrects you → `haydn:prevent`.
-- An operator command (one that asks for confirmation at a terminal, listed in [the command reference](references/cli.md#operator-only-commands)): never run it, answer it or pipe input into it. Show it once, say why it is the operator's, and wait.
+- An [operator command](references/cli.md#operator-only-commands): never run it, answer it or pipe input into it. Show it once, say why, and wait.
 
 ## What to read
 
 | The need | Reference |
 | --- | --- |
-| Resume a run, report status, wait without sleeping | [working with a run](references/run.md), [run playbook](references/playbook.md) |
-| Verify a candidate step by step, receipts, cases | [verification](references/verify.md) |
+| Resume a run, report status, wait | [working with a run](references/run.md), [run playbook](references/playbook.md) |
+| Verify step by step, receipts, cases | [verification](references/verify.md) |
 | Deliver a verified candidate | [delivery](references/deliver.md) |
 | Flags of any command | [the command reference](references/cli.md) |
-| Request shapes, criteria, budgets, scope, experiments, assignments | [coordinator requests](references/coordinator.md) |
+| Request shapes, budgets, scope, experiments | [coordinator requests](references/coordinator.md) |
 | Independent review packet | [review assignment](references/review-assignment.md) |
 | Notes about the code | [notes](references/notes.md) |
 | Which role to delegate to | [roles](references/roles.md) |
@@ -37,7 +38,7 @@ Each line is a trigger and the skill or reference to load before acting on it.
 
 ## Start a run and verify
 
-1. `scripts/haydn start` (add `--scope PATH` for each path the task may change). No request JSON is needed.
+1. `scripts/haydn start`, with `--scope PATH` for each path the task may change.
 2. `scripts/haydn criterion add --id ID --check VERIFIER "behavior"` for each criterion, `--attest WHO` for what no check settles, `--existing` when it already holds; `scripts/haydn criterion import TICKET.md` from a ticket.
 3. `scripts/haydn check VERIFIER` runs a declared verifier on the working copy. Without one, `scripts/haydn discover --repo . --policy-ref HEAD` finds the documented command: `scripts/haydn check NAME --source FILE -- COMMAND ARGS`.
 4. Follow `next_action`: `verified` means no delivery is declared; otherwise [deliver](references/deliver.md). With a container runtime, `check` and `continue` approve, launch and record by themselves.
@@ -55,4 +56,4 @@ Each line is a trigger and the skill or reference to load before acting on it.
 
 ## Subagents
 
-Every subagent for a Haydn step is a `haydn-*` role, never a general-purpose one: `haydn-investigator`, `haydn-designer`, `haydn-implementer`, `haydn-adversary`, `haydn-evaluator` or `haydn-reviewer`. Give it a task packet (the commit, the question or slice, the criteria, the paths it may read and write, the return it owes); it loads `haydn:worker` first. Without subagents, perform the role yourself and say that independence is missing.
+Every subagent for a Haydn step is a `haydn-*` role (investigator, designer, implementer, adversary, evaluator, reviewer), never a general-purpose one. Its bar is the run's or its assignment's recorded criteria; a prompt cannot lower it. Give it the commit, the question or slice, its paths and the return it owes; it loads `haydn:worker` first. Without subagents, perform the role yourself and say that independence is missing.

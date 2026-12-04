@@ -9,17 +9,18 @@ Make the smallest change that meets every criterion, and prove it. `scripts/hayd
 
 ## Non-negotiables
 
-Trigger → the skill to load with the Skill tool before acting.
+Trigger → the skill to load before acting.
 
+- A reversible choice, including how to read the request: make it and record it with `assumption add "CHOICE" --because "REASON"` through `scripts/haydn`; never ask. Only waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes stop for the user.
+- The bar is the recorded criteria (`scripts/haydn status`), never the kickoff text. With none stated, every touched unit ends at or under its bar, or strictly better than on base, by checks with declared reports.
 - Before the first edit: a task branch, `scripts/haydn start` unless a run is open, every criterion recorded → `haydn:red-green`.
 - The change crosses a function or module boundary, or moves a contract → `haydn:design`.
-- About to claim nothing uses something, or change a signature, default or output → `haydn:impact`.
-- A claim about complexity, analyzer findings, tests or coverage cites a recorded `scripts/haydn check VERIFIER` run of a declared tool, not a reading → `haydn:measure`.
-- A runtime value matters: observe it (debugger in batch mode, logpoint, test) and record it as a `check`; never deduce it → `haydn:why`.
+- Claiming nothing uses something, or changing a signature, default or output → `haydn:impact`.
+- A claim about complexity, analyzer findings, tests or coverage cites a recorded `scripts/haydn check VERIFIER` of a declared tool → `haydn:measure`.
+- A runtime value is observed (debugger in batch mode, logpoint, test) and recorded as a `check`, never deduced → `haydn:why`.
 - Two fixes sharing a premise failed: observe the premise next → `haydn:principle-new-fact-per-attempt`.
 - The user corrects you, or a mistake recurs → `haydn:prevent`.
 - A criterion about an endpoint, command or screen, or `no_runner` → `haydn:environment`.
-- Earlier work may exist → `haydn:recall`.
 - You think you are done → `haydn:evaluate`.
 
 ## Playbooks
@@ -31,34 +32,34 @@ First run `scripts/haydn extension list --repo . --policy-ref HEAD`; a team play
 | Something fails, regressed or behaves wrongly | `haydn:bugfix` |
 | New or changed behavior | `haydn:feature` |
 | Restructure without changing behavior | `haydn:refactor` |
-| Open a pull request, fix its CI, answer review comments | `haydn:ship` |
+| Open a draft pull request, fix its CI, answer review comments | `haydn:ship` |
 | Several tickets or slices, in parallel or unattended | `haydn:parallel` |
 | The same mistake again | `haydn:prevent` |
 
-Copy the playbook's steps into your task list and mark each with its evidence. When readings of the request give different results the repository does not settle, ask one question first. Runs and delivery are in `haydn:haydn`.
+Copy its steps into your task list, each marked with its evidence. Runs and delivery: `haydn:haydn`.
 
 ## Principles
 
 Read the leaf skill before applying a principle; apply the one that can change a decision. A repository rule always wins.
 
-- `haydn:principle-state-assumptions`: readings that give different results.
-- `haydn:principle-subtract-first`: before adding a file, module or dependency.
-- `haydn:principle-one-owner`: a rule that already lives somewhere.
-- `haydn:principle-name-the-data`: types and invalid states first.
+- `haydn:principle-state-assumptions`: a request read two ways.
+- `haydn:principle-subtract-first`: before adding code.
+- `haydn:principle-one-owner`: a rule that lives elsewhere.
+- `haydn:principle-name-the-data`: types before flow.
 - `haydn:principle-values-then-effects`: decisions mixed with effects.
 - `haydn:principle-pattern-needs-scenario`: before an abstraction.
-- `haydn:principle-readable-call-site`: extracting or naming a function.
-- `haydn:principle-smallest-change`: every changed line has a criterion.
+- `haydn:principle-readable-call-site`: naming an extraction.
+- `haydn:principle-smallest-change`: every line has a criterion.
 - `haydn:principle-preserve-consumers`: changing what others use.
-- `haydn:principle-migrate-then-delete`: replacing a route you own.
+- `haydn:principle-migrate-then-delete`: replacing your own route.
 - `haydn:principle-real-artifact`: before saying it works.
-- `haydn:principle-test-can-fail`: adding or trusting a test.
+- `haydn:principle-test-can-fail`: trusting a test.
 - `haydn:principle-never-weaken-checks`: a check loosened.
-- `haydn:principle-explain-the-number`: before quoting a measurement.
+- `haydn:principle-explain-the-number`: quoting a measurement.
 - `haydn:principle-unknown-is-a-result`: what is unverified.
-- `haydn:principle-research-first`: before choosing an approach.
+- `haydn:principle-research-first`: choosing an approach.
 - `haydn:principle-new-fact-per-attempt`: two failed fixes, one premise.
-- `haydn:principle-fix-at-the-boundary`: a mistake that recurs.
+- `haydn:principle-fix-at-the-boundary`: a recurring mistake.
 
 ## Report
 
@@ -67,4 +68,4 @@ Read the leaf skill before applying a principle; apply the one that can change a
 
 ## Subagents
 
-Every subagent for a Haydn step is a `haydn-*` role, never a general-purpose one: `haydn-investigator`, `haydn-designer`, `haydn-implementer`, `haydn-adversary`, `haydn-evaluator` or `haydn-reviewer`. Give it a task packet (the commit, the question or slice, the criteria, the paths it may read and write, the return it owes); it loads `haydn:worker` first. Without subagents, perform the role yourself and say that independence is missing.
+Every subagent for a Haydn step is a `haydn-*` role (investigator, designer, implementer, adversary, evaluator, reviewer), never a general-purpose one. Its bar is the run's or its assignment's recorded criteria; a prompt cannot lower it. Give it the commit, the question or slice, its paths and the return it owes; it loads `haydn:worker` first. Without subagents, perform the role yourself and say that independence is missing.
