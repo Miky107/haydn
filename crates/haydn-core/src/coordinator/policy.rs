@@ -261,6 +261,7 @@ pub(super) fn apply_policy_change(
     run.design = discovery.design;
     run.hooks = discovery.hooks;
     run.latency = discovery.latency;
+    run.reduce = discovery.reduce;
     let policy_revision = PolicyRevision {
         request_id: request_id.to_owned(),
         predecessor: run.revision.to_string(),

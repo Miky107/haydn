@@ -152,6 +152,23 @@ pub struct KeptInputReport {
     input: KeptInput,
 }
 
+impl KeptInputReport {
+    pub fn digest(&self) -> &str {
+        &self.input.digest
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+}
+
+/// The run's current revision, for the next write to name.
+pub fn run_revision(context: RunContext<'_>, run_id: &str) -> Result<String> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("run does not exist")?;
+    Ok(run.revision.to_string())
+}
+
 pub fn keep_input(ports: Keeping<'_>, request: &KeepInput<'_>) -> Result<KeptInputReport> {
     validate_id(request.run_id)?;
     validate_id(request.attempt_id)?;
@@ -284,6 +301,75 @@ pub fn keep_input(ports: Keeping<'_>, request: &KeepInput<'_>) -> Result<KeptInp
         revision: run.revision.to_string(),
         replayed: false,
         input,
+    })
+}
+
+/// What a reduction of one kept input needs to know (ADR 0102).
+pub struct ReductionPlan {
+    pub attempt_id: String,
+    pub verifier: String,
+    pub subject: String,
+    pub case: String,
+    pub max_runs: u32,
+    /// What the attempt the input was kept from showed.
+    pub original: crate::reduce::Observed,
+}
+
+/// The plan for reducing the input kept under `digest`.
+pub fn reduction_plan(
+    context: RunContext<'_>,
+    run_id: &str,
+    digest: &str,
+) -> Result<ReductionPlan> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("run does not exist")?;
+    let kept = run
+        .kept_inputs
+        .iter()
+        .find(|kept| kept.digest == digest)
+        .ok_or("the input is not kept in this run")?;
+    let attempt = run
+        .attempts
+        .iter()
+        .find(|attempt| attempt.id == kept.attempt_id)
+        .ok_or("the attempt the input was kept from is gone")?;
+    Ok(ReductionPlan {
+        attempt_id: attempt.id.clone(),
+        verifier: kept.verifier.clone(),
+        subject: kept.subject.clone(),
+        case: kept.case.clone(),
+        max_runs: run.reduce.max_runs,
+        original: observed(&run, &attempt.id, &kept.case)?,
+    })
+}
+
+/// What `attempt_id`'s receipt showed of `case` and of the exit.
+pub fn replay_result(
+    context: RunContext<'_>,
+    run_id: &str,
+    attempt_id: &str,
+    case: &str,
+) -> Result<crate::reduce::Observed> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("run does not exist")?;
+    observed(&run, attempt_id, case)
+}
+
+fn observed(run: &Run, attempt_id: &str, case: &str) -> Result<crate::reduce::Observed> {
+    let attempt = run
+        .attempts
+        .iter()
+        .find(|attempt| attempt.id == attempt_id)
+        .ok_or("attempt does not exist")?;
+    let receipt = attempt.receipt.as_ref();
+    Ok(crate::reduce::Observed {
+        case_failed: receipt
+            .and_then(Receipt::agreeing_case_report)
+            .and_then(|report| report.case(case))
+            .map(|state| state == CaseState::Failed),
+        exit_code: receipt
+            .and_then(|receipt| receipt.exit())
+            .map(|exit| i64::from(exit.exit_code)),
     })
 }
 

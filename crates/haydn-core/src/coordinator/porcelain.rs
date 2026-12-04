@@ -18,6 +18,11 @@ pub enum CheckChoice {
         verifier: String,
         cases: Vec<String>,
     },
+    /// A declared verifier run against a kept input (a replay).
+    Replay {
+        verifier: String,
+        input: String,
+    },
     Documented {
         verifier: String,
         argv: Vec<String>,
@@ -454,10 +459,18 @@ pub fn reserve_check(
                 let same = attempt.subject == subject
                     && match &check {
                         CheckChoice::Declared(verifier) => {
-                            attempt.binding.id == *verifier && attempt.selection.is_empty()
+                            attempt.binding.id == *verifier
+                                && attempt.selection.is_empty()
+                                && attempt.input.is_none()
                         }
                         CheckChoice::Selected { verifier, cases } => {
-                            attempt.binding.id == *verifier && attempt.selection == *cases
+                            attempt.binding.id == *verifier
+                                && attempt.selection == *cases
+                                && attempt.input.is_none()
+                        }
+                        CheckChoice::Replay { verifier, input } => {
+                            attempt.binding.id == *verifier
+                                && attempt.input.as_ref() == Some(input)
                         }
                         CheckChoice::Documented { argv, .. } => attempt.binding.argv == *argv,
                     };
@@ -506,6 +519,13 @@ pub fn reserve_check(
             input: None,
             probe,
             selection: cases,
+        },
+        CheckChoice::Replay { verifier, input } => Input::Reserve {
+            verifier,
+            subject,
+            input: Some(input),
+            probe,
+            selection: Vec::new(),
         },
         CheckChoice::Documented {
             verifier,

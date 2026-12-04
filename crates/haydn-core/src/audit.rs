@@ -83,7 +83,10 @@ pub fn check(
         });
     }
     for id in open_criteria {
-        let accounted = checked.unverified.iter().any(|item| item.claim.contains(id));
+        let accounted = checked
+            .unverified
+            .iter()
+            .any(|item| item.claim.contains(id));
         if !accounted {
             checked.unverified.push(Unverified {
                 claim: format!("criterion {id}"),
@@ -150,7 +153,13 @@ mod tests {
     fn a_claim_whose_receipt_failed_moves_too() {
         let checked = check(audit(&[("it works", "bad")], &[]), &receipts(), &[]);
         assert!(checked.verified.is_empty());
-        assert!(checked.unverified[0].marked.as_deref().unwrap().contains("failed"));
+        assert!(
+            checked.unverified[0]
+                .marked
+                .as_deref()
+                .unwrap()
+                .contains("failed")
+        );
     }
 
     #[test]
@@ -159,6 +168,12 @@ mod tests {
         let checked = check(audit(&[], &["c1 needs a browser"]), &receipts(), &open);
         assert_eq!(checked.unverified.len(), 2);
         assert_eq!(checked.unverified[0].marked, None);
-        assert!(checked.unverified[1].marked.as_deref().unwrap().contains("c2"));
+        assert!(
+            checked.unverified[1]
+                .marked
+                .as_deref()
+                .unwrap()
+                .contains("c2")
+        );
     }
 }

@@ -2,8 +2,8 @@ mod agent_text;
 mod approvals;
 mod archive;
 mod assignments;
-mod audit;
 mod attribution;
+mod audit;
 mod automatic;
 mod autonomy;
 mod babysit;
@@ -111,8 +111,8 @@ pub use approvals::{
 };
 pub use archive::{Archival, archive_run, show_artifact};
 pub use assignments::integrate;
-pub use audit::self_audit;
 pub use attribution::{Attribution, CaseHistory, attribute, case_history};
+pub use audit::self_audit;
 pub use automatic::{
     AttemptEnvironment, PendingApproval, approve_automatically, awaiting_approval,
 };
@@ -164,7 +164,10 @@ pub use interrogation::{
     interrogation_status, judge_packet, prepare_interrogation, record_submission, record_verdicts,
     reproduction_plan, settle_reproduction, verification_plan,
 };
-pub use kept::{InputKind, KeepInput, Keeping, KeptInputReport, keep_input};
+pub use kept::{
+    InputKind, KeepInput, Keeping, KeptInputReport, ReductionPlan, keep_input, reduction_plan,
+    replay_result, run_revision,
+};
 pub use lever_gate::{
     Section as LeverSection, declares_lever, record_lever, section as lever_section,
 };
@@ -415,6 +418,12 @@ struct Run {
         skip_serializing_if = "crate::latency::LatencyPolicy::is_default"
     )]
     latency: crate::latency::LatencyPolicy,
+    /// The root policy's `[reduce]` table (ADR 0102).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::reduce::ReducePolicy::is_default"
+    )]
+    reduce: crate::reduce::ReducePolicy,
     /// The run's codelet graph, in creation order (ADR 0077).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     graph: Vec<crate::graph::Node>,
@@ -1470,6 +1479,7 @@ fn submit(
                 handoff: discovery.handoff,
                 graph_policy: discovery.graph,
                 latency: discovery.latency,
+                reduce: discovery.reduce,
                 graph: Vec::new(),
                 locks: Vec::new(),
                 integrators: Vec::new(),

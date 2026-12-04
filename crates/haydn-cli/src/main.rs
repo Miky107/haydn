@@ -390,6 +390,17 @@ enum Command {
         /// The digest of the kept input this one was minimized from.
         #[arg(long)]
         minimized_from: Option<String>,
+        /// Shrink the kept input by delta debugging over its lines: replay
+        /// the verifier on smaller inputs and keep the smallest on which the
+        /// same case still fails (or the same exit code, without cases).
+        /// The original stays kept. The replay budget is the policy's
+        /// `[reduce] max_runs`, 64 by default; the report says when it ran
+        /// out and gives the best input found so far.
+        #[arg(long, requires = "reduced_to")]
+        reduce: bool,
+        /// Where `--reduce` writes the smallest input it found.
+        #[arg(long)]
+        reduced_to: Option<PathBuf>,
     },
     /// Answer a host hook: read its payload on stdin and print its decision.
     Hook {
@@ -4259,6 +4270,99 @@ impl From<ExamplesFormatArg> for haydn_core::quality::ExamplesFormat {
     }
 }
 
+/// What `keep-input --reduce` found.
+struct Reduced {
+    best: Vec<u8>,
+    report: serde_json::Value,
+}
+
+/// Shrink the input kept as `kept` (its bytes are `original`) by replaying the
+/// verifier on smaller line subsets (ADR 0102). Each tried input is kept for
+/// the same case, minimized from the original, because a replay runs only
+/// kept inputs; a replay the policy leaves to the operator to approve ends the
+/// reduction, with the best input so far.
+fn reduce_input(
+    records: &SqliteRunStore,
+    store: Option<&Path>,
+    run: &str,
+    kept: &coordinator::KeptInputReport,
+    original: &[u8],
+) -> Result<Reduced> {
+    let context = run_context(records)?;
+    let artifacts = FsArtifactStore::beside(records.path())?;
+    let plan = coordinator::reduction_plan(context, run, kept.digest())?;
+    let lines = haydn_core::reduce::lines(original).ok_or("only a text input can be reduced")?;
+    let before = lines.len();
+    let source = kept.digest().to_owned();
+    let reduction = haydn_core::reduce::ddmin(lines, plan.max_runs, |candidate| {
+        let bytes = candidate.concat().into_bytes();
+        let revision = coordinator::run_revision(context, run)?;
+        let tried = coordinator::keep_input(
+            coordinator::Keeping {
+                context,
+                artifacts: &artifacts,
+            },
+            &coordinator::KeepInput {
+                run_id: run,
+                expected_revision: &revision,
+                attempt_id: &plan.attempt_id,
+                case: &plan.case,
+                kind: coordinator::InputKind::Concrete,
+                generator: "haydn-reduce",
+                minimized_from: Some(&source),
+                bytes: &bytes,
+            },
+        )?;
+        let checked = check_once(
+            records,
+            store,
+            run,
+            coordinator::CheckChoice::Replay {
+                verifier: plan.verifier.clone(),
+                input: tried.digest().to_owned(),
+            },
+            &plan.subject,
+            false,
+        )?;
+        let finished = checked
+            .attempt
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            == Some("finished");
+        let attempt = checked
+            .attempt
+            .get("attempt_id")
+            .and_then(serde_json::Value::as_str);
+        let Some((attempt, true)) = attempt.zip(Some(finished)) else {
+            return Err(format!(
+                "a replay did not finish ({}); the reduction stops here",
+                checked
+                    .next_action
+                    .as_ref()
+                    .map_or_else(|| "see `haydn status`".to_owned(), ToString::to_string)
+            )
+            .into());
+        };
+        let seen = coordinator::replay_result(context, run, attempt, &plan.case)?;
+        Ok(haydn_core::reduce::same_failure(&plan.original, &seen))
+    });
+    let best = reduction.best.concat().into_bytes();
+    Ok(Reduced {
+        report: serde_json::json!({
+            "digest": haydn_core::artifacts::digest(&best),
+            "lines_before": before,
+            "lines_after": reduction.best.len(),
+            "reduced": reduction.best.len() < before,
+            "runs": reduction.runs,
+            "budget": plan.max_runs,
+            "budget_exhausted": reduction.exhausted,
+            "stopped": reduction.stopped,
+            "original_kept": source,
+        }),
+        best,
+    })
+}
+
 #[derive(Args)]
 struct MutantArguments {
     #[arg(long)]
@@ -5875,7 +5979,10 @@ fn run(cli: Cli) -> Result<()> {
             kind,
             generator,
             minimized_from,
+            reduce,
+            reduced_to,
         } => {
+            let store_path = store.clone();
             let store = run_store(store)?;
             let artifacts = FsArtifactStore::beside(store.path())?;
             let mut bytes = Vec::new();
@@ -5883,7 +5990,7 @@ fn run(cli: Cli) -> Result<()> {
             std::fs::File::open(&input)?
                 .take(limit + 1)
                 .read_to_end(&mut bytes)?;
-            emit(&coordinator::keep_input(
+            let kept = coordinator::keep_input(
                 coordinator::Keeping {
                     context: run_context(&store)?,
                     artifacts: &artifacts,
@@ -5898,7 +6005,20 @@ fn run(cli: Cli) -> Result<()> {
                     minimized_from: minimized_from.as_deref(),
                     bytes: &bytes,
                 },
-            )?)
+            )?;
+            let (Some(target), true) = (reduced_to, reduce) else {
+                return emit(&kept);
+            };
+            if kind != coordinator::InputKind::Concrete {
+                return Err("only a concrete input can be reduced".into());
+            }
+            let reduction = reduce_input(&store, store_path.as_deref(), &run, &kept, &bytes)?;
+            std::fs::write(&target, &reduction.best)?;
+            emit(&serde_json::json!({
+                "schema_version": 1,
+                "original": kept,
+                "reduction": reduction.report,
+            }))
         }
         Command::Doctor { repo, store, host } => doctor(&repo, store, &host),
         Command::Hook {
