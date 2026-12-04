@@ -417,6 +417,38 @@ pub(super) fn delivery(
     Ok(found)
 }
 
+/// The open survivors that touch `subject`, for `haydn report`; empty when
+/// none do.
+pub(super) fn report_text(
+    records: &dyn Records,
+    view: &dyn RepositoryView,
+    run: &Run,
+    subject: &str,
+) -> String {
+    let Ok(Some(survey)) = survey(records, view, run, subject) else {
+        return String::new();
+    };
+    if survey.open_in_change.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from("## Open mutation survivors\n\n");
+    for held in &survey.open_in_change {
+        text.push_str(&format!(
+            "- `{}` {}: `{}` → `{}` ({}, survived {} result{}{})\n",
+            held.id,
+            held.path,
+            held.before,
+            held.after,
+            held.operator,
+            held.seen,
+            if held.seen == 1 { "" } else { "s" },
+            if held.waived { ", waived" } else { "" }
+        ));
+    }
+    text.push_str("\nResolve each: add a case, declare it equivalent with `haydn log --kind decision`, or delete the dead code.\n\n");
+    text
+}
+
 /// An open survivor of the run's project as a debt the operator may waive.
 pub(super) fn survivor_debt(
     records: &dyn Records,

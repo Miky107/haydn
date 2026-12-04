@@ -704,6 +704,14 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
     {
         out.push_str(&text);
     }
+    if let Ok(view) = repository_for_run(context.repositories, &run) {
+        out.push_str(&super::quality::report_text(
+            records.as_ref(),
+            view.as_ref(),
+            &run,
+            &subject,
+        ));
+    }
     writeln!(out, "## Verification\n")?;
     writeln!(out, "Candidate tree `{}`.\n", short(&subject))?;
     // The latest result of each check on this tree.
