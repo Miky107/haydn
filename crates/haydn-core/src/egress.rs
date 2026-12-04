@@ -162,21 +162,30 @@ pub enum Basis {
     Snapshot { reason: String },
 }
 
-/// What one push would send, as the edge read it.
+/// One ref a push updates, and what its commit holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushedRef {
+    pub tip: String,
+    /// `.haydn.toml` as this commit holds it.
+    pub policy: Option<String>,
+}
+
+/// What one push would send, as the edge read it. A push can update several
+/// refs; the content and the scanners cover every one of them.
 #[derive(Clone, Debug)]
 pub struct PushPlan {
     /// The checkout the push is made from.
     pub root: std::path::PathBuf,
-    /// The remote and the branch it receives, `origin/main`.
+    /// The remotes' branches it updates, `origin/main, origin/topic`.
     pub destination: String,
-    pub tip: String,
+    /// Every ref with commits to send, in the order pushed.
+    pub refs: Vec<PushedRef>,
+    /// How the first ref's content was bounded.
     pub basis: Basis,
     pub content: Content,
     /// The paths the commits touch; a scanner's findings elsewhere are not
     /// this push's.
     pub changed: Vec<String>,
-    /// `.haydn.toml` as the pushed commit holds it.
-    pub policy: Option<String>,
 }
 
 /// A finding a scanner reported, redacted.
@@ -210,8 +219,15 @@ pub trait Edge {
     /// What the push would send, or `None` when it sends nothing or `cwd`
     /// holds no repository.
     fn plan_push(&self, cwd: &Path, spec: &PushSpec) -> Result<Option<PushPlan>>;
-    /// Run a scanner on the pushed commit, qualifying it by the seeds first.
-    fn scan(&self, scanner: &Scanner, plan: &PushPlan, seeds: &scan::Seeds) -> Result<Outcome>;
+    /// Run a scanner on the commit `tip` of the push, qualifying it by the
+    /// seeds first.
+    fn scan(
+        &self,
+        scanner: &Scanner,
+        plan: &PushPlan,
+        tip: &str,
+        seeds: &scan::Seeds,
+    ) -> Result<Outcome>;
     /// The text of files named by a command, relative to `cwd`, that exist.
     fn read_files(&self, cwd: &Path, paths: &[String]) -> Vec<(String, String)>;
     /// A string no other call returns, to make seeded secrets that a
@@ -242,7 +258,8 @@ pub struct Verification {
 /// Verify the ledger in `store`.
 pub fn verify(store: &dyn ledger::LedgerStore) -> Result<Verification> {
     let segments = store.segments()?;
-    Ok(match ledger::verify(&segments) {
+    let anchor = store.anchor()?;
+    Ok(match ledger::verify(&segments, anchor.as_ref()) {
         Ok(verified) => Verification {
             schema_version: 1,
             ok: true,

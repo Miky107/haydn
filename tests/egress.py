@@ -231,6 +231,25 @@ class EdgeTests(unittest.TestCase):
         self.assertEqual(verdict, "deny", reason)
         self.assertIn("(commit message):1", reason)
 
+    def test_a_push_of_two_branches_is_scanned_on_every_ref_not_only_the_first(self):
+        s = self.scene
+        secret = token("m")
+        s.git("checkout", "-q", "-b", "one")
+        s.commit({"one.txt": "fine\n"}, "first branch, clean")
+        s.git("checkout", "-q", "main")
+        s.git("checkout", "-q", "-b", "two")
+        s.commit({"src/two.txt": f"a\nkey = {secret}\n"}, "second branch, token")
+        s.git("checkout", "-q", "main")
+        verdict, reason = s.shell("git push origin one two")
+        self.assertEqual(verdict, "deny", reason)
+        self.assertIn("src/two.txt:2", reason)
+        self.assertNotIn(secret, reason)
+        self.assertEqual(s.shell("git push origin one")[0], "allow")
+        self.assertEqual(s.shell("git push origin two")[0], "deny")
+        # --all and a refspec list reach every branch too.
+        self.assertEqual(s.shell("git push --all origin")[0], "deny")
+        self.assertEqual(s.shell("git push origin one:one two:two")[0], "deny")
+
     def test_a_gh_body_and_a_subagent_prompt_with_a_token_are_denied(self):
         s = self.scene
         stubs = s.root / "bin"
@@ -379,6 +398,21 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(verdict, "allow", reason)
         self.assertIn("stub", s.ledger()[-1]["scanned"])
         self.assertNotIn("unqualified", s.ledger()[-1]["scanned"])
+
+    def test_an_external_scanner_covers_every_pushed_ref(self):
+        s = self.scene
+        self.declare()
+        s.git("push", "-q", "origin", "main")
+        s.git("checkout", "-q", "-b", "one")
+        s.commit({"notes/one.txt": "fine\n"}, "clean branch")
+        s.git("checkout", "-q", "main")
+        s.git("checkout", "-q", "-b", "two")
+        s.commit({"notes/two.txt": "x\nSCANME here\n"}, "scanner-only finding on the second")
+        s.git("checkout", "-q", "main")
+        verdict, reason = s.shell("git push origin one two")
+        self.assertEqual(verdict, "deny", reason)
+        self.assertIn("scanner:stub:stub-rule at notes/two.txt:2", reason)
+        self.assertEqual(s.shell("git push origin one")[0], "allow")
 
     def test_a_scanner_that_misses_the_seeded_secrets_is_unqualified_and_the_floor_holds(self):
         s = self.scene
@@ -545,6 +579,8 @@ class LedgerTests(unittest.TestCase):
             "reorder": [header, entries_text[0], entries_text[2], entries_text[1], entries_text[3]],
             "deletion": [header, entries_text[0], entries_text[2], entries_text[3]],
             "first deleted": [header, *entries_text[1:]],
+            "last deleted": [header, *entries_text[:-1]],
+            "all entries deleted": [header],
         }
         for name, edited in cases.items():
             path.write_text("\n".join(edited) + "\n")
@@ -556,6 +592,31 @@ class LedgerTests(unittest.TestCase):
         path.write_text(original)
         self.assertEqual(self.verify().returncode, 0)
 
+    def test_a_truncated_tail_is_found_through_the_anchor_even_after_another_send(self):
+        s = self.scene
+        for n in range(3):
+            self.send(n)
+        anchor = s.root / "state" / "egress.anchor"
+        self.assertTrue(anchor.exists(), "the anchor lives beside the ledger, in the state")
+        self.assertEqual(json.loads(anchor.read_text())["entries"], 3)
+        path, lines = self.lines()
+        path.write_text("\n".join(lines[:-1]) + "\n")
+        found = self.verify()
+        self.assertEqual(found.returncode, 3, found.stdout)
+        self.assertIn("removed", json.loads(found.stdout)["problem"])
+        # The next send extends the shortened chain but cannot move the anchor over it.
+        self.send(9)
+        self.assertEqual(self.verify().returncode, 3)
+        # The whole ledger directory removed is found as well.
+        shutil.rmtree(s.root / "state" / "egress")
+        self.assertEqual(self.verify().returncode, 3)
+
+    def test_a_ledger_whose_anchor_was_removed_does_not_verify(self):
+        s = self.scene
+        self.send(1)
+        (s.root / "state" / "egress.anchor").unlink()
+        self.assertEqual(self.verify().returncode, 3)
+
     def test_the_ledger_holds_no_content_and_a_second_session_extends_the_chain(self):
         s = self.scene
         self.send(1)
@@ -564,6 +625,29 @@ class LedgerTests(unittest.TestCase):
         self.assertNotIn("message-1", text)
         self.send(2)
         self.assertEqual(json.loads(self.verify().stdout)["entries"], 2)
+
+
+class ProjectPatternStoreTests(unittest.TestCase):
+    """A project's [redact] patterns also apply to what Haydn stores and serves."""
+
+    def test_a_project_pattern_redacts_records_at_the_store_layer(self):
+        s = Scene(self)
+        secret = "acme_tok-" + "0123456789abcdefXYZ"
+        s.policy('[[redact.patterns]]\nname = "acme"\nprefix = "acme_tok-"\n')
+        s.cli("log", f"found {secret} in logs", "--kind", "finding", "--store", s.store)
+        s.cli("notes", "add", "--id", "p1", "--kind", "trap", "--path", "README.md", f"uses {secret}")
+        stored = s.everything_stored()
+        for place in ("config",):
+            for path in (s.root / place).rglob("*"):
+                if path.is_file():
+                    stored += path.read_bytes().decode("utf-8", "replace")
+        self.assertNotIn(secret, stored)
+        self.assertIn("[redacted:project]", stored)
+        # The operator's own [redact] applies in any checkout.
+        other = "corp_pat-" + "0123456789abcdefXYZ"
+        s.operator('[[redact.patterns]]\nname = "corp"\nprefix = "corp_pat-"\n')
+        s.cli("log", f"found {other}", "--kind", "finding", "--store", s.store)
+        self.assertNotIn(other, s.everything_stored())
 
 
 class CanaryTests(unittest.TestCase):

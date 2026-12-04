@@ -373,14 +373,21 @@ fn send_all(
                         ))));
                     }
                 };
-                let committed = plan.policy.as_deref().map(tables).unwrap_or_default();
+                // Every pushed commit's own policy adds, so a policy on the
+                // second branch counts as much as the first's.
+                let committed: Vec<_> = plan
+                    .refs
+                    .iter()
+                    .map(|pushed| pushed.policy.as_deref().map(tables).unwrap_or_default())
+                    .collect();
                 let rules = Rules::merged(
                     &edge.model_clis(),
                     [
                         (&sources.operator.0, &sources.operator.1),
                         (&sources.project.0, &sources.project.1),
-                        (&committed.0, &committed.1),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(committed.iter().map(|(egress, redact)| (egress, redact))),
                 );
                 (
                     plan.destination.clone(),
@@ -419,23 +426,31 @@ fn send_all(
         let mut scanned = vec!["built-in".to_owned()];
         if let Some(plan) = &plan {
             for scanner in &rules.scanners {
-                let seeds = Seeds::from_entropy(&edge.entropy());
-                match edge.scan(scanner, plan, &seeds) {
-                    Ok(outcome) if outcome.qualified => {
-                        scanned.push(scanner.name.clone());
-                        findings.extend(scan::scanner_findings(&scanner.name, &outcome, plan));
+                // Every pushed ref's commit is scanned; the scanner counts
+                // only if it was qualified on each run.
+                let mut qualified = true;
+                let mut note = String::new();
+                for pushed in &plan.refs {
+                    let seeds = Seeds::from_entropy(&edge.entropy());
+                    match edge.scan(scanner, plan, &pushed.tip, &seeds) {
+                        Ok(outcome) if outcome.qualified => {
+                            findings.extend(scan::scanner_findings(&scanner.name, &outcome, plan));
+                        }
+                        Ok(outcome) => {
+                            qualified = false;
+                            note = redact::redact(&outcome.note).0;
+                        }
+                        Err(error) => {
+                            qualified = false;
+                            note = redact::redact(&error.to_string()).0;
+                        }
                     }
-                    Ok(outcome) => scanned.push(format!(
-                        "{} (unqualified: {})",
-                        scanner.name,
-                        redact::redact(&outcome.note).0
-                    )),
-                    Err(error) => scanned.push(format!(
-                        "{} (unqualified: {})",
-                        scanner.name,
-                        redact::redact(&error.to_string()).0
-                    )),
                 }
+                scanned.push(if qualified {
+                    scanner.name.clone()
+                } else {
+                    format!("{} (unqualified: {note})", scanner.name)
+                });
             }
         }
         findings.sort();

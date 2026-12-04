@@ -11,9 +11,11 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use haydn_core::Result;
-use haydn_core::egress::ledger::{LedgerStore, Segment};
+use haydn_core::egress::ledger::{Anchor, LedgerStore, Segment};
 use haydn_core::egress::scan::{Content, FileAdds, Seeds, Unit};
-use haydn_core::egress::{Basis, Edge, EgressPolicy, Outcome, PushPlan, PushSpec, Raw, Scanner};
+use haydn_core::egress::{
+    Basis, Edge, EgressPolicy, Outcome, PushPlan, PushSpec, PushedRef, Raw, Scanner,
+};
 use haydn_core::redact::RedactPolicy;
 
 /// Command-line tools of other model providers whose prompts are always
@@ -25,6 +27,23 @@ pub fn model_clis() -> Vec<String> {
         .filter(|name| !name.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// The root policy of the checkout that holds `cwd`, from its work tree.
+pub fn project_policy(cwd: &Path) -> Option<String> {
+    let root = cwd
+        .ancestors()
+        .find(|directory| directory.join(".git").exists())?;
+    fs::read_to_string(root.join(".haydn.toml")).ok()
+}
+
+/// The `[redact]` patterns the store layer applies besides the operator's:
+/// the checkout's, read from its work tree. A pattern only ever adds, so a
+/// work-tree edit can redact more and never less.
+pub fn project_patterns(cwd: &Path) -> Vec<haydn_core::redact::Pattern> {
+    project_policy(cwd)
+        .map(|text| haydn_core::egress::tables(&text).1.patterns)
+        .unwrap_or_default()
 }
 
 /// A push larger than this is not scanned, so it is not sent.
@@ -92,10 +111,7 @@ impl Edge for SystemEdge {
     }
 
     fn project(&self, cwd: &Path) -> Option<String> {
-        let root = cwd
-            .ancestors()
-            .find(|directory| directory.join(".git").exists())?;
-        fs::read_to_string(root.join(".haydn.toml")).ok()
+        project_policy(cwd)
     }
 
     fn plan_push(&self, cwd: &Path, spec: &PushSpec) -> Result<Option<PushPlan>> {
@@ -133,7 +149,8 @@ impl Edge for SystemEdge {
         let mut content = Content::default();
         let mut changed = Vec::new();
         let mut destinations = Vec::new();
-        let mut first: Option<(String, Basis)> = None;
+        let mut first: Option<Basis> = None;
+        let mut refs: Vec<PushedRef> = Vec::new();
         let mut size = 0usize;
         for (tip, destination) in targets {
             let tracking = named
@@ -181,32 +198,38 @@ impl Edge for SystemEdge {
                 snapshot(&root, &tip, &remote, &mut content, &mut size)?;
             }
             destinations.push(format!("{remote}/{destination}"));
-            first.get_or_insert((tip, basis));
+            first.get_or_insert(basis);
+            let policy = git_ok(&root, &["show", &format!("{tip}:.haydn.toml")]);
+            refs.push(PushedRef { tip, policy });
         }
-        let Some((tip, basis)) = first else {
+        let Some(basis) = first else {
             return Ok(None);
         };
-        let policy = git_ok(&root, &["show", &format!("{tip}:.haydn.toml")]);
         changed.sort();
         changed.dedup();
         Ok(Some(PushPlan {
             root: root.clone(),
             destination: destinations.join(", "),
-            tip,
+            refs,
             basis,
             content,
             changed,
-            policy,
         }))
     }
 
-    fn scan(&self, scanner: &Scanner, plan: &PushPlan, seeds: &Seeds) -> Result<Outcome> {
+    fn scan(
+        &self,
+        scanner: &Scanner,
+        plan: &PushPlan,
+        tip: &str,
+        seeds: &Seeds,
+    ) -> Result<Outcome> {
         let root = plan.root.clone();
         let work = tempfile::tempdir()?;
         // The scanner's rules are the pushed commit's, never the work tree's.
         let config = match &scanner.config {
             Some(path) => {
-                let text = git(&root, &["show", &format!("{}:{path}", plan.tip)]).map_err(|_| {
+                let text = git(&root, &["show", &format!("{tip}:{path}")]).map_err(|_| {
                     format!("{path} is not in the pushed commit, where the scanner's config is read from")
                 })?;
                 let file = work
@@ -241,7 +264,7 @@ impl Edge for SystemEdge {
         let archive = Command::new("git")
             .arg("-C")
             .arg(&root)
-            .args(["archive", "--format=tar", &plan.tip])
+            .args(["archive", "--format=tar", tip])
             .stdin(Stdio::null())
             .output()?;
         if !archive.status.success() {
@@ -661,6 +684,14 @@ impl FileLedger {
     fn path(&self, index: u32) -> PathBuf {
         self.0.join(format!("ledger-{index:06}.jsonl"))
     }
+
+    /// The anchor lives beside the ledger directory, not in it, so removing
+    /// or rewriting the segments does not take it along.
+    fn anchor_path(&self) -> PathBuf {
+        let mut name = self.0.file_name().unwrap_or_default().to_owned();
+        name.push(".anchor");
+        self.0.with_file_name(name)
+    }
 }
 
 fn private() -> fs::OpenOptions {
@@ -729,6 +760,31 @@ impl LedgerStore for FileLedger {
 
     fn remove(&self, index: u32) -> Result<()> {
         fs::remove_file(self.path(index))?;
+        Ok(())
+    }
+
+    fn anchor(&self) -> Result<Option<Anchor>> {
+        match fs::read_to_string(self.anchor_path()) {
+            Ok(text) => serde_json::from_str(&text).map(Some).map_err(|error| {
+                format!("the ledger's anchor is not readable ({error}); it was edited").into()
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn set_anchor(&self, anchor: &Anchor) -> Result<()> {
+        self.directory()?;
+        let path = self.anchor_path();
+        let temporary = path.with_extension("anchor.tmp");
+        let mut file = private()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&temporary)?;
+        file.write_all(serde_json::to_string(anchor)?.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temporary, &path)?;
         Ok(())
     }
 

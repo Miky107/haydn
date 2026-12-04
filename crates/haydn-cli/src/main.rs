@@ -5032,7 +5032,17 @@ fn run_context(store: &SqliteRunStore) -> Result<RunContext<'_>> {
 
 fn main() {
     // What Haydn redacts includes the values of its own secret-named variables.
-    haydn_core::redact::install(haydn_core::redact::Rules::from_environment(std::env::vars()));
+    // And the `[redact]` patterns the operator and the checkout add, which
+    // reach every record the stores write and every output Haydn serves.
+    let mut patterns = config::load_default()
+        .map(|config| config.redact.patterns)
+        .unwrap_or_default();
+    if let Ok(cwd) = std::env::current_dir() {
+        patterns.extend(haydn_adapters_system::egress::project_patterns(&cwd));
+    }
+    haydn_core::redact::install(
+        haydn_core::redact::Rules::from_environment(std::env::vars()).with_patterns(patterns),
+    );
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     concise::configure(&matches, cli.full);

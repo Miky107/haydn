@@ -3451,7 +3451,9 @@ mod egress_gate {
     use crate::coordinator::{HookEvent, HookVerdict, Observed, Observer, Reply, answer};
     use crate::egress::ledger::{LedgerStore, Segment};
     use crate::egress::scan::{Content, FileAdds, Seeds, Unit};
-    use crate::egress::{Basis, Edge, EgressPolicy, Outcome, PushPlan, PushSpec, Scanner, ledger};
+    use crate::egress::{
+        Basis, Edge, EgressPolicy, Outcome, PushPlan, PushSpec, PushedRef, Raw, Scanner, ledger,
+    };
     use crate::redact::RedactPolicy;
 
     fn token() -> String {
@@ -3461,6 +3463,7 @@ mod egress_gate {
     #[derive(Default)]
     struct Memory {
         segments: RefCell<Vec<Segment>>,
+        anchor: RefCell<Option<ledger::Anchor>>,
         broken: Cell<bool>,
     }
 
@@ -3486,11 +3489,24 @@ mod egress_gate {
         fn remove(&self, _: u32) -> Result<()> {
             Ok(())
         }
+        fn anchor(&self) -> Result<Option<ledger::Anchor>> {
+            Ok(self.anchor.borrow().clone())
+        }
+        fn set_anchor(&self, anchor: &ledger::Anchor) -> Result<()> {
+            *self.anchor.borrow_mut() = Some(anchor.clone());
+            Ok(())
+        }
     }
 
+    #[derive(Default)]
     struct Fake {
         content: RefCell<Content>,
         ledger: Memory,
+        /// The commits a push updates, when it is more than one.
+        tips: Vec<&'static str>,
+        /// A scanner the operator declared, and the tip it finds a secret on.
+        scanner: Option<(Scanner, &'static str)>,
+        scanned: RefCell<Vec<String>>,
     }
 
     impl Edge for Fake {
@@ -3501,7 +3517,15 @@ mod egress_gate {
             vec![("DEPLOY_TOKEN".into(), "plain-value-0042".into())]
         }
         fn operator(&self) -> (EgressPolicy, RedactPolicy) {
-            Default::default()
+            let egress = EgressPolicy {
+                scanners: self
+                    .scanner
+                    .iter()
+                    .map(|(scanner, _)| scanner.clone())
+                    .collect(),
+                ..EgressPolicy::default()
+            };
+            (egress, RedactPolicy::default())
         }
         fn project(&self, _: &Path) -> Option<String> {
             None
@@ -3510,15 +3534,40 @@ mod egress_gate {
             Ok(Some(PushPlan {
                 root: "/r".into(),
                 destination: "origin/main".into(),
-                tip: "t".into(),
+                refs: if self.tips.is_empty() {
+                    vec!["t"]
+                } else {
+                    self.tips.clone()
+                }
+                .into_iter()
+                .map(|tip| PushedRef {
+                    tip: tip.into(),
+                    policy: None,
+                })
+                .collect(),
                 basis: Basis::Range { base: "b".into() },
                 content: self.content.borrow().clone(),
                 changed: vec!["a.txt".into()],
-                policy: None,
             }))
         }
-        fn scan(&self, _: &Scanner, _: &PushPlan, _: &Seeds) -> Result<Outcome> {
-            Err("no scanner here".into())
+        fn scan(&self, _: &Scanner, _: &PushPlan, tip: &str, _: &Seeds) -> Result<Outcome> {
+            let Some((_, flagged)) = &self.scanner else {
+                return Err("no scanner here".into());
+            };
+            self.scanned.borrow_mut().push(tip.to_owned());
+            Ok(Outcome {
+                qualified: true,
+                findings: if tip == *flagged {
+                    vec![Raw {
+                        rule: "stub-rule".into(),
+                        path: Some("a.txt".into()),
+                        line: Some(2),
+                    }]
+                } else {
+                    Vec::new()
+                },
+                note: String::new(),
+            })
         }
         fn read_files(&self, _: &Path, _: &[String]) -> Vec<(String, String)> {
             Vec::new()
@@ -3589,6 +3638,7 @@ mod egress_gate {
         let edge = Fake {
             content: RefCell::new(file(&format!("key = {secret}"))),
             ledger: Memory::default(),
+            ..Fake::default()
         };
         let reason = denial(gate(&store, &edge, &clock, &push()));
         assert!(
@@ -3639,7 +3689,38 @@ mod egress_gate {
         *edge.content.borrow_mut() = file(&format!("key = {secret} # changed"));
         let edited = denial(gate(&store, &edge, &clock, &push()));
         assert_ne!(id_of(&edited), id_of(&again));
-        assert!(ledger::verify(&edge.ledger.segments().unwrap()).is_ok());
+        assert!(
+            ledger::verify(
+                &edge.ledger.segments().unwrap(),
+                edge.ledger.anchor.borrow().as_ref()
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_push_of_two_refs_is_scanned_on_each_and_a_finding_on_the_second_holds_it() {
+        let store = MemoryStore::default();
+        let clock = FakeClock(Cell::new(1_000));
+        let scanner = Scanner {
+            name: "stub".into(),
+            command: vec!["stub".into()],
+            sarif: "-".into(),
+            config: None,
+        };
+        let edge = Fake {
+            content: RefCell::new(file("nothing here")),
+            tips: vec!["first", "second"],
+            scanner: Some((scanner, "second")),
+            ..Fake::default()
+        };
+        let reason = denial(gate(&store, &edge, &clock, &push()));
+        assert!(
+            reason.contains("scanner:stub:stub-rule at a.txt:2"),
+            "{reason}"
+        );
+        assert_eq!(*edge.scanned.borrow(), ["first", "second"]);
+        assert!(edge.ledger.segments().unwrap().is_empty());
     }
 
     #[test]
@@ -3649,6 +3730,7 @@ mod egress_gate {
         let edge = Fake {
             content: RefCell::new(file("nothing here")),
             ledger: Memory::default(),
+            ..Fake::default()
         };
         assert_eq!(gate(&store, &edge, &clock, &push()), None);
         let entries = ledger::list(&edge.ledger.segments().unwrap(), None, None);
@@ -3672,6 +3754,7 @@ mod egress_gate {
         let edge = Fake {
             content: RefCell::new(file("x")),
             ledger: Memory::default(),
+            ..Fake::default()
         };
         let launch = |prompt: &str| {
             HookEvent::Observe(Observed::Delegate {

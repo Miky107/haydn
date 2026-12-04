@@ -6,9 +6,13 @@
 //! or deleted entry breaks the chain at that place. A segment is one file;
 //! a new segment starts when the last one is full and its header keeps the
 //! last hash, so dropping old segments to honour retention keeps the rest
-//! verifiable. Truncating the tail, or replacing the whole ledger with a
-//! fabricated one, cannot be told from a ledger that was never longer: the
-//! ledger is forensic, not a boundary against its own owner.
+//! verifiable. An anchor kept apart from the segments, in Haydn's state,
+//! holds the last entry's hash and the entry count, written right after each
+//! append, so truncating the tail is found because the ledger no longer
+//! reaches it. Whoever can rewrite the segments and the anchor together, or
+//! replace both with a fabricated ledger, still cannot be told from a ledger
+//! that was never longer: the ledger is forensic, not a boundary against its
+//! own owner.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -41,11 +45,25 @@ pub trait LedgerStore {
     fn append(&self, index: u32, prev: &str, line: &str) -> Result<()>;
     /// Drop a whole segment, which retention has expired.
     fn remove(&self, index: u32) -> Result<()>;
+    /// The anchor, or `None` when none was ever written.
+    fn anchor(&self) -> Result<Option<Anchor>>;
+    /// Replace the anchor, durably and whole.
+    fn set_anchor(&self, anchor: &Anchor) -> Result<()>;
     /// Hold the ledger against another writer until the guard drops, so
     /// two sends cannot both extend the chain from the same entry.
     fn lock(&self) -> Result<Box<dyn std::any::Any>> {
         Ok(Box::new(()))
     }
+}
+
+/// The last entry as the ledger's owner last saw it, kept outside the
+/// segments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Anchor {
+    /// How many entries the ledger has ever held: the last one's `seq`.
+    pub entries: u64,
+    /// The last entry's hash.
+    pub hash: String,
 }
 
 /// What an entry records about a release the operator confirmed.
@@ -123,6 +141,10 @@ pub fn append(
 ) -> Result<Entry> {
     let _held = store.lock()?;
     let segments = store.segments()?;
+    let anchor = store.anchor()?;
+    // A ledger that no longer reaches its anchor keeps the anchor as it is,
+    // so the next send cannot hide the truncation by extending the chain.
+    let anchored = reach(&segments, anchor.as_ref()).is_ok();
     let (seq, prev) = match last(&segments) {
         Some((seq, hash)) => (seq + 1, hash),
         None => (1, GENESIS.to_owned()),
@@ -156,9 +178,15 @@ pub fn append(
     }
     put("prev", prev.clone().into());
     let hash = digest(&prev, &body);
-    body.insert("hash".to_owned(), hash.into());
+    body.insert("hash".to_owned(), hash.clone().into());
     let line = Value::Object(body).to_string();
     store.append(index, &prev, &line)?;
+    if anchored {
+        store.set_anchor(&Anchor {
+            entries: seq,
+            hash: hash.clone(),
+        })?;
+    }
     if rotate && !segments.is_empty() {
         let horizon = now_ms.saturating_sub(retention_ms);
         for segment in &segments {
@@ -197,6 +225,12 @@ pub enum Tamper {
     MissingSegment { index: u32 },
     /// A line is not an entry.
     Malformed { segment: u32, line: usize },
+    /// The ledger ends before the anchor: entries at its end were removed.
+    Truncated { anchored: u64, found: u64 },
+    /// The entry the anchor names is not the one the ledger holds.
+    Diverged { seq: u64 },
+    /// The ledger holds entries and no anchor does: it was removed.
+    Unanchored,
 }
 
 impl std::fmt::Display for Tamper {
@@ -215,6 +249,15 @@ impl std::fmt::Display for Tamper {
             Self::Malformed { segment, line } => {
                 write!(out, "line {line} of segment {segment} is not an entry")
             }
+            Self::Truncated { anchored, found } => write!(
+                out,
+                "the ledger ends at entry {found} but its anchor holds entry {anchored}: the last entries were removed"
+            ),
+            Self::Diverged { seq } => write!(
+                out,
+                "entry {seq} is not the one its anchor holds: the ledger was replaced"
+            ),
+            Self::Unanchored => write!(out, "the ledger has entries but its anchor is missing"),
         }
     }
 }
@@ -226,9 +269,49 @@ pub struct Verified {
     pub entries: u64,
 }
 
-/// Recompute the chain. The oldest kept segment may start anywhere, so
-/// retention can drop what came before it; everything after must link.
-pub fn verify(segments: &[Segment]) -> std::result::Result<Verified, Tamper> {
+/// Whether the ledger's tail reaches `anchor`: it holds the entry the anchor
+/// names, with its hash, and may hold later ones (an append that was
+/// interrupted before the anchor moved).
+fn reach(segments: &[Segment], anchor: Option<&Anchor>) -> std::result::Result<(), Tamper> {
+    let tail = last(segments);
+    let Some(anchor) = anchor else {
+        return match tail {
+            Some(_) => Err(Tamper::Unanchored),
+            None => Ok(()),
+        };
+    };
+    let Some((found, _)) = tail else {
+        return Err(Tamper::Truncated {
+            anchored: anchor.entries,
+            found: 0,
+        });
+    };
+    if found < anchor.entries {
+        return Err(Tamper::Truncated {
+            anchored: anchor.entries,
+            found,
+        });
+    }
+    let held = segments
+        .iter()
+        .flat_map(|segment| &segment.lines)
+        .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
+        .find(|entry| entry.seq == anchor.entries);
+    match held {
+        Some(entry) if entry.hash == anchor.hash => Ok(()),
+        _ => Err(Tamper::Diverged {
+            seq: anchor.entries,
+        }),
+    }
+}
+
+/// Recompute the chain and check that it reaches `anchor`. The oldest kept
+/// segment may start anywhere, so retention can drop what came before it;
+/// everything after must link.
+pub fn verify(
+    segments: &[Segment],
+    anchor: Option<&Anchor>,
+) -> std::result::Result<Verified, Tamper> {
     let mut entries = 0;
     let mut running: Option<(u64, String)> = None;
     let mut previous_index: Option<u32> = None;
@@ -289,6 +372,7 @@ pub fn verify(segments: &[Segment]) -> std::result::Result<Verified, Tamper> {
             entries += 1;
         }
     }
+    reach(segments, anchor)?;
     Ok(Verified {
         segments: segments.len(),
         entries,
@@ -373,7 +457,13 @@ mod tests {
     use super::*;
 
     #[derive(Default)]
-    struct Memory(RefCell<Vec<Segment>>);
+    struct Memory(RefCell<Vec<Segment>>, RefCell<Option<Anchor>>);
+
+    impl Memory {
+        fn check(&self) -> std::result::Result<Verified, Tamper> {
+            verify(&self.segments().unwrap(), self.1.borrow().as_ref())
+        }
+    }
 
     impl LedgerStore for Memory {
         fn segments(&self) -> Result<Vec<Segment>> {
@@ -393,6 +483,13 @@ mod tests {
         }
         fn remove(&self, index: u32) -> Result<()> {
             self.0.borrow_mut().retain(|segment| segment.index != index);
+            Ok(())
+        }
+        fn anchor(&self) -> Result<Option<Anchor>> {
+            Ok(self.1.borrow().clone())
+        }
+        fn set_anchor(&self, anchor: &Anchor) -> Result<()> {
+            *self.1.borrow_mut() = Some(anchor.clone());
             Ok(())
         }
     }
@@ -423,7 +520,7 @@ mod tests {
         let store = filled(4);
         let segments = store.segments().unwrap();
         assert_eq!(
-            verify(&segments),
+            store.check(),
             Ok(Verified {
                 segments: 1,
                 entries: 4
@@ -444,7 +541,7 @@ mod tests {
         let store = filled(4);
         let mut segments = store.segments().unwrap();
         segments[0].lines[1] = segments[0].lines[1].replace("origin/b1", "origin/zz");
-        assert_eq!(verify(&segments), Err(Tamper::Edited { seq: 2 }));
+        assert_eq!(verify(&segments, None), Err(Tamper::Edited { seq: 2 }));
     }
 
     #[test]
@@ -452,16 +549,22 @@ mod tests {
         let store = filled(4);
         let mut swapped = store.segments().unwrap();
         swapped[0].lines.swap(1, 2);
-        assert!(matches!(verify(&swapped), Err(Tamper::Broken { .. })));
+        assert!(matches!(verify(&swapped, None), Err(Tamper::Broken { .. })));
         let mut deleted = store.segments().unwrap();
         deleted[0].lines.remove(1);
-        assert_eq!(verify(&deleted), Err(Tamper::Broken { after: 1, found: 3 }));
+        assert_eq!(
+            verify(&deleted, None),
+            Err(Tamper::Broken { after: 1, found: 3 })
+        );
         let mut first = store.segments().unwrap();
         first[0].lines.remove(0);
-        assert!(verify(&first).is_err());
+        assert!(verify(&first, None).is_err());
         let mut garbage = store.segments().unwrap();
         garbage[0].lines.push("not json".into());
-        assert!(matches!(verify(&garbage), Err(Tamper::Malformed { .. })));
+        assert!(matches!(
+            verify(&garbage, None),
+            Err(Tamper::Malformed { .. })
+        ));
     }
 
     #[test]
@@ -475,11 +578,11 @@ mod tests {
         let last_of_first: Entry =
             serde_json::from_str(&segments[0].lines[SEGMENT_ENTRIES - 1]).unwrap();
         assert_eq!(segments[1].prev, last_of_first.hash);
-        assert!(verify(&segments).is_ok());
+        assert!(store.check().is_ok());
         // A missing middle segment is found; a dropped oldest one is not.
         let mut dropped_first = segments.clone();
         dropped_first.remove(0);
-        assert!(verify(&dropped_first).is_ok());
+        assert!(verify(&dropped_first, store.1.borrow().as_ref()).is_ok());
         for n in 0..SEGMENT_ENTRIES as u64 + 1 {
             append(&store, 10_000_000 + n, 5_000, draft("origin/main")).unwrap();
         }
@@ -489,15 +592,75 @@ mod tests {
             "{}",
             after.len()
         );
-        assert!(verify(&after).is_ok());
+        assert!(verify(&after, store.1.borrow().as_ref()).is_ok());
         let mut hole = after.clone();
         hole[1].index += 1;
         assert_eq!(
-            verify(&hole),
+            verify(&hole, None),
             Err(Tamper::MissingSegment {
                 index: after[0].index + 1
             })
         );
+    }
+
+    #[test]
+    fn deleting_the_last_entry_is_found_through_the_anchor() {
+        let store = filled(4);
+        assert!(store.check().is_ok());
+        // The shortened chain is whole by itself; only the anchor tells.
+        let mut cut = store.segments().unwrap();
+        cut[0].lines.pop();
+        assert_eq!(
+            verify(&cut, store.1.borrow().as_ref()),
+            Err(Tamper::Truncated {
+                anchored: 4,
+                found: 3
+            })
+        );
+        // Every entry gone, the file removed, is a truncation as well.
+        assert_eq!(
+            verify(&[], store.1.borrow().as_ref()),
+            Err(Tamper::Truncated {
+                anchored: 4,
+                found: 0
+            })
+        );
+        // A ledger whose anchor was deleted is flagged, an empty one is not.
+        assert_eq!(
+            verify(&store.segments().unwrap(), None),
+            Err(Tamper::Unanchored)
+        );
+        assert!(verify(&[], None).is_ok());
+    }
+
+    #[test]
+    fn a_replaced_tail_and_an_interrupted_append_are_told_apart() {
+        let store = filled(3);
+        // A whole fabricated chain of the same length verifies on its own;
+        // the anchor holds the real last hash.
+        let other = Memory::default();
+        for n in 0..3 {
+            append(&other, 7_000 + n, u64::MAX, draft("origin/else")).unwrap();
+        }
+        assert_eq!(
+            verify(&other.segments().unwrap(), store.1.borrow().as_ref()),
+            Err(Tamper::Diverged { seq: 3 })
+        );
+        // An append that wrote its entry and died before the anchor moved
+        // leaves the ledger ahead of the anchor, which is not tampering.
+        let anchor = store.1.borrow().clone();
+        append(&store, 5_000, u64::MAX, draft("origin/late")).unwrap();
+        assert!(verify(&store.segments().unwrap(), anchor.as_ref()).is_ok());
+    }
+
+    #[test]
+    fn a_send_after_a_truncation_does_not_move_the_anchor_over_it() {
+        let store = filled(4);
+        let anchored = store.1.borrow().clone();
+        store.0.borrow_mut()[0].lines.pop();
+        append(&store, 8_000, u64::MAX, draft("origin/after")).unwrap();
+        assert_eq!(*store.1.borrow(), anchored);
+        assert!(store.check().is_err());
     }
 
     #[test]
@@ -510,7 +673,7 @@ mod tests {
         });
         let entry = append(&store, 5, u64::MAX, released).unwrap();
         assert_eq!(entry.released.unwrap().approval, "ap-1234abcd");
-        assert!(verify(&store.segments().unwrap()).is_ok());
+        assert!(store.check().is_ok());
     }
 
     #[test]

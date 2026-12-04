@@ -44,7 +44,7 @@ Contents: [output size](#output-size) · [read-only facts](#read-only-facts) · 
 | How do a run's design experiments compare? | `experiments --run RUN_UUID [--store PATH]` |
 | Which project playbooks apply, and what does a bundled playbook say with their changes? | `playbook list [--kind KIND]`, `playbook show STEM [--kind KIND]`, `playbook check [--kind KIND]` (exit 1 when a change is unanchored), each with `--repo . --policy-ref REF`; see [playbooks](playbooks.md) |
 | Record that the run applies a playbook, or propose a change to one | `playbook use FILE [--run RUN_UUID]`; `playbook propose STEM --change after\|before\|replace\|in --anchor TEXT --text TEXT [--file NAME --when SENTENCE]` writes Haydn's home, never the repository |
-| What did the hook let leave the machine, and is that record intact? | `egress list [--run RUN_UUID] [--since UTC\|7d] [--store PATH]`, `egress verify [--store PATH]`; `verify` exits 3 when an entry was edited, reordered or deleted |
+| What did the hook let leave the machine, and is that record intact? | `egress list [--run RUN_UUID] [--since UTC\|7d] [--store PATH]`, `egress verify [--store PATH]`; `verify` exits 3 when an entry was edited, reordered, deleted or cut from the end (the ledger must reach its anchor) |
 | Does text meant for a pull request, issue or comment leak anything internal? | `text check FILE\|- [--repo PATH] [--policy-ref REF]`; exits 1 on a finding |
 
 `doctor` through the wrapper also looks for each host executable the plugin supports.
