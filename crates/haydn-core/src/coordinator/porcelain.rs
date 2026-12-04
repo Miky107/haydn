@@ -631,7 +631,11 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
     out.push_str(&super::playbook::report_text(&run));
     let now = context.clock.now_ms();
     run.as_of_ms.set(Some(now));
-    out.push_str(&super::observe::researched_text(records.as_ref(), &run)?);
+    out.push_str(&super::observe::researched_text(
+        records.as_ref(),
+        &run,
+        context.repositories.open(&run.repository).ok().as_deref(),
+    )?);
     let Some(subject) = super::unmet::latest_subject(&run).map(str::to_owned) else {
         // Interrogation reruns are probes: they leave no candidate, but they have a story.
         out.push_str("Nothing was checked in this run yet.\n");

@@ -796,19 +796,10 @@ pub fn record_log(
     })
 }
 
-/// The report's sections for a run's journal, empty when it has no
-/// entries: decisions made without asking, with their reason and the
-/// alternative not taken, then notes and findings.
-pub(super) fn journal(
-    records: &dyn Records,
-    run: &str,
-    repository: Option<&dyn RepositoryView>,
-) -> Result<String> {
-    use std::fmt::Write as _;
-    let (mut decided, mut others) = (String::new(), String::new());
-    let events = records.session_events(None, Some(run), None)?;
-    // What a record of the store says, which can confirm a summary taken from a transcript.
-    let store: Vec<String> = events
+/// What the store says, which can confirm a summary taken from a transcript:
+/// the findings with another source and the user's rulings.
+fn confirming(events: &[SessionRecord]) -> Vec<String> {
+    events
         .iter()
         .filter_map(|record| match &record.event.observation {
             Observation::Journal {
@@ -820,7 +811,37 @@ pub(super) fn journal(
             Observation::Ruling { text, .. } => Some(text.clone()),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// A summary an agent took from a transcript is never presented as a fact:
+/// its line says so until a record or a commit confirms it.
+fn summary_label(
+    source: Option<&str>,
+    text: &str,
+    store: &[String],
+    names_a_commit: &dyn Fn(&str) -> bool,
+) -> String {
+    source
+        .filter(|source| crate::recall::transcript_session(source).is_some())
+        .filter(|_| !crate::recall::confirmed(text, store, names_a_commit))
+        .map_or_else(String::new, |source| {
+            format!(" ({}; {source})", crate::recall::UNVERIFIED)
+        })
+}
+
+/// The report's sections for a run's journal, empty when it has no
+/// entries: decisions made without asking, with their reason and the
+/// alternative not taken, then notes and findings.
+pub(super) fn journal(
+    records: &dyn Records,
+    run: &str,
+    repository: Option<&dyn RepositoryView>,
+) -> Result<String> {
+    use std::fmt::Write as _;
+    let (mut decided, mut others) = (String::new(), String::new());
+    let events = records.session_events(None, Some(run), None)?;
+    let store = confirming(&events);
     let names_a_commit = |word: &str| repository.is_some_and(|view| view.commit(word).is_ok());
     for record in events {
         let Observation::Journal {
@@ -851,14 +872,7 @@ pub(super) fn journal(
         } else if kind == EntryKind::Finding && source.is_some() {
             // Listed under "Researched", ahead of what improved.
         } else {
-            // A summary an agent took from a transcript is never presented as a fact.
-            let label = source
-                .as_deref()
-                .filter(|source| crate::recall::transcript_session(source).is_some())
-                .filter(|_| !crate::recall::confirmed(&text, &store, &names_a_commit))
-                .map_or_else(String::new, |source| {
-                    format!(" ({}; {source})", crate::recall::UNVERIFIED)
-                });
+            let label = summary_label(source.as_deref(), &text, &store, &names_a_commit);
             writeln!(others, "- {}: {text}{label}", kind.as_str())?;
         }
     }
@@ -915,15 +929,36 @@ pub(super) fn researched(records: &dyn Records, run: &Run) -> Result<Vec<Researc
 
 /// The report's "Researched" section: what was found before acting, and
 /// where it came from. Empty when nothing was recorded.
-pub(super) fn researched_text(records: &dyn Records, run: &Run) -> Result<String> {
+pub(super) fn researched_text(
+    records: &dyn Records,
+    run: &Run,
+    repository: Option<&dyn RepositoryView>,
+) -> Result<String> {
     use std::fmt::Write as _;
     let found = researched(records, run)?;
     if found.is_empty() {
         return Ok(String::new());
     }
+    let store = confirming(&records.session_events(None, Some(&run.id), None)?);
+    let names_a_commit = |word: &str| repository.is_some_and(|view| view.commit(word).is_ok());
     let mut out = String::from("## Researched\n\n");
     for finding in found {
-        writeln!(out, "- {} — {}", finding.text, finding.source)?;
+        // A transcript's source is the label already; the line adds what it is.
+        let shown = match summary_label(
+            Some(&finding.source),
+            &finding.text,
+            &store,
+            &names_a_commit,
+        ) {
+            label if label.is_empty() => format!("{} — {}", finding.text, finding.source),
+            _ => format!(
+                "{} — {}; {}",
+                finding.text,
+                finding.source,
+                crate::recall::UNVERIFIED
+            ),
+        };
+        writeln!(out, "- {shown}")?;
     }
     out.push('\n');
     Ok(out)
