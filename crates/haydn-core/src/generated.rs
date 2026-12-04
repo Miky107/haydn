@@ -192,6 +192,7 @@ impl Declaration {
             criterion: format!("{POLICY}#{}", self.verifier_id()),
             case_report: None,
             report: None,
+            lever: None,
             fresh_execution: false,
             resources: None,
             regeneration: Some(Box::new(Regeneration {

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::artifacts::RetentionPolicy;
 use crate::gates::{GateModes, HookPolicy};
 use crate::isolation::{RuntimeReadiness, VerificationPolicy};
-use crate::{Result, cases, catalog, commands, generated, kinds, limits, reports};
+use crate::{Result, cases, catalog, commands, generated, kinds, levers, limits, reports};
 
 mod workflow;
 pub use workflow::{BoundWorkflow, Stage, Workflow};
@@ -886,6 +886,12 @@ pub struct Binding {
     /// tree. The declaration is part of the verifier a receipt records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<reports::Binding>,
+    /// The verifier is an instrument the agent built (ADR 0075): what kind it
+    /// is and which repository paths its behavior covers. A qualification
+    /// goes stale when a covered path changes. Part of the verifier a
+    /// receipt records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lever: Option<levers::Binding>,
     /// Set only on the verifier synthesized from a `[[generated]]` declaration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regeneration: Option<Box<generated::Regeneration>>,
@@ -1130,6 +1136,9 @@ impl Binding {
             {
                 validate_path(input)?;
             }
+        }
+        if let Some(lever) = &self.lever {
+            lever.validate(&self.id)?;
         }
         if let Some(report) = &self.report {
             let mut seen = BTreeSet::new();
