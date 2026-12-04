@@ -811,6 +811,15 @@ pub struct Promoted {
     pub projects: usize,
 }
 
+/// The operator's memory file for promoted shapes.
+pub fn render_promoted(promoted: &[Promoted]) -> Result<String> {
+    #[derive(Serialize)]
+    struct File<'a> {
+        shape: &'a [Promoted],
+    }
+    Ok(toml::to_string(&File { shape: promoted })?)
+}
+
 /// The shapes recorded in at least `minimum` distinct projects. `projects`
 /// pairs a project key with its corpus; a key counts once however many
 /// entries share the shape.
@@ -996,7 +1005,11 @@ mod tests {
     #[test]
     fn globs_say_where_a_change_happened() {
         assert_eq!(
-            globs_for(&["core/a/x.rs".into(), "core/a/y.rs".into(), "README.md".into()]),
+            globs_for(&[
+                "core/a/x.rs".into(),
+                "core/a/y.rs".into(),
+                "README.md".into()
+            ]),
             vec!["README.md".to_owned(), "core/a/**".to_owned()]
         );
         let many: Vec<String> = (0..20).map(|n| format!("top/d{n}/f")).collect();

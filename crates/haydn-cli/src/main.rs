@@ -1,4 +1,5 @@
 mod playbook;
+mod taste;
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -616,6 +617,17 @@ enum Command {
     Graph {
         #[command(subcommand)]
         action: GraphAction,
+    },
+    /// Design signals of a change, from history and the reports already gated.
+    Quality {
+        #[command(subcommand)]
+        action: taste::QualityAction,
+    },
+    /// The taste standard, this project's corpus of decided pairs, and the
+    /// calibration of the judge that applies them.
+    Taste {
+        #[command(subcommand)]
+        action: taste::TasteAction,
     },
     /// Run one check on the working copy and wait for its result: reserve,
     /// launch and report in one step.
@@ -1361,6 +1373,11 @@ enum ArenaAction {
         /// The user's words asking for more than three arms.
         #[arg(long)]
         user_request: Option<String>,
+        /// A judo arena: CURRENT:ALT, the arm that holds the implementation
+        /// that exists and the arm that holds a simpler formulation. Exactly
+        /// two arms. See `haydn taste judge`.
+        #[arg(long)]
+        judo: Option<String>,
     },
     /// Add a judgment criterion. Refused once an arm has reported.
     Criterion {
@@ -4146,10 +4163,21 @@ fn run(cli: Cli) -> Result<()> {
                     judgment,
                     third_arm_reason,
                     user_request,
+                    judo,
                 } => {
                     let records = run_store(store)?;
                     let context = run_context(&records)?;
                     let run = coordinator::current_run(context, &here, run)?;
+                    let judo = judo
+                        .map(|text| {
+                            text.split_once(':')
+                                .map(|(current, alt)| coordinator::JudoSpec {
+                                    current: current.to_owned(),
+                                    alt: alt.to_owned(),
+                                })
+                                .ok_or("--judo is CURRENT:ALT, the ids of the two arms")
+                        })
+                        .transpose()?;
                     let pair = |what: &str, text: String| -> Result<(String, String)> {
                         text.split_once('=')
                             .map(|(id, rest)| (id.to_owned(), rest.to_owned()))
@@ -4176,6 +4204,7 @@ fn run(cli: Cli) -> Result<()> {
                             judgment: criteria,
                             third_arm_reason,
                             user_request,
+                            judo,
                         },
                     )?)
                 }
@@ -4244,9 +4273,17 @@ fn run(cli: Cli) -> Result<()> {
                     let records = run_store(store)?;
                     let context = run_context(&records)?;
                     let run = coordinator::current_run(context, &here, run)?;
-                    emit(&coordinator::decide_arena(
-                        context, &run, experiment, arm, because,
-                    )?)
+                    let decided =
+                        coordinator::decide_arena(context, &run, experiment.clone(), arm, because)?;
+                    let mut printed = serde_json::to_value(&decided)?;
+                    // A judo arena's outcome is a corpus entry (ADR 0082).
+                    if printed["verdict"] == "decided"
+                        && let Some(entry) =
+                            taste::record_judo_outcome(context, &run, &experiment, &here)?
+                    {
+                        printed["taste_entry"] = serde_json::Value::String(entry);
+                    }
+                    emit(&printed)
                 }
             }
         }
@@ -4338,6 +4375,8 @@ fn run(cli: Cli) -> Result<()> {
                 GraphAction::Rules => Ok(()),
             }
         }
+        Command::Quality { action } => taste::quality(action),
+        Command::Taste { action } => taste::taste(action),
         Command::Evidence {
             store,
             run,
