@@ -104,9 +104,10 @@ pub use limits::BudgetReport;
 use limits::{Assessment, Boundary, RunLimits};
 pub use observe::{LogEntry, Logged, Observed, Observer, record_log, record_report};
 pub use performance::{
-    LimiterRecorded, MeasuredAttempt, MeasurementRecorded, MeasuringPlan, PerformanceReport,
-    ProtocolRecorded, declare_protocol, measured_attempt, measuring_plan, performance_report,
-    record_executed, record_limiter, record_measurement,
+    ExecutedSet, LimiterRecorded, MeasuredAttempt, MeasurementRecorded, MeasuringPlan,
+    PerformanceReport, PerformanceRun, ProtocolRecorded, Stopped, declare_protocol,
+    measured_attempt, measuring_plan, performance_report, record_executed, record_limiter,
+    record_measurement,
 };
 use policy::{PolicyRevision, apply_policy_change, workflow_step};
 pub use policy::{WorkflowStep, revise_policy};

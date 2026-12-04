@@ -42,7 +42,7 @@ pub struct PerformanceReport {
     schema_version: u32,
     run_id: String,
     revision: String,
-    comparisons: Vec<ComparisonReport>,
+    pub comparisons: Vec<ComparisonReport>,
 }
 
 fn existing(context: RunContext<'_>) -> Result<()> {
@@ -246,6 +246,43 @@ fn publish(
         recording,
         replayed: false,
     })
+}
+
+/// What `performance run` reports.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct PerformanceRun {
+    pub schema_version: u32,
+    pub run_id: String,
+    pub comparison: String,
+    /// The sets Haydn ran and recorded, in the order it ran them.
+    pub executed: Vec<ExecutedSet>,
+    /// Why the alternation ended before every turn ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<Stopped>,
+    /// The comparison as reported after the runs, with its verdict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<ComparisonReport>,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct ExecutedSet {
+    pub round: u32,
+    pub role: crate::performance::Role,
+    pub measurement: String,
+    pub attempt_id: String,
+    /// The tree the verifier ran on.
+    pub tree: String,
+    /// The load per core exceeded the protocol's limit at the start or end.
+    pub noisy: bool,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct Stopped {
+    pub round: u32,
+    pub role: crate::performance::Role,
+    pub reason: String,
+    /// What `check` reported for the run that stopped the alternation.
+    pub check: serde_json::Value,
 }
 
 /// What `performance limiter` reports.

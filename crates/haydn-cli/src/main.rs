@@ -11,7 +11,7 @@ use haydn_adapters_system::{
     artifacts::FsArtifactStore,
     catalogs, config, github, grouping,
     host::{ProcessBackend, ProcessRunnerOptions},
-    probes,
+    load, probes,
     signing::{AllowedSigners, FakeSigner, SshSigner},
     staging::TempDirStager,
     supervisor::ProcessSupervisor,
@@ -887,6 +887,51 @@ enum PerformanceAction {
         #[arg(long)]
         comparison: Option<String>,
     },
+    /// Record what limits the measured path, from stdin, with the artifact
+    /// of a separate profiling run that shows it.
+    Limiter {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        comparison: String,
+    },
+    /// Run the protocol's measuring verifier on the baseline and the
+    /// candidate trees, alternating the sides, and record each sample set
+    /// with its receipt and the machine's load.
+    Run {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        comparison: String,
+        /// The candidate's variant name.
+        #[arg(long, default_value = "candidate")]
+        variant: String,
+        /// Record the sets as exploratory data or as a confirmation.
+        #[arg(long, value_enum, default_value = "exploratory")]
+        phase: MeasuredPhase,
+        /// The candidate tree; the working copy when omitted.
+        #[arg(long)]
+        subject: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum MeasuredPhase {
+    Exploratory,
+    Confirmation,
+}
+
+impl From<MeasuredPhase> for haydn_core::performance::Phase {
+    fn from(phase: MeasuredPhase) -> Self {
+        match phase {
+            MeasuredPhase::Exploratory => Self::Exploratory,
+            MeasuredPhase::Confirmation => Self::Confirmation,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -1723,6 +1768,10 @@ enum CriterionAction {
         /// Who confirms it, for what no check can settle.
         #[arg(long)]
         attest: Option<String>,
+        /// A declared performance comparison whose sets Haydn ran; delivery
+        /// waits until every set of it is Haydn's.
+        #[arg(long, conflicts_with_all = ["check", "attest"])]
+        comparison: Option<String>,
         /// The behavior already holds, so its check need not have failed.
         #[arg(long)]
         existing: bool,
@@ -3765,6 +3814,7 @@ fn run(cli: Cli) -> Result<()> {
                     case,
                     require,
                     attest,
+                    comparison,
                     existing,
                     statement,
                 },
@@ -3772,14 +3822,17 @@ fn run(cli: Cli) -> Result<()> {
             let records = run_store(store)?;
             let context = run_context(&records)?;
             let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
-            let proof = match (check, attest) {
-                (Some(verifier), None) => coordinator::Proof::Check {
+            let proof = match (check, attest, comparison) {
+                (Some(verifier), None, None) => coordinator::Proof::Check {
                     verifier,
                     case,
                     require: require.map(Into::into),
                 },
-                (None, Some(by)) => coordinator::Proof::Attestation { by },
-                _ => return Err("give --check VERIFIER or --attest WHO".into()),
+                (None, Some(by), None) => coordinator::Proof::Attestation { by },
+                (None, None, Some(comparison)) => coordinator::Proof::Comparison { comparison },
+                _ => {
+                    return Err("give --check VERIFIER, --attest WHO or --comparison ID".into());
+                }
             };
             emit(&coordinator::add_criterion(
                 context, &run, id, statement, proof, existing,
@@ -4373,6 +4426,39 @@ fn performance(action: PerformanceAction) -> Result<()> {
                 set,
             )?)
         }
+        PerformanceAction::Limiter {
+            store,
+            run,
+            comparison,
+        } => {
+            let store = run_store(store)?;
+            let artifacts = FsArtifactStore::beside(store.path())?;
+            let limiter = serde_json::from_slice(&input()?)?;
+            emit(&coordinator::record_limiter(
+                run_context(&store)?,
+                &artifacts,
+                &run,
+                &comparison,
+                limiter,
+            )?)
+        }
+        PerformanceAction::Run {
+            store,
+            run,
+            comparison,
+            variant,
+            phase,
+            subject,
+        } => {
+            let report =
+                performance_run(store, &run, &comparison, &variant, phase.into(), subject)?;
+            let stopped = report.stopped.is_some();
+            emit(&report)?;
+            if stopped {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         PerformanceAction::Report {
             store,
             run,
@@ -4388,6 +4474,149 @@ fn performance(action: PerformanceAction) -> Result<()> {
             )?)
         }
     }
+}
+
+/// `performance run`: take the measuring verifier's turns in alternating
+/// order through the same runner as `check`, and record each set.
+fn performance_run(
+    store: Option<PathBuf>,
+    run: &str,
+    comparison: &str,
+    variant: &str,
+    phase: haydn_core::performance::Phase,
+    subject: Option<String>,
+) -> Result<coordinator::PerformanceRun> {
+    use haydn_core::performance::{Execution, Identity, Machine, Role, executed_set, schedule};
+    let records = run_store(store.clone())?;
+    let context = run_context(&records)?;
+    let plan = coordinator::measuring_plan(context, run, comparison)?;
+    let candidate = match subject {
+        Some(subject) => subject,
+        None => git::snapshot_working_tree(&coordinator::working_checkout(
+            context,
+            run,
+            &std::env::current_dir()?,
+        )?)?,
+    };
+    let artifacts = FsArtifactStore::beside(records.path())?;
+    let mut executed = Vec::new();
+    let mut stopped = None;
+    for turn in schedule(plan.protocol.samples()) {
+        let round = plan.next_round - 1 + turn.round;
+        let (tree, name) = match turn.role {
+            Role::Baseline => (&plan.baseline, "base"),
+            Role::Candidate => (&candidate, "cand"),
+        };
+        let stop = |reason: String, check: serde_json::Value| coordinator::Stopped {
+            round,
+            role: turn.role,
+            reason,
+            check,
+        };
+        let start = load::sample()?;
+        let started_ms = clock()?.now_ms();
+        // A measuring run says nothing about whether the candidate passes
+        // its checks, so it is kept apart from the run's verification.
+        let checked = check_once(
+            &records,
+            store.as_deref(),
+            run,
+            coordinator::CheckChoice::Declared(plan.verifier.clone()),
+            tree,
+            true,
+        )?;
+        let finished_ms = clock()?.now_ms();
+        let end = load::sample()?;
+        let attempt_id = checked
+            .attempt
+            .get("attempt_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let state = checked
+            .attempt
+            .get("state")
+            .and_then(serde_json::Value::as_str);
+        let attempt_id = match attempt_id {
+            Some(id) if checked.refused.is_none() && state == Some("finished") => id,
+            _ => {
+                let reason = if checked.refused.is_some() {
+                    "the measuring verifier could not be reserved"
+                } else if checked.no_runner.is_some() {
+                    "no container runner could be prepared for the measuring verifier"
+                } else {
+                    "the measuring verifier did not finish"
+                };
+                stopped = Some(stop(reason.to_owned(), serde_json::to_value(&checked)?));
+                break;
+            }
+        };
+        let measured = coordinator::measured_attempt(context, run, &attempt_id)?;
+        if !measured.succeeded {
+            stopped = Some(stop(
+                "the measuring verifier did not succeed".to_owned(),
+                serde_json::to_value(&checked)?,
+            ));
+            break;
+        }
+        let measurement = format!("h{round}-{name}");
+        let identity = Identity {
+            id: measurement.clone(),
+            variant: match turn.role {
+                Role::Baseline => "baseline".to_owned(),
+                Role::Candidate => variant.to_owned(),
+            },
+            role: turn.role,
+            phase,
+            subject: tree.clone(),
+            started_ms,
+            finished_ms,
+            execution: Execution {
+                round,
+                attempt_id: attempt_id.clone(),
+                machine: Machine {
+                    start,
+                    end,
+                    runner: measured.runner.clone(),
+                    container: measured.container.clone(),
+                },
+            },
+        };
+        let noisy = haydn_core::performance::noisy(&plan.protocol, &identity.execution.machine);
+        let set = match executed_set(
+            &plan.protocol,
+            &measured.stdout,
+            measured.truncated,
+            identity,
+        ) {
+            Ok(set) => set,
+            Err(error) => {
+                stopped = Some(stop(error.to_string(), serde_json::to_value(&checked)?));
+                break;
+            }
+        };
+        if let Err(error) = coordinator::record_executed(context, &artifacts, run, comparison, set)
+        {
+            stopped = Some(stop(error.to_string(), serde_json::to_value(&checked)?));
+            break;
+        }
+        executed.push(coordinator::ExecutedSet {
+            round,
+            role: turn.role,
+            measurement,
+            attempt_id,
+            tree: tree.clone(),
+            noisy,
+        });
+    }
+    let mut report = coordinator::performance_report(context, &artifacts, run, Some(comparison))?;
+    Ok(coordinator::PerformanceRun {
+        schema_version: 1,
+        run_id: run.to_owned(),
+        comparison: comparison.to_owned(),
+        executed,
+        stopped,
+        report: report.comparisons.pop(),
+    })
 }
 
 /// The path with symbolic links resolved; a file that does not exist yet

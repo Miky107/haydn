@@ -31,7 +31,7 @@ pub use run::{DEFAULT_SAMPLES, Identity, MIN_SAMPLES, Turn, executed_set, schedu
 pub use selection::{Claim, ConfirmationOutcome, Investigation, Selection, Target};
 pub use verdict::{
     Observation, Reason, ReasonCode, Relevance, SpeedupBound, Verdict, VerdictKind, max_speedup_bp,
-    past_bound,
+    noisy, past_bound,
 };
 
 /// A ratio of equal measures, in basis points.

@@ -29,7 +29,7 @@ pub const SCHEMAS: [(&str, &str); 4] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 69] = [
+pub const OUTPUTS: [(&str, &str); 71] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("validate-review-output", "validate-review"),
@@ -83,6 +83,8 @@ pub const OUTPUTS: [(&str, &str); 69] = [
     ("performance-protocol-output", "performance protocol"),
     ("performance-record-output", "performance record"),
     ("performance-report-output", "performance report"),
+    ("performance-limiter-output", "performance limiter"),
+    ("performance-run-output", "performance run"),
     ("generated-output", "generated"),
     ("preview-output", "preview"),
     ("catalog-list-output", "catalog list"),
@@ -164,6 +166,8 @@ pub fn schema(name: &str) -> Result<Schema> {
         "performance-protocol-output" => output::<coordinator::ProtocolRecorded>(),
         "performance-record-output" => output::<coordinator::MeasurementRecorded>(),
         "performance-report-output" => output::<coordinator::PerformanceReport>(),
+        "performance-limiter-output" => output::<coordinator::LimiterRecorded>(),
+        "performance-run-output" => output::<coordinator::PerformanceRun>(),
         "preview-output" => output::<coordinator::PreviewReport>(),
         "catalog-list-output" => output::<report::CatalogList>(),
         "catalog-show-output" => output::<report::CatalogShow>(),

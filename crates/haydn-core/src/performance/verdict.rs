@@ -307,7 +307,7 @@ pub(super) fn judge(
 }
 
 /// A Haydn-run set taken while the machine was busy at its start or end.
-pub(super) fn noisy(protocol: &Protocol, machine: &Machine) -> bool {
+pub fn noisy(protocol: &Protocol, machine: &Machine) -> bool {
     let limit = protocol.noisy_limit_bp();
     machine.start.per_core_bp() > limit || machine.end.per_core_bp() > limit
 }
