@@ -334,7 +334,7 @@ pub(super) fn verifiers(run: &Run) -> Vec<&str> {
         .filter(|criterion| criterion.dropped.is_none())
         .filter_map(|criterion| match &criterion.proof {
             Proof::Check { verifier, .. } => Some(verifier.as_str()),
-            Proof::Attestation { .. } => None,
+            Proof::Attestation { .. } | Proof::Comparison { .. } => None,
         })
         .collect();
     found.sort_unstable();
