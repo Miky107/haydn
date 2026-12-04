@@ -5,7 +5,7 @@ description: Choose a library, approach or technique from primary sources, or se
 
 # Research before choosing
 
-Done when the choice rests on cited sources, and what is still assumed has the check that would settle it. `scripts/haydn` is in this skill's directory.
+Done when the choice rests on cited sources, and what is still assumed has the check that would settle it. `scripts/haydn` is in this skill's directory. Steps are guidance, never a checklist to copy or skips to explain. Note what you observe with `scripts/haydn log "text"`.
 
 1. **Check whether anything needs building.** The outcome may already exist: find the supported entry point, run it and compare it with the request. If it meets the request, report it with the commit and stop; carry into design only what it cannot meet.
 2. **Local first**: the code and its tests, its history (`git log -L`, `haydn:why`), `scripts/haydn runs search WORDS` for earlier runs that tried something similar and what failed, the notes, and the repository's decisions. Cite `path:line`.

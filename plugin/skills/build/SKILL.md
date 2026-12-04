@@ -11,9 +11,9 @@ Make the smallest change that meets every criterion, and prove it. `scripts/hayd
 
 Trigger → the skill to load before acting.
 
-- A reversible choice, including how to read the request: make it and record it with `assumption add "CHOICE" --because "REASON"` through `scripts/haydn`; never ask. Only waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes stop for the user.
+- A reversible choice, including how to read the request: make it and record it with `scripts/haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"`; never ask. Only waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes stop for the user.
 - The bar is the recorded criteria (`scripts/haydn status`), never the kickoff text. With none stated, every touched unit ends at or under its bar, or strictly better than on base, by checks with declared reports.
-- Before the first edit: a task branch, `scripts/haydn start` unless a run is open, every criterion recorded → `haydn:red-green`.
+- Before the first edit: a task branch, `scripts/haydn start --kind KIND` unless a run is open, every criterion recorded → `haydn:red-green`.
 - The change crosses a function or module boundary, or moves a contract → `haydn:design`.
 - Claiming nothing uses something, or changing a signature, default or output → `haydn:impact`.
 - A claim about complexity, analyzer findings, tests or coverage cites a recorded `scripts/haydn check VERIFIER` of a declared tool → `haydn:measure`.
@@ -36,7 +36,7 @@ First run `scripts/haydn extension list --repo . --policy-ref HEAD`; a team play
 | Several tickets or slices, in parallel or unattended | `haydn:parallel` |
 | The same mistake again | `haydn:prevent` |
 
-Copy its steps into your task list, each marked with its evidence. Runs and delivery: `haydn:haydn`.
+Its steps are guidance, never copied. Runs and delivery: `haydn:haydn`.
 
 ## Principles
 

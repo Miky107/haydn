@@ -5,11 +5,11 @@ description: Design a change and write or split technical tickets another agent 
 
 # Design and write technical tickets
 
-Done when another agent could implement each ticket without this conversation. `scripts/haydn` is in this skill's directory.
+Done when another agent could implement each ticket without this conversation. `scripts/haydn` is in this skill's directory. Steps are guidance, never a checklist to copy or skips to explain. Note what you observe with `scripts/haydn log "text"`.
 
 1. **Five answers first**: who is affected, what happens now (verified), what should happen, why now, and how anyone will see it is done.
 2. **Scope**: what is out, which systems and contracts it touches (`haydn:impact`), ordering constraints, the smallest version that delivers value, failure and recovery.
-3. **Read first**: the rules (`scripts/haydn discover --repo . --policy-ref HEAD --scope PATH`, then read each cited rule), the code, and the tracker for an existing ticket. Decide what they leave open and record it with `assumption add`.
+3. **Read first**: the rules (`scripts/haydn discover --repo . --policy-ref HEAD --scope PATH`, then read each cited rule), the code, and the tracker for an existing ticket. Decide what they leave open and record it with `scripts/haydn log --kind decision`.
 4. **Design** when a contract, owner or boundary moves (`haydn:design`). Record the decision, the rejected alternatives and the open assumptions.
 5. **Slice vertically**: each slice is demonstrable alone, fits one session and states what blocks it. Preparatory refactors first; a wide mechanical change is expand, migrate, remove.
 6. **Write each ticket** with these headings as they are, the content in any language:

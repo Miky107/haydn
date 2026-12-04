@@ -12,12 +12,12 @@ description: Operates the haydn CLI: runs, recorded checks, criteria, receipts, 
 Trigger → the skill to load before acting.
 
 - The session start, a run or "continue" → `haydn:recall`. Never ask for a run ID, never pick a run by recency.
-- A task changes files and no run is open: on the default branch `git switch -c task/NAME`, then `scripts/haydn start` before the first edit, and record every criterion → `haydn:red-green`.
+- A task changes files and no run is open: on the default branch `git switch -c task/NAME`, then `scripts/haydn start --kind KIND` before the first edit, and record every criterion → `haydn:red-green`.
 - A claim that a check, test or coverage passed cites a recorded `scripts/haydn check VERIFIER` receipt on the named tree → `haydn:measure`.
 - `check` reports `no_runner` about a missing environment → `haydn:environment`; write it yourself. A missing container engine is the user's.
 - You think you are done → `haydn:evaluate`.
 - A pull request, its CI or its threads → `haydn:ship`. Pull requests open as drafts; marking one ready is the user's.
-- A reversible choice: make it and record it with `assumption add "CHOICE" --because "REASON"`; never ask. Only waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes stop for the user.
+- A reversible choice: make it and record it with `scripts/haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"`; never ask. Only waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes stop for the user.
 - Parallel slices → `haydn:parallel`.
 - The user corrects you → `haydn:prevent`.
 - An [operator command](references/cli.md#operator-only-commands): never run it, answer it or pipe input into it. Show it once, say why, and wait.
@@ -38,7 +38,7 @@ Trigger → the skill to load before acting.
 
 ## Start a run and verify
 
-1. `scripts/haydn start`, with `--scope PATH` for each path the task may change.
+1. `scripts/haydn start --kind KIND`, `--scope PATH` per path it may change.
 2. `scripts/haydn criterion add --id ID --check VERIFIER "behavior"` for each criterion, `--attest WHO` for what no check settles, `--existing` when it already holds; `scripts/haydn criterion import TICKET.md` from a ticket.
 3. `scripts/haydn check VERIFIER` runs a declared verifier on the working copy. Without one, `scripts/haydn discover --repo . --policy-ref HEAD` finds the documented command: `scripts/haydn check NAME --source FILE -- COMMAND ARGS`.
 4. Follow `next_action`: `verified` means no delivery is declared; otherwise [deliver](references/deliver.md). With a container runtime, `check` and `continue` approve, launch and record by themselves.

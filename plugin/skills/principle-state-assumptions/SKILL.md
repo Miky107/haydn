@@ -6,7 +6,7 @@ user-invocable: false
 
 # Say what you assume
 
-When a request admits more than one reading, name the readings before you edit. When the choice is reversible, take the reading the code, tests and documents support best, record it with `assumption add "CHOICE" --because "REASON" --instead "ALTERNATIVE"` (a Haydn command), and go on. Never ask the user about a reversible choice. Push back when a simpler way gives the same result.
+When a request admits more than one reading, name the readings before you edit. When the choice is reversible, take the reading the code, tests and documents support best, record it with `haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"` (a Haydn command), and go on. Never ask the user about a reversible choice. Push back when a simpler way gives the same result.
 
 Only operator-authority actions stop for the user: waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes.
 

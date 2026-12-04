@@ -31,7 +31,7 @@ Before choosing, run `scripts/haydn extension list --repo . --policy-ref HEAD`; 
 | Authentication, authorization, secrets, input handling, dependencies | `haydn:security` |
 | Faster, cheaper, or a performance claim | `haydn:performance` |
 
-Load the playbook, copy its steps into your task list, and mark each with its evidence or why it does not apply.
+Load the playbook; its steps are guidance, never copied.
 
 ## Principles
 

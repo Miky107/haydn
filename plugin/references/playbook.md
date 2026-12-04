@@ -5,7 +5,7 @@ One run, from a request to a delivered tree. Every step is a Haydn command; its 
 ## Start or resume
 
 1. A run already exists: run `scripts/haydn status`, which finds the only run bound to this checkout and branch, and go to the loop. For any other, take its ID from the user; `scripts/haydn runs list` shows what the store holds, and an ambiguous choice is theirs.
-2. A new task: on a task branch, run `scripts/haydn start`, with `--scope PATH` for each path the task may change. It opens a run on the committed policy.
+2. A new task: on a task branch, run `scripts/haydn start --kind KIND` (`bugfix`, `feature`, `refactor`, `perf` or `oneliner "what it changes"`), with `--scope PATH` for each path the task may change. It opens a run on the committed policy, and the kind sets its [delivery gates](coordinator.md#work-kinds).
 3. Record the criteria with `scripts/haydn criterion add`, then run each check with `scripts/haydn check VERIFIER`. When the policy declares no verifier, `discover` shows the documented command and where it is documented: `scripts/haydn check NAME --source FILE -- COMMAND ARGS`.
 
 ## Loop

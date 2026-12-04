@@ -5,7 +5,7 @@ description: Show a change is faster, cheaper or no worse with a declared, recor
 
 # Performance
 
-Done when a declared comparison supports the claim, or the claim is withdrawn. `scripts/haydn` is in this skill's directory.
+Done when a declared comparison supports the claim, or the claim is withdrawn. `scripts/haydn` is in this skill's directory. Steps are guidance, never a checklist to copy or skips to explain. Note what you observe with `scripts/haydn log "text"`. A change made for speed opens the run with `scripts/haydn start --kind perf`: delivery needs a baseline-versus-candidate measurement.
 
 1. **Declare before measuring**: the outcome, the start and end of the timed work, the workload, how correct work is observed, the metric and the limit. `scripts/haydn performance protocol --run RUN_UUID`.
 2. **Measure the baseline** under named conditions: inputs, cache state, concurrency, hardware.

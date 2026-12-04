@@ -8,7 +8,7 @@ description: Use when asked for parallel work, several tickets at once or unatte
 Done when every criterion is met on the integrated tree, or only the user can move it. When the user asks for parallel work, follow this even for small slices. `scripts/haydn` is in this skill's directory.
 
 1. **Slice** so each part can be shown alone and writes its own paths; record what each needs first. A contract two slices share is fixed before either starts. One slice needs no orchestration.
-2. **Start the run** on an integration branch (`git switch -c task/NAME`), `scripts/haydn start`, and record every criterion (`haydn:red-green`).
+2. **Start the run** on an integration branch (`git switch -c task/NAME`), `scripts/haydn start --kind feature` (or the kind that is true), and record every criterion (`haydn:red-green`).
 3. **Admit** each ready slice: `git branch slice/PART`, then `scripts/haydn assignment add --into task/NAME --branch slice/PART --writes PATH [--after ASSIGNMENT_ID]`. A refusal names the overlap or the pending prerequisite: change the slices or wait.
 4. **Isolate**: `git worktree add ../PART slice/PART`, one `haydn-implementer` per worktree, with the criteria, the write paths and the worktree. It edits only those paths, runs `scripts/haydn check VERIFIER` there and commits on its branch.
 5. **Judge** each return against its criteria before trusting it (`haydn:evaluate`).

@@ -7,7 +7,7 @@ description: Use before writing code for a behavior, even if not asked for TDD. 
 
 A criterion holds delivery only when it is recorded and its check shows the change: the same command fails before and passes after. `scripts/haydn` is in this skill's directory.
 
-1. **Open the run** in a Git repository with a commit: on the default branch, `git switch -c task/NAME`; then `scripts/haydn start` (with `--scope PATH` for each path the task may change), unless the session names an open run.
+1. **Open the run** in a Git repository with a commit: on the default branch, `git switch -c task/NAME`; then `scripts/haydn start --kind KIND` (`bugfix`, `feature`, `refactor`, `perf`, or `oneliner "what it changes"` for one file and ten lines; `--scope PATH` for each path the task may change), unless the session names an open run.
 2. **Record each criterion** before editing. From a ticket or specification: `scripts/haydn criterion import TICKET.md`. Otherwise `scripts/haydn criterion add --id ID --check VERIFIER "behavior"`; add `--existing` for behavior that already holds and must stay, or use `--attest WHO` for what no check settles.
 3. **Make the check observe the criterion.** A criterion about an endpoint, command or screen needs an application check (`haydn:environment`), not a unit test. Derive the expected value from the contract, never from the code under test.
 4. **Red**: write the test and run `scripts/haydn check VERIFIER`. Without a declared verifier, run `scripts/haydn check NAME --source FILE -- COMMAND ARGS` with a command the repository documents in FILE; `scripts/haydn discover --repo . --policy-ref HEAD --intent test` finds it. See it fail for the expected reason; a test that passes, or fails for another reason, proves nothing yet.

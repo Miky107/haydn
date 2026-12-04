@@ -5,7 +5,7 @@ description: Restructure code without changing behavior - pin behavior first, mo
 
 # Refactor
 
-Done when behavior is shown unchanged and the structure is better for a named reader or change. `scripts/haydn` is in this skill's directory. Copy these steps into your task list and mark each with its evidence.
+Done when behavior is shown unchanged and the structure is better for a named reader or change. `scripts/haydn` is in this skill's directory. Steps are guidance, never a checklist to copy or skips to explain. Note what you observe with `scripts/haydn log "text"`. Open the run with `scripts/haydn start --kind refactor`: delivery needs the same checks to pass on the base tree and the candidate, no changed JUnit outcome, and the boy-scout gate.
 
 1. **Say what improves**: the change that becomes local, or what a caller no longer needs to know. No such statement, no refactor.
 2. **Pin behavior** before editing: find the checks that cover it and run them on the baseline with `scripts/haydn check VERIFIER`. Add characterization tests for observables nothing covers and see them pass on the baseline; record them as `--existing` criteria (`haydn:red-green`).

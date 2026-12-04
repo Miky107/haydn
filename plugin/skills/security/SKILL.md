@@ -5,7 +5,7 @@ description: Review a change's security - boundary, untrusted input, allow and d
 
 # Security of a change
 
-Done when each affected rule has an observed allow case and deny case, or is reported unverified. `scripts/haydn` is in this skill's directory.
+Done when each affected rule has an observed allow case and deny case, or is reported unverified. `scripts/haydn` is in this skill's directory. Steps are guidance, never a checklist to copy or skips to explain. Note what you observe with `scripts/haydn log "text"`.
 
 1. **Name the boundary**: who calls, with which identity, on which resource, and which effect must be refused.
 2. **Trace untrusted input** to where it is interpreted: queries, commands, paths, templates, deserializers, and model prompts and outputs (`haydn:how`).

@@ -5,7 +5,7 @@ description: Investigate a behavior end to end - its real path, its history, the
 
 # Answer how or why
 
-Done when the answer names the commit it examined and marks what is inference. Changes nothing. `scripts/haydn` is in this skill's directory.
+Done when the answer names the commit it examined and marks what is inference. Changes nothing. `scripts/haydn` is in this skill's directory. Steps are guidance, never a checklist to copy or skips to explain. Note what you observe with `scripts/haydn log "text"`.
 
 1. **Recall first** (`haydn:recall`): `scripts/haydn notes --repo . --path PATH` for the area and `scripts/haydn runs search WORDS` for earlier runs that met it. Name the commit you examine (`git rev-parse HEAD`) for each repository the question touches.
 2. **Trace the real path** from the entry point through conditions to effects (`haydn:how`). Follow the configuration that selects behavior.

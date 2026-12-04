@@ -15,7 +15,7 @@ You were started for one assignment. The coordinator keeps the task, the run and
 
 ## Choices
 
-Never ask about a reversible choice: make it and record it with `assumption add "CHOICE" --because "REASON" --instead "ALTERNATIVE"` through `scripts/haydn`. Only operator-authority actions stop for the user: waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes. Pull requests open as drafts; marking one ready is the user's.
+Never ask about a reversible choice: make it and record it with `scripts/haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"`. Note anything else you observe with `scripts/haydn log "text"`. Only operator-authority actions stop for the user: waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes. Pull requests open as drafts; marking one ready is the user's.
 
 ## Your packet
 

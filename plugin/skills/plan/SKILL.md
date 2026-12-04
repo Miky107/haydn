@@ -11,7 +11,7 @@ Produce an answer, a design or tickets that rest on what the repository and its 
 
 Trigger → the skill to load before acting.
 
-- A reversible choice, including how to read the request: make it and record it with `assumption add "CHOICE" --because "REASON"` through `scripts/haydn`; never ask. Only waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes stop for the user.
+- A reversible choice, including how to read the request: make it and record it with `scripts/haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"`; never ask. Only waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes stop for the user.
 - How code works or where something happens → `haydn:how`.
 - Why code is the way it is, or why it behaves so → `haydn:why`. A runtime value is observed with a debugger in batch mode, a logpoint or a test, never deduced.
 - An earlier run, decision or note may cover it → `haydn:recall`.
@@ -32,7 +32,7 @@ Before choosing, run `scripts/haydn extension list --repo . --policy-ref HEAD`; 
 | A vague idea, "what should we build", requirements to settle | `haydn:shape` |
 | Design, plan, specify, split or write tickets | `haydn:ticket` |
 
-Load the playbook, copy its steps into your task list, and mark each with its evidence or why it does not apply. Comment on or update a ticket only through a draft the operator approves, as `haydn:haydn` describes.
+Load the playbook; its steps are guidance, never copied. Comment on or update a ticket only through a draft the operator approves, as `haydn:haydn` describes.
 
 ## Principles
 
