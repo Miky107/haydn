@@ -1,6 +1,6 @@
 ---
 name: reflect
-description: Use at the end of a run, after the user corrects you, or when asked to reflect. Turn what went wrong into improvements the user approves.
+description: Use at the end of a run, after the user corrects you, or to reflect. Turn what went wrong into improvements the user approves.
 ---
 
 # Reflect on a run

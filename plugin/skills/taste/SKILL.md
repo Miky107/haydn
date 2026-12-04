@@ -1,6 +1,6 @@
 ---
 name: taste
-description: Use when a change's design quality is in question: read the design signals, apply the taste standard, and file each decided pair in the project's corpus.
+description: Use when a change's design quality is in question: read the design signals, apply the taste standard, file each decided pair in the corpus.
 ---
 
 # Taste

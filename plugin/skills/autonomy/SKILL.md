@@ -1,6 +1,6 @@
 ---
 name: autonomy
-description: Use when the user is away, asks you to keep going or not stop, or the work will run long. Work until done; stop only at the user's action.
+description: Use when the user is away, asks you to keep going, or the work will run long. Work until done; stop only at the user's action.
 ---
 
 # Work unattended
