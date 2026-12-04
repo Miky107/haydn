@@ -29,6 +29,7 @@ mod history;
 pub mod home;
 pub mod operator;
 mod playbook_home;
+mod reflect_home;
 mod working;
 
 pub use playbook_home::PlaybookHomes;
@@ -37,6 +38,8 @@ const TREE_LIMIT: usize = 100_000;
 const DEADLINE: Duration = Duration::from_secs(8);
 const FILE_LIMIT: usize = 16 * 1024 * 1024;
 const SNAPSHOT_LIMIT: usize = 128 * 1024 * 1024;
+
+pub use reflect_home::{ProjectHome, data_dir};
 
 pub struct Repository {
     root: PathBuf,

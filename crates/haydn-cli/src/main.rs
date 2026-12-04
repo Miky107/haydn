@@ -35,6 +35,7 @@ use haydn_core::coordinator::{
 use serde::Serialize;
 
 mod authority;
+mod reflect;
 use authority::authorized;
 
 use haydn_core::environment;
@@ -112,6 +113,22 @@ enum Command {
         /// Keep notes about this file or directory.
         #[arg(long)]
         path: Option<String>,
+    },
+    /// Reflect on a run: list what it suggests learning, keep the agent's
+    /// verdicts, and write each accepted proposal to Haydn's home once the
+    /// user approves it. Reads the store only; never a transcript.
+    #[command(args_conflicts_with_subcommands = false)]
+    Reflect {
+        #[command(subcommand)]
+        action: Option<reflect::Action>,
+        #[arg(long, global = true)]
+        store: Option<PathBuf>,
+        /// The run; the open one bound to this checkout and branch, else the
+        /// one delivered last, when omitted.
+        #[arg(long, global = true)]
+        run: Option<String>,
+        #[arg(long, global = true, default_value = ".")]
+        repo: PathBuf,
     },
     /// Check a ticket before publishing it: its sections, criteria with
     /// proofs, and that each cited `path:line` exists on the tree.
@@ -3636,6 +3653,17 @@ fn project_notes(path: &Path) -> Result<Vec<notes::Entry>> {
     Ok(notes::notes(&view, notes::CHECKOUT, None, None, text.as_deref())?.notes)
 }
 
+/// The corrections the project's home holds in its notes.
+fn correction_notes(repo: &Path) -> Result<Vec<notes::Correction>> {
+    let Ok(view) = git::Repository::open(repo) else {
+        return Ok(Vec::new());
+    };
+    match view.home()?.read(haydn_core::home::NOTES_FILE)? {
+        Some(text) => notes::correction_texts(&text, notes::NOTES),
+        None => Ok(Vec::new()),
+    }
+}
+
 fn run_store(path: Option<PathBuf>) -> Result<SqliteRunStore> {
     Ok(SqliteRunStore::new(path.map_or_else(default_path, Ok)?))
 }
@@ -3830,6 +3858,25 @@ fn run(cli: Cli) -> Result<()> {
                 "repeats": repeats,
                 "correction": corrected,
             }))
+        }
+        Command::Reflect {
+            action,
+            store,
+            run,
+            repo,
+        } => {
+            let records = run_store(store)?;
+            let notes = correction_notes(&repo)?;
+            reflect::run(
+                reflect::Scope {
+                    store: &records,
+                    context: run_context(&records)?,
+                    repo: &repo,
+                    run,
+                    notes,
+                },
+                action,
+            )
         }
         Command::Ticket {
             action:
