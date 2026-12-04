@@ -1008,7 +1008,7 @@ fn open_repros(run: &Run) -> Vec<(&Interrogation, &Claimed)> {
 
 /// What an attempt showed about a repro.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Seen {
+pub(super) enum Seen {
     Fails,
     Passes,
     Unfinished,
@@ -1017,7 +1017,7 @@ enum Seen {
 /// Whether a settled run of the repro fails or passes. The adversary's own
 /// words are never consulted: a non-zero exit fails, and so does the declared
 /// failing output printed under a zero exit.
-fn seen(attempt: &Attempt, fails_with: Option<&str>) -> Seen {
+pub(super) fn seen(attempt: &Attempt, fails_with: Option<&str>) -> Seen {
     if attempt.disposition != AttemptState::Finished {
         return Seen::Unfinished;
     }

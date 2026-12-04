@@ -38,7 +38,7 @@ Haydn computes the frontier from the provider's facts; the agent clears it; the 
 - `--attempt ID` reads an attempt the run already finished (when its approval had to wait), or
 - `NAME --source FILE [--probe-file LOCAL=PATH] -- COMMAND` runs it now through the check runner.
 
-Haydn reads the outcome from the receipt. A failing command reproduces the claim: it becomes the red criterion `claim-KEY` that the same check must turn green. A passing one does not: the reply cites `receipt:ATTEMPT`. A reproduction that did not finish is neither. Until the interrogation (ADR 0076) lands this command is the bridge from a thread to a criterion.
+Haydn reads the outcome from the receipt, by the rule `interrogate reproduce` applies to an adversary's claim. A failing command reproduces the claim: it becomes the red criterion `claim-KEY` that the same check must turn green. A passing one does not: the reply cites `receipt:ATTEMPT`. A reproduction that did not finish is neither.
 
 ## Replies
 

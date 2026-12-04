@@ -652,16 +652,15 @@ pub fn claim_attempt(
     let Some(found_attempt) = run.attempts.iter().find(|seen| seen.id == attempt) else {
         return Ok(unjudged("the run holds no such attempt".to_owned()));
     };
-    let outcome = match (&found_attempt.disposition, &found_attempt.receipt) {
-        (AttemptState::Finished, Some(receipt)) => receipt.outcome,
-        (state, _) => return Ok(unjudged(format!("the attempt is not finished ({state:?})"))),
-    };
-    let reproduced = match outcome {
-        receipt::Outcome::CommandFailed => true,
-        receipt::Outcome::CommandSucceeded => false,
-        other => {
+    // One rule for what a reproduction showed, the one interrogation applies
+    // to an adversary's claim: the run's receipt, never the agent's word.
+    let reproduced = match super::interrogation::seen(found_attempt, None) {
+        super::interrogation::Seen::Fails => true,
+        super::interrogation::Seen::Passes => false,
+        super::interrogation::Seen::Unfinished => {
             return Ok(unjudged(format!(
-                "the attempt ended without a verdict ({other:?})"
+                "the attempt is not finished ({:?})",
+                found_attempt.disposition
             )));
         }
     };
