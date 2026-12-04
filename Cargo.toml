@@ -17,6 +17,7 @@ clap = { version = "4.6", features = ["derive"] }
 libc = "0.2"
 marked-yaml = { version = "=0.8.0", features = ["serde"] }
 pulldown-cmark = { version = "=0.13.6", default-features = false }
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 rusqlite = { version = "0.38", features = ["bundled"] }
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }

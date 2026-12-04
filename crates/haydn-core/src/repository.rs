@@ -153,6 +153,22 @@ pub trait RepositoryView: SnapshotReader {
         Err("this repository offers no history".into())
     }
 
+    /// The newest commits on the first-parent line of `reference`, newest
+    /// first, each with the tree it leaves and the tree of its first parent.
+    fn lineage(&self, _reference: &str, _limit: usize) -> Result<Vec<Step>> {
+        Err("this repository offers no history".into())
+    }
+
+    /// The project's gate policy (ADR 0093), kept in Haydn's home, as text.
+    fn gate_policy(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    /// The approvals of gate changes (ADR 0093), kept in Haydn's home, as text.
+    fn gate_approvals(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     /// The commit HEAD names, `None` before the first commit or when the
     /// repository cannot say.
     fn head(&self) -> Result<Option<String>> {
@@ -330,6 +346,16 @@ pub struct Commit {
     pub id: String,
     /// When it was committed, as an ISO 8601 time.
     pub date: String,
+    pub message: String,
+}
+
+/// One commit on a first-parent line: what it changed and what it said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub id: String,
+    pub tree: String,
+    /// The first parent's tree; the empty tree for a root commit.
+    pub parent_tree: String,
     pub message: String,
 }
 

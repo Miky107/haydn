@@ -18,7 +18,7 @@ use haydn_core::{
     coordinator::ports::Refs,
     repository::{
         AtRisk, Change, Commit, EntryKind, Listing, Located, Places, RepositoryProvider,
-        RepositoryView, SnapshotReader, TreeEntry, Unresolved,
+        RepositoryView, SnapshotReader, Step, TreeEntry, Unresolved,
         UnresolvedReason::{self, *},
         text_sources, validate_path,
     },
@@ -383,6 +383,89 @@ impl RepositoryView for Repository {
             });
         }
         Ok(commits)
+    }
+
+    fn lineage(&self, reference: &str, limit: usize) -> Result<Vec<Step>> {
+        if reference.is_empty() || reference.starts_with('-') || reference.len() > 512 {
+            return Err("invalid Git reference".into());
+        }
+        let revision = format!("{reference}^{{commit}}");
+        let commit = git(
+            &self.root,
+            &["rev-parse", "--verify", "--end-of-options", &revision],
+            4096,
+        )?;
+        let commit = String::from_utf8(commit)?.trim().to_owned();
+        validate_object(&commit)?;
+        // One more than asked for: the last commit's parent tree is the next one's tree.
+        let count = format!("--max-count={}", limit + 1);
+        let output = git(
+            &self.root,
+            &[
+                "log",
+                "-z",
+                "--first-parent",
+                "--no-show-signature",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--format=%H%x1f%T%x1f%B",
+                &count,
+                &commit,
+            ],
+            8 * 1024 * 1024,
+        )?;
+        let mut records = Vec::new();
+        for record in output.split(|byte| *byte == 0).filter(|r| !r.is_empty()) {
+            let record = String::from_utf8_lossy(record);
+            let mut fields = record.trim_start_matches('\n').splitn(3, '\u{1f}');
+            let (Some(id), Some(tree), Some(message)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                return Err("invalid Git log record".into());
+            };
+            validate_object(id)?;
+            validate_object(tree)?;
+            records.push((
+                id.to_owned(),
+                tree.to_owned(),
+                message.trim_end().to_owned(),
+            ));
+        }
+        let empty = git(
+            &self.root,
+            &["hash-object", "-t", "tree", "/dev/null"],
+            4096,
+        )?;
+        let empty = String::from_utf8(empty)?.trim().to_owned();
+        let mut steps = Vec::new();
+        for (index, (id, tree, message)) in records.iter().enumerate() {
+            if steps.len() == limit {
+                break;
+            }
+            let parent_tree = match records.get(index + 1) {
+                Some((_, parent, _)) => parent.clone(),
+                None => {
+                    // The log stopped here: a root commit, or the limit.
+                    let parent = format!("{id}^1^{{tree}}");
+                    match git_unless(
+                        &self.root,
+                        &["rev-parse", "--verify", "-q", "--end-of-options", &parent],
+                        4096,
+                        Some(1),
+                    )? {
+                        Some(bytes) => String::from_utf8(bytes)?.trim().to_owned(),
+                        None => empty.clone(),
+                    }
+                }
+            };
+            steps.push(Step {
+                id: id.clone(),
+                tree: tree.clone(),
+                parent_tree,
+                message: message.clone(),
+            });
+        }
+        Ok(steps)
     }
 
     fn check_ref_name(&self, reference: &str) -> Result<()> {

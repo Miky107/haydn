@@ -20,6 +20,7 @@ pub mod detect;
 pub mod doctor;
 pub mod environment;
 pub mod evidence;
+pub mod gate_integrity;
 pub mod gates;
 pub mod generated;
 pub mod graph;
