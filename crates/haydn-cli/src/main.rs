@@ -1678,6 +1678,30 @@ struct CheckReport {
     qualification: Option<Qualification>,
 }
 
+/// Take the coordinator's steps again after a report gate was recorded, so
+/// a delivery that waited for it can proceed; `stop` and `next_action` then
+/// describe the run as it stands.
+fn resume_after_gate(
+    records: &SqliteRunStore,
+    store: Option<&Path>,
+    run: &str,
+    report: &mut CheckReport,
+) -> Result<()> {
+    let runner = RunnerOptions {
+        docker_bin: None,
+        docker_socket: None,
+        runner_image: None,
+        runtime: None,
+        process_path: None,
+    };
+    let id = system::RandomIds.new_id();
+    let advanced = advance(records, store, run, &id, 10, runner)?;
+    let mut progress = serde_json::to_value(advanced.report)?;
+    report.stop = progress.get_mut("stop").map(serde_json::Value::take);
+    report.next_action = progress.get_mut("next_action").map(serde_json::Value::take);
+    Ok(())
+}
+
 /// What `check --fault` recorded.
 #[derive(Serialize)]
 struct Qualification {
@@ -1789,6 +1813,7 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
                 section["base_source"] = base_source.into();
                 section
             });
+        resume_after_gate(&records, check.store.as_deref(), &run, &mut checked)?;
     }
     Ok(checked)
 }
@@ -1873,6 +1898,7 @@ fn qualify(
             .to_owned(),
         faulted_tree: faulted,
     });
+    resume_after_gate(records, store, run, &mut checked)?;
     Ok(checked)
 }
 
@@ -2933,7 +2959,19 @@ fn run(cli: Cli) -> Result<()> {
                 instruction_file,
             )?)
         }
-        Command::Check(check) => emit(&run_check(check)?),
+        Command::Check(check) => {
+            let checked = run_check(check)?;
+            emit(&checked)?;
+            // An instrument that missed the seeded fault is a refusal.
+            if checked
+                .qualification
+                .as_ref()
+                .is_some_and(|qualification| qualification.status == "refused")
+            {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Command::Mutants(arguments) => emit(&run_mutants(arguments)?),
         Command::Publish { action } => match action {
             PublishAction::Admit { store, run } => {
