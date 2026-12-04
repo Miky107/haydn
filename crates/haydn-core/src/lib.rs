@@ -49,6 +49,7 @@ pub mod reports;
 pub mod repository;
 pub mod research;
 pub mod review;
+pub mod seeded;
 pub mod signals;
 pub mod store;
 pub mod strict_json;

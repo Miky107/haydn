@@ -7,13 +7,18 @@ use serde_json::value::RawValue;
 use crate::{
     Result,
     independence::{self, ReviewIdentity, RunKind, Standing},
+    protocol,
     review::{self, Finding, Manifest, Packet, ReviewDraft},
 };
+
+mod rounds;
+pub use rounds::{Escalation, Marked, ProtocolSummary, qualify_reviewer, seeded_assignment};
+pub(super) use rounds::{blockers as protocol_blockers, hint as protocol_hint};
 
 use super::ports::{Operator, RunContext};
 use super::request::Request;
 use super::{
-    Disposition, Response, Run, load_run, record_request, record_run, refuse, replay,
+    Disposition, Response, Run, load_run, record_request, record_run, refuse, reject, replay,
     repository_for_run, response::Assignment, validate_id,
 };
 
@@ -28,6 +33,12 @@ pub(super) struct Evaluation {
     assigned: bool,
     state: EvaluationState,
     observation: Option<Observation>,
+    /// The hash of the packet as released; a delegation must carry it (ADR 0098).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    packet_hash: Option<String>,
+    /// When the packet was released, so only a later delegation answers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prepared_ms: Option<u64>,
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -40,6 +51,9 @@ enum Observation {
         /// the review was; never from the submission (ADR 0074).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         identity: Option<Box<ReviewIdentity>>,
+        /// What the round recorded: its marks, models and reviewer key (ADR 0098).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protocol: Option<Box<rounds::RoundState>>,
     },
     Unavailable {
         reason: String,
@@ -64,12 +78,17 @@ pub(super) enum Independence {
         event: String,
     },
     Unverified,
+    /// The events show no delegation carrying the packet's hash: the brief
+    /// was altered or never sent. The review is kept and does not count.
+    Altered {
+        reason: String,
+    },
 }
 
 impl Independence {
     /// Whether something other than the author's own word backs it.
     pub(super) fn is_verified(&self) -> bool {
-        !matches!(self, Self::Unverified)
+        !matches!(self, Self::Unverified | Self::Altered { .. })
     }
 }
 
@@ -136,15 +155,38 @@ pub fn prepare_review(
     let run = load_run(conn.as_ref(), run_id)?.ok_or("unknown run")?;
     let repo = repository_for_run(context.repositories, &run)?;
     let subject = repo.tree(subject)?;
-    let packet = prepare_packet(context, &run, &subject)?;
+    let upto = run.evaluations.len();
+    let packet = prepare_review_packet(context, &run, &subject, upto)?;
     let manifest = packet.manifest();
     let schema = review::draft07_schema();
-    let presentation = format!(
-        "Release this packet for independent review?\nRepository: {:?}\nPacket: {}",
+    let round = rounds::reviews(&run, upto).len() as u32 + 1;
+    if round > protocol::policy::LAST_ROUND {
+        return Ok(reject(format!(
+            "review round {round} exceeds the {} rounds a review ever takes; decide the open findings",
+            protocol::policy::LAST_ROUND
+        )));
+    }
+    let stopped = rounds::escalated(&run, upto);
+    // Past the cap, or after the loop escalated, only the user continues.
+    let beyond = round > protocol::policy::MAX_ROUNDS || !stopped.is_empty();
+    let advice = protocol::tier_advice(round);
+    let mut presentation = format!(
+        "Release this packet for independent review?\nRepository: {:?}\nRound: {round}\nPacket: {}",
         run.repository,
         serde_json::to_string(&manifest)?
     );
-    if !operator.confirm(&presentation, "review")? {
+    if beyond {
+        presentation.push_str(&format!(
+            "\nThe review loop stopped: {} rounds is the cap{}. Continue only if you decide to.",
+            protocol::policy::MAX_ROUNDS,
+            if stopped.is_empty() {
+                String::new()
+            } else {
+                format!(", and a blocker persisted ({})", stopped.join(", "))
+            },
+        ));
+    }
+    if !operator.confirm(&presentation, if beyond { "continue" } else { "review" })? {
         return Ok(refuse(
             Disposition::Declined,
             "review packet release declined",
@@ -170,6 +212,8 @@ pub fn prepare_review(
         assigned: true,
         state: EvaluationState::Claimed,
         observation: None,
+        packet_hash: packet.brief_hash().map(str::to_owned),
+        prepared_ms: Some(context.clock.now_ms()),
     });
     record_run(
         tx.as_ref(),
@@ -182,6 +226,8 @@ pub fn prepare_review(
         evaluation_id: id.clone(),
         decided_revision: current.revision.to_string(),
         assignment,
+        round,
+        advice: advice.clone(),
     };
     record_request(tx.as_ref(), request_id, &payload, &claim(None).into())?;
     tx.commit()?;
@@ -200,6 +246,7 @@ pub fn record_review(
     request_id: &str,
     submission: ReviewSubmission,
     attestation: Option<ReviewerAttestation>,
+    role_digest: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Response> {
     validate_id(request_id)?;
     validate_id(&submission.assignment_id)?;
@@ -231,16 +278,25 @@ pub fn record_review(
     if assigned.state != EvaluationState::Claimed {
         return Ok(refuse(Disposition::Stale, "review assignment is closed"));
     }
-    let packet = prepare_packet(context, &run, &assigned.subject)?;
-    if packet.manifest() != assigned.packet {
+    let packet = prepare_review_packet(context, &run, &assigned.subject, index)?;
+    if packet.manifest() != assigned.packet
+        || assigned
+            .packet_hash
+            .as_deref()
+            .is_some_and(|hash| packet.brief_hash() != Some(hash))
+    {
         return Ok(refuse(
             Disposition::Stale,
             "review assignment no longer matches the run",
         ));
     }
     let review = packet.validate(submission.review.get().as_bytes())?;
+    let events = conn.run_events(run_id)?;
+    let brief_sent = assigned
+        .packet_hash
+        .as_deref()
+        .is_none_or(|hash| rounds::carries(&events, hash, assigned.prepared_ms.unwrap_or(0)));
     let identity = {
-        let events = conn.run_events(run_id)?;
         let identity = independence::identify(
             events
                 .iter()
@@ -274,9 +330,23 @@ pub fn record_review(
             ));
         }
         Independence::OperatorAttested { attestation }
+    } else if identity.is_some() && !brief_sent {
+        Independence::Altered {
+            reason: "not independent: brief altered or missing".to_owned(),
+        }
     } else {
         Independence::Unverified
     };
+    let (state, summary) = rounds::admit(
+        context,
+        &run,
+        index,
+        &packet,
+        &review,
+        &events,
+        identity.as_deref(),
+        role_digest,
+    )?;
     drop(conn);
     let tx = context.store.begin()?;
     if let Some(result) = replay(tx.as_ref(), request_id, &payload)? {
@@ -295,6 +365,7 @@ pub fn record_review(
         review,
         independence: independence.clone(),
         identity,
+        protocol: Some(Box::new(state)),
     });
     record_run(
         tx.as_ref(),
@@ -307,6 +378,7 @@ pub fn record_review(
         evaluation_id: submission.assignment_id,
         decided_revision: current.revision.to_string(),
         independence,
+        protocol: Some(summary),
     });
     record_request(tx.as_ref(), request_id, &payload, &result)?;
     tx.commit()?;
@@ -326,6 +398,29 @@ pub(super) fn prepare_packet(context: RunContext<'_>, run: &Run, subject: &str) 
         super::lever_gate::features(run, subject),
     )?
     .with_playbooks(run.playbooks.clone());
+    if serde_json::to_vec(&packet)?.len() > 256 * 1024 {
+        return Err("review packet exceeds 256 KiB, use a narrower candidate scope".into());
+    }
+    Ok(packet)
+}
+
+/// The packet of an assigned review of `subject`, sealed with its hash: a
+/// re-review round also carries the findings to mark and only the fix's changes.
+fn prepare_review_packet(
+    context: RunContext<'_>,
+    run: &Run,
+    subject: &str,
+    upto: usize,
+) -> Result<Packet> {
+    let mut packet = prepare_packet(context, run, subject)?;
+    if let Some(last) = rounds::reviews(run, upto).last() {
+        let repo = repository_for_run(context.repositories, run)?;
+        let changes = repo.changes(&last.evaluation.subject, subject)?;
+        if let Some(brief) = rounds::brief(run, upto, subject, changes) {
+            packet = packet.with_round(brief);
+        }
+    }
+    let packet = packet.sealed()?;
     if serde_json::to_vec(&packet)?.len() > 256 * 1024 {
         return Err("review packet exceeds 256 KiB, use a narrower candidate scope".into());
     }
@@ -363,10 +458,14 @@ pub(super) fn review_for_delivery<'a>(
         review,
         independence,
         identity,
+        ..
     }) = &evaluation.observation
     else {
         return Err("review_unavailable");
     };
+    if matches!(independence, Independence::Altered { .. }) {
+        return Err("review_brief_altered");
+    }
     if !matches!(independence, Independence::OperatorAttested { .. }) {
         // Without an operator's word, the events decide (ADR 0074).
         match identity {

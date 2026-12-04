@@ -2049,6 +2049,39 @@ enum EvaluationAction {
         /// Opaque label recorded with the attestation and never interpreted.
         #[arg(long, requires = "reviewer_session")]
         reviewer_ref: Option<String>,
+        /// The plugin's directory, to digest the reviewer's role file and its skills;
+        /// defaults to `HAYDN_PLUGIN_ROOT`, then `CLAUDE_PLUGIN_ROOT`.
+        #[arg(long)]
+        plugin_root: Option<PathBuf>,
+    },
+    /// Print a seeded-defect packet to qualify a reviewer role on.
+    QualifyPrepare {
+        /// `removed-check`, `inverted-condition` or `deleted-error-path`.
+        #[arg(long)]
+        fixture: Option<String>,
+    },
+    /// Record whether a reviewer found the seeded defect, for its role, model and role files.
+    /// Exits 1 when it missed.
+    QualifyRecord {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        request_id: String,
+        /// The reviewer role, as the delegation names it.
+        #[arg(long)]
+        role: String,
+        /// The model the reviewer ran on.
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        fixture: String,
+        #[arg(long)]
+        plugin_root: Option<PathBuf>,
+        /// Draft file. Omit to read an ordinary review return on stdin.
+        #[arg(long)]
+        draft: Option<PathBuf>,
     },
 }
 
@@ -4513,6 +4546,7 @@ fn run(cli: Cli) -> Result<()> {
                 reviewer_session,
                 reviewer_evidence,
                 reviewer_ref,
+                plugin_root,
             } => {
                 let bytes = match draft {
                     Some(path) => read_bounded(std::fs::File::open(path)?)?,
@@ -4537,8 +4571,48 @@ fn run(cli: Cli) -> Result<()> {
                         &request_id,
                         submission,
                         evidence,
+                        &|role| role_digest(plugin_root.as_deref(), role),
                     )
                 })?)
+            }
+            EvaluationAction::QualifyPrepare { fixture } => {
+                emit(&coordinator::seeded_assignment(fixture.as_deref())?)
+            }
+            EvaluationAction::QualifyRecord {
+                store,
+                run,
+                request_id,
+                role,
+                model,
+                fixture,
+                plugin_root,
+                draft,
+            } => {
+                let bytes = match draft {
+                    Some(path) => read_bounded(std::fs::File::open(path)?)?,
+                    None => read_input()?,
+                };
+                haydn_core::strict_json::validate(&bytes)?;
+                let review: Box<serde_json::value::RawValue> = serde_json::from_slice(&bytes)?;
+                let digest = role_digest(plugin_root.as_deref(), &role)
+                    .ok_or("the plugin's role files are not found; pass --plugin-root")?;
+                let store = run_store(store)?;
+                let recorded = coordinator::qualify_reviewer(
+                    run_context(&store)?,
+                    &run,
+                    &request_id,
+                    &role,
+                    &model,
+                    &digest,
+                    &fixture,
+                    review,
+                )?;
+                emit(&recorded)?;
+                // A reviewer that missed the seeded defect is a refusal.
+                if serde_json::to_value(&recorded)?["found"] == serde_json::Value::Bool(false) {
+                    std::process::exit(1);
+                }
+                Ok(())
             }
         },
         Command::Interrogate { action } => emit(&interrogate(action)?),
@@ -6874,6 +6948,40 @@ fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
         return Err("input exceeds 1 MiB".into());
     }
     Ok(input)
+}
+
+/// The digest of a reviewer role's file and the skills it loads, from the
+/// plugin's directory (ADR 0098); `None` when the files are not found.
+fn role_digest(root: Option<&Path>, role: &str) -> Option<String> {
+    let root = root.map(Path::to_path_buf).or_else(|| {
+        std::env::var_os("HAYDN_PLUGIN_ROOT")
+            .or_else(|| std::env::var_os("CLAUDE_PLUGIN_ROOT"))
+            .map(PathBuf::from)
+    })?;
+    let name = role.rsplit(':').next()?;
+    // The role files are named for the agent: `haydn-reviewer` is `agents/reviewer.md`.
+    let file = [name, name.strip_prefix("haydn-").unwrap_or(name)]
+        .into_iter()
+        .map(|name| root.join("agents").join(format!("{name}.md")))
+        .find(|path| path.is_file())?;
+    let text = std::fs::read(&file).ok()?;
+    let mut files = vec![(format!("agents/{name}.md"), text.clone())];
+    let words = String::from_utf8_lossy(&text);
+    for skill in words.split("haydn:").skip(1) {
+        let skill: String = skill
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        let path = root.join("skills").join(&skill).join("SKILL.md");
+        if let Ok(bytes) = std::fs::read(&path)
+            && !files
+                .iter()
+                .any(|(held, _)| *held == format!("skills/{skill}"))
+        {
+            files.push((format!("skills/{skill}"), bytes));
+        }
+    }
+    Some(haydn_core::protocol::role_digest(&files))
 }
 
 /// The tail of the session's transcript, for the delegation lint.

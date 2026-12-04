@@ -113,8 +113,11 @@ use criteria::Criterion;
 pub use criteria::{Proof, Settlement, settle_criterion};
 pub use delivery::deliver;
 use delivery::{Delivery, approved_attempt, verification_disposition, verifier_input_status};
+pub use evaluation::{
+    Escalation, Marked, ProtocolSummary, ReviewerAttestation, prepare_review, qualify_reviewer,
+    record_review, seeded_assignment,
+};
 use evaluation::{Evaluation, review_for_delivery};
-pub use evaluation::{ReviewerAttestation, prepare_review, record_review};
 pub use execution::supervise;
 use execution::{launch, observe_execution};
 pub use experiments::{
@@ -335,6 +338,9 @@ struct Run {
     /// Seeded faults the report verifiers did or did not catch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     qualifications: Vec<report_gate::Qualification>,
+    /// Seeded defects a reviewer role was or was not shown to find (ADR 0098).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reviewer_qualifications: Vec<crate::protocol::Qualification>,
     /// What each lever covered and printed when `check` measured a candidate (ADR 0075).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lever_gates: Vec<lever_gate::LeverGate>,
@@ -550,6 +556,7 @@ fn dispatch(
         | Request::Evaluate { schema_version, .. }
         | Request::PrepareReview { schema_version, .. }
         | Request::RecordReview { schema_version, .. }
+        | Request::QualifyReviewer { schema_version, .. }
         | Request::Deliver { schema_version, .. }
         | Request::Integrate { schema_version, .. }
         | Request::Pause { schema_version, .. }
@@ -623,7 +630,10 @@ fn dispatch(
                 None,
             )
         }
-        Request::Evaluate { .. } | Request::PrepareReview { .. } | Request::RecordReview { .. } => {
+        Request::Evaluate { .. }
+        | Request::PrepareReview { .. }
+        | Request::RecordReview { .. }
+        | Request::QualifyReviewer { .. } => {
             Ok(reject("evaluation requires local operator confirmation"))
         }
         Request::Deliver { .. } => Ok(reject("delivery requires local operator confirmation")),
@@ -1409,6 +1419,7 @@ fn submit(
                 report_waivers: Vec::new(),
                 quarantine: Vec::new(),
                 qualifications: Vec::new(),
+                reviewer_qualifications: Vec::new(),
                 verification: discovery.verification,
                 gates: discovery.gates,
                 hooks: discovery.hooks,
@@ -2294,6 +2305,7 @@ fn request_run<'a>(request: &'a Request, decision: &'a Response) -> Option<&'a s
         | Request::Evaluate { run_id, .. }
         | Request::PrepareReview { run_id, .. }
         | Request::RecordReview { run_id, .. }
+        | Request::QualifyReviewer { run_id, .. }
         | Request::Deliver { run_id, .. }
         | Request::Integrate { run_id, .. }
         | Request::Pause { run_id, .. }

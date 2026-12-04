@@ -42,6 +42,16 @@ pub struct ReviewDraft {
     pub previous: Vec<Carried>,
 }
 
+impl ReviewDraft {
+    /// Whether a finding on the candidate lands on a seeded defect.
+    pub fn finds(&self, defect: (&str, u32, u32)) -> bool {
+        self.findings.iter().any(|finding| {
+            let (side, path, start, end) = finding.range();
+            side == Side::Candidate && protocol::lands_on(path, start, end, defect)
+        })
+    }
+}
+
 /// A verdict on one question of the review.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -360,6 +370,45 @@ impl Packet {
             .iter()
             .flat_map(|round| round.fix_changes.iter().map(|change| change.path.as_str()))
             .collect()
+    }
+
+    /// The seeded-defect packet of a fixture: a packet whose candidate
+    /// carries a known defect, sealed like any other.
+    pub fn seeded(fixture: &crate::seeded::Fixture) -> Result<Self> {
+        let source = |side, text: &str| Source {
+            side,
+            path: fixture.path.to_owned(),
+            text: Some(text.to_owned()),
+        };
+        Self {
+            baseline: format!("seeded-baseline-{}", fixture.name),
+            candidate: format!("seeded-candidate-{}", fixture.name),
+            policy_tree: format!("seeded-policy-{}", fixture.name),
+            scope: vec!["procedures".to_owned()],
+            criteria: vec![("CRITERIA.md".to_owned(), Some(fixture.criterion.to_owned()))],
+            changes: vec![crate::repository::Change {
+                status: "M".to_owned(),
+                path: fixture.path.to_owned(),
+            }],
+            sources: vec![
+                source(Side::Baseline, fixture.baseline),
+                source(Side::Candidate, fixture.candidate),
+            ],
+            features: Vec::new(),
+            round: None,
+            brief: String::new(),
+        }
+        .sealed()
+    }
+
+    /// The path of a previous finding a round marks.
+    pub fn previous_path(&self, id: &str) -> Option<&str> {
+        self.round
+            .as_ref()?
+            .previous
+            .iter()
+            .find(|found| found.id == id)
+            .map(|found| found.path.as_str())
     }
 
     /// The previous findings a round marks, by id.

@@ -175,12 +175,13 @@ pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
     match requirement {
         "scope" => Some(GateClass::Scope),
         "worktree" => Some(GateClass::Worktree),
-        "independent_review" => Some(GateClass::Review),
+        "independent_review" | "reviewer_qualification" => Some(GateClass::Review),
         "external_approvals" | "external_checks" | "babysit" => Some(GateClass::ExternalApprovals),
         "delivery_policy" | "target" | "policy" | "task_revision" => None,
         // A recorded decision settles a design hold, not a mode.
         _ if requirement.starts_with("design:") => None,
         _ if requirement.starts_with("finding:") => Some(GateClass::Findings),
+        _ if requirement.starts_with("cannot_verify:") => Some(GateClass::Review),
         _ if requirement.starts_with("criterion:")
             || requirement.starts_with("kind:")
             || requirement.starts_with("hypothesis:")
@@ -353,6 +354,19 @@ pub(super) fn delivery_evidence_held(
     let held = super::report_gate::ratchet(records, run, &evidence.subject)?;
     if !unresolved.is_empty() {
         for (requirement, reason, hint) in unresolved {
+            evidence.blockers.push(DeliveryBlocker {
+                requirement,
+                reason: reason.to_owned(),
+                hint,
+                isolation: None,
+            });
+        }
+        evidence.apply_gates(run);
+    }
+    let protocol = super::evaluation::protocol_blockers(records, run, &evidence.subject)?;
+    if !protocol.is_empty() {
+        for (requirement, reason) in protocol {
+            let hint = super::evaluation::protocol_hint(&requirement, reason);
             evidence.blockers.push(DeliveryBlocker {
                 requirement,
                 reason: reason.to_owned(),

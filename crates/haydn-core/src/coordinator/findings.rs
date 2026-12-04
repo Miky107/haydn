@@ -248,7 +248,7 @@ fn latest<'a>(run: &'a Run, finding_id: &str) -> Option<&'a RecordedDisposition>
 pub(super) fn open_findings(run: &Run) -> Vec<(RecordedFinding<'_>, bool)> {
     recorded_findings(run)
         .into_iter()
-        .filter(|found| !found.by_criterion)
+        .filter(|found| !found.by_criterion && found.finding.blocks())
         .filter_map(
             |found| match latest(run, &found.id).map(|recorded| &recorded.disposition) {
                 None => Some((found, false)),
@@ -277,7 +277,8 @@ pub(super) fn finding_blockers(
     };
     let mut blockers = Vec::new();
     for found in recorded_findings(run) {
-        if found.by_criterion {
+        // A note is reported and holds nothing: only a demonstrable effect blocks.
+        if found.by_criterion || !found.finding.blocks() {
             continue;
         }
         let path = found.finding.path();
@@ -403,6 +404,8 @@ struct FindingEntry {
     /// The criteria the review was judged against.
     criteria: Vec<String>,
     finding: Finding,
+    /// Whether it holds delivery: only a demonstrable effect does (ADR 0098).
+    blocks: bool,
     disposition: Option<RecordedDisposition>,
 }
 
@@ -415,6 +418,7 @@ pub(super) fn report(run: &Run) -> FindingReport {
         findings: recorded_findings(run)
             .into_iter()
             .map(|found| FindingEntry {
+                blocks: found.by_criterion || found.finding.blocks(),
                 disposition: latest(run, &found.id).cloned(),
                 finding_id: found.id,
                 evaluation_id: found.evaluation_id.to_owned(),

@@ -74,6 +74,16 @@ pub(super) enum Request {
         review: String,
         attestation: Option<ReviewerAttestation>,
     },
+    QualifyReviewer {
+        schema_version: u32,
+        run_id: String,
+        request_id: String,
+        role: String,
+        model: String,
+        role_digest: String,
+        fixture: String,
+        review: String,
+    },
     Deliver {
         schema_version: u32,
         run_id: String,

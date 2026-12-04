@@ -12,7 +12,7 @@ use super::assignments::{AssignmentDecision, AssignmentRefusal, Integration, Int
 use super::continuation::{ContinueReport, Transition};
 use super::control::Stop;
 use super::delivery::{Delivery, DeliveryEvidence};
-use super::evaluation::{Evaluation, Independence};
+use super::evaluation::{Evaluation, Independence, ProtocolSummary};
 use super::experiments::{
     ArenaStep, AttemptAdmission, AttemptRecord, EffectReconciliation, ExperimentDecision,
     ExperimentRefusal, ExperimentStop,
@@ -331,12 +331,31 @@ pub(super) enum Disposition {
         /// Released with the claim; the recorded claim and its replays omit it.
         #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
         assignment: Option<Assignment>,
+        /// Which review round this packet is (ADR 0098).
+        #[serde(default = "first_round")]
+        round: u32,
+        /// What a round past the cap should be done with; a suggestion.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        advice: Option<String>,
     },
     EvaluationRecorded {
         run_id: String,
         evaluation_id: String,
         decided_revision: String,
         independence: Independence,
+        /// The round's blocking findings, notes, marks and next step.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protocol: Option<ProtocolSummary>,
+    },
+    ReviewerQualified {
+        run_id: String,
+        decided_revision: String,
+        role: String,
+        model: String,
+        role_digest: String,
+        fixture: String,
+        /// Whether the reviewer's findings located the seeded defect.
+        found: bool,
     },
     DeliveryReady(DeliveryPreview),
     DeliveryPending(DeliveryPreview),
@@ -599,6 +618,7 @@ impl Response {
             | Observed { run_id, .. }
             | EvaluationClaimed { run_id, .. }
             | EvaluationRecorded { run_id, .. }
+            | ReviewerQualified { run_id, .. }
             | LocalDeliveryRecorded { run_id, .. }
             | Recorded { run_id, .. }
             | VerificationOutsideScope { run_id, .. } => Some(run_id),
@@ -661,4 +681,8 @@ pub(super) fn reject(reason: impl Into<String>) -> Response {
         paths: None,
     })
     .into()
+}
+
+fn first_round() -> u32 {
+    1
 }
