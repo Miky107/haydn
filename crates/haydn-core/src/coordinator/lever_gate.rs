@@ -257,7 +257,7 @@ pub(super) fn record(
     let subject = repository.tree(subject)?;
     let Some(lever) = binding(run, verifier) else {
         return Ok(reject(format!(
-            "{verifier} declares no `lever` in [[verifications]] of .haydn.toml"
+            "{verifier} declares no `lever` in [[verifications]] of the home's policy.toml"
         )));
     };
     let Some(attempt) = run.attempts.iter().rev().find(|attempt| {
@@ -328,7 +328,8 @@ pub(super) fn record(
 pub struct Section {
     pub kind: levers::Kind,
     pub covers: Vec<String>,
-    /// Where the lever keeps its own files.
+    /// Where the lever keeps its own files, relative to the project's Haydn
+    /// home (`haydn home` prints it); a run sees them under `.haydn/`.
     pub files_in: String,
     /// How many files `covers` selects on the candidate.
     pub covered_files: usize,

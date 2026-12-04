@@ -29,6 +29,9 @@ pub const SCOPES: &str = "scopes";
 /// receipt each time a note is written.
 pub const STATE_FILES: &[&str] = &[NOTES_FILE, RATCHET_FILE, PROJECT_FILE, ".gitignore", "home"];
 
+/// The home directory that holds a lever's own files, one directory per lever.
+pub const LEVERS: &str = "levers";
+
 /// The snapshot's pin: a file naming the home commit its files came from, or
 /// `none`. It is how a tree says which policy it carries.
 pub const MARKER: &str = ".haydn/home";
@@ -64,6 +67,27 @@ pub fn placement(home_path: &str) -> Option<String> {
         return (!directory.is_empty()).then(|| format!("{directory}/{SNAPSHOT_POLICY}"));
     }
     Some(format!("{SNAPSHOT_DIRECTORY}/{home_path}"))
+}
+
+/// Whether `path` is a policy file of a project's home: `repos/KEY/policy.toml`
+/// or a nested `repos/KEY/scopes/DIR/policy.toml` under a `haydn` data
+/// directory. It reads the path alone; the data directory is the operator's.
+pub fn is_policy_path(path: &std::path::Path) -> bool {
+    let parts: Vec<_> = path
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.windows(2).enumerate().any(|(at, pair)| {
+        if pair[0] != "haydn" || pair[1] != "repos" {
+            return false;
+        }
+        // Past the project's directory.
+        let rest = parts.get(at + 3..).unwrap_or_default();
+        rest == [POLICY_FILE]
+            || (rest.len() >= 3
+                && rest[0] == SCOPES
+                && rest.last().is_some_and(|name| name == POLICY_FILE))
+    })
 }
 
 /// What becomes of one legacy repository file when it moves to the home.
@@ -191,6 +215,23 @@ pub struct Project {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_home_policy_file_is_named_by_its_place_alone() {
+        use std::path::Path;
+        let policy = |path: &str| is_policy_path(Path::new(path));
+        assert!(policy("/h/.local/share/haydn/repos/shop-abc/policy.toml"));
+        assert!(policy(
+            "/h/.local/share/haydn/repos/shop-abc/scopes/crates/a/policy.toml"
+        ));
+        assert!(!policy("/h/.local/share/haydn/repos/shop-abc/notes.toml"));
+        assert!(!policy(
+            "/h/.local/share/haydn/repos/shop-abc/levers/g/policy.toml"
+        ));
+        assert!(!policy("/h/.local/share/haydn/operator/policy.toml"));
+        assert!(!policy("/work/shop/policy.toml"));
+        assert!(!policy("/h/.local/share/haydn/repos/policy.toml"));
+    }
+
     use super::*;
 
     #[test]

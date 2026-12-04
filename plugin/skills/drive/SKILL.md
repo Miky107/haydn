@@ -9,7 +9,7 @@ A driver is a lever (`haydn:lever`, `kind = "driver"`) that runs the app as a us
 
 ## The five parts
 
-Write them under `.haydn/levers/ID/`:
+Write them under `levers/ID/` in the project's home (`scripts/haydn home`; the run sees them as `.haydn/levers/ID/`):
 
 - **launch**: reaches a usable state from empty data, and says how readiness is detected (a request that answers, a line printed), never a sleep.
 - **doctor**: read-only. Says whether this instance is worth driving (right data, reachable, not already broken) before anything is driven.

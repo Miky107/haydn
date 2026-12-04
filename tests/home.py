@@ -127,6 +127,22 @@ class HomeTests(unittest.TestCase):
         again = json.loads(self.cli(fixture, "home", "import").stdout)
         self.assertEqual(again["imported"], [])
 
+    def test_lever_files_a_repository_carries_are_imported_into_the_home(self):
+        fixture = self.projects.project("shop", {
+            "README.md": "x\n", ".haydn.toml": POLICY,
+            ".haydn/levers/guard/check.sh": "test -f README.md\n",
+            ".haydn/levers/guard/fixtures/a.txt": "a\n",
+        })
+        imported = fixture.confirm(("home", "import"), "import", env={**os.environ, **self.env})
+        self.assertIn("levers/guard/check.sh", imported["imported"])
+        self.assertIn("levers/guard/fixtures/a.txt", imported["imported"])
+        home = Path(imported["directory"])
+        self.assertEqual((home / "levers/guard/check.sh").read_text(encoding="utf-8"), "test -f README.md\n")
+        fixture.git("rm", "-q", "-r", ".haydn.toml", ".haydn")
+        self.assertFalse((fixture.repo / ".haydn").exists())
+        snapshot = fixture.git("ls-tree", "-r", "--name-only", self.cli(fixture, "home", "tree").stdout.strip())
+        self.assertIn(".haydn/levers/guard/check.sh", snapshot.splitlines())
+
     def test_a_declined_import_changes_nothing(self):
         fixture = self.projects.project("shop", {"README.md": "x\n", ".haydn.toml": POLICY})
         refused = subprocess.run(

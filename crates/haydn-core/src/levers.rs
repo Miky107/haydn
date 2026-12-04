@@ -130,12 +130,12 @@ impl Binding {
     }
 
     /// The digest of the paths the lever covers and of the lever's own
-    /// files (see [`directory`]), with their objects, in a tree; and how
+    /// files (see [`snapshot_directory`]), with their objects, in a tree; and how
     /// many files `covers` selects. A changed, added or removed file changes
     /// the digest, so changing the instrument stales its qualification as
     /// changing what it verifies does.
     pub fn coverage(&self, verifier: &str, entries: &[TreeEntry]) -> Coverage {
-        let own = directory(verifier);
+        let own = snapshot_directory(verifier);
         let selected = |entry: &TreeEntry| {
             self.covers
                 .iter()
@@ -166,11 +166,18 @@ pub struct Coverage {
     pub files: usize,
 }
 
-/// Where a lever keeps its own files (scripts, models, fixtures). Every
-/// reader and writer of lever files goes through this one function, so
-/// moving the policy sources moves the levers with them.
+/// Where a lever keeps its own files (scripts, models, fixtures): a
+/// directory of the project's Haydn home (ADR 0071), never of the repository.
+/// Every writer of lever files goes through this one function.
 pub fn directory(verifier: &str) -> String {
-    format!(".haydn/levers/{verifier}")
+    format!("{}/{verifier}", crate::home::LEVERS)
+}
+
+/// Where a run sees those files: the path the home places them at in a
+/// snapshot, which is what a verifier's command names and what a covered
+/// digest reads.
+pub fn snapshot_directory(verifier: &str) -> String {
+    crate::home::placement(&directory(verifier)).unwrap_or_else(|| directory(verifier))
 }
 
 fn valid_pattern(pattern: &str) -> bool {
@@ -301,6 +308,12 @@ mod tests {
         assert_ne!(before.digest, edited.digest);
         assert_ne!(before.digest, added.digest);
         assert_eq!(before.files, 1);
+    }
+
+    #[test]
+    fn a_levers_files_live_in_the_home_and_a_run_sees_them_under_haydn() {
+        assert_eq!(directory("guard"), "levers/guard");
+        assert_eq!(snapshot_directory("guard"), ".haydn/levers/guard");
     }
 
     #[test]

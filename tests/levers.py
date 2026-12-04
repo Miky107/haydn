@@ -147,6 +147,24 @@ class DeclarationTests(LeverCase):
                     self.assertIn(fragment, " ".join(found["diagnostics"]))
                 self.fixture.git("switch", "-q", "main")
                 self.fixture.git("branch", "-q", "-D", "task/levers")
+                # Each case is a new project: its policy goes to the home of its own root.
+                self.fixture.git("update-ref", "-d", "refs/heads/main")
+
+    def test_lever_files_live_in_the_home_and_never_in_the_repository(self):
+        tree = self.commit(policy([GUARDED, DRIVER, MODELLED]))
+        repo = self.fixture.repo
+        self.assertFalse((repo / ".haydn").exists())
+        self.assertFalse((repo / ".haydn.toml").exists())
+        self.assertEqual(self.fixture.git("ls-files").count(".haydn"), 0)
+        self.assertEqual(self.fixture.git("status", "--porcelain", "--untracked-files=all"), "")
+        home = self.fixture.home()
+        self.assertEqual((home / "levers/guard/check.sh").read_text(encoding="utf-8"), GUARD)
+        self.assertTrue((home / "levers/driver/drive.sh").is_file())
+        self.assertTrue((home / "levers/retry/model.sh").is_file())
+        # A run sees them where a verifier's command names them.
+        listed = self.fixture.git("ls-tree", "-r", "--name-only", self.fixture.pinned(tree)).splitlines()
+        for name in ("guard/check.sh", "driver/drive.sh", "retry/model.sh"):
+            self.assertIn(f".haydn/levers/{name}", listed)
 
     def test_a_lever_cannot_carry_a_report_and_a_second_report(self):
         # A lever is an instrument, not a second report protocol: it combines with `report`.

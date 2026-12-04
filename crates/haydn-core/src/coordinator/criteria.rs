@@ -132,7 +132,7 @@ pub(super) fn add(
                     .any(|binding| binding.id == *verifier && binding.report.is_some())
                 {
                     return Ok(reject(format!(
-                        "{} needs a verifier that declares `report = {{ format = ... }}`; declare it for {verifier} in [[verifications]] of .haydn.toml, or use `--check {verifier}` alone",
+                        "{} needs a verifier that declares `report = {{ format = ... }}`; declare it for {verifier} in [[verifications]] of the home's policy.toml, or use `--check {verifier}` alone",
                         condition.as_str()
                     )));
                 }

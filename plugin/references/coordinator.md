@@ -63,7 +63,7 @@ Delivery waits for every criterion of a run. `criterion add --id ID (--check VER
 | `perf` | a baseline-versus-candidate measurement: `performance record` for both roles, or the same check twice on each tree (`kind:perf`) |
 | `oneliner` | only no-regression and boy-scout on touched units: no failing-first and no independent evaluation; delivery refuses it beyond one file or ten changed lines (`kind:oneliner`) |
 
-A policy changes the oneliner limit in its root `.haydn.toml`: `[work_kinds]` with `oneliner_max_files` and `oneliner_max_lines`. Note what you observe with `scripts/haydn log "text"`, and a choice you made without asking with `scripts/haydn log --kind decision "choice" --because "reason" --instead "alternative"`.
+A policy changes the oneliner limit in the home's `policy.toml`: `[work_kinds]` with `oneliner_max_files` and `oneliner_max_lines`. Note what you observe with `scripts/haydn log "text"`, and a choice you made without asking with `scripts/haydn log --kind decision "choice" --because "reason" --instead "alternative"`.
 
 ## Budgets and deadlines
 

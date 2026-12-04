@@ -514,7 +514,7 @@ pub(super) fn qualify(
             let covered = lever.coverage(verifier, &repository.entries(&subject)?);
             if covered.files == 0 {
                 return Ok(reject(format!(
-                    "the covers of {verifier} select no file on this candidate, so a qualification would guard nothing; fix `covers` in [[verifications]] of .haydn.toml"
+                    "the covers of {verifier} select no file on this candidate, so a qualification would guard nothing; fix `covers` in [[verifications]] of the home's policy.toml"
                 )));
             }
             Some(covered.digest)
