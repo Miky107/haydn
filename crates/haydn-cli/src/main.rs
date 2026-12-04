@@ -544,6 +544,13 @@ enum Command {
         #[command(subcommand)]
         action: ArenaAction,
     },
+    /// Plan the run as a graph of nodes that fire when their inputs are
+    /// satisfied, pull the ones that are ready, and finish them only when
+    /// their receipts exist.
+    Graph {
+        #[command(subcommand)]
+        action: GraphAction,
+    },
     /// Run one check on the working copy and wait for its result: reserve,
     /// launch and report in one step.
     Check(CheckArguments),
@@ -1042,6 +1049,133 @@ enum PublishAction {
 }
 
 #[derive(Subcommand)]
+enum GraphAction {
+    /// Add a node: its kind, what it reads and writes, what it waits for and
+    /// how big it is. The nodes it depends on are inferred from reads and
+    /// writes; `--after` names others.
+    Add {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        /// research, design, implement, check, review, interrogate,
+        /// integrate, fix or custom.
+        #[arg(long)]
+        kind: haydn_core::graph::Kind,
+        /// The node's identifier; `n1`, `n2`, ... when omitted.
+        #[arg(long)]
+        id: Option<String>,
+        /// A size, used only for work and span.
+        #[arg(long)]
+        estimate: u32,
+        /// A node that must be done first.
+        #[arg(long)]
+        after: Vec<String>,
+        /// An event it waits for: `criterion:ID[@TREE]:passing|failing`,
+        /// `entry:TAG`, `approval` or `qualified:VERIFIER`.
+        #[arg(long)]
+        slot: Vec<haydn_core::graph::Slot>,
+        /// Path globs it reads; repeat the flag or separate them with commas.
+        #[arg(long, value_delimiter = ',')]
+        reads: Vec<String>,
+        /// Path globs it writes.
+        #[arg(long, value_delimiter = ',')]
+        writes: Vec<String>,
+        /// The model family it must run on.
+        #[arg(long)]
+        family: Option<String>,
+        /// A criterion it makes true on its own commit.
+        #[arg(long)]
+        criterion: Vec<String>,
+        /// A receipt it must leave: `criterion:ID`, `entry:TAG`, `review`,
+        /// `qualified:VERIFIER` or `integrated:NODE`. The kind's default
+        /// when none is given.
+        #[arg(long)]
+        output: Vec<haydn_core::graph::Output>,
+        /// The node it replaces, which retires; it owes at least the same
+        /// receipts.
+        #[arg(long)]
+        replaces: Option<String>,
+        title: String,
+    },
+    /// Say what the graph holds: each node, its state and what it waits for.
+    Show {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// The nodes to launch now, critical path first, after the rules have
+    /// added what the run's events call for.
+    Next {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// Work, span and whether fanning out is worth it.
+    Plan {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// The brief of one node, from its input slots alone.
+    Packet {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        node: String,
+    },
+    /// Bind an enabled node to the agent that launches it.
+    Fire {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        agent: String,
+        /// The model family it runs on, when the node names one.
+        #[arg(long)]
+        family: Option<String>,
+        node: String,
+    },
+    /// Finish a node once its receipts exist; it names the missing ones
+    /// otherwise.
+    Done {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        /// The commit an implement or fix node is done on.
+        #[arg(long)]
+        commit: Option<String>,
+        node: String,
+    },
+    /// Record that a node could not do its work, then replan.
+    Fail {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        node: String,
+        reason: String,
+    },
+    /// Withdraw a node nothing waits for.
+    Retire {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        node: String,
+        reason: String,
+    },
+    /// The rules that create nodes from the run's events.
+    Rules,
+}
+
+#[derive(Subcommand)]
 enum AssignmentAction {
     /// Admit a slice: the branch it is worked on, the paths it writes and
     /// the branch it integrates into.
@@ -1059,6 +1193,9 @@ enum AssignmentAction {
         /// Paths it writes; repeat the flag or separate them with commas.
         #[arg(long, required = true, value_delimiter = ',')]
         writes: Vec<String>,
+        /// Path globs it reads; it waits for active slices that write them.
+        #[arg(long, value_delimiter = ',')]
+        reads: Vec<String>,
         /// An assignment whose integrated result this one needs.
         #[arg(long)]
         after: Vec<String>,
@@ -3303,6 +3440,7 @@ fn run(cli: Cli) -> Result<()> {
                     into,
                     branch,
                     writes,
+                    reads,
                     after,
                     arm,
                 } => {
@@ -3320,7 +3458,7 @@ fn run(cli: Cli) -> Result<()> {
                         })
                         .transpose()?;
                     emit(&coordinator::assign(
-                        context, &run, into, branch, writes, after, arm,
+                        context, &run, into, branch, writes, reads, after, arm,
                     )?)
                 }
                 AssignmentAction::Retire {
@@ -3453,6 +3591,94 @@ fn run(cli: Cli) -> Result<()> {
                         context, &run, experiment, arm, because,
                     )?)
                 }
+            }
+        }
+        Command::Graph { action } => {
+            let here = std::env::current_dir()?;
+            if matches!(action, GraphAction::Rules) {
+                return emit(&haydn_core::graph::RULES);
+            }
+            let (store, run) = match &action {
+                GraphAction::Add { store, run, .. }
+                | GraphAction::Show { store, run }
+                | GraphAction::Next { store, run }
+                | GraphAction::Plan { store, run }
+                | GraphAction::Packet { store, run, .. }
+                | GraphAction::Fire { store, run, .. }
+                | GraphAction::Done { store, run, .. }
+                | GraphAction::Fail { store, run, .. }
+                | GraphAction::Retire { store, run, .. } => (store.clone(), run.clone()),
+                GraphAction::Rules => return Ok(()),
+            };
+            let records = run_store(store)?;
+            let context = run_context(&records)?;
+            let run = coordinator::current_run(context, &here, run)?;
+            match action {
+                GraphAction::Add {
+                    kind,
+                    id,
+                    estimate,
+                    after,
+                    slot,
+                    reads,
+                    writes,
+                    family,
+                    criterion,
+                    mut output,
+                    replaces,
+                    title,
+                    ..
+                } => {
+                    output.extend(
+                        criterion
+                            .into_iter()
+                            .map(|id| haydn_core::graph::Output::Criterion { id }),
+                    );
+                    emit(&coordinator::add_node(
+                        context,
+                        &run,
+                        haydn_core::graph::Proposal {
+                            id,
+                            kind,
+                            title,
+                            after,
+                            slots: slot,
+                            reads,
+                            writes,
+                            family,
+                            estimate,
+                            outputs: output,
+                            replaces,
+                            origin: None,
+                        },
+                    )?)
+                }
+                GraphAction::Show { .. } => emit(&coordinator::show_graph(context, &run)?),
+                GraphAction::Next { .. } => emit(&coordinator::next(context, &run)?),
+                GraphAction::Plan { .. } => emit(&coordinator::plan(context, &run)?),
+                GraphAction::Packet { node, .. } => {
+                    emit(&coordinator::packet(context, &run, &node)?)
+                }
+                GraphAction::Fire {
+                    node,
+                    agent,
+                    family,
+                    ..
+                } => emit(&coordinator::fire_node(context, &run, node, agent, family)?),
+                GraphAction::Done { node, commit, .. } => emit(&coordinator::finish_node(
+                    context,
+                    &git::GitRefs,
+                    &run,
+                    node,
+                    commit,
+                )?),
+                GraphAction::Fail { node, reason, .. } => {
+                    emit(&coordinator::fail_node(context, &run, node, reason)?)
+                }
+                GraphAction::Retire { node, reason, .. } => {
+                    emit(&coordinator::retire_node(context, &run, node, reason)?)
+                }
+                GraphAction::Rules => Ok(()),
             }
         }
         Command::Evidence {

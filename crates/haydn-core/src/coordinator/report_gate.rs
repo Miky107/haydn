@@ -115,6 +115,51 @@ fn qualification(run: &Run, gate: &ReportGate) -> Standing {
     }
 }
 
+/// The newest gate of `verifier` on any candidate.
+fn newest<'a>(run: &'a Run, verifier: &str) -> Option<&'a ReportGate> {
+    run.report_gates
+        .iter()
+        .rev()
+        .find(|gate| gate.verifier == verifier)
+}
+
+/// Whether the verifier's qualification stands for the instrument as it was
+/// last measured. Without a measurement there is nothing to compare, so any
+/// caught fault stands.
+pub(super) fn qualified(run: &Run, verifier: &str) -> bool {
+    match newest(run, verifier) {
+        Some(gate) => qualification(run, gate) == Standing::Current,
+        None => run
+            .qualifications
+            .iter()
+            .any(|found| found.verifier == verifier && found.detected_by.is_some()),
+    }
+}
+
+/// The verifiers whose qualification a change of verifier or environment
+/// made stale, each with what the instrument is now.
+pub(super) fn stale(run: &Run) -> Vec<(String, String)> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut found = Vec::new();
+    for gate in run.report_gates.iter().rev() {
+        if seen.contains(&gate.verifier.as_str()) {
+            continue;
+        }
+        seen.push(&gate.verifier);
+        if matches!(
+            qualification(run, gate),
+            Standing::VerifierChanged | Standing::EnvironmentChanged
+        ) {
+            found.push((
+                gate.verifier.clone(),
+                format!("{}/{}", gate.verifier_identity, gate.environment_identity),
+            ));
+        }
+    }
+    found.reverse();
+    found
+}
+
 pub(super) fn latest<'a>(run: &'a Run, verifier: &str, subject: &str) -> Option<&'a ReportGate> {
     run.report_gates
         .iter()

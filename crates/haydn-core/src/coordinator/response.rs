@@ -259,6 +259,10 @@ pub(super) enum Disposition {
     AssignmentAdmitted(AssignmentDecision),
     AssignmentNotAdmitted(AssignmentRefusal),
     AssignmentRetired(AssignmentDecision),
+    /// A run graph transition was applied (ADR 0077).
+    GraphChanged(super::graph::GraphChange),
+    /// A run graph transition was refused, with what is missing.
+    GraphRefused(super::graph::GraphRefusal),
     Integrated(Integration),
     IntegrationBlocked(IntegrationRefusal),
     /// A `continue` invocation, its transitions and why it stopped (ADR 0011).
@@ -566,6 +570,8 @@ impl Response {
             Arena(step) => Some(&step.run_id),
             AssignmentAdmitted(decision) | AssignmentRetired(decision) => Some(&decision.run_id),
             AssignmentNotAdmitted(refusal) => Some(&refusal.run_id),
+            GraphChanged(change) => Some(&change.run_id),
+            GraphRefused(refusal) => Some(&refusal.run_id),
             Integrated(integration) => Some(&integration.run_id),
             IntegrationBlocked(refusal) => Some(&refusal.run_id),
             Unsupported(_)

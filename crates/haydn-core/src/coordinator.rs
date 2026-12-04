@@ -15,6 +15,7 @@ mod export;
 mod external;
 mod findings;
 mod generation;
+mod graph;
 mod hook;
 mod kept;
 mod kinds;
@@ -101,6 +102,10 @@ pub use external::{TargetKind, approve_external, draft_external, record_publicat
 pub use findings::{Evidence, FindingDisposition, FindingReport, dispose_finding};
 pub use generation::generated_evidence;
 use generation::regeneration_check;
+pub use graph::{
+    GraphView, NextReport, PlanReport, add_node, fail_node, finish_node, fire_node, next, packet,
+    plan, prescribe, retire_node, show as show_graph,
+};
 pub use hook::{HookEvent, HookVerdict, hook};
 pub use kept::{InputKind, KeepInput, Keeping, KeptInputReport, keep_input};
 pub use lever_gate::{
@@ -291,6 +296,12 @@ struct Run {
         skip_serializing_if = "crate::relay::HandoffPolicy::is_default"
     )]
     handoff: crate::relay::HandoffPolicy,
+    /// The root policy's `[graph]` table when the run opened (ADR 0077).
+    #[serde(default, skip_serializing_if = "crate::graph::GraphPolicy::is_default")]
+    graph_policy: crate::graph::GraphPolicy,
+    /// The run's codelet graph, in creation order (ADR 0077).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    graph: Vec<crate::graph::Node>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -1275,6 +1286,8 @@ fn submit(
                 criteria: Vec::new(),
                 checkout: repo.checkout().ok().flatten(),
                 handoff: discovery.handoff,
+                graph_policy: discovery.graph,
+                graph: Vec::new(),
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {
@@ -1528,6 +1541,7 @@ fn submit(
                     Input::Assign {
                         target_ref,
                         writes,
+                        reads,
                         resources,
                         prerequisites,
                         work_branch,
@@ -1539,12 +1553,31 @@ fn submit(
                         assignments::Slice {
                             target_ref,
                             writes,
+                            reads,
                             resources,
                             prerequisites,
                             work_branch,
                             arm,
                         },
                     )?,
+                    Input::GraphAdd { node } => graph::add(context, tx.as_ref(), &mut run, node)?,
+                    Input::GraphPrescribe { nodes } => {
+                        graph::prescribed(context, tx.as_ref(), &mut run, nodes)?
+                    }
+                    Input::GraphFire {
+                        node,
+                        agent,
+                        family,
+                    } => graph::fire(context, tx.as_ref(), &mut run, &node, &agent, family)?,
+                    Input::GraphDone { node, commit } => {
+                        graph::done(context, tx.as_ref(), &mut run, &node, commit)?
+                    }
+                    Input::GraphFail { node, reason } => {
+                        graph::fail(context, tx.as_ref(), &mut run, &node, reason)?
+                    }
+                    Input::GraphRetire { node, reason } => {
+                        graph::retire(context, tx.as_ref(), &mut run, &node, reason)?
+                    }
                     Input::RetireAssignment {
                         assignment_id,
                         reason,

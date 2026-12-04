@@ -301,6 +301,8 @@ struct Bindings {
     outbound: Option<crate::outbound::OutboundPolicy>,
     /// When a session should hand its run to a fresh one.
     handoff: Option<crate::relay::HandoffPolicy>,
+    /// How many graph nodes fire at once and when a plan is sequential.
+    graph: Option<crate::graph::GraphPolicy>,
 }
 
 /// What `discover` reports.
@@ -381,6 +383,7 @@ fn discover_tree(
         hooks: HookPolicy::default(),
         outbound: None,
         handoff: crate::relay::HandoffPolicy::default(),
+        graph: crate::graph::GraphPolicy::default(),
         diagnostics: Vec::new(),
         warnings: Vec::new(),
     };
@@ -628,6 +631,12 @@ fn merge_policies(
             discovery.hooks = bindings.hooks.unwrap_or_default();
             discovery.outbound = bindings.outbound;
             discovery.handoff = bindings.handoff.unwrap_or_default();
+            match bindings.graph.unwrap_or_default() {
+                graph if graph.check().is_ok() => discovery.graph = graph,
+                graph => discovery
+                    .diagnostics
+                    .push(graph.check().err().unwrap_or_default()),
+            }
             if let Some(delivery) = bindings.delivery {
                 match validate_delivery(repository, &delivery) {
                     Ok(()) => discovery.delivery = Some(delivery),
@@ -721,6 +730,7 @@ fn read_bindings(
             || config.hooks.is_some()
             || config.outbound.is_some()
             || config.handoff.is_some()
+            || config.graph.is_some()
             || !config.budgets.is_empty()
             || !config.generated.is_empty()
             || config.preset.is_some()
@@ -729,7 +739,7 @@ fn read_bindings(
             return Err(
                 "a nested policy declares only verifications, a workflow and \
                  tighter gates; delivery, retention, report bars, verification, hooks, outbound, \
-                 handoff, budgets, generated outputs, presets and extensions \
+                 handoff, graph, budgets, generated outputs, presets and extensions \
                  belong to the root policy"
                     .into(),
             );
@@ -999,6 +1009,8 @@ pub struct RepositoryPolicy {
     pub outbound: Option<crate::outbound::OutboundPolicy>,
     #[serde(skip_serializing_if = "crate::relay::HandoffPolicy::is_default")]
     pub handoff: crate::relay::HandoffPolicy,
+    #[serde(skip_serializing_if = "crate::graph::GraphPolicy::is_default")]
+    pub graph: crate::graph::GraphPolicy,
     pub diagnostics: Vec<String>,
     /// Policy gaps; a `blocking` one holds delivery whatever the verifiers report.
     #[serde(skip_serializing_if = "Vec::is_empty")]

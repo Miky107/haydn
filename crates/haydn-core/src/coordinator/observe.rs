@@ -130,7 +130,7 @@ fn place(
 }
 
 /// A run's facts as the detectors read them.
-fn facts(run: &Run, baseline: String) -> Result<RunFacts> {
+pub(super) fn facts(run: &Run, baseline: String) -> Result<RunFacts> {
     let mut criteria = Vec::new();
     for state in criteria::states(run) {
         let value = serde_json::to_value(&state)?;

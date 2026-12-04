@@ -308,6 +308,10 @@ pub(super) enum Input {
     Assign {
         target_ref: String,
         writes: Vec<String>,
+        /// Path globs it reads; it waits for active assignments that write
+        /// them (ADR 0077).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reads: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         resources: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -323,6 +327,38 @@ pub(super) enum Input {
     /// Retire an active assignment; it can no longer integrate.
     RetireAssignment {
         assignment_id: String,
+        reason: String,
+    },
+    /// Add a node to the run graph (ADR 0077).
+    GraphAdd {
+        node: crate::graph::Proposal,
+    },
+    /// Add the nodes the graph rules prescribed; each only while none exists
+    /// for its event.
+    GraphPrescribe {
+        nodes: Vec<crate::graph::Proposal>,
+    },
+    /// Bind an enabled node to the agent that launches it.
+    GraphFire {
+        node: String,
+        agent: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        family: Option<String>,
+    },
+    /// Finish a node, once its receipts exist.
+    GraphDone {
+        node: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+    },
+    /// A node could not do its work.
+    GraphFail {
+        node: String,
+        reason: String,
+    },
+    /// Withdraw a node nothing waits for.
+    GraphRetire {
+        node: String,
         reason: String,
     },
     /// Draft an outward write; haydn records it and never publishes it.

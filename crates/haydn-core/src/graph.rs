@@ -343,7 +343,7 @@ pub enum Progress {
 
 /// What the node's state is for a reader: [`Progress`] with `Open` split
 /// by the firing rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Dormant,
@@ -496,7 +496,7 @@ pub struct Dependency {
     pub why: Why,
 }
 
-fn index_of(nodes: &[Node], id: &str) -> Option<usize> {
+pub fn index_of(nodes: &[Node], id: &str) -> Option<usize> {
     nodes.iter().position(|node| node.id == id)
 }
 
@@ -705,8 +705,18 @@ pub fn state(node: &Node, counter: Counter) -> State {
 pub struct Limits {
     /// The most nodes fired at once.
     pub concurrent: usize,
-    /// The run's budget leaves room for more work.
-    pub budget_open: bool,
+    /// Why the run takes no new work, when it does not.
+    pub halt: Option<Halt>,
+}
+
+/// Why a run launches nothing new.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Halt {
+    /// A budget of the run is spent.
+    Budget,
+    /// The run is paused; only the operator releases it.
+    Paused,
 }
 
 /// Why an enabled node is not ready.
@@ -715,8 +725,8 @@ pub struct Limits {
 pub enum Held {
     /// As many nodes are fired as the policy allows.
     ConcurrencyLimit { limit: usize },
-    /// The run's budget is spent.
-    Budget,
+    /// The run takes no new work.
+    Halted { because: Halt },
     /// A fired or earlier-ready node holds paths this one writes.
     PathLocked { by: String, path: String },
 }
@@ -807,8 +817,8 @@ pub fn ready(nodes: &[Node], obs: &dyn Observations, limits: Limits) -> Ready {
             node: node.id.clone(),
             held,
         };
-        if !limits.budget_open {
-            held.push(waiting(Held::Budget));
+        if let Some(because) = limits.halt {
+            held.push(waiting(Held::Halted { because }));
             continue;
         }
         if fired.len() + chosen.len() >= limits.concurrent {
@@ -1175,17 +1185,25 @@ pub fn needs_commit(node: &Node) -> bool {
             .any(|owed| matches!(owed, Output::Criterion { .. }))
 }
 
-/// The nodes that still wait for `id` and are not retired.
+/// The live nodes that name `id` themselves, by `--after` or a node-done
+/// slot. A reader's inferred wait for a writer is not one: a retired writer
+/// imposes nothing.
 pub fn dependents(nodes: &[Node], id: &str) -> Vec<String> {
     (0..nodes.len())
         .filter(|&at| live(&nodes[at]))
         .filter(|&at| {
             dependencies(nodes, at)
                 .iter()
-                .any(|dependency| dependency.node == id)
+                .any(|dependency| dependency.node == id && dependency.why == Why::Declared)
         })
         .map(|at| nodes[at].id.clone())
         .collect()
+}
+
+/// The leading directory of a glob that names no wildcard: what the run's
+/// scope must cover.
+pub fn literal_prefix(glob: &str) -> String {
+    literal(glob).0.join("/")
 }
 
 // ---------------------------------------------------------------------
@@ -1776,7 +1794,7 @@ mod tests {
     fn open() -> Limits {
         Limits {
             concurrent: 3,
-            budget_open: true,
+            halt: None,
         }
     }
 
@@ -1949,7 +1967,7 @@ mod tests {
         let seen = Seen::default();
         let limits = Limits {
             concurrent: 2,
-            budget_open: true,
+            halt: None,
         };
         let found = ready(&nodes, &seen, limits);
         assert_eq!(found.ready, ["b"]);
@@ -1975,11 +1993,16 @@ mod tests {
             &Seen::default(),
             Limits {
                 concurrent: 3,
-                budget_open: false,
+                halt: Some(Halt::Budget),
             },
         );
         assert!(found.ready.is_empty());
-        assert_eq!(found.held[0].held, Held::Budget);
+        assert_eq!(
+            found.held[0].held,
+            Held::Halted {
+                because: Halt::Budget
+            }
+        );
     }
 
     #[test]
@@ -2115,7 +2138,7 @@ mod tests {
         assert_eq!(found.ready, ["head", "side", "other"]);
         let limits = Limits {
             concurrent: 2,
-            budget_open: true,
+            halt: None,
         };
         let found = ready(&nodes, &Seen::default(), limits);
         assert_eq!(found.ready, ["head", "side"]);

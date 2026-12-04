@@ -21,6 +21,10 @@ pub(super) struct WorkAssignment {
     pub work_branch: Option<String>,
     /// Repository paths the assignment may change.
     pub writes: Vec<String>,
+    /// Path globs the assignment reads. It waits for active assignments
+    /// that write them (ADR 0077).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
     /// Shared mutable resources, such as fixtures or generated outputs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<String>,
@@ -45,6 +49,10 @@ pub(super) enum AssignmentState {
         /// The target commit the swap replaced; `None` when the target
         /// already named the commit.
         previous: Option<String>,
+        /// How many attempts the run held when it integrated: the run's
+        /// own clock, which orders integrations against checks.
+        #[serde(default)]
+        attempts: u32,
     },
     /// A retired assignment cannot integrate.
     Retired {
@@ -68,6 +76,9 @@ pub(super) struct AssignmentRefusal {
     pub decided_revision: String,
     pub overlaps: Vec<Overlap>,
     pub pending_prerequisites: Vec<String>,
+    /// Active assignments that write what this one reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_writers: Vec<Overlap>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -78,7 +89,7 @@ pub(super) struct Overlap {
 }
 
 fn overlapping(left: &str, right: &str) -> bool {
-    Path::new(left).starts_with(right) || Path::new(right).starts_with(left)
+    crate::graph::paths_overlap(left, right)
 }
 
 fn validate_list(items: &[String], what: &str) -> std::result::Result<(), String> {
@@ -98,6 +109,7 @@ fn validate_list(items: &[String], what: &str) -> std::result::Result<(), String
 pub(super) struct Slice {
     pub target_ref: String,
     pub writes: Vec<String>,
+    pub reads: Vec<String>,
     pub resources: Vec<String>,
     pub prerequisites: Vec<String>,
     pub work_branch: Option<String>,
@@ -114,6 +126,7 @@ pub(super) fn admit(
     let Slice {
         target_ref,
         writes,
+        reads,
         resources,
         prerequisites,
         work_branch,
@@ -130,6 +143,7 @@ pub(super) fn admit(
     }
     for check in [
         validate_list(&writes, "writes"),
+        validate_list(&reads, "reads"),
         validate_list(&resources, "resources"),
         validate_list(&prerequisites, "prerequisites"),
     ] {
@@ -139,6 +153,11 @@ pub(super) fn admit(
     }
     for path in &writes {
         crate::repository::validate_path(path)?;
+    }
+    for glob in &reads {
+        if let Err(error) = crate::graph::check_glob(glob) {
+            return Ok(reject(error));
+        }
     }
     let outside: Vec<_> = writes
         .iter()
@@ -225,12 +244,32 @@ pub(super) fn admit(
             })
         })
         .collect();
-    if !overlaps.is_empty() || !pending_prerequisites.is_empty() {
+    // Reading what active work still writes would read a tree that is about
+    // to change: wait for it to integrate, as a prerequisite would.
+    let pending_writers: Vec<_> = run
+        .assignments
+        .iter()
+        .filter(|other| other.state == AssignmentState::Active)
+        .filter_map(|other| {
+            let paths: Vec<_> = reads
+                .iter()
+                .filter(|path| other.writes.iter().any(|theirs| overlapping(path, theirs)))
+                .cloned()
+                .collect();
+            (!paths.is_empty()).then(|| Overlap {
+                assignment_id: other.id.clone(),
+                paths,
+                resources: Vec::new(),
+            })
+        })
+        .collect();
+    if !overlaps.is_empty() || !pending_prerequisites.is_empty() || !pending_writers.is_empty() {
         return Ok(Disposition::AssignmentNotAdmitted(AssignmentRefusal {
             run_id: run.id.clone(),
             decided_revision: run.revision.to_string(),
             overlaps,
             pending_prerequisites,
+            pending_writers,
         })
         .into());
     }
@@ -240,6 +279,7 @@ pub(super) fn admit(
         target_ref,
         work_branch,
         writes,
+        reads,
         resources,
         prerequisites,
         conflicts: Vec::new(),
@@ -537,6 +577,7 @@ fn guarded(
     run.assignments[index].state = AssignmentState::Integrated {
         commit: new.clone(),
         previous: previous.clone(),
+        attempts: u32::try_from(run.attempts.len()).unwrap_or(u32::MAX),
     };
     record_run(tx, context.clock, run, "assignment_integrated")?;
     Ok(Disposition::Integrated(Integration {

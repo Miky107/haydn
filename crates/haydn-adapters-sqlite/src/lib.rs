@@ -28,7 +28,7 @@ use haydn_core::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 14;
+pub const FORMAT: u32 = 15;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -106,6 +106,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 13,
         to: 14,
         apply: format_14,
+    },
+    Step {
+        from: 14,
+        to: 15,
+        apply: format_15,
     },
 ];
 
@@ -267,6 +272,15 @@ fn format_14(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
          CREATE INDEX chat_approvals_digest ON chat_approvals(digest);
          CREATE INDEX chat_approvals_run ON chat_approvals(run_id) WHERE run_id IS NOT NULL;",
     )
+}
+
+/// The run graph's nodes, the `[graph]` policy, assignment reads and the clock of an
+/// integration live in the run state, and journal entries may carry a tag (ADR 0077). Their
+/// tables are unchanged, but an older release would drop the graph when it next records the
+/// run, and would fire no node a rule prescribed, so the format marks stores that may hold
+/// them.
+fn format_15(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    Ok(())
 }
 
 mod archive;

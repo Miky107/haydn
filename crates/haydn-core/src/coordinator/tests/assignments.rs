@@ -27,6 +27,7 @@ pub(super) fn assign(
         Input::Assign {
             target_ref: "refs/heads/integration".into(),
             writes: writes.iter().map(|path| (*path).into()).collect(),
+            reads: Vec::new(),
             resources: Vec::new(),
             prerequisites: prerequisites.iter().map(|id| (*id).into()).collect(),
             work_branch: None,
@@ -80,6 +81,70 @@ fn disjoint_assignments_are_admitted_and_overlapping_ones_wait() {
         Disposition::AssignmentRetired(_)
     ));
     admitted(&world, &run, "e", &["src/parser/lexer.rs"]);
+}
+
+#[test]
+fn an_assignment_that_reads_what_active_work_writes_waits_for_it() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    let parser = admitted(&world, &run, "a", &["src/parser"]);
+    let read = |request_id: &str, reads: &[&str], writes: &[&str]| {
+        submit(
+            &world,
+            &run,
+            request_id,
+            Input::Assign {
+                target_ref: "refs/heads/integration".into(),
+                writes: writes.iter().map(|path| (*path).into()).collect(),
+                reads: reads.iter().map(|path| (*path).into()).collect(),
+                resources: Vec::new(),
+                prerequisites: Vec::new(),
+                work_branch: None,
+            },
+        )
+    };
+    let waiting = read("b", &["src/parser/**/*.rs"], &["docs"]);
+    let Disposition::AssignmentNotAdmitted(ref refusal) = waiting.disposition else {
+        panic!("{}", shown(&waiting));
+    };
+    assert_eq!(refusal.pending_writers.len(), 1);
+    assert_eq!(refusal.pending_writers[0].assignment_id, parser);
+    assert!(refusal.overlaps.is_empty());
+    // Readers of unrelated paths, and several readers of the same ones, go.
+    for (id, reads) in [("c", "src/render"), ("d", "src/render")] {
+        assert!(matches!(
+            read(id, &[reads], &[&format!("out/{id}")]).disposition,
+            Disposition::AssignmentAdmitted(_)
+        ));
+    }
+    assert!(matches!(
+        retire(&world, &run, "e", &parser).disposition,
+        Disposition::AssignmentRetired(_)
+    ));
+    assert!(matches!(
+        read("f", &["src/parser/**/*.rs"], &["docs"]).disposition,
+        Disposition::AssignmentAdmitted(_)
+    ));
+}
+
+#[test]
+fn a_glob_that_leaves_the_repository_is_not_read() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    let refused = submit(
+        &world,
+        &run,
+        "a",
+        Input::Assign {
+            target_ref: "refs/heads/integration".into(),
+            writes: vec!["src".into()],
+            reads: vec!["../secrets".into()],
+            resources: Vec::new(),
+            prerequisites: Vec::new(),
+            work_branch: None,
+        },
+    );
+    assert!(matches!(refused.disposition, Disposition::Rejected(_)));
 }
 
 #[test]

@@ -108,7 +108,7 @@ fn find_run(
 }
 
 /// Send one transition at the run's current revision.
-fn submit_now(context: RunContext<'_>, run_id: &str, input: Input) -> Result<Response> {
+pub(super) fn submit_now(context: RunContext<'_>, run_id: &str, input: Input) -> Result<Response> {
     let revision = {
         let records = context.store.read()?;
         let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
@@ -170,6 +170,7 @@ pub fn assign(
     target: String,
     work_branch: String,
     writes: Vec<String>,
+    reads: Vec<String>,
     prerequisites: Vec<String>,
     arm: Option<ArmRef>,
 ) -> Result<Response> {
@@ -179,6 +180,7 @@ pub fn assign(
         Input::Assign {
             target_ref: full_ref(target),
             writes,
+            reads,
             resources: Vec::new(),
             prerequisites,
             work_branch: Some(work_branch),

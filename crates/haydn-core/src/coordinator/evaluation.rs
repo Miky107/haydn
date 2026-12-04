@@ -19,7 +19,7 @@ use super::{
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 pub(super) struct Evaluation {
-    id: String,
+    pub(super) id: String,
     pub(super) subject: String,
     packet: Manifest,
     /// The packet was released for an independent review through `evaluate prepare`.

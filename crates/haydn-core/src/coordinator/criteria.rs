@@ -36,20 +36,20 @@ pub enum Proof {
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 pub(super) struct Criterion {
-    id: String,
+    pub(super) id: String,
     /// The observable behavior, in the requester's words.
-    statement: String,
-    proof: Proof,
+    pub(super) statement: String,
+    pub(super) proof: Proof,
     /// The behavior already held before the change, so its check need not
     /// have failed in this run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     existing_behavior: bool,
     /// Candidates the operator attested.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    attested: Vec<String>,
+    pub(super) attested: Vec<String>,
     /// Why the operator dropped it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    dropped: Option<String>,
+    pub(super) dropped: Option<String>,
 }
 
 /// An operator's decision about a criterion.
@@ -219,7 +219,7 @@ pub(super) fn settle(
 
 /// How a finished attempt reported the criterion's check: `Some(true)`
 /// passed, `Some(false)` failed, `None` it says neither.
-fn observed(attempt: &Attempt, verifier: &str, case: Option<&str>) -> Option<bool> {
+pub(super) fn observed(attempt: &Attempt, verifier: &str, case: Option<&str>) -> Option<bool> {
     if attempt.binding.id != verifier
         || attempt.disposition != AttemptState::Finished
         || attempt.input.is_some()
@@ -343,7 +343,11 @@ pub(super) fn verifiers(run: &Run) -> Vec<&str> {
 }
 
 /// Why `criterion` is unmet on `subject`, or `None` when it is met.
-fn shortfall(run: &Run, criterion: &Criterion, subject: Option<&str>) -> Option<&'static str> {
+pub(super) fn shortfall(
+    run: &Run,
+    criterion: &Criterion,
+    subject: Option<&str>,
+) -> Option<&'static str> {
     match &criterion.proof {
         Proof::Attestation { .. } => {
             let attested = subject

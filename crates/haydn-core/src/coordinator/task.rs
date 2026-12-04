@@ -44,6 +44,11 @@ impl TaskRevision {
     pub(super) fn outcome_text(&self) -> &str {
         &self.outcome
     }
+
+    /// What was asked before the first revision changed it.
+    pub(super) fn initial_outcome(&self) -> Option<&str> {
+        self.previous_outcome.as_deref()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
