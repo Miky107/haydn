@@ -30,7 +30,7 @@ pub enum HookEvent {
     },
     /// Something to record and judge, not to enforce (ADR 0070).
     Observe(Observed),
-    /// The user answered a question or sent a message (ADR 0072).
+    /// The user answered a question or sent a message (ADR 0083).
     Answered(super::chat_approval::Reply),
     /// A tool is about to write these absolute paths.
     Edit { paths: Vec<PathBuf> },

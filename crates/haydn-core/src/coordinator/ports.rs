@@ -173,7 +173,7 @@ pub trait Records {
     /// Everything recorded for a run, from any session, with the model
     /// records of the sessions it came from, oldest first (ADR 0074).
     fn run_events(&self, run: &str) -> Result<Vec<SessionRecord>>;
-    /// Every approval request kept, oldest first (ADR 0072).
+    /// Every approval request kept, oldest first (ADR 0083).
     fn chat_approvals(&self) -> Result<Vec<super::chat_approval::ChatApproval>>;
 }
 

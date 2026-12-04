@@ -1,4 +1,4 @@
-//! Who confirms an operator action (ADR 0072): the user at a terminal, or,
+//! Who confirms an operator action (ADR 0083): the user at a terminal, or,
 //! where the command has none and a host announced that it reports the
 //! user's replies, the user in the chat.
 

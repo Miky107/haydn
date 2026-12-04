@@ -1,4 +1,4 @@
-//! Operator confirmation in the chat (ADR 0072).
+//! Operator confirmation in the chat (ADR 0083).
 //!
 //! An operator-authority command needs the operator, who is normally at a
 //! terminal. Where the command has none, it refuses with an approval

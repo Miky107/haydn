@@ -295,7 +295,7 @@ enum Command {
         skills: bool,
         /// The host reports what the user answers and types to
         /// `user-prompt-submit` and `post-tool-use`, so an operator action
-        /// can be confirmed in the chat (ADR 0072).
+        /// can be confirmed in the chat (ADR 0083).
         #[arg(long)]
         answers: bool,
         /// The run store; defaults to $HAYDN_RUN_STORE, then the usual path.

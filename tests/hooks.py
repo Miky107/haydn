@@ -698,7 +698,7 @@ class DetectorTests(unittest.TestCase):
         self.assertNotIn("haydn log", self.hook("session-start", start)[1] or "")
 
 
-    # Operator confirmation in the chat (ADR 0072)
+    # Operator confirmation in the chat (ADR 0083)
 
     def chat_ready(self):
         """A run in a repository whose host announced that it reports the user's replies."""

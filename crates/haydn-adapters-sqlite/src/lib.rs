@@ -256,7 +256,7 @@ fn format_13(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
 }
 
 /// Requests for the user's approval of an operator action, and the answers
-/// (ADR 0072). Text of the action, never file content.
+/// (ADR 0083). Text of the action, never file content.
 fn format_14(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
     tx.execute_batch(
         "CREATE TABLE chat_approvals(id TEXT PRIMARY KEY, digest TEXT NOT NULL, word TEXT NOT NULL,
