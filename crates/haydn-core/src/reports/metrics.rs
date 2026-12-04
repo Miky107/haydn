@@ -232,6 +232,15 @@ impl Report {
     }
 }
 
+/// Scores that measure how well tests cover code, which the adapter shell is
+/// exempt from.
+fn coverage_derived(name: &str) -> bool {
+    name == "crap"
+        || ["coverage", "mutation", "uncovered"]
+            .iter()
+            .any(|kind| name.starts_with(kind))
+}
+
 fn label(unit: &Unit) -> String {
     format!("{}::{}", unit.path, unit.symbol.join("::"))
 }
@@ -402,6 +411,11 @@ pub(super) fn compare(
             let Some(bar) = context.bars.score(name) else {
                 continue;
             };
+            // Adapter code is judged by running the real artifact, not by
+            // coverage or mutation bars (ADR 0099).
+            if coverage_derived(name) && context.quality.exempt(&unit.path) {
+                continue;
+            }
             // Uncovered sites owe no improvement, only no new ones.
             let held = name == super::UNCOVERED && was.is_some_and(|was| *now <= was);
             if *now <= bar || held || was.is_some_and(|was| *now < was) {
@@ -507,6 +521,7 @@ mod tests {
             &Context {
                 changed,
                 bars: &Default::default(),
+                quality: &Default::default(),
             },
         )
         .unwrap()
@@ -620,7 +635,8 @@ mod tests {
                 &report_from("other", json!([unit("f", 3)])),
                 &Context {
                     changed: &Default::default(),
-                    bars: &Default::default()
+                    bars: &Default::default(),
+                    quality: &Default::default(),
                 }
             )
             .is_err()
@@ -667,6 +683,40 @@ mod tests {
     }
 
     #[test]
+    fn an_adapter_path_is_exempt_from_the_coverage_bar_but_not_the_complexity_bar() {
+        let measured = |score: &str| {
+            json!([{"symbol": ["f"], "span": {"start_line": 1, "end_line": 9},
+                    "scores": {score: 14}}])
+        };
+        let changed = lines::Changed::from([("src/a".to_owned(), vec![(3, 3)])]);
+        let policy = crate::quality::Policy::new(
+            None,
+            Some(&crate::quality::QualityTable {
+                adapters: vec!["src/**".into()],
+            }),
+        )
+        .unwrap();
+        let debts = |score: &str, quality: &crate::quality::Policy| {
+            let base = report(measured(score));
+            compare(
+                &base,
+                &base,
+                &Context {
+                    changed: &changed,
+                    bars: &Default::default(),
+                    quality,
+                },
+            )
+            .unwrap()
+            .debts
+            .len()
+        };
+        assert_eq!(debts("crap", &Default::default()), 1);
+        assert_eq!(debts("crap", &policy), 0);
+        assert_eq!(debts("cyclomatic", &policy), 1);
+    }
+
+    #[test]
     fn a_score_without_a_bar_owes_nothing_beyond_the_regression_rule() {
         let base = report(json!([spanned("f", 1, 9, 5)]));
         let changed = lines::Changed::from([("src/a".to_owned(), vec![(1, 9)])]);
@@ -693,6 +743,7 @@ mod tests {
         let context = Context {
             changed: &changed,
             bars: &lenient,
+            quality: &Default::default(),
         };
         assert!(
             compare(&candidate, &candidate, &context)

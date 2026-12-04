@@ -239,6 +239,7 @@ mod tests {
             &Context {
                 changed,
                 bars: &Default::default(),
+                quality: &Default::default(),
             },
         )
         .unwrap();
@@ -306,6 +307,7 @@ mod tests {
         let context = Context {
             changed: &Default::default(),
             bars: &Default::default(),
+            quality: &Default::default(),
         };
         assert!(compare(&report("d", json!([])), &report("e", json!([])), &context).is_err());
         assert!(parse("{\"schema_version\":2,\"tool\":{\"name\":\"d\"},\"pairs\":[]}").is_err());

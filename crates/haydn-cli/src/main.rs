@@ -6353,7 +6353,8 @@ fn run(cli: Cli) -> Result<()> {
                     require: require.map(Into::into),
                     examples: examples.map(|path| haydn_core::quality::Examples {
                         path,
-                        format: examples_format.map_or(haydn_core::quality::ExamplesFormat::Csv, Into::into),
+                        format: examples_format
+                            .map_or(haydn_core::quality::ExamplesFormat::Csv, Into::into),
                         expect: expect.unwrap_or_default(),
                     }),
                 },

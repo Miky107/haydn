@@ -316,6 +316,7 @@ mod tests {
             &Context {
                 changed,
                 bars: &Default::default(),
+                quality: &Default::default(),
             },
         )
         .unwrap()
@@ -416,7 +417,8 @@ mod tests {
                 &other,
                 &Context {
                     changed: &Default::default(),
-                    bars: &Default::default()
+                    bars: &Default::default(),
+                    quality: &Default::default(),
                 }
             )
             .is_err()

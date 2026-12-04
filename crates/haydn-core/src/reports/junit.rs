@@ -100,6 +100,7 @@ mod tests {
             &Context {
                 changed: &Default::default(),
                 bars: &Default::default(),
+                quality: &Default::default(),
             },
         )
     }
@@ -199,6 +200,7 @@ mod bar_tests {
         let mut context = Context {
             changed: &Default::default(),
             bars: &Bars::default(),
+            quality: &Default::default(),
         };
         let parts = compare(&base, &candidate, &context);
         assert_eq!(parts.debts.len(), 1);
@@ -221,6 +223,7 @@ mod bar_tests {
             &Context {
                 changed: &Default::default(),
                 bars: &Bars::default(),
+                quality: &Default::default(),
             },
         );
         assert_eq!(parts.totals.lower["failed"], 1.0);

@@ -17,8 +17,8 @@ pub mod junit;
 pub mod lcov;
 pub mod lines;
 pub mod metrics;
-pub mod properties;
 pub mod pairs;
+pub mod properties;
 pub mod sarif;
 mod xml;
 
@@ -201,6 +201,8 @@ pub struct Context<'a> {
     /// The candidate lines the change touched, by path.
     pub changed: &'a lines::Changed,
     pub bars: &'a Bars,
+    /// The adapter shell: exempt from the coverage and mutation bars (ADR 0099).
+    pub quality: &'a crate::quality::Policy,
 }
 
 /// Something a touched unit still owes: above the bar and not better than

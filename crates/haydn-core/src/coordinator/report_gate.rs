@@ -403,6 +403,7 @@ fn evaluate(
                         &reports::Context {
                             changed: &changed,
                             bars: &run.report_bars,
+                            quality: &run.quality,
                         },
                     )
                 });
