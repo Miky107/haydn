@@ -107,8 +107,26 @@ pub fn revise_policy(
             "the requested policy tree is the current policy tree",
         ));
     }
-    operator.require_available()?;
     let change = plan_policy_change(context.repositories, &run, &policy_tree)?;
+    // A property a formal lever no longer declares is a rule nobody checks
+    // any more: say why it went before the operator is asked (ADR 0087).
+    let removed_properties =
+        super::properties::removed(&run.bindings, &change.discovery.verifications);
+    let missing = super::properties::undecided(
+        &removed_properties,
+        &super::properties::decisions(&conn.run_events(&run.id)?),
+    );
+    if !missing.is_empty() {
+        let names: Vec<String> = missing
+            .iter()
+            .map(|(verifier, property)| format!("{verifier}/{property}"))
+            .collect();
+        return Ok(super::reject(format!(
+            "the revision removes or renames {}, which no logged decision names; run `haydn log --kind decision \"PROPERTY no longer holds because ...\" --because \"why the rule is gone\"` for each, then ask the operator to adopt the policy again",
+            names.join(", ")
+        )));
+    }
+    operator.require_available()?;
     let conflicts: Vec<_> = change
         .discovery
         .conflicts
@@ -116,7 +134,7 @@ pub fn revise_policy(
         .map(|conflict| &conflict.verifier)
         .collect();
     let presentation = format!(
-        "Confirm policy revision for the selected run.\nRepository: {:?}\nRun: {}\nRevision: {}\nScope: {:?}\nCurrent policy tree: {}\nRequested policy tree: {} ({:?})\nReason: {:?}\nAdded verifiers: {:?}\nRemoved verifiers: {:?}\nChanged verifiers: {:?}\nVerifiers pending a policy conflict: {:?}\nRetiring attempts: {:?}\nAttempts to reconcile: {:?}",
+        "Confirm policy revision for the selected run.\nRepository: {:?}\nRun: {}\nRevision: {}\nScope: {:?}\nCurrent policy tree: {}\nRequested policy tree: {} ({:?})\nReason: {:?}\nAdded verifiers: {:?}\nRemoved verifiers: {:?}\nRemoved properties: {:?}\nChanged verifiers: {:?}\nVerifiers pending a policy conflict: {:?}\nRetiring attempts: {:?}\nAttempts to reconcile: {:?}",
         run.repository,
         run.id,
         revision,
@@ -127,6 +145,7 @@ pub fn revise_policy(
         reason,
         change.added_verifiers,
         change.removed_verifiers,
+        removed_properties,
         change.changed_verifiers,
         conflicts,
         change.retired_attempts,
