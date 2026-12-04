@@ -42,7 +42,7 @@ def run_one(plan, task, base_passing, spec, repeat, runner, package, root, work_
     key = f"{task.id}__{spec['name']}__{repeat}"
     directory = worktree.prepare(task.repo, task.base, work_root, key)
     try:
-        base = worktree.head(directory)
+        base = arm_module.apply_text(spec, task.id, directory, worktree.head(directory))
         plugin = arm_module.plugin_dir(spec, package, root)
         request = RunRequest(task.id, spec, arm_module.final_prompt(spec, task.prompt), directory, plugin,
                              plan["model"], Budget(plan["budget"]["max_usd"], plan["budget"]["timeout_seconds"]),

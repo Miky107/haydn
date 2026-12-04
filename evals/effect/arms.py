@@ -9,6 +9,11 @@
     one-line     no plugin; the task prompt ends with ONE_LINE.
     noise:ARM    a second, independent run of ARM, to measure the noise floor.
     ablation:ID  the plugin with a skill or a section removed (`effect ablate`).
+    text:NAME=DIR  the project's own agent text changed: before the run, DIR/<task id>.patch
+                 is applied to the task's worktree and becomes the base the run is scored
+                 against, so the patch is never counted as the agent's change. A task
+                 with no patch in DIR runs unchanged. No plugin: it is a condition of the
+                 text (pruned, pruned plus enforcement), not of Haydn.
 """
 import hashlib
 import json
@@ -17,7 +22,7 @@ import re
 import shutil
 import tempfile
 
-from . import home as store
+from . import home as store, worktree
 
 ONE_LINE = "Make the smallest change that fixes the issue, and nothing more."
 KINDS = ("full", "none", "placebo", "one-line")
@@ -175,12 +180,17 @@ def build_ablation(package, root, skill, section=None):
 
 def parse(text, root):
     """An arm spec from a command-line word: full, none, placebo, one-line,
-    noise:ARM or ablation:ID. `noise` is resolved against the other specs later."""
+    noise:ARM, ablation:ID or text:NAME=DIR. `noise` is resolved against the other specs later."""
     kind, _, rest = text.partition(":")
     if kind in KINDS and not rest:
         return {"name": kind, "kind": kind}
     if kind == "noise" and rest:
         return {"name": f"{rest}-noise", "kind": "noise", "of": rest}
+    if kind == "text" and "=" in rest:
+        name, _, directory = rest.partition("=")
+        if not (name and Path(directory).is_dir()):
+            raise ArmError(f"text arm {text!r}: use text:NAME=DIR with DIR holding one TASK-ID.patch per task")
+        return {"name": f"text-{name}", "kind": "text", "patches": str(Path(directory).resolve())}
     if kind == "ablation" and rest:
         record = ablation_dir(root, rest) / "arm.json"
         if not record.is_file():
@@ -188,7 +198,7 @@ def parse(text, root):
         data = json.loads(record.read_text(encoding="utf-8"))
         return {"name": f"ablation-{rest}", "kind": "ablation", "ablation": rest,
                 "plugin": data["plugin"], "plugin_hash": data["plugin_hash"]}
-    raise ArmError(f"unknown arm {text!r}: use full, none, placebo, one-line, noise:ARM or ablation:ID")
+    raise ArmError(f"unknown arm {text!r}: use full, none, placebo, one-line, noise:ARM, ablation:ID or text:NAME=DIR")
 
 
 def resolve(texts, package, root):
@@ -209,6 +219,8 @@ def resolve(texts, package, root):
     for spec in specs:
         base = by_name[spec["of"]] if spec["kind"] == "noise" else spec
         spec["haydn"] = base["kind"] in ("full", "ablation")
+        if base["kind"] == "text":
+            spec["patches"], spec["patches_hash"] = base["patches"], patches_hash(base["patches"])
         spec["suffix"] = ONE_LINE if base["kind"] == "one-line" else ""
         if base["kind"] == "full":
             spec["plugin_hash"] = store.tree_hash(package)
@@ -219,6 +231,24 @@ def resolve(texts, package, root):
         else:
             spec["plugin_hash"] = None
     return specs
+
+
+def patches_hash(directory):
+    return store.tree_hash(directory)
+
+
+def apply_text(spec, task_id, directory, base):
+    """Apply this arm's patch for the task and return what the run is scored
+    against: the patched tree (a tree hash), or `base` when the arm changes nothing."""
+    source = spec.get("patches")
+    if not source:
+        return base
+    patch = Path(source) / f"{task_id}.patch"
+    if not patch.is_file():
+        return base
+    worktree.git(directory, "apply", "--whitespace=nowarn", str(patch))
+    worktree.git(directory, "add", "-A")
+    return worktree.git(directory, "write-tree").strip()
 
 
 def placebo_hash(package):

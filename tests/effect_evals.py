@@ -653,6 +653,40 @@ class MeasureTests(Experiment):
             self.assertIsNone(plugin)
             self.assertNotIn("hidden_cart", prompt)
 
+    def test_a_text_arm_patches_the_worktree_and_is_not_scored_as_the_agents_change(self):
+        patches = self.tmp / "pruned"
+        patches.mkdir()
+        for name in self.TASKS:
+            (patches / f"{name}.patch").write_text(
+                "diff --git a/AGENTS.md b/AGENTS.md\nnew file mode 100644\n--- /dev/null\n+++ b/AGENTS.md\n"
+                "@@ -0,0 +1,2 @@\n+Prefer small steps.\n+Run the tests.\n")
+        seen = []
+
+        class Spy(fake.FakeRunner):
+            def run(self, request):
+                seen.append((request.arm["name"], (request.worktree / "AGENTS.md").is_file(), request.plugin))
+                return super().run(request)
+
+        arm = f"text:pruned={patches}"
+        plan_id = self.plan(arms=("none", arm))
+        plan = plan_module.load(self.home, plan_id)
+        self.assertEqual(plan["contrasts"], [{"a": "text-pruned", "b": "none", "role": "ablation"}])
+        self.assertEqual(plan["arms"][1]["patches_hash"], store.tree_hash(patches))
+        self.assertFalse(plan["arms"][1]["haydn"])
+        behaviors = {(None, "none"): fake.Behavior(self.patch, cost=1.0), (None, "text-pruned"): fake.Behavior(self.patch, cost=1.0)}
+        self.assertEqual(self.run_plan(plan_id, Spy(behaviors)), 0, self.output)
+        self.assertEqual(sorted((name, present) for name, present, _ in seen),
+                         [("none", False)] * 2 + [("text-pruned", True)] * 2)
+        self.assertTrue(all(plugin is None for _, _, plugin in seen))
+        records = [json.loads(path.read_text()) for path in (self.home / "runs" / plan_id).glob("*.json")]
+        for record in records:
+            self.assertNotIn("AGENTS.md", [item["path"] for item in record["files"]], record["arm"])
+        self.assertEqual({r["nontest_lines"] for r in records if r["arm"] == "text-pruned"},
+                         {r["nontest_lines"] for r in records if r["arm"] == "none"})
+        (patches / "t1.patch").write_text("changed\n")
+        self.assertNotEqual(self.run_plan(plan_id, Spy(behaviors)), 0)
+        self.assertIn("patches behind arm text-pruned", "\n".join(self.output))
+
     def test_a_cut_is_inconclusive_when_the_discordant_pairs_cannot_detect_a_fall(self):
         self.assertEqual(self.cli("ablate", "--skill", "build", "--section", "Record before you edit",
                                   "--package", str(self.plugin)), 0, self.output)

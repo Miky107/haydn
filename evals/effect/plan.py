@@ -42,6 +42,8 @@ def contrasts(specs):
                       for other in ("none", "placebo", "one-line") if other in names]
         if spec["kind"] == "ablation" and "full" in names:
             pairs.append((spec["name"], "full", "ablation"))
+        if spec["kind"] == "text":
+            pairs.append((spec["name"], "none", "ablation"))
         if spec["kind"] == "noise":
             pairs.append((spec["of"], spec["name"], "noise"))
     return [{"a": a, "b": b, "role": role} for a, b, role in pairs]
@@ -116,4 +118,6 @@ def mismatches(plan, task_dir, package, runner):
     for spec in plan["arms"]:
         if arm_module.current_hash(spec, package) != spec["plugin_hash"]:
             found.append(f"the plugin behind arm {spec['name']} has changed since the plan was written")
+        if spec.get("patches") and arm_module.patches_hash(spec["patches"]) != spec["patches_hash"]:
+            found.append(f"the patches behind arm {spec['name']} have changed since the plan was written")
     return found

@@ -49,7 +49,7 @@ def parser():
     plan.add_argument("--name", required=True)
     plan.add_argument("--tasks", type=Path, required=True)
     plan.add_argument("--arm", action="append", required=True,
-                      help="full, none, placebo, one-line, noise:ARM or ablation:ID (repeatable)")
+                      help="full, none, placebo, one-line, noise:ARM, ablation:ID or text:NAME=DIR (repeatable)")
     plan.add_argument("--model", required=True)
     plan.add_argument("--budget-usd", type=float, required=True, help="cap per run")
     plan.add_argument("--timeout-seconds", type=int, default=1800)
