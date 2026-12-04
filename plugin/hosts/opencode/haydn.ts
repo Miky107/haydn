@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 // Translates opencode events into the hook payload `haydn hook` reads
 // (tests/fixtures/hooks/opencode.json) and runs the skills' wrapper. One
@@ -6,7 +7,7 @@ import { fileURLToPath } from "node:url";
 // point and `server` the 1.x one; each calls the same `behaviour`.
 
 const executable = fileURLToPath(new URL("../skills/haydn/scripts/haydn", import.meta.url));
-const root = fileURLToPath(new URL("..", import.meta.url));
+const root = dirname(dirname(dirname(dirname(executable))));
 const tools: Record<string, string> = { edit: "Edit", write: "Write", patch: "apply_patch", shell: "Bash", bash: "Bash" };
 // What a finished tool call records: an edit, or a skill the `skill` tool loaded.
 const edits = new Set(["edit", "write", "patch"]);

@@ -1264,7 +1264,7 @@ exit "$failed"
             self.assertNotEqual(fixture.cli("store", "upgrade", "--store", copy, check=False).returncode, 0)
 
             with sqlite3.connect(fixture.store) as connection:
-                connection.execute("PRAGMA user_version=13")
+                connection.execute("PRAGMA user_version=99")
             connection.close()
             newer = fixture.store.read_bytes()
             self.assertEqual(json.loads(store("status").stdout)["compatibility"], "newer")

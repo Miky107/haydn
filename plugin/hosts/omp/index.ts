@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { spawnSync } from "node:child_process";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 // The extension runs the same wrapper the skills use, so discovery sees the
 // same instruction files on every host. It passes the arguments through
@@ -84,7 +85,7 @@ export default function (pi: ExtensionAPI) {
   const tools: Record<string, string> = { edit: "Edit", write: "Write", bash: "Bash" };
   // `skills`: this host reports skill loads (a `read` of `skill://NAME`), so
   // a stop can say which skills a reply names without loading them.
-  const root = fileURLToPath(new URL(".", import.meta.url));
+  const root = dirname(dirname(dirname(dirname(executable))));
   const decide = (event: "stop" | "pre-tool-use" | "post-tool-use" | "session-start", payload: Record<string, unknown>): Verdict | undefined => {
     const store = process.env.HAYDN_RUN_STORE;
     const argv = ["hook", event, ...(store ? ["--store", store] : []), ...(event === "stop" ? ["--skills"] : [])];
