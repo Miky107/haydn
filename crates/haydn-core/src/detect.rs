@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::kinds::WorkKind;
+use crate::protocol;
 
 /// What a detector asks the host to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,6 +205,10 @@ pub enum Observation {
         /// The host's identifier of the launching call, which names the agent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call: Option<String>,
+        /// The packet hashes the launch's prompt carried (ADR 0098); the
+        /// prompt itself is never kept.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        packet_hashes: Vec<String>,
     },
     /// The model a session runs, as its host reported at a start.
     Model { model: String },
@@ -934,41 +939,66 @@ pub fn role_for(description: &str) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
-/// A delegation launched without a Haydn role while a run is bound. The
-/// same advice is given once per session: a second delegation that fits the
-/// same role hears nothing more.
+/// What a delegation's launch carried, for the prompt lint (ADR 0098).
+pub struct Launch<'a> {
+    pub model: Option<&'a str>,
+    /// Read at the hook and never kept.
+    pub prompt: &'a str,
+}
+
+/// A delegation under a bound run: one launched without a Haydn role is
+/// pointed to one, and one launched for a Haydn step is linted. A lint
+/// warning never blocks. The role advice is given once per
+/// session and role: a second delegation that fits the same role hears
+/// nothing more.
 pub fn generic_delegate(
     situation: &Situation,
     events: &[Event],
     subagent_type: Option<&str>,
     description: &str,
+    launch: &Launch,
+    earlier: &mut dyn FnMut() -> Option<String>,
 ) -> Verdict {
     const SELF: Detector = Detector::GenericDelegate;
     let generic = subagent_type.is_none_or(|kind| matches!(kind.trim(), "" | "general-purpose"));
-    let Some(run) = situation.run().filter(|_| generic) else {
+    let haydn_role = subagent_type
+        .is_some_and(|kind| role_names().any(|name| kind.rsplit(':').next() == Some(name)));
+    let Some(run) = situation.run().filter(|_| generic || haydn_role) else {
         return Verdict::allow(SELF);
     };
     let role = role_for(description);
     let scope = format!("{}:{}", run.id, role.unwrap_or("any"));
-    if events.iter().any(|event| event.decided(SELF, &scope)) {
-        return Verdict::allow(SELF);
-    }
-    let roles = ROLES
-        .iter()
-        .map(|(name, _)| format!("`{name}`"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let advice = match role {
-        Some(role) => format!("this work fits `{role}`; launch it with that agent type"),
-        None => format!("launch it with the Haydn role that fits: {roles}"),
-    };
-    Verdict {
-        detector: SELF,
-        scope,
-        decision: Decision::Inject(format!(
+    let mut parts = Vec::new();
+    if generic && !events.iter().any(|event| event.decided(SELF, &scope)) {
+        let roles = ROLES
+            .iter()
+            .map(|(name, _)| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let advice = match role {
+            Some(role) => format!("this work fits `{role}`; launch it with that agent type"),
+            None => format!("launch it with the Haydn role that fits: {roles}"),
+        };
+        parts.push(format!(
             "Haydn run {} is open, and this delegated agent has no Haydn role: {advice}, so it works within the run's criteria and scope.",
             run.id
-        )),
+        ));
+    }
+    let advised = !parts.is_empty();
+    let warnings = protocol::lint(launch.model, launch.prompt, earlier);
+    if !warnings.is_empty() {
+        parts.push(format!(
+            "Check this delegation before it runs: {}.",
+            warnings.join("; ")
+        ));
+    }
+    if parts.is_empty() {
+        return Verdict::allow(SELF);
+    }
+    Verdict {
+        detector: SELF,
+        scope: if advised { scope } else { String::new() },
+        decision: Decision::Inject(parts.join(" ")),
     }
 }
 
@@ -1425,6 +1455,36 @@ mod tests {
         assert!(cited_without_loading(&situation, &[], reply, None).allows());
     }
 
+    /// A delegation with a model and a clean prompt, so only the role matters.
+    fn delegate(situation: &Situation, kind: Option<&str>, description: &str) -> Verdict {
+        let launch = Launch {
+            model: Some("opus"),
+            prompt: "Do the task.",
+        };
+        generic_delegate(situation, &[], kind, description, &launch, &mut || None)
+    }
+
+    #[test]
+    fn a_haydn_role_launch_is_linted_and_only_warned() {
+        let situation = bound(vec![], false, "t");
+        let run = |kind: Option<&str>, model, prompt: &str| {
+            let launch = Launch { model, prompt };
+            generic_delegate(&situation, &[], kind, "Review", &launch, &mut || None)
+        };
+        assert!(run(Some("haydn:haydn-reviewer"), Some("opus"), "Review it.").allows());
+        let unmodeled = run(Some("haydn-reviewer"), None, "Review it.");
+        assert!(message(&unmodeled).contains("no model"));
+        assert!(matches!(unmodeled.decision, Decision::Inject(_)));
+        let leading = run(
+            Some("haydn-reviewer"),
+            Some("opus"),
+            "Review it. Don't flag naming.",
+        );
+        assert!(message(&leading).contains("prejudges"));
+        // Not a Haydn step: no lint.
+        assert!(run(Some("Explore"), None, "don't flag").allows());
+    }
+
     #[test]
     fn the_same_delegation_advice_is_given_once_per_session() {
         let situation = bound(vec![], false, "t");
@@ -1453,25 +1513,20 @@ mod tests {
     fn a_generic_delegate_under_a_run_is_pointed_to_a_role() {
         let situation = bound(vec![], false, "t");
         for kind in [None, Some("general-purpose"), Some("")] {
-            let verdict =
-                generic_delegate(&situation, &[], kind, "Review the diff for regressions");
+            let verdict = delegate(&situation, kind, "Review the diff for regressions");
             assert!(message(&verdict).contains("`haydn-reviewer`"), "{kind:?}");
             assert!(matches!(verdict.decision, Decision::Inject(_)));
             // The advice is kept per run and role, so it is not repeated.
             assert_eq!(verdict.scope, "run-1:haydn-reviewer");
         }
         assert!(
-            message(&generic_delegate(&situation, &[], None, "Fix the parser"))
-                .contains("`haydn-implementer`")
+            message(&delegate(&situation, None, "Fix the parser")).contains("`haydn-implementer`")
         );
-        assert!(
-            message(&generic_delegate(&situation, &[], None, "hello"))
-                .contains("`haydn-investigator`")
-        );
-        assert!(generic_delegate(&situation, &[], Some("haydn-reviewer"), "review").allows());
-        assert!(generic_delegate(&situation, &[], Some("Explore"), "find files").allows());
-        assert!(generic_delegate(&with(Binding::None, None), &[], None, "review").allows());
-        assert!(generic_delegate(&with(Binding::Ambiguous, None), &[], None, "review").allows());
+        assert!(message(&delegate(&situation, None, "hello")).contains("`haydn-investigator`"));
+        assert!(delegate(&situation, Some("haydn-reviewer"), "review").allows());
+        assert!(delegate(&situation, Some("Explore"), "find files").allows());
+        assert!(delegate(&with(Binding::None, None), None, "review").allows());
+        assert!(delegate(&with(Binding::Ambiguous, None), None, "review").allows());
     }
 
     #[test]
@@ -1853,11 +1908,13 @@ mod tests {
                 subagent_type: None,
                 model: None,
                 call: None,
+                packet_hashes: Vec::new(),
             },
             Observation::Agent {
                 subagent_type: Some("haydn-evaluator".to_owned()),
                 model: Some("opus".to_owned()),
                 call: Some("toolu_1".to_owned()),
+                packet_hashes: vec![format!("sha256:{}", "a".repeat(64))],
             },
             Observation::Model {
                 model: "opus-4".to_owned(),

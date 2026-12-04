@@ -96,7 +96,7 @@ pub fn family(model: &str) -> Option<&'static str> {
 }
 
 /// Whether a launched agent's kind says it reviews or evaluates.
-fn reviews(role: &str) -> bool {
+pub fn reviews(role: &str) -> bool {
     let role = role.to_lowercase();
     role.contains("reviewer") || role.contains("evaluator")
 }
@@ -140,6 +140,7 @@ pub fn identify<'a>(events: impl IntoIterator<Item = (&'a str, &'a Event)>) -> R
                 subagent_type: Some(role),
                 model,
                 call,
+                ..
             } if reviews(role) => {
                 identity.reviewer = Some(Actor {
                     session: (*session).to_owned(),
@@ -306,6 +307,7 @@ mod tests {
             subagent_type: Some(role.to_owned()),
             model: model.map(str::to_owned),
             call: Some(call.to_owned()),
+            packet_hashes: Vec::new(),
         })
     }
 

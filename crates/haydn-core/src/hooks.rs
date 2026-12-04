@@ -80,6 +80,10 @@ pub struct HookInput {
     /// The model the session runs, when the host says.
     #[serde(default)]
     pub model: Option<String>,
+    /// The host's file of this session's transcript, read only by the
+    /// delegation lint to tell a pasted history from a brief.
+    #[serde(default)]
+    pub transcript_path: Option<PathBuf>,
     /// What a tool returned; read only for the user's answers to a question.
     #[serde(default)]
     pub tool_response: Option<serde_json::Value>,
@@ -104,6 +108,9 @@ pub struct ToolInput {
     /// The model an `Agent` call asks for.
     #[serde(default)]
     model: Option<String>,
+    /// What an `Agent` call tells the agent; read by the delegation lint and never kept.
+    #[serde(default)]
+    prompt: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -175,6 +182,7 @@ impl HookInput {
                     subagent_type: input.subagent_type.clone(),
                     description: input.description.clone().unwrap_or_default(),
                     model: input.model.clone().filter(|model| !model.trim().is_empty()),
+                    prompt: input.prompt.clone().unwrap_or_default(),
                 }));
             }
             _ => return None,

@@ -1886,6 +1886,7 @@ mod tests {
             subagent_type: Some("haydn-adversary".to_owned()),
             model: None,
             call: None,
+            packet_hashes: Vec::new(),
         };
         let tx = store.begin()?;
         tx.save_session_event(&record("s1", "a1", Some("run"), agent()))?;

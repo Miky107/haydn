@@ -522,6 +522,7 @@ mod tests {
                     subagent_type: Some("haydn-reviewer".to_owned()),
                     model: None,
                     call: None,
+                    packet_hashes: Vec::new(),
                 },
             ),
             record(

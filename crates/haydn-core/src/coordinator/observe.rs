@@ -53,6 +53,8 @@ pub struct Observer<'a> {
     pub store_path: Option<&'a Path>,
     /// The paths a directory's working copy holds unresolved conflicts in.
     pub conflicts: &'a dyn Fn(&Path) -> Vec<String>,
+    /// The session's earlier text, when the host keeps a transcript.
+    pub transcript: &'a dyn Fn() -> Option<String>,
 }
 
 /// A hook event that is recorded rather than enforced.
@@ -67,6 +69,9 @@ pub enum Observed {
         description: String,
         /// The model the launch asks for, when it names one.
         model: Option<String>,
+        /// What the launch tells the agent: read for packet hashes and the
+        /// lint, never kept (ADR 0070).
+        prompt: String,
     },
     /// The agent claims to be done.
     Stopped { reply: Option<String> },
@@ -415,6 +420,7 @@ pub(super) fn observe(
         Observed::Delegate {
             subagent_type,
             model,
+            prompt,
             ..
         } => (
             call("agent", subagent_type.as_deref().unwrap_or_default()),
@@ -422,6 +428,7 @@ pub(super) fn observe(
                 subagent_type: subagent_type.clone(),
                 model: model.clone(),
                 call: observer.call.map(str::to_owned),
+                packet_hashes: crate::protocol::hashes_in(prompt),
             },
         ),
         Observed::Stopped { .. } => (
@@ -487,12 +494,18 @@ pub(super) fn observe(
         Observed::Delegate {
             subagent_type,
             description,
-            ..
+            model,
+            prompt,
         } => vec![detect::generic_delegate(
             &situation,
             &events,
             subagent_type.as_deref(),
             description,
+            &detect::Launch {
+                model: model.as_deref(),
+                prompt,
+            },
+            &mut || (observer.transcript)(),
         )],
         // A run whose policy does not hold stops holds none here either.
         Observed::Stopped { .. } if place.run.as_ref().is_some_and(|run| !run.hooks.stop) => {

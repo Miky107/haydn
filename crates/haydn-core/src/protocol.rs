@@ -289,7 +289,9 @@ pub fn next_step(round: u32, standings: &[Standing]) -> Next {
         .map(|s| s.id.clone())
         .collect();
     if !persisting.is_empty() {
-        return Next::Escalate { findings: persisting };
+        return Next::Escalate {
+            findings: persisting,
+        };
     }
     if round >= policy::MAX_ROUNDS {
         return Next::Escalate {
@@ -747,7 +749,10 @@ mod tests {
         let found = named(["downgrade e1.12: the plan said so"], &known);
         assert_eq!(found, BTreeSet::from(["e1.12".to_owned()]));
         assert!(named(["nothing here"], &known).is_empty());
-        assert_eq!(named(["(e1.1)"], &known), BTreeSet::from(["e1.1".to_owned()]));
+        assert_eq!(
+            named(["(e1.1)"], &known),
+            BTreeSet::from(["e1.1".to_owned()])
+        );
     }
 
     #[test]
@@ -829,7 +834,8 @@ mod tests {
         ]);
         assert!(same_model(4, &models).unwrap().contains("sonnet"));
         assert!(same_model(2, &models).is_none());
-        let stronger = BTreeMap::from([(1, vec!["sonnet".to_owned()]), (4, vec!["opus".to_owned()])]);
+        let stronger =
+            BTreeMap::from([(1, vec!["sonnet".to_owned()]), (4, vec!["opus".to_owned()])]);
         assert!(same_model(4, &stronger).is_none());
         // A round that reported no model says nothing.
         assert!(same_model(4, &BTreeMap::from([(1, vec!["sonnet".to_owned()])])).is_none());
@@ -844,7 +850,10 @@ mod tests {
             because: "the check covers it".to_owned(),
             check_passed: true,
         };
-        assert_eq!(unresolved(&items, &[verified.clone()], &[]), vec!["e1.cv2".to_owned()]);
+        assert_eq!(
+            unresolved(&items, &[verified.clone()], &[]),
+            vec!["e1.cv2".to_owned()]
+        );
         // A verification whose check did not pass resolves nothing.
         let failed = Decision {
             check_passed: false,
@@ -856,7 +865,10 @@ mod tests {
             because: "the packet scope excludes the consumer".to_owned(),
             check_passed: false,
         };
-        assert_eq!(unresolved(&items, &[scoped], &[]), vec!["e1.cv1".to_owned()]);
+        assert_eq!(
+            unresolved(&items, &[scoped], &[]),
+            vec!["e1.cv1".to_owned()]
+        );
         // Accepted needs the user's own answer to a question naming the item.
         let accepted = Decision {
             text: "e1.cv1 accepted".to_owned(),
@@ -867,7 +879,10 @@ mod tests {
         let ruling = Ruling {
             asked: "Accept e1.cv1 as unverified?".to_owned(),
         };
-        assert_eq!(unresolved(&items, &[], &[ruling]), vec!["e1.cv2".to_owned()]);
+        assert_eq!(
+            unresolved(&items, &[], &[ruling]),
+            vec!["e1.cv2".to_owned()]
+        );
     }
 
     #[test]
@@ -889,14 +904,24 @@ mod tests {
 
     #[test]
     fn a_prompt_that_repeats_the_transcript_is_a_pasted_history() {
-        let earlier: String = (0..400).map(|n| format!("step{n} ran and printed result{n} ")).collect();
-        let pasted: String = (0..300).map(|n| format!("step{n} ran and printed result{n} ")).collect();
+        let earlier: String = (0..400)
+            .map(|n| format!("step{n} ran and printed result{n} "))
+            .collect();
+        let pasted: String = (0..300)
+            .map(|n| format!("step{n} ran and printed result{n} "))
+            .collect();
         assert!(history_share(&pasted, &earlier) >= 95);
-        let fresh: String = (0..300).map(|n| format!("novel{n} sentence{n} tokens{n} ")).collect();
+        let fresh: String = (0..300)
+            .map(|n| format!("novel{n} sentence{n} tokens{n} "))
+            .collect();
         assert_eq!(history_share(&fresh, &earlier), 0);
         let mut transcript = || Some(earlier.clone());
         let warnings = lint(Some("opus"), &pasted, &mut transcript);
-        assert!(warnings.iter().any(|w| w.contains("repeats earlier session text")));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("repeats earlier session text"))
+        );
         assert!(lint(Some("opus"), &fresh, &mut transcript).is_empty());
     }
 

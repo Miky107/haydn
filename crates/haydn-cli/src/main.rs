@@ -6876,6 +6876,17 @@ fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
     Ok(input)
 }
 
+/// The tail of the session's transcript, for the delegation lint.
+fn read_transcript(path: Option<&Path>) -> Option<String> {
+    const TAIL: u64 = 16 * 1024 * 1024;
+    let mut file = std::fs::File::open(path?).ok()?;
+    let length = file.metadata().ok()?.len();
+    std::io::Seek::seek(&mut file, io::SeekFrom::Start(length.saturating_sub(TAIL))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(TAIL).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn hook(
     event: haydn_core::hooks::HookPoint,
     store: Option<PathBuf>,
@@ -6916,6 +6927,7 @@ fn hook(
         runner: &OciRunnerOptions,
         store_path: store.as_deref(),
         conflicts: &|directory| git::unmerged_paths(directory).unwrap_or_default(),
+        transcript: &|| read_transcript(input.transcript_path.as_deref()),
     };
     let verdict = coordinator::hook(
         &records,
