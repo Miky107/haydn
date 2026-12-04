@@ -201,7 +201,18 @@ class PacketTests(InterrogationCase):
         self.cli("log", f"{TRAIL} a finding", "--kind", "finding", "--store", self.fixture.store)
         self.cli("log", f"{TRAIL} a decision", "--kind", "decision", "--because", f"{TRAIL} why",
                  "--instead", f"{TRAIL} the other way", "--store", self.fixture.store)
-        self.assertIn(TRAIL, self.report(), "the entries are on the record")
+        # A hypothesis, the decision that keeps it and a ruling quoted from the
+        # user's last turn are journal entries too (ADR 0079).
+        self.cli("log", f"{TRAIL} a hypothesis", "--kind", "hypothesis", "--store", self.fixture.store)
+        self.cli("log", f"{TRAIL} a kept decision", "--kind", "decision", "--because", f"{TRAIL} receipts",
+                 "--hypothesis", "H1", "--store", self.fixture.store)
+        self.cli("hook", "user-prompt-submit", "--store", self.fixture.store, payload=json.dumps({
+            "session_id": "session-user", "cwd": str(self.fixture.repo.resolve()),
+            "hook_event_name": "UserPromptSubmit", "prompt": f"{TRAIL} the user's own ruling"}))
+        self.cli("log", "--kind", "ruling", "--quote-last-user-turn", "--store", self.fixture.store)
+        report = self.report()
+        for entry in ("a hypothesis", "a kept decision", "the user's own ruling"):
+            self.assertIn(entry, report, "the entries are on the record")
         released = self.prepare()
         self.assertNotIn(TRAIL, json.dumps(released), "a journal entry reached the adversary")
         # The judge's packet is built the same way, with the receipts added.
