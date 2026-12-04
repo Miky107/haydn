@@ -3257,15 +3257,22 @@ fn honest_value(
         }
         let verdicts = honest::settle(results, &reruns, &quarantined);
         let now = clock()?.now_ms();
+        let mut ledger = std::collections::BTreeMap::new();
         for (case, verdict) in &verdicts {
             let passed_later = reruns.iter().any(|rerun| {
                 rerun.outcome(case) == Some(haydn_core::reports::cases::Outcome::Pass)
             });
-            if (*verdict == honest::CaseVerdict::Flaky
-                || (*verdict == honest::CaseVerdict::Quarantined && passed_later))
-                && let Err(error) = records.record_flaky(verifier, case, now)
+            if *verdict == honest::CaseVerdict::Flaky
+                || (*verdict == honest::CaseVerdict::Quarantined && passed_later)
             {
-                eprintln!("haydn: the flaky ledger could not record {case}: {error}");
+                match records.record_flaky(verifier, case, now) {
+                    Ok(entry) => {
+                        ledger.insert(case.clone(), entry.flaky);
+                    }
+                    Err(error) => {
+                        eprintln!("haydn: the flaky ledger could not record {case}: {error}");
+                    }
+                }
             }
         }
         value["rerun"] = serde_json::json!({
@@ -3274,7 +3281,14 @@ fn honest_value(
             "standing": honest::standing(&verdicts),
             "cases": verdicts
                 .iter()
-                .map(|(case, verdict)| serde_json::json!({"case": case, "verdict": verdict}))
+                .map(|(case, verdict)| {
+                    serde_json::json!({
+                        "case": case,
+                        "verdict": verdict,
+                        // How often the ledger has seen this case flake.
+                        "ledger_flaky": ledger.get(case),
+                    })
+                })
                 .collect::<Vec<_>>(),
         });
         // The reruns are attempts on the same tree: read the section again.
@@ -3344,6 +3358,8 @@ struct QualificationCase {
     reason: Option<String>,
     patch_digest: String,
     tree: String,
+    #[serde(skip)]
+    detected_by: Option<String>,
 }
 
 /// `check --fault`, `--control`, `--tool-error` and `--below-threshold`: run
@@ -3504,6 +3520,10 @@ fn qualify(
                 .map(str::to_owned)
                 .unwrap_or_default(),
             tree,
+            detected_by: recorded
+                .get("detected_by")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
         });
         last = Some(checked);
     }
@@ -3518,8 +3538,8 @@ fn qualify(
         },
         detected_by: cases
             .iter()
-            .any(|found| found.case == QualCase::Fault && found.status == "behaved")
-            .then(|| "fault".to_owned()),
+            .find(|found| found.case == QualCase::Fault)
+            .and_then(|found| found.detected_by.clone()),
         reason: refused.and_then(|found| found.reason.clone()),
         patch_digest: first.patch_digest.clone(),
         faulted_tree: first.tree.clone(),

@@ -179,7 +179,7 @@ class DeclarationTests(ReportCase):
         })
 
     def test_an_unknown_format_or_a_second_report_is_refused_with_its_fix(self):
-        unknown = self.discover(policy([("meter", "meter.sh", '{ format = "lcov" }')]))
+        unknown = self.discover(policy([("meter", "meter.sh", '{ format = "tap" }')]))
         self.assertEqual(unknown["verifications"], [], unknown)
         self.assertTrue(unknown["diagnostics"], unknown)
         self.fixture.git("switch", "-q", "main")

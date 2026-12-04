@@ -272,6 +272,13 @@ pub fn classify(facts: &Facts<'_>) -> Option<Cause> {
     if facts.case_results {
         return Some(Cause::Diff);
     }
+    // The shell's own statuses for a command it could not execute or find.
+    if let Some(code @ (126 | 127)) = facts.exit_code {
+        return Some(Cause::Environment {
+            proof: Proof::Output,
+            detail: format!("exit status {code}: a command was not executable or not found"),
+        });
+    }
     let lowered = facts.output.to_lowercase();
     match MARKERS.iter().find(|marker| lowered.contains(*marker)) {
         Some(marker) => Some(Cause::Environment {
@@ -770,6 +777,15 @@ mod tests {
             Some(Cause::Diff)
         );
         assert_eq!(classify(&facts("", 0, false)), None);
+        // The shell's status for a command it could not run is inferred too.
+        assert!(matches!(
+            classify(&facts("", 127, false)),
+            Some(Cause::Environment {
+                proof: Proof::Output,
+                ..
+            })
+        ));
+        assert_eq!(classify(&facts("", 127, true)), Some(Cause::Diff));
     }
 
     #[test]

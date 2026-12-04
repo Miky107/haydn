@@ -115,7 +115,7 @@ pub(super) fn narrowed_only(run: &Run, verifier: &str, subject: Option<&str>) ->
     };
     let all = attempts(run, verifier, subject);
     all.iter()
-        .any(|attempt| !attempt.selection.is_empty() && pass(attempt))
+        .any(|attempt| !attempt.probe && !attempt.selection.is_empty() && pass(attempt))
         && !all
             .iter()
             .any(|attempt| attempt.selection.is_empty() && pass(attempt))

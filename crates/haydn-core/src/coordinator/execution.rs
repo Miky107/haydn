@@ -363,9 +363,22 @@ pub fn supervise(
         }
         Ok(())
     };
-    let error = execute()
-        .err()
-        .map(|error| LaunchError::Uncertain(error.to_string()));
+    let error = execute().err().map(|error| {
+        let error = error.to_string();
+        // A start the runtime refuses for a reason that is certain (no such
+        // executable, no image, no space) never ran the command (ADR 0092).
+        let certain = crate::honest::classify(&crate::honest::Facts {
+            exit_code: Some(1),
+            output: &error,
+            ..Default::default()
+        })
+        .is_some_and(|cause| cause.is_environment());
+        if certain {
+            LaunchError::Preparation(error)
+        } else {
+            LaunchError::Uncertain(error)
+        }
+    });
     observe_execution(
         store,
         context.clock,

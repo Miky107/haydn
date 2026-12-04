@@ -233,6 +233,17 @@ pub(super) fn attempt_eligible(
 ) -> Result<bool> {
     let bound = if attempt.source == ".haydn.toml" {
         bindings.contains(&attempt.binding)
+            || (!attempt.selection.is_empty()
+                && bindings.iter().any(|declared| {
+                    let select = declared
+                        .report
+                        .as_ref()
+                        .map(|report| report.select.as_slice())
+                        .unwrap_or_default();
+                    declared.id == attempt.binding.id
+                        && crate::honest::selected_argv(&declared.argv, select, &attempt.selection)
+                            .is_some_and(|argv| argv == attempt.binding.argv)
+                }))
     } else {
         attempt.binding.applies_to(scope)
     };

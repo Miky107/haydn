@@ -533,7 +533,11 @@ fn unverified(run: &Run, verifier: &str, subject: Option<&str>) -> &'static str 
         return super::honest_gate::NARROWED;
     }
     match super::honest_gate::shortfall(run, verifier, subject) {
-        Some(reason @ (super::honest_gate::HUNG | super::honest_gate::ENVIRONMENT)) => reason,
+        Some(
+            reason @ (super::honest_gate::HUNG
+            | super::honest_gate::ENVIRONMENT
+            | super::honest_gate::FLAKY),
+        ) => reason,
         _ => UNVERIFIED,
     }
 }
