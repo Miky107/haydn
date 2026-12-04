@@ -27,7 +27,7 @@ class DiscoveryTests(unittest.TestCase):
             })
             (fixture.repo / linked_guide).symlink_to(Path(guide).name)
             fixture.git("add", "--", linked_guide)
-            baseline = fixture.git("write-tree")
+            baseline = fixture.pinned(fixture.git("write-tree"))
             fixture.tree({guide: "# Mirror reconciliation\nRun `/bin/sh changed-guide.sh`.\n"})
             (fixture.repo / untracked_guide).write_text(f"Run `{command}`.\n")
             options = ("--scope", "modules/reference", "--intent", "reconciliation")
@@ -121,7 +121,7 @@ class DiscoveryTests(unittest.TestCase):
             link = fixture.repo / ".github/workflows/symlink.yml"
             link.symlink_to("checks.yml")
             fixture.git("add", "--", ".github/workflows/symlink.yml")
-            baseline = fixture.git("write-tree")
+            baseline = fixture.pinned(fixture.git("write-tree"))
             fixture.tree({"CONTRIBUTING.md": "# Complexity\nUse `make candidate-only`.\n"})
 
             result = discover(fixture, baseline, "--scope", "service/src", "--intent", "complexity")

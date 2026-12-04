@@ -76,23 +76,82 @@ _CONFIG = tempfile.TemporaryDirectory(prefix="haydn-test-config-")
 os.environ["XDG_CONFIG_HOME"] = _CONFIG.name
 
 
+def home_path(name):
+    """Where a file the repository used to carry lives in Haydn's home, or None.
+
+    The suites still name policy files as the snapshot places them (`.haydn.toml`,
+    `DIR/.haydn.toml`, `.haydn/FILE`); a snapshot is where the policy reader finds
+    them, and the home is where they are written.
+    """
+    if name == ".haydn.toml":
+        return "policy.toml"
+    if name.endswith("/.haydn.toml"):
+        return f"scopes/{name[:-len('/.haydn.toml')]}/policy.toml"
+    if name.startswith(".haydn/"):
+        return name[len(".haydn/"):]
+    return None
+
+
 class Fixture:
     def __init__(self, directory):
         self.repo = Path(directory) / "repo"
         self.repo.mkdir()
         self.store = Path(directory) / "state" / "runs.sqlite3"
+        # Each fixture has a Haydn home of its own; the suites run one fixture at a time.
+        self.data = Path(directory) / "data"
+        os.environ["XDG_DATA_HOME"] = str(self.data)
         self.git("init", "-q")
 
     def git(self, *argv):
         return subprocess.check_output(["/usr/bin/git", "-C", self.repo, *argv], text=True).strip()
 
-    def tree(self, files):
+    def home(self):
+        """The project's home directory, created."""
+        return Path(self.cli("home").stdout.strip())
+
+    def write_home(self, name, content):
+        path = self.home() / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    def adopt_home(self):
+        """Record the home's files as its next commit, as an operator's adoption does."""
+        home = self.home()
+        env = {**os.environ, "GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+               "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid"}
+
+        def git(*argv):
+            return subprocess.check_output(["/usr/bin/git", "-C", home, *argv], text=True, env=env).strip()
+
+        git("add", "-A")
+        tree = git("write-tree")
+        if tree != git("rev-parse", "HEAD^{tree}"):
+            git("update-ref", "HEAD", git("commit-tree", tree, "-p", "HEAD", "-m", "adopt"))
+            git("read-tree", "HEAD")
+
+    def pinned(self, project_tree):
+        """The snapshot a project tree pins: the home's last commit goes with it."""
+        return self.cli("home", "tree", "--ref", project_tree).stdout.strip()
+
+    def tree(self, files, adopt=True):
+        """The snapshot of the project's index and the home's files as they are now.
+
+        Files the repository used to carry go to the home, adopted unless `adopt`
+        is false, which leaves them a proposal; the rest are staged.
+        """
         for name, content in files.items():
+            target = home_path(name)
+            if target is not None:
+                self.write_home(target, content)
+                continue
             path = self.repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
             self.git("add", "--", name)
-        return self.git("write-tree")
+        if adopt:
+            self.adopt_home()
+        project = self.git("write-tree")
+        return self.cli("home", "tree", "--ref", f"{project}::home=working").stdout.strip()
 
     def cli(self, *argv, payload=None, check=True, env=None):
         return subprocess.run(
