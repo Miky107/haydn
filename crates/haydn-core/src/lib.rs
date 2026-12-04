@@ -29,6 +29,7 @@ pub mod performance;
 pub mod receipts;
 pub mod redact;
 pub mod relay;
+pub mod reports;
 pub mod repository;
 pub mod review;
 pub mod store;
