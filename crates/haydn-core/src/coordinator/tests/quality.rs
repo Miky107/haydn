@@ -67,6 +67,14 @@ fn a_survivor_stays_open_in_a_second_run_and_closes_when_a_later_run_kills_it() 
         result(&first, Vec::new(), vec![held.id.clone()]),
     );
     assert_eq!(later.open_elsewhere, 0);
+    assert_eq!(
+        later
+            .resolved
+            .iter()
+            .map(|done| (done.id.as_str(), done.how))
+            .collect::<Vec<_>>(),
+        vec![(held.id.as_str(), Resolution::Killed)]
+    );
     // Coming back reopens it.
     let again = record(&world, &first, result(&first, vec![held], Vec::new()));
     assert_eq!(again.open_elsewhere, 1);

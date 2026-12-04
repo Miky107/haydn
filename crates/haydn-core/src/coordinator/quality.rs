@@ -165,6 +165,22 @@ fn evaluate(
     extra: Option<&Mutation>,
 ) -> Result<Evaluated> {
     let mut history = stored(records, project)?;
+    // Survivors this result kills close by the mutation itself; they are
+    // named in the outcome, never stored a second time.
+    let killed: Vec<Resolved> = extra
+        .map(|extra| {
+            standing(&entries(&history))
+                .into_iter()
+                .filter(|held| held.resolved.is_none() && extra.killed.contains(&held.survivor.id))
+                .map(|held| Resolved {
+                    id: held.survivor.id,
+                    how: quality::Resolution::Killed,
+                    run: extra.run.clone(),
+                    reason: None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     if let Some(extra) = extra {
         history.push(Stored::Mutation(extra.clone()));
     }
@@ -193,6 +209,7 @@ fn evaluate(
     for item in &resolved {
         history.push(Stored::Resolved(item.clone()));
     }
+    resolved.extend(killed);
     Ok(Evaluated {
         standings: standing(&entries(&history)),
         resolved,
