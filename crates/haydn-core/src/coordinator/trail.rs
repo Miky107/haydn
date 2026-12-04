@@ -272,12 +272,15 @@ fn event_row(
             because,
             instead,
             attached,
-            tag: _,
+            ..
         } if own => row(
             match entry {
                 EntryKind::Note => "note",
                 EntryKind::Decision => "decision",
                 EntryKind::Finding => "finding",
+                // Hypotheses and rulings are recorded as observations of their own.
+                EntryKind::Hypothesis => "hypothesis",
+                EntryKind::Ruling => "ruling",
             },
             text.clone(),
             match (because, instead) {
@@ -500,6 +503,7 @@ mod tests {
                         result: Some(CheckResult::Failed),
                     },
                     tag: None,
+                    hypothesis: None,
                 },
             ),
             // Not part of the trail: a detector's note, another run's entry.
@@ -521,6 +525,7 @@ mod tests {
                     instead: None,
                     attached: Attached::default(),
                     tag: None,
+                    hypothesis: None,
                 },
             ),
             record(90, Some("r"), Observation::Report),
@@ -632,6 +637,7 @@ mod tests {
                 instead: None,
                 attached: Attached::default(),
                 tag: None,
+                hypothesis: None,
             },
         ));
         let text = render(&rows("r", &records, &[]), TrailFormat::Markdown);

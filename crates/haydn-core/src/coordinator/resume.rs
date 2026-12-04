@@ -188,6 +188,7 @@ fn decisions(journal: &[ports::SessionRecord], run: &str) -> Vec<DecisionLine> {
                 because,
                 instead,
                 hypothesis,
+                ..
             } => Some(DecisionLine {
                 text: text.clone(),
                 because: because.clone().unwrap_or_default(),

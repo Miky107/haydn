@@ -10,8 +10,8 @@
 
 use std::path::Path;
 
-use super::observe::place;
 use super::chat_approval::Reply;
+use super::observe::place;
 use super::ports::{Clock, RunnerOptions, SessionRecord};
 use super::status::{Actor, next_action};
 use super::*;

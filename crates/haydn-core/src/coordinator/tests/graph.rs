@@ -64,10 +64,13 @@ fn log(world: &World, run: &str, text: &str, tag: &str) {
         Some(run.to_owned()),
         LogEntry {
             kind: crate::detect::EntryKind::Finding,
-            text: text.into(),
+            text: Some(text.into()),
             because: None,
             instead: None,
             tag: Some(tag.into()),
+            criterion: None,
+            hypothesis: None,
+            quote_last_user_turn: false,
         },
         &|_| None,
     )
