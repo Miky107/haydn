@@ -195,18 +195,6 @@ pub struct Facts {
     pub elsewhere: BTreeSet<String>,
 }
 
-/// The text of a lesson as it is compared: lowercase, whitespace collapsed,
-/// without a final full stop.
-///
-/// This is the function `task/research-prevent` (`lessons::normalize`) and
-/// `task/haydn-home` (`operator::normalize`) both define. It is bridged here
-/// until one of them lands; the three are identical.
-pub fn normalize(text: &str) -> String {
-    let lowered = text.to_lowercase();
-    let words: Vec<&str> = lowered.split_whitespace().collect();
-    words.join(" ").trim_end_matches('.').to_owned()
-}
-
 /// The skill a requirement of a work kind (ADR 0072) is taught by.
 fn playbook_of(requirement: &str) -> Option<&'static str> {
     let kind = requirement.strip_prefix("kind:")?;
@@ -277,7 +265,7 @@ fn corrections(facts: &Facts, found: &mut Vec<Candidate>) {
         let mut evidence = vec![pointer(record), format!("note:{note}")];
         evidence.extend(repeats.iter().map(|earlier| format!("note:{earlier}")));
         let destination = match &lesson {
-            Some(text) if paths.is_empty() && facts.elsewhere.contains(&normalize(text)) => {
+            Some(text) if paths.is_empty() && facts.elsewhere.contains(&crate::operator::normalize(text)) => {
                 Destination::OperatorMemory
             }
             _ if !paths.is_empty() || !repeats.is_empty() => Destination::Prevent,
@@ -531,7 +519,7 @@ pub fn mined(
     ];
     let mut candidate = match kind {
         Mined::Correction => {
-            let destination = if paths.is_empty() && elsewhere.contains(&normalize(text)) {
+            let destination = if paths.is_empty() && elsewhere.contains(&crate::operator::normalize(text)) {
                 Destination::OperatorMemory
             } else if paths.is_empty() {
                 Destination::Playbook
@@ -1170,8 +1158,8 @@ pub fn add_rule(
         }
         None => RulesFile::default(),
     };
-    let same = normalize(&proposal.text);
-    file.rules.retain(|held| normalize(&held.text) != same);
+    let same = crate::operator::normalize(&proposal.text);
+    file.rules.retain(|held| crate::operator::normalize(&held.text) != same);
     file.backlog.retain(|held| held.candidate != candidate);
     match (&proposal.level, &proposal.check) {
         (Some(level), check) => file.rules.push(RuleEntry {
@@ -1187,12 +1175,6 @@ pub fn add_rule(
     }
     let header = "# Rules proposed by `haydn reflect`. Copy a [[rules]] entry into the project's policy and adopt it\n# with `revise-policy`; a [[backlog]] entry waits for a check, to be qualified with `haydn check --fault-from`.\n\n";
     Ok(header.to_owned() + &toml::to_string(&file)?)
-}
-
-/// The id the operator's memory gives a lesson: a digest of its normalized
-/// text.
-pub fn lesson_id(text: &str) -> String {
-    sha256_hex(normalize(text).as_bytes())[..32].to_owned()
 }
 
 /// The lessons one project's home keeps from its reflections: what
@@ -1221,7 +1203,7 @@ impl Sightings {
 
     /// With `text` added, once.
     pub fn with(mut self, text: &str) -> Self {
-        let id = lesson_id(text);
+        let id = crate::operator::lesson_id(text);
         if !self.lesson.iter().any(|seen| seen.id == id) {
             self.lesson.push(Seen {
                 id,

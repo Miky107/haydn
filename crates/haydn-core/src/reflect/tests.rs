@@ -1,5 +1,6 @@
 use super::*;
 use crate::detect::{Attached, Detector, FailedAttempt};
+use crate::operator::{lesson_id, normalize};
 
 fn record(key: &str, observation: Observation, tree: Option<&str>) -> Recorded {
     Recorded {

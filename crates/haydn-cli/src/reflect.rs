@@ -95,7 +95,7 @@ pub fn run(scope: Scope<'_>, action: Option<Action>) -> Result<()> {
             project
                 .lesson
                 .iter()
-                .map(|seen| reflect::normalize(&seen.text))
+                .map(|seen| haydn_core::operator::normalize(&seen.text))
         })
         .collect::<BTreeSet<_>>();
     let ledger_path = ledger_path(scope.store, &run)?;
@@ -366,7 +366,7 @@ fn plan(entry: &Entry, home: &git::home::Home, others: &[Sightings]) -> Result<P
                     content: promotion.counters,
                 });
             }
-            let mine = reflect::lesson_id(text);
+            let mine = haydn_core::operator::lesson_id(text);
             promoted = promotion
                 .promoted
                 .into_iter()
