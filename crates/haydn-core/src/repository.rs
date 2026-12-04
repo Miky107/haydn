@@ -124,6 +124,12 @@ pub trait RepositoryView: SnapshotReader {
         Err("this repository offers no history".into())
     }
 
+    /// The commit HEAD names, `None` before the first commit or when the
+    /// repository cannot say.
+    fn head(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     /// The checkout this view reads and the branch it has checked out.
     fn checkout(&self) -> Result<Option<crate::worktree::Checkout>> {
         Ok(None)

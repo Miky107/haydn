@@ -301,6 +301,21 @@ impl RepositoryView for Repository {
         Ok(())
     }
 
+    fn head(&self) -> Result<Option<String>> {
+        let Some(output) = git_unless(
+            &self.root,
+            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+            4096,
+            Some(1),
+        )?
+        else {
+            return Ok(None);
+        };
+        let commit = String::from_utf8(output)?.trim().to_owned();
+        validate_object(&commit)?;
+        Ok(Some(commit))
+    }
+
     fn checkout(&self) -> Result<Option<Checkout>> {
         let line = |bytes: Vec<u8>| -> Result<String> {
             Ok(String::from_utf8(bytes)?.trim_end_matches('\n').to_owned())

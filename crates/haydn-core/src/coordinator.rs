@@ -45,6 +45,7 @@ mod status;
 mod task;
 #[cfg(test)]
 mod tests;
+mod trail;
 mod unmet;
 
 use std::fmt::Write as _;
@@ -156,6 +157,7 @@ pub use standing::{Revocation, revoke_standing};
 pub use status::{NextAction, StatusReport, status};
 use task::{Decision, TaskRevision};
 pub use task::{decide, revise_task};
+pub use trail::{TrailFormat, render as render_trail, trail};
 
 use crate::gates::{GateClass, GateModes, HookPolicy};
 

@@ -473,6 +473,13 @@ enum Command {
         store: Option<PathBuf>,
         #[arg(long)]
         run: Option<String>,
+        /// Print the run's timeline instead: what its sessions edited,
+        /// loaded and launched, the checks with their results, the
+        /// approvals given in the chat and the journal, in time order.
+        #[arg(long)]
+        trail: bool,
+        #[arg(long, value_enum, default_value_t = TrailKind::Tsv, requires = "trail")]
+        format: TrailKind,
     },
     /// Write an entry to the run's journal, which the report shows. A
     /// decision is a reversible choice made instead of asking the user.
@@ -1378,6 +1385,21 @@ impl From<LogKind> for haydn_core::detect::EntryKind {
             LogKind::Note => Self::Note,
             LogKind::Decision => Self::Decision,
             LogKind::Finding => Self::Finding,
+        }
+    }
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum TrailKind {
+    Tsv,
+    Markdown,
+}
+
+impl From<TrailKind> for coordinator::TrailFormat {
+    fn from(kind: TrailKind) -> Self {
+        match kind {
+            TrailKind::Tsv => Self::Tsv,
+            TrailKind::Markdown => Self::Markdown,
         }
     }
 }
@@ -3461,11 +3483,23 @@ fn run(cli: Cli) -> Result<()> {
                 "files": files,
             }))
         }
-        Command::Report { store, run } => {
+        Command::Report {
+            store,
+            run,
+            trail,
+            format,
+        } => {
             let records = run_store(store)?;
             let context = run_context(&records)?;
             let here = std::env::current_dir()?;
             let run = coordinator::latest_run(context, &here, run)?;
+            if trail {
+                print!(
+                    "{}",
+                    coordinator::render_trail(&coordinator::trail(context, &run)?, format.into())
+                );
+                return Ok(());
+            }
             print!("{}", coordinator::report(context, &run)?);
             // The report is now one a stop can point to: file the tree it
             // was produced for. A failure to file it never fails the report.
@@ -3498,6 +3532,7 @@ fn run(cli: Cli) -> Result<()> {
                     because,
                     instead,
                 },
+                &|directory| git::snapshot_working_tree(directory).ok(),
             )?)
         }
         Command::Change {

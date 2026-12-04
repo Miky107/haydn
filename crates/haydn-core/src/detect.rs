@@ -85,6 +85,47 @@ impl EntryKind {
     }
 }
 
+/// How a check on a tree came out, as the decision trail states it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckResult {
+    Passed,
+    Failed,
+    /// The verifier's report is worse than the base's.
+    Regression,
+    /// The verifier's report could not be compared with the base's.
+    Incomparable,
+    /// The check ended without a verdict: a deadline, a cancellation.
+    Inconclusive,
+}
+
+impl CheckResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Regression => "regression",
+            Self::Incomparable => "incomparable",
+            Self::Inconclusive => "inconclusive",
+        }
+    }
+}
+
+/// What Haydn attached to a journal entry when it was written. The agent
+/// supplies the entry's words; none of this comes from it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attached {
+    /// The commit at HEAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The latest check receipt on the current tree: its attempt id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
+    /// That check's result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<CheckResult>,
+}
+
 /// What a host hook reported, reduced to names and paths.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -129,7 +170,14 @@ pub enum Observation {
         /// The alternative a decision did not take.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instead: Option<String>,
+        /// What Haydn found when the entry was written; the event's tree
+        /// is the working tree then.
+        #[serde(default)]
+        attached: Attached,
     },
+    /// A check finished on the event's tree. The attempt holds the receipt
+    /// and the result; the event puts it in time for the trail.
+    Check { verifier: String, attempt: String },
     /// A detector spoke for `scope`.
     Decision { detector: Detector, scope: String },
     /// A host announced at a session start that it reports the user's
@@ -147,6 +195,7 @@ impl Observation {
             Self::Stop => "stop",
             Self::Report => "report",
             Self::Journal { .. } => "journal",
+            Self::Check { .. } => "check",
             Self::Decision { .. } => "decision",
             Self::Answers => "answers",
             Self::Model { .. } => "model",
@@ -1037,6 +1086,7 @@ mod tests {
                 text: "keep the flag".to_owned(),
                 because: Some("callers use it".to_owned()),
                 instead: None,
+                attached: Attached::default(),
             }),
         ];
         assert!(unrecorded_choice(&situation, &recorded, reply).allows());
@@ -1048,6 +1098,7 @@ mod tests {
                 text: "keep the flag".to_owned(),
                 because: None,
                 instead: None,
+                attached: Attached::default(),
             }),
         ];
         assert!(!unrecorded_choice(&situation, &noted, reply).allows());
@@ -1074,6 +1125,7 @@ mod tests {
                 text: "c".to_owned(),
                 because: Some("b".to_owned()),
                 instead: None,
+                attached: Attached::default(),
             }),
         ];
         assert!(pending_reminders(&answered).iter().all(Verdict::allows));
@@ -1127,6 +1179,15 @@ mod tests {
                 text: "c".to_owned(),
                 because: Some("b".to_owned()),
                 instead: Some("i".to_owned()),
+                attached: Attached {
+                    commit: Some("c0".to_owned()),
+                    receipt: Some("a1".to_owned()),
+                    result: Some(CheckResult::Passed),
+                },
+            },
+            Observation::Check {
+                verifier: "unit".to_owned(),
+                attempt: "a1".to_owned(),
             },
             Observation::Decision {
                 detector: Detector::StaleReport,

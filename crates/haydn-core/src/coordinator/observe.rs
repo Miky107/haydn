@@ -499,11 +499,16 @@ fn clean(text: &str, limit: usize) -> Option<String> {
 
 /// Write `entry` to the journal of the run bound to `directory` or named,
 /// else to the checkout's, where the session's stop detector reads it.
+///
+/// Haydn attaches the evidence of the moment itself: the working tree
+/// (`working_tree` takes it), the commit at HEAD and the latest check on
+/// that tree with its result. Nothing in `entry` can set any of it.
 pub fn record_log(
     context: RunContext<'_>,
     directory: &Path,
     named: Option<String>,
     entry: LogEntry,
+    working_tree: &dyn Fn(&Path) -> Option<String>,
 ) -> Result<Logged> {
     const LIMIT: &str = "an entry, its reason and its alternative each take 1 to 500 characters, without control characters";
     let text = clean(&entry.text, 500).ok_or(LIMIT)?;
@@ -532,6 +537,19 @@ pub fn record_log(
         }
         None => None,
     };
+    let held = match &run {
+        Some(id) => {
+            Some(super::load_run(context.store.read()?.as_ref(), id)?.ok_or("unknown run")?)
+        }
+        None => None,
+    };
+    let tree = repository
+        .as_ref()
+        .and_then(|repository| working_tree(repository.root()));
+    let commit = repository
+        .as_ref()
+        .and_then(|repository| repository.head().ok().flatten());
+    let attached = super::trail::attach(held.as_ref(), commit, tree.as_deref());
     let tx = context.store.begin()?;
     if let Some(id) = &run
         && tx.run_state(id)?.is_none()
@@ -552,9 +570,10 @@ pub fn record_log(
                 text,
                 because,
                 instead,
+                attached,
             },
             repo,
-            tree: None,
+            tree,
             at_ms: context.clock.now_ms(),
         },
     })?;
@@ -579,6 +598,7 @@ pub(super) fn journal(records: &dyn Records, run: &str) -> Result<String> {
             text,
             because,
             instead,
+            ..
         } = record.event.observation
         else {
             continue;

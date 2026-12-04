@@ -633,6 +633,9 @@ pub(super) fn observe_execution(
         let receipt = attempt.receipt.clone();
         if changed {
             record_run(tx.as_ref(), clock, &mut run, "observation_recorded")?;
+            if finished && let Some(attempt) = run.attempts.iter().find(|a| a.id == attempt_id) {
+                super::trail::file_check(tx.as_ref(), clock, &run.id, attempt)?;
+            }
         }
         if finished {
             Disposition::Observed {
