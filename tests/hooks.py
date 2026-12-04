@@ -255,6 +255,27 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.shell("rm -rf notes.txt", ask=True)[0], "ask")
         self.assertEqual(self.shell("git status", ask=True)[0], "allow")
 
+    def test_a_hooks_table_that_does_not_parse_keeps_the_guard_and_asks_about_everything(self):
+        self.open(policy('[hooks]\ndeny_commands = "not a list"\n'))
+        for command in ("git status", "make deploy", "ls"):
+            decision, why = self.shell(command, ask=True)
+            self.assertEqual(decision, "ask", command)
+            self.assertIn("does not parse", why)
+        # A host that cannot ask denies, and the built-in guard still speaks first.
+        self.assertEqual(self.shell("git status")[0], "deny")
+        self.assertIn("can lose work", self.shell("git push -f", ask=True)[1])
+        payload = {"cwd": str(self.fixture.repo), "hook_event_name": "SessionStart", "source": "startup"}
+        started = self.fixture.cli("hook", "session-start", "--store", self.fixture.store,
+                                   payload=json.dumps(payload))
+        self.assertIn("does not parse", started.stderr)
+        self.assertEqual(started.stdout.count("does not parse"), 1)
+        # A readable table restores the usual behaviour.
+        other = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-hooks-")
+        self.addCleanup(other.cleanup)
+        self.fixture = Fixture(other.name)
+        self.open(policy('[hooks]\ndeny_commands = []\n'))
+        self.assertEqual(self.shell("git status", ask=True)[0], "allow")
+
     def test_only_the_operators_switch_turns_the_guard_off_for_a_run(self):
         self.open(policy("[hooks]\ndestructive_commands = false\n"))
         (self.fixture.repo / "notes.txt").write_text("work\n", encoding="utf-8")

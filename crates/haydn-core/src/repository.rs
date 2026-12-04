@@ -776,6 +776,17 @@ fn merge_policies(
             Ok(read) => read,
             Err(error) => {
                 discovery.diagnostics.push(format!("{source}: {error}"));
+                // A root file that names its hooks and cannot be read leaves
+                // the project's denials unknown, which is not "none".
+                let names_hooks = directory.is_empty()
+                    && repository
+                        .blob(&entry.object, POLICY_FILE_LIMIT)
+                        .map_or(true, |bytes| {
+                            String::from_utf8_lossy(&bytes).contains("hooks")
+                        });
+                if names_hooks {
+                    discovery.hooks.unreadable = Some(format!("{source}: {error}"));
+                }
                 continue;
             }
         };

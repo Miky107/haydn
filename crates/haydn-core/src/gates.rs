@@ -524,6 +524,12 @@ pub struct HookPolicy {
     /// named (ADR 0089). Default 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plateau_rounds: Option<u32>,
+    /// Set by discovery when the project's policy file mentions `[hooks]`
+    /// and does not parse: its denials are then unknown, and the guard asks
+    /// about every command (ADR 0095). A project that sets it only makes
+    /// the guard stricter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
 }
 
 /// A command a repository forbids: its leading words, and why.
@@ -551,6 +557,7 @@ impl Default for HookPolicy {
             publish_admission: true,
             deny_commands: Vec::new(),
             plateau_rounds: None,
+            unreadable: None,
         }
     }
 }

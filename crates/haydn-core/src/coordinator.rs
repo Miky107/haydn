@@ -136,7 +136,7 @@ pub use honest_gate::{
     Section as HonestSection, latest_results, quarantine_case, quarantined,
     section as honest_section,
 };
-pub use hook::{HookEvent, HookVerdict, hook};
+pub use hook::{HookEvent, HookVerdict, hook, unreadable_hooks};
 pub use interrogation::{
     Claim, Interrogated, Judgment, PlanItem, Replay, Stage, Submission, drop_claim,
     interrogation_status, judge_packet, prepare_interrogation, record_submission, record_verdicts,

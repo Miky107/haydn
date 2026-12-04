@@ -246,6 +246,17 @@ fn enforce(
         if let Some(verdict) = asked {
             return Ok(verdict);
         }
+        // The project's denials cannot be read: any command may be one.
+        if run.hooks.destructive_commands
+            && let Some(error) = &run.hooks.unreadable
+        {
+            return Ok(super::guard::unattended_denies(
+                HookVerdict::Ask(format!(
+                    "haydn run {id}: the project's `[hooks]` policy does not parse ({error}), so what it denies is unknown. The user confirms this command."
+                )),
+                unattended,
+            ));
+        }
     }
     Ok(match event {
         HookEvent::Stop { active, .. } => {
@@ -319,6 +330,18 @@ fn enforce(
         }
         _ => HookVerdict::Allow,
     })
+}
+
+/// The parse error of the open run's `[hooks]` policy for `cwd`, if it has
+/// one; the host's stderr says it once at a session start.
+pub fn unreadable_hooks(store: &dyn RunStore, cwd: &Path) -> Result<Option<String>> {
+    if !store.exists() {
+        return Ok(None);
+    }
+    let records = store.read()?;
+    Ok(active_run(records.as_ref(), cwd)?
+        .filter(|run| run.hooks.enabled)
+        .and_then(|run| run.hooks.unreadable))
 }
 
 /// Whether the run's user has handed it over and left (ADR 0089). The one
@@ -469,6 +492,15 @@ fn session_start(
             store_path,
             cwd,
         )?);
+        if let Some(error) = active
+            .as_ref()
+            .filter(|_| !compacted)
+            .and_then(|run| run.hooks.unreadable.as_ref())
+        {
+            messages.push(format!(
+                "The project's `[hooks]` policy does not parse ({error}). Its denials are unknown, so every shell command asks until it is fixed; tell the user."
+            ));
+        }
         if let Some(run) = &active {
             messages.extend(
                 handoff_advice(records.as_ref(), run, store_path)?

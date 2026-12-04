@@ -6926,6 +6926,13 @@ fn hook(
         &decision,
         &observer,
     )?;
+    if matches!(event, haydn_core::hooks::HookPoint::SessionStart)
+        && let Some(error) = coordinator::unreadable_hooks(&records, &resolved(&cwd))?
+    {
+        eprintln!(
+            "haydn: the project's [hooks] policy does not parse ({error}); its denials are unknown, so every shell command asks"
+        );
+    }
     let verdict = home::with_operator_lessons(event, verdict, &resolved(&cwd));
     match haydn_core::hooks::reply_for(event, verdict, ask) {
         Some(output) => emit(&output),
