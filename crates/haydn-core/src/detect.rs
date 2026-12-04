@@ -38,6 +38,7 @@ pub enum Detector {
     StaleReport,
     GenericDelegate,
     UnrecordedChoice,
+    ReadyNodes,
 }
 
 /// A detector's decision and what it was about. A decision with a scope
@@ -251,6 +252,9 @@ pub struct RunFacts {
     pub criteria: Vec<CriterionFacts>,
     /// An evaluation is recorded for the run's latest candidate.
     pub evaluated: bool,
+    /// Graph nodes that are enabled and that resources let fire now
+    /// (ADR 0077); empty when the run holds no graph.
+    pub ready: Vec<String>,
 }
 
 /// Which run a session works under.
@@ -382,6 +386,30 @@ pub fn attack_the_premise(situation: &Situation, events: &[Event]) -> Verdict {
         };
     }
     Verdict::allow(SELF)
+}
+
+/// Nodes of the run graph are enabled and unfired. It says so once for each
+/// set, so a node that becomes ready is named when work next continues.
+pub fn ready_nodes(situation: &Situation, events: &[Event]) -> Verdict {
+    const SELF: Detector = Detector::ReadyNodes;
+    let Some(run) = situation.run().filter(|run| !run.ready.is_empty()) else {
+        return Verdict::allow(SELF);
+    };
+    let scope = run.ready.join(",");
+    if events.iter().any(|event| event.decided(SELF, &scope)) {
+        return Verdict::allow(SELF);
+    }
+    Verdict {
+        detector: SELF,
+        decision: Decision::Inject(format!(
+            "Haydn run {}: graph node{} {} {} enabled and not fired. `haydn graph next` lists what to launch, in order; `haydn graph packet NODE` is the brief to give each; finish one only with `haydn graph done NODE`.",
+            run.id,
+            if run.ready.len() == 1 { "" } else { "s" },
+            run.ready.join(", "),
+            if run.ready.len() == 1 { "is" } else { "are" },
+        )),
+        scope,
+    }
 }
 
 /// A stop where every criterion is met and nothing evaluated the candidate.
@@ -708,6 +736,7 @@ pub fn after_edit(situation: &Situation, events: &[Event]) -> Vec<Verdict> {
     [
         edit_without_run(situation, events),
         attack_the_premise(situation, events),
+        ready_nodes(situation, events),
     ]
     .into_iter()
     .filter(|verdict| !verdict.allows())
@@ -798,6 +827,7 @@ mod tests {
             baseline: "base".to_owned(),
             criteria,
             evaluated,
+            ready: Vec::new(),
         }
     }
 
@@ -1068,6 +1098,38 @@ mod tests {
         ] {
             assert!(!says_it_chose(no), "{no}");
         }
+    }
+
+    #[test]
+    fn enabled_graph_nodes_are_named_once_for_each_set() {
+        let mut facts = run(Vec::new(), false);
+        let none = Situation {
+            repo: Some(REPO.to_owned()),
+            tree: None,
+            binding: Binding::Bound(facts.clone()),
+        };
+        assert!(ready_nodes(&none, &[]).allows());
+        facts.ready = vec!["n2".to_owned(), "n3".to_owned()];
+        let ready = Situation {
+            binding: Binding::Bound(facts),
+            ..none
+        };
+        let verdict = ready_nodes(&ready, &[]);
+        let Decision::Inject(text) = &verdict.decision else {
+            panic!("an inject, got {:?}", verdict.decision);
+        };
+        assert!(text.contains("n2, n3") && text.contains("haydn graph next"));
+        assert_eq!(verdict.scope, "n2,n3");
+        // Said once for this set; a different set is said again.
+        assert!(ready_nodes(&ready, &[decided(Detector::ReadyNodes, "n2,n3")]).allows());
+        assert!(!ready_nodes(&ready, &[decided(Detector::ReadyNodes, "n2")]).allows());
+        // It rides along after an edit, and no run, no nudge.
+        assert_eq!(after_edit(&ready, &[edit("a.rs", None)]).len(), 1);
+        let unbound = Situation {
+            binding: Binding::None,
+            ..ready
+        };
+        assert!(ready_nodes(&unbound, &[]).allows());
     }
 
     #[test]

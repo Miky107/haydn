@@ -171,6 +171,7 @@ pub(super) fn facts(run: &Run, baseline: String) -> Result<RunFacts> {
             .evaluations
             .iter()
             .any(|evaluation| Some(evaluation.subject.as_str()) == latest),
+        ready: Vec::new(),
     })
 }
 
@@ -353,7 +354,14 @@ pub(super) fn observe(
         repo: place.repo.clone(),
         tree: tree.clone(),
         binding: match &place.run {
-            Some(run) => Binding::Bound(facts(run, baseline)?),
+            Some(run) => {
+                let mut bound = facts(run, baseline)?;
+                // Only an edit says what is ready, so a stop reads no graph.
+                if matches!(observed, Observed::Edited(_)) {
+                    bound.ready = super::graph::ready_ids(tx.as_ref(), run)?;
+                }
+                Binding::Bound(bound)
+            }
             None if place.ambiguous => Binding::Ambiguous,
             None => Binding::None,
         },
