@@ -43,6 +43,15 @@ pub struct Slices {
     pub failed: Vec<String>,
 }
 
+/// A lease a fired node or an integration slot holds, read at the clock now
+/// (ADR 0097).
+#[derive(Serialize, JsonSchema)]
+pub struct LeaseLine {
+    /// `node:ID` or `slot:TARGET`.
+    pub subject: String,
+    pub lease: crate::lease::Reading,
+}
+
 /// A decision, as the journal recorded it.
 #[derive(Serialize, JsonSchema)]
 pub struct DecisionLine {
@@ -91,6 +100,10 @@ pub struct Resume {
     pub renamed_from: Option<String>,
     /// The run's slices by the worktree each runs in.
     pub graph: Vec<Slices>,
+    /// The leases of fired nodes and held slots, with their standing: a lease
+    /// past its grace is orphaned, and `graph reclaim` returns the node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leases: Vec<LeaseLine>,
     pub hypotheses: Vec<HypothesisView>,
     pub decisions: Vec<DecisionLine>,
     pub rulings: Vec<RulingLine>,
@@ -167,6 +180,7 @@ pub fn resume_point(
             tag: ruling.tag,
         })
         .collect::<Vec<_>>();
+    let leases = leases(context, &run)?;
     Ok(Resume {
         context: ContextId {
             project: here.common_dir.clone(),
@@ -177,6 +191,7 @@ pub fn resume_point(
         bound_by: why,
         renamed_from,
         graph: slices(&run, view),
+        leases,
         hypotheses: super::hypotheses::views(records.as_ref(), &run, view, tree)?,
         decisions,
         rulings: rulings.into_iter().rev().collect(),
@@ -186,6 +201,32 @@ pub fn resume_point(
         unbound_here: held.mismatched,
         other_contexts: held.others,
     })
+}
+
+/// What each fired node and each held slot has leased, read through the one
+/// function that answers it.
+fn leases(context: RunContext<'_>, run: &Run) -> Result<Vec<LeaseLine>> {
+    let mut found = Vec::new();
+    for node in &run.graph {
+        if !matches!(node.progress, crate::graph::Progress::Fired { .. }) {
+            continue;
+        }
+        if let Some(lease) = super::graph::node_lease_state(context, &run.id, &node.id)? {
+            found.push(LeaseLine {
+                subject: format!("node:{}", node.id),
+                lease,
+            });
+        }
+    }
+    if !run.locks.is_empty() {
+        for slot in super::graph::show_slots(context, &run.id)?.slots {
+            found.push(LeaseLine {
+                subject: format!("slot:{}", slot.target),
+                lease: slot.lease,
+            });
+        }
+    }
+    Ok(found)
 }
 
 /// The latest decisions of the run.
