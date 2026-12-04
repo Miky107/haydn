@@ -25,6 +25,23 @@ pub fn default_path() -> Result<Option<PathBuf>> {
     Ok(Some(base.join("haydn").join("config.toml")))
 }
 
+/// Haydn's home: `$XDG_DATA_HOME/haydn`, else `$HOME/.local/share/haydn`. The
+/// projects' homes and the operator's memory live under it, outside every
+/// repository. A data home that is not absolute is an error.
+pub fn data_dir() -> Result<PathBuf> {
+    let base = match std::env::var_os("XDG_DATA_HOME").filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => home()
+            .ok_or("HOME is unavailable")?
+            .join(".local")
+            .join("share"),
+    };
+    if !base.is_absolute() {
+        return Err("data directory must be absolute".into());
+    }
+    Ok(base.join("haydn"))
+}
+
 /// The user's config, or the empty config when there is no file to read.
 pub fn load_default() -> Result<UserConfig> {
     match default_path()? {

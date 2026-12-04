@@ -1,0 +1,700 @@
+//! A project's home: the Git repository Haydn manages beside the operator's
+//! other state, and the composition of a run's snapshot from the project's
+//! tree and that home (ADR 0071).
+//!
+//! The home is read in three ways. A snapshot of a reference takes the home
+//! as its last commit recorded it, so a pinned policy never moves under a
+//! run. A snapshot of the working copy takes the home's working files, so an
+//! edit there is a proposal, as an edit to `.haydn.toml` in the checkout was.
+//! `REF::home=COMMIT` pins one commit. All three write the composed tree into
+//! the project's object store; no file in the project's checkout is touched.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use haydn_adapters_system::config;
+use haydn_core::{
+    Result,
+    home::{self, KeySource, Project, ProjectKey},
+};
+
+use super::{Repository, git, git_unless, git_with, validate_object};
+
+/// `REF::home=working` composes the home's working files; `REF::home=COMMIT`
+/// the files of that commit of the home; a plain `REF` the home's last commit.
+pub const HOME_SELECTOR: &str = "::home=";
+/// What a reference's home part names for the home's working files.
+pub const WORKING: &str = "working";
+
+const FILE_LIMIT: usize = 4 * 1024 * 1024;
+const FILES_LIMIT: usize = 512;
+const IDENTITY: [(&str, &str); 4] = [
+    ("GIT_AUTHOR_NAME", "Haydn"),
+    ("GIT_AUTHOR_EMAIL", "haydn@localhost"),
+    ("GIT_COMMITTER_NAME", "Haydn"),
+    ("GIT_COMMITTER_EMAIL", "haydn@localhost"),
+];
+
+/// One file of a home, by its path in the home.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomeFile {
+    pub path: String,
+    pub bytes: Vec<u8>,
+    pub executable: bool,
+}
+
+/// A project's home on this device. Naming one creates nothing.
+#[derive(Debug, Clone)]
+pub struct Home {
+    pub directory: PathBuf,
+    pub key: ProjectKey,
+    pub name: String,
+    root: PathBuf,
+}
+
+impl Repository {
+    /// The home of this repository's project.
+    pub fn home(&self) -> Result<Home> {
+        let common = self.common_dir()?;
+        let name = home::project_name(&common);
+        let key = self.project_key(&common)?;
+        let repos = config::data_dir()?.join("repos");
+        let directory = repos.join(key.directory(&name));
+        if key.source == KeySource::RootCommit && !directory.exists() {
+            // The project had no commit, or no complete history, when its home
+            // was made. Its home keeps its policy and notes under the new key.
+            let earlier = ProjectKey::derive(&[], true, &common);
+            let earlier = repos.join(earlier.directory(&name));
+            if earlier.is_dir() {
+                fs::rename(&earlier, &directory)?;
+            }
+        }
+        Ok(Home {
+            directory,
+            key,
+            name,
+            root: self.root.clone(),
+        })
+    }
+
+    fn common_dir(&self) -> Result<PathBuf> {
+        let common = git(&self.root, &["rev-parse", "--git-common-dir"], 64 * 1024)?;
+        let common = String::from_utf8(common)?;
+        Ok(fs::canonicalize(
+            self.root.join(common.trim_end_matches('\n')),
+        )?)
+    }
+
+    /// The root commit's hash identifies the project in every clone. Walking
+    /// a long history takes time, so the answer is kept beside the homes.
+    fn project_key(&self, common: &Path) -> Result<ProjectKey> {
+        let cache = config::data_dir()?
+            .join("keys")
+            .join(home::directory_digest(common));
+        if let Ok(key) = fs::read_to_string(&cache) {
+            let key = key.trim();
+            if validate_object(key).is_ok() {
+                return Ok(ProjectKey {
+                    key: key.to_owned(),
+                    source: KeySource::RootCommit,
+                });
+            }
+        }
+        let shallow = git(&self.root, &["rev-parse", "--is-shallow-repository"], 64)?;
+        let complete = String::from_utf8(shallow)?.trim() == "false";
+        let roots = git_unless(
+            &self.root,
+            &["rev-list", "--max-parents=0", "HEAD"],
+            1024 * 1024,
+            Some(128),
+        )?
+        .map(|output| {
+            String::from_utf8(output).map(|text| text.lines().map(str::to_owned).collect())
+        })
+        .transpose()?
+        .unwrap_or_else(Vec::new);
+        let key = ProjectKey::derive(&roots, complete, common);
+        if key.source == KeySource::RootCommit {
+            // A home is a convenience; a data directory that cannot be written
+            // costs only the time of walking again.
+            if let Some(parent) = cache.parent() {
+                let _ = fs::create_dir_all(parent).and_then(|()| fs::write(&cache, &key.key));
+            }
+        }
+        Ok(key)
+    }
+
+    /// Every path of HEAD and of the checkout that Haydn once read from the
+    /// repository.
+    pub fn legacy_files(&self) -> Result<Vec<String>> {
+        let listed = git(
+            &self.root,
+            &[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
+            16 * 1024 * 1024,
+        )?;
+        let mut files: Vec<String> = listed
+            .split(|byte| *byte == 0)
+            .filter_map(|name| std::str::from_utf8(name).ok())
+            .filter(|path| home::is_legacy(path) && self.root.join(path).is_file())
+            .map(str::to_owned)
+            .collect();
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
+
+    /// The bytes of one legacy file as the checkout has it.
+    pub fn read_legacy(&self, path: &str) -> Result<Vec<u8>> {
+        if !home::is_legacy(path) {
+            return Err(format!("{path} is not a file Haydn once read from a repository").into());
+        }
+        let file = self.root.join(path);
+        if fs::metadata(&file)?.len() > FILE_LIMIT as u64 {
+            return Err(format!("{path} is larger than 4 MiB").into());
+        }
+        Ok(fs::read(file)?)
+    }
+
+    /// The tree `tree` carries in a snapshot: its own files, none of the
+    /// legacy ones, and the home's files where the snapshot places them.
+    pub(super) fn compose(&self, tree: &str, files: &[HomeFile]) -> Result<String> {
+        let names = git(
+            &self.root,
+            &["ls-tree", "-rz", "--name-only", "--full-tree", tree],
+            16 * 1024 * 1024,
+        )?;
+        let legacy: Vec<&[u8]> = names
+            .split(|byte| *byte == 0)
+            .filter(|name| std::str::from_utf8(name).is_ok_and(home::is_legacy))
+            .collect();
+        let placed: Vec<(String, &HomeFile)> = files
+            .iter()
+            .filter_map(|file| Some((home::placement(&file.path)?, file)))
+            .collect();
+        if legacy.is_empty() && placed.is_empty() {
+            return Ok(tree.to_owned());
+        }
+        let scratch = tempfile::tempdir()?;
+        let index = scratch.path().join("index");
+        let environment = [("GIT_INDEX_FILE", index.as_os_str())];
+        git_with(&self.root, &["read-tree", tree], &environment, None, 4096)?;
+        if !legacy.is_empty() {
+            let mut input = Vec::new();
+            for name in legacy {
+                input.extend_from_slice(name);
+                input.push(0);
+            }
+            git_with(
+                &self.root,
+                &["update-index", "--force-remove", "-z", "--stdin"],
+                &environment,
+                Some(input),
+                4096,
+            )?;
+        }
+        let mut input = Vec::new();
+        for (path, file) in placed {
+            let blob = git_with(
+                &self.root,
+                &["hash-object", "-w", "--stdin"],
+                &[],
+                Some(file.bytes.clone()),
+                4096,
+            )?;
+            let blob = String::from_utf8(blob)?.trim().to_owned();
+            validate_object(&blob)?;
+            let mode = if file.executable { "100755" } else { "100644" };
+            input.extend_from_slice(format!("{mode} {blob}\t{path}").as_bytes());
+            input.push(0);
+        }
+        git_with(
+            &self.root,
+            &["update-index", "--add", "-z", "--index-info"],
+            &environment,
+            Some(input),
+            4096,
+        )?;
+        let written = git_with(&self.root, &["write-tree"], &environment, None, 4096)?;
+        let written = String::from_utf8(written)?.trim().to_owned();
+        validate_object(&written)?;
+        Ok(written)
+    }
+
+    /// `tree`'s snapshot with the home part a reference names.
+    pub(super) fn snapshot(&self, tree: &str, home_part: Option<&str>) -> Result<String> {
+        self.snapshot_in(&self.home()?, tree, home_part)
+    }
+
+    fn snapshot_in(&self, home: &Home, tree: &str, home_part: Option<&str>) -> Result<String> {
+        let files = match home_part {
+            Some(WORKING) => home.working_files()?,
+            Some(commit) => home.committed_files(commit)?,
+            None => home.committed_files("HEAD")?,
+        };
+        self.compose(tree, &files)
+    }
+}
+
+/// A reference and the home part it names, when it names one.
+pub(super) fn split_reference(reference: &str) -> (&str, Option<&str>) {
+    match reference.rsplit_once(HOME_SELECTOR) {
+        Some((project, home)) => (project, Some(home)),
+        None => (reference, None),
+    }
+}
+
+impl Home {
+    pub fn exists(&self) -> bool {
+        self.directory.join(".git").exists()
+    }
+
+    /// Make the home a repository with a first commit, and record the
+    /// project on this device. It changes nothing when the home exists.
+    pub fn ensure(&self) -> Result<()> {
+        if !self.exists() {
+            init_repository(&self.directory)?;
+            fs::write(self.directory.join(".gitignore"), "project.toml\n")?;
+            commit_paths(
+                &self.directory,
+                &[".gitignore".to_owned()],
+                "chore: start the project's home",
+            )?;
+        }
+        let project = Project {
+            name: self.name.clone(),
+            key_source: self.key.source,
+            root: self.root.display().to_string(),
+        };
+        let text = toml::to_string(&project)?;
+        let file = self.directory.join(home::PROJECT_FILE);
+        if fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+            fs::write(file, text)?;
+        }
+        Ok(())
+    }
+
+    /// The commit the home's HEAD names, when the home has commits.
+    pub fn head(&self) -> Result<Option<String>> {
+        if !self.exists() {
+            return Ok(None);
+        }
+        head_commit(&self.directory)
+    }
+
+    /// The files of `commit` of the home. A home that does not exist, or has
+    /// no such commit while it is `HEAD`, has no files.
+    pub fn committed_files(&self, commit: &str) -> Result<Vec<HomeFile>> {
+        if !self.exists() {
+            if commit == "HEAD" {
+                return Ok(Vec::new());
+            }
+            return Err("the project has no home yet".into());
+        }
+        if commit != "HEAD" {
+            validate_object(commit)?;
+        }
+        let revision = format!("{commit}^{{tree}}");
+        let Some(tree) = git_unless(
+            &self.directory,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                &revision,
+            ],
+            4096,
+            Some(1),
+        )?
+        else {
+            if commit == "HEAD" {
+                return Ok(Vec::new());
+            }
+            return Err(format!("the home has no commit {commit}").into());
+        };
+        let tree = String::from_utf8(tree)?.trim().to_owned();
+        let listed = git(
+            &self.directory,
+            &["ls-tree", "-rz", "--full-tree", &tree],
+            4 * 1024 * 1024,
+        )?;
+        let mut files = Vec::new();
+        for record in listed.split(|byte| *byte == 0).filter(|r| !r.is_empty()) {
+            let record = std::str::from_utf8(record)?;
+            let (meta, path) = record.split_once('\t').ok_or("invalid home tree record")?;
+            let fields: Vec<_> = meta.split(' ').collect();
+            let [mode, "blob", object] = fields.as_slice() else {
+                continue;
+            };
+            if !matches!(*mode, "100644" | "100755") {
+                continue;
+            }
+            if files.len() == FILES_LIMIT {
+                return Err("the home has too many files".into());
+            }
+            validate_object(object)?;
+            files.push(HomeFile {
+                path: path.to_owned(),
+                bytes: git(&self.directory, &["cat-file", "blob", object], FILE_LIMIT)?,
+                executable: *mode == "100755",
+            });
+        }
+        Ok(files)
+    }
+
+    /// The files the home has on disk, committed or not.
+    pub fn working_files(&self) -> Result<Vec<HomeFile>> {
+        let mut files = Vec::new();
+        if self.directory.is_dir() {
+            walk(&self.directory, "", &mut files)?;
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(files)
+    }
+
+    /// Record the working policy files as one commit: the adoption of what
+    /// they now say. Files the snapshot does not carry, such as notes, are
+    /// left as they are. Returns the commit, or `None` when nothing differs.
+    pub fn adopt(&self, message: &str) -> Result<Option<String>> {
+        self.ensure()?;
+        let mut paths: Vec<String> = self
+            .working_files()?
+            .into_iter()
+            .map(|file| file.path)
+            .chain(self.committed_files("HEAD")?.into_iter().map(|f| f.path))
+            .filter(|path| home::placement(path).is_some())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        commit_paths(&self.directory, &paths, message)
+    }
+
+    /// Record one working file, such as the notes, as its own commit.
+    pub fn record(&self, path: &str, message: &str) -> Result<Option<String>> {
+        self.ensure()?;
+        commit_paths(&self.directory, &[path.to_owned()], message)
+    }
+
+    /// Write one file of the home, creating its directories. The home is
+    /// private to its operator.
+    pub fn write(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        haydn_core::repository::validate_path(path)?;
+        self.ensure()?;
+        let file = self.directory.join(path);
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(file, bytes)?;
+        Ok(())
+    }
+
+    /// The text of one file of the home, when it exists.
+    pub fn read(&self, path: &str) -> Result<Option<String>> {
+        haydn_core::repository::validate_path(path)?;
+        match fs::read(self.directory.join(path)) {
+            Ok(bytes) if bytes.len() <= FILE_LIMIT => Ok(Some(String::from_utf8(bytes)?)),
+            Ok(_) => Err(format!("{path} is larger than 4 MiB").into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+fn walk(base: &Path, relative: &str, files: &mut Vec<HomeFile>) -> Result<()> {
+    for entry in fs::read_dir(base.join(relative))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if relative.is_empty() && name == ".git" {
+            continue;
+        }
+        let path = if relative.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{relative}/{name}")
+        };
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            walk(base, &path, files)?;
+        } else if kind.is_file() {
+            if files.len() == FILES_LIMIT {
+                return Err("the home has too many files".into());
+            }
+            let metadata = entry.metadata()?;
+            if metadata.len() > FILE_LIMIT as u64 {
+                return Err(format!("{path} is larger than 4 MiB").into());
+            }
+            files.push(HomeFile {
+                bytes: fs::read(entry.path())?,
+                executable: metadata.permissions().mode() & 0o111 != 0,
+                path,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Make `directory` a Git repository whose first branch is `main`.
+pub fn init_repository(directory: &Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    git(directory, &["init", "-q"], 4096)?;
+    git(
+        directory,
+        &["symbolic-ref", "HEAD", "refs/heads/main"],
+        4096,
+    )?;
+    Ok(())
+}
+
+fn head_commit(directory: &Path) -> Result<Option<String>> {
+    Ok(git_unless(
+        directory,
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        4096,
+        Some(1),
+    )?
+    .map(|output| String::from_utf8(output).map(|text| text.trim().to_owned()))
+    .transpose()?)
+}
+
+/// Commit exactly `paths` of the working files of the Git repository at
+/// `directory` onto its HEAD, with Haydn's own identity and no signature:
+/// the repository is Haydn's, and the commit is its record. A path that
+/// is gone is a removal. Returns the commit, or `None` when the commit
+/// would change nothing.
+pub fn commit_paths(directory: &Path, paths: &[String], message: &str) -> Result<Option<String>> {
+    let parent = head_commit(directory)?;
+    let scratch = tempfile::tempdir()?;
+    let index = scratch.path().join("index");
+    let mut environment: Vec<(&str, &OsStr)> = vec![("GIT_INDEX_FILE", index.as_os_str())];
+    environment.extend(
+        IDENTITY
+            .iter()
+            .map(|(name, value)| (*name, OsStr::new(*value))),
+    );
+    if parent.is_some() {
+        git_with(directory, &["read-tree", "HEAD"], &environment, None, 4096)?;
+    }
+    for path in paths {
+        haydn_core::repository::validate_path(path)?;
+        let file = directory.join(path);
+        if file.is_file() {
+            let bytes = fs::read(&file)?;
+            if bytes.len() > FILE_LIMIT {
+                return Err(format!("{path} is larger than 4 MiB").into());
+            }
+            let blob = git_with(
+                directory,
+                &["hash-object", "-w", "--stdin"],
+                &[],
+                Some(bytes),
+                4096,
+            )?;
+            let blob = String::from_utf8(blob)?.trim().to_owned();
+            validate_object(&blob)?;
+            let mode = if fs::metadata(&file)?.permissions().mode() & 0o111 != 0 {
+                "100755"
+            } else {
+                "100644"
+            };
+            let entry = format!("{mode},{blob},{path}");
+            git_with(
+                directory,
+                &["update-index", "--add", "--cacheinfo", &entry],
+                &environment,
+                None,
+                4096,
+            )?;
+        } else {
+            git_with(
+                directory,
+                &["update-index", "--force-remove", "--", path],
+                &environment,
+                None,
+                4096,
+            )?;
+        }
+    }
+    let tree = git_with(directory, &["write-tree"], &environment, None, 4096)?;
+    let tree = String::from_utf8(tree)?.trim().to_owned();
+    validate_object(&tree)?;
+    if let Some(parent) = &parent {
+        let before = git(
+            directory,
+            &["rev-parse", &format!("{parent}^{{tree}}")],
+            4096,
+        )?;
+        if String::from_utf8(before)?.trim() == tree {
+            return Ok(None);
+        }
+    }
+    let mut arguments = vec!["commit-tree", tree.as_str(), "-m", message];
+    if let Some(parent) = &parent {
+        arguments.extend(["-p", parent.as_str()]);
+    }
+    let commit = git_with(directory, &arguments, &environment[1..], None, 4096)?;
+    let commit = String::from_utf8(commit)?.trim().to_owned();
+    validate_object(&commit)?;
+    let mut update = vec!["update-ref", "-m", "haydn: record", "HEAD", commit.as_str()];
+    if let Some(parent) = &parent {
+        update.push(parent.as_str());
+    }
+    git_with(directory, &update, &environment[1..], None, 4096)?;
+    // Plumbing left the repository's own index behind; match it to HEAD so
+    // `git status` in the home shows only what the operator has not recorded.
+    git(directory, &["read-tree", "HEAD"], 4096)?;
+    Ok(Some(commit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use haydn_core::repository::RepositoryView;
+
+    fn write(directory: &Path, path: &str, text: &str) {
+        let file = directory.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+
+    fn project(scratch: &Path) -> Repository {
+        let root = scratch.join("project");
+        init_repository(&root).unwrap();
+        write(&root, "src/lib.rs", "pub fn a() {}\n");
+        write(&root, ".haydn.toml", "schema_version = 1\n");
+        write(&root, "web/.haydn.toml", "schema_version = 1\n");
+        write(&root, ".haydn/Containerfile", "FROM scratch\n");
+        let paths: Vec<String> = [
+            "src/lib.rs",
+            ".haydn.toml",
+            "web/.haydn.toml",
+            ".haydn/Containerfile",
+        ]
+        .map(str::to_owned)
+        .into();
+        commit_paths(&root, &paths, "first").unwrap().unwrap();
+        Repository::open(&root).unwrap()
+    }
+
+    fn home_at(repository: &Repository, scratch: &Path) -> Home {
+        Home {
+            directory: scratch.join("home"),
+            key: ProjectKey::derive(&[], true, scratch),
+            name: "project".to_owned(),
+            root: repository.root.clone(),
+        }
+    }
+
+    fn names(repository: &Repository, tree: &str) -> Vec<String> {
+        repository
+            .entries(tree)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect()
+    }
+
+    #[test]
+    fn a_snapshot_drops_what_the_repository_carries_and_places_the_home() {
+        let scratch = tempfile::tempdir().unwrap();
+        let repository = project(scratch.path());
+        let home = home_at(&repository, scratch.path());
+        assert_eq!(
+            repository.legacy_files().unwrap(),
+            [".haydn.toml", ".haydn/Containerfile", "web/.haydn.toml"]
+        );
+        let tree = repository.tree("HEAD").unwrap();
+        assert_eq!(names(&repository, &tree), ["src/lib.rs"]);
+        home.write("policy.toml", b"schema_version = 1\n").unwrap();
+        home.write("Containerfile", b"FROM home\n").unwrap();
+        home.write("scopes/web/policy.toml", b"schema_version = 1\n")
+            .unwrap();
+        home.write("notes.toml", b"").unwrap();
+        let working = repository
+            .snapshot_in(&home, &tree, Some(WORKING))
+            .map(|tree| names(&repository, &tree))
+            .unwrap();
+        assert_eq!(
+            working,
+            [
+                ".haydn.toml",
+                ".haydn/Containerfile",
+                "src/lib.rs",
+                "web/.haydn.toml"
+            ]
+        );
+        let recorded = home.committed_files("HEAD").unwrap();
+        assert!(
+            recorded.iter().all(|file| file.path == ".gitignore"),
+            "nothing is recorded until it is adopted: {recorded:?}"
+        );
+    }
+
+    #[test]
+    fn adopting_records_the_policy_files_and_pins_them() {
+        let scratch = tempfile::tempdir().unwrap();
+        let repository = project(scratch.path());
+        let home = home_at(&repository, scratch.path());
+        let project_tree = git(&repository.root, &["rev-parse", "HEAD^{tree}"], 4096)
+            .map(|bytes| String::from_utf8(bytes).unwrap().trim().to_owned())
+            .unwrap();
+        let tree_at =
+            |part: Option<&str>| repository.snapshot_in(&home, &project_tree, part).unwrap();
+        home.write("policy.toml", b"schema_version = 1\n").unwrap();
+        home.write("notes.toml", b"[[note]]\n").unwrap();
+        let adopted = home.adopt("feat: adopt").unwrap().expect("a commit");
+        assert_eq!(home.head().unwrap().as_deref(), Some(adopted.as_str()));
+        let files = home.committed_files("HEAD").unwrap();
+        let paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
+        assert!(paths.contains(&"policy.toml") && !paths.contains(&"notes.toml"));
+        assert_eq!(home.adopt("again").unwrap(), None);
+        // The pin names the commit: a later edit does not move it.
+        let pinned = tree_at(Some(&adopted));
+        home.write("policy.toml", b"schema_version = 1\n# edited\n")
+            .unwrap();
+        assert_eq!(tree_at(Some(&adopted)), pinned);
+        assert_eq!(tree_at(None), pinned);
+        assert_ne!(tree_at(Some(WORKING)), pinned);
+        // A note is recorded on its own and leaves the pin alone.
+        home.record("notes.toml", "docs: note").unwrap().unwrap();
+        assert_eq!(tree_at(None), pinned);
+        let status = git(&home.directory, &["status", "--porcelain"], 4096).unwrap();
+        assert_eq!(
+            String::from_utf8(status).unwrap().trim(),
+            "M policy.toml",
+            "the edit is still a proposal"
+        );
+        // A removal is adopted too.
+        fs::remove_file(home.directory.join("policy.toml")).unwrap();
+        home.adopt("remove").unwrap().unwrap();
+        assert!(
+            home.committed_files("HEAD")
+                .unwrap()
+                .iter()
+                .all(|file| file.path != "policy.toml")
+        );
+    }
+
+    #[test]
+    fn a_home_that_does_not_exist_has_no_files_and_is_not_created_by_reading() {
+        let scratch = tempfile::tempdir().unwrap();
+        let repository = project(scratch.path());
+        let home = home_at(&repository, scratch.path());
+        assert!(home.committed_files("HEAD").unwrap().is_empty());
+        assert!(home.working_files().unwrap().is_empty());
+        assert!(!home.directory.exists());
+        assert!(home.committed_files(&"a".repeat(40)).is_err());
+    }
+}

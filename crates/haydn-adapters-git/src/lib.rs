@@ -26,6 +26,7 @@ use haydn_core::{
 };
 
 pub mod catalogs;
+pub mod home;
 mod working;
 
 const TREE_LIMIT: usize = 100_000;
@@ -107,7 +108,8 @@ impl RepositoryView for Repository {
         {
             return Err("invalid Git reference".into());
         }
-        let revision = format!("{reference}^{{tree}}");
+        let (project, home) = home::split_reference(reference);
+        let revision = format!("{project}^{{tree}}");
         let output = git(
             &self.root,
             &["rev-parse", "--verify", "--end-of-options", &revision],
@@ -115,7 +117,7 @@ impl RepositoryView for Repository {
         )?;
         let tree = String::from_utf8(output)?.trim().to_owned();
         validate_object(&tree)?;
-        Ok(tree)
+        self.snapshot(&tree, home)
     }
 
     fn entries(&self, tree: &str) -> Result<Vec<TreeEntry>> {
@@ -675,8 +677,8 @@ fn validate_object(object: &str) -> Result<()> {
     Ok(())
 }
 
-/// The tree of the working copy as it stands: tracked changes and untracked
-/// files that are not ignored. A scratch index takes the writes, so the
+/// The snapshot of the working copy as it stands: tracked changes and untracked
+/// files that are not ignored, and the project's home. A scratch index takes the writes, so the
 /// repository's index and checkout stay as they are.
 pub fn snapshot_working_tree(directory: &Path) -> Result<String> {
     let root = git(directory, &["rev-parse", "--show-toplevel"], 4096)?;
@@ -692,7 +694,10 @@ pub fn snapshot_working_tree(directory: &Path) -> Result<String> {
     git_with(&root, &["read-tree", "HEAD"], &environment, None, 4096)?;
     git_with(&root, &["add", "--all"], &environment, None, 64 * 1024)?;
     let tree = git_with(&root, &["write-tree"], &environment, None, 4096)?;
-    Ok(String::from_utf8(tree)?.trim().to_owned())
+    let tree = String::from_utf8(tree)?.trim().to_owned();
+    // The snapshot carries the project's home as it stands, so an edit there
+    // is a proposal beside the candidate's own changes.
+    Repository::open(&root)?.snapshot(&tree, Some(home::WORKING))
 }
 
 /// Whether the repository at `directory` ignores `path`, by its own ignore
