@@ -5502,7 +5502,7 @@ fn run(cli: Cli) -> Result<()> {
                 let held = haydn_core::hooks::send_held(
                     event,
                     &raw,
-                    &haydn_adapters_system::egress::MODEL_CLIS.map(str::to_owned),
+                    &haydn_adapters_system::egress::model_clis(),
                 )
                 .map(|_| {
                     format!(

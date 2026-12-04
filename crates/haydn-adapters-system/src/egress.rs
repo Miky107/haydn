@@ -16,8 +16,16 @@ use haydn_core::egress::scan::{Content, FileAdds, Seeds, Unit};
 use haydn_core::egress::{Basis, Edge, EgressPolicy, Outcome, PushPlan, PushSpec, Raw, Scanner};
 use haydn_core::redact::RedactPolicy;
 
-/// Command-line tools of other model providers whose prompts are always scanned.
-pub const MODEL_CLIS: [&str; 2] = ["codex", "gemini"];
+/// Command-line tools of other model providers whose prompts are always
+/// scanned, one per line of the data file beside the crate's manifest.
+pub fn model_clis() -> Vec<String> {
+    include_str!("../model-clis.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
 
 /// A push larger than this is not scanned, so it is not sent.
 const LIMIT: usize = 64 * 1024 * 1024;
@@ -72,7 +80,7 @@ fn git_ok(directory: &Path, arguments: &[&str]) -> Option<String> {
 
 impl Edge for SystemEdge {
     fn model_clis(&self) -> Vec<String> {
-        MODEL_CLIS.map(str::to_owned).to_vec()
+        model_clis()
     }
 
     fn environment(&self) -> Vec<(String, String)> {
