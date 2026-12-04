@@ -1,6 +1,6 @@
 ---
 name: review
-description: Entry point for judging a change someone wrote: routes to the change, security and performance reviews, with findings at exact locations. Use before merge or when asked for an opinion on a diff (revisa, audita, seguridad, rendimiento).
+description: Entry point for judging a change: routes to the change, security and performance reviews, with findings at exact locations. Use before merge or for an opinion on a diff (revisa, audita, seguridad, rendimiento).
 ---
 
 # Review

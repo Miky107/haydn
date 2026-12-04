@@ -1,6 +1,6 @@
 ---
 name: build
-description: Entry point for changing code with evidence: routes each change to its playbook and to the checks that hold delivery. Use whenever code in a repository will change (agrega, arregla, corrige, cambia el código, responde los comentarios del PR, en paralelo).
+description: Entry point for changing code with evidence: routes each change to its playbook and the checks that hold delivery. Use whenever code will change (agrega, arregla, corrige, cambia el código, responde los comentarios del PR, en paralelo).
 ---
 
 # Build and fix

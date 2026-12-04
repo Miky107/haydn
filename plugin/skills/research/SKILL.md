@@ -1,6 +1,6 @@
 ---
 name: research
-description: Choose a library, approach or technique from primary sources, or settle which of two sources is right. Use before adding a dependency or picking an approach.
+description: Choose a library, approach or technique from primary sources, or settle which of two sources is right. Use before adding a dependency.
 ---
 
 # Research before choosing

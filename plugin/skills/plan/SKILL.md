@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Entry point for understanding code and deciding what to build: routes to how and why answers, research, shaping and technical tickets. Use before a change whose approach is open, or when nothing will be edited (diseña, planifica, define una idea, qué librería, compara opciones, documentación, historia).
+description: Entry point for understanding code and deciding what to build: routes to explanations, research, shaping and tickets. Use before an open-approach change or when nothing will be edited (diseña, planifica, define una idea, qué librería, compara opciones, documentación, historia).
 ---
 
 # Understand and plan

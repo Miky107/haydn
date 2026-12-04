@@ -1,6 +1,6 @@
 ---
 name: recall
-description: Use to catch up, continue or resume earlier work, see where it was left off, or find an earlier run, decision or trap. Run recall before claiming no record.
+description: Use to catch up, continue or resume earlier work, see where it was left off, or find an earlier run, decision or trap. Run it before claiming no record.
 ---
 
 # Recall earlier work

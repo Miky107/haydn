@@ -1,6 +1,6 @@
 ---
 name: haydn
-description: Operates the haydn CLI: runs, recorded checks, criteria, receipts, delivery and publishing. Use when the session start names a run or declared verifiers, to verify and record a receipt, or to deliver a change (continúa, retoma).
+description: Operates the haydn CLI: runs, checks, criteria, receipts, delivery and publishing. Use when the session start names a run or verifiers, to verify and record a receipt, or to deliver a change (continúa, retoma).
 ---
 
 # Operate Haydn
