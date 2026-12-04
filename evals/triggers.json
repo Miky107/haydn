@@ -1219,5 +1219,29 @@
    "summarize this paragraph",
    "translate 'good morning' to French"
   ]
+ },
+ "reflect": {
+  "should": [
+   "reflect on this run",
+   "what should we learn from this session",
+   "we are done, reflect on what went wrong",
+   "turn my corrections into improvements for next time",
+   "do a retrospective on this run",
+   "what could the agent have done better in this session",
+   "reflexiona sobre esta sesión con haydn",
+   "which of today's mistakes should become a rule or a skill trigger",
+   "review what went wrong and propose changes to how you work"
+  ],
+  "should_not": [
+   "reflect the light off the wall with a mirror",
+   "summarize what I got done this week",
+   "show my commits since Monday",
+   "how does Python reflection read an object's attributes",
+   "teach me how this parser works",
+   "continue where we left off",
+   "you made the same mistake again, add a check",
+   "reflect on the meaning of life",
+   "what is the weather today"
+  ]
  }
 }

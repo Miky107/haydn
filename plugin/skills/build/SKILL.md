@@ -20,7 +20,7 @@ Trigger → the skill to load before acting.
 - A claim about complexity, analyzer findings, tests or coverage cites a recorded `scripts/haydn check VERIFIER` of a declared tool → `haydn:measure`.
 - A runtime value is observed (debugger in batch mode, logpoint, test) and recorded as a `check`, never deduced → `haydn:why`.
 - Two fixes sharing a premise failed: observe it next → `haydn:principle-new-fact-per-attempt`.
-- The user corrects you, or a mistake recurs → `haydn:prevent`.
+- The user corrects you, or a mistake recurs → `haydn:prevent`. The run ends, or the user says reflect → `haydn:reflect`.
 - A criterion about an endpoint, command or screen, or `no_runner` → `haydn:environment`.
 - You think you are done → `haydn:evaluate`.
 
@@ -37,7 +37,7 @@ Before following one, `scripts/haydn playbook show STEM` prints it with the team
 | Several tickets or slices, in parallel or unattended | `haydn:parallel` |
 | The same mistake again | `haydn:prevent` |
 
-Its steps are guidance, never copied. Runs and delivery: `haydn:haydn`.
+Runs and delivery: `haydn:haydn`.
 
 ## Principles
 

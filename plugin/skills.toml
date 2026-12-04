@@ -61,6 +61,7 @@ red-green                        = { type = "technique" }
 measure                          = { type = "technique" }
 prevent                          = { type = "technique" }
 recall                           = { type = "technique" }
+reflect                          = { type = "technique" }
 parallel                         = { type = "technique" }
 arena                            = { type = "technique" }
 ship                             = { type = "technique" }
