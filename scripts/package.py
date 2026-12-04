@@ -12,8 +12,8 @@ it installs them into one flat directory, and `skill://NAME` in Oh My Pi. Nothin
 below is the whole difference.
 
 Without --binaries the script builds the executables with
-scripts/build-binaries.sh (Rust and Go 1.27.4). With --binaries DIR it installs
-the four executables from DIR instead, which is how CI and tests package
+scripts/build-binaries.sh (Rust). With --binaries DIR it installs
+the executable from DIR instead, which is how CI and tests package
 prebuilt or stub binaries. With --no-binaries the package carries no
 executables: the skill wrapper downloads the release that matches its version
 on first use. --checksums FILE pins that download; it is copied next to the
@@ -36,7 +36,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "plugin"
-BINARIES = ("haydn", "haydn-structural", "haydn-complexity", "haydn-go-complexity")
+BINARIES = ("haydn",)
 ENTRY_SKILL = "haydn"
 REPOSITORY = "miguelcsx/haydn"
 OWNER = {"name": "Miguel Cárdenas", "url": "https://github.com/miguelcsx"}
@@ -182,13 +182,7 @@ def install_binaries(libexec, binaries, cargo_options):
     libexec.mkdir(parents=True, exist_ok=True)
     if binaries is None:
         subprocess.run(["sh", str(ROOT / "scripts/build-binaries.sh"), *cargo_options], check=True)
-        target = ROOT / "target"
-        sources = {
-            "haydn": target / "release/haydn",
-            "haydn-structural": target / "release/haydn-structural",
-            "haydn-complexity": target / "complexity/release/haydn-complexity",
-            "haydn-go-complexity": target / "go-complexity/haydn-go-complexity",
-        }
+        sources = {"haydn": ROOT / "target/release/haydn"}
     else:
         sources = {name: Path(binaries) / name for name in BINARIES}
     for name, path in sources.items():
@@ -196,14 +190,6 @@ def install_binaries(libexec, binaries, cargo_options):
             raise FileNotFoundError(f"missing executable: {path}")
         shutil.copy2(path, libexec / name)
         (libexec / name).chmod(0o755)
-    licenses = libexec.parent / "third-party-licenses"
-    licenses.mkdir(exist_ok=True)
-    for provider in ("go-complexity", "structural"):
-        for path in sorted((ROOT / "providers" / provider / "licenses").glob("*.txt")):
-            shutil.copy2(path, licenses / path.name)
-    notice = ROOT / "providers/complexity/NOTICE"
-    if notice.is_file():
-        shutil.copy2(notice, libexec.parent / "THIRD_PARTY_NOTICES")
 
 
 def plugin_manifest():

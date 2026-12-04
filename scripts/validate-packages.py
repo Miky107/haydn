@@ -22,7 +22,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "plugin"
-BINARIES = ("haydn", "haydn-structural", "haydn-complexity", "haydn-go-complexity")
+BINARIES = ("haydn",)
 PACKAGES = {
     "claude": "claude/haydn",
     "cursor": "cursor/haydn",
@@ -38,24 +38,24 @@ MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.
              ".cursor-plugin/plugin.json", "hosts/omp/package.json")
 # Words that name a coding agent, a model vendor, or AI tooling. ADR 0051 keeps
 # them out of the core; the plugin is the only place that knows about hosts.
-# "Cursor" is matched only capitalized: tree-sitter's lowercase `cursor` is a
-# syntax-tree walker, not the editor.
+# "Cursor" is matched only capitalized: a lowercase `cursor` is an ordinary
+# word in code, not the editor.
 CORE_DENY = re.compile(
     r"(?i:\b(claude|anthropic|codex|openai|opencode|gemini|copilot|"
     r"llm|subagent|native[_-]role|AGENTS\.md|CLAUDE\.md)\b)|\bCursor\b")
 # The hexagonal dependency rule (ADR 0052): only adapters and the composition
 # roots (the binaries) may name adapters or touch the filesystem, processes,
 # the database, the environment, or a clock. The core crates reach all of
-# them through ports in coordinator/ports.rs, haydn-analysis's ports.rs, and
-# repository.rs, so no file in them is exempt.
-CORE_CRATES = ("haydn-core", "haydn-analysis")
+# them through ports in coordinator/ports.rs and repository.rs, so no file in
+# them is exempt.
+CORE_CRATES = ("haydn-core",)
 INFRASTRUCTURE = re.compile(
     r"\badapters::|\bstd::(process|fs|env|net)\b|\bCommand::new\b|\brusqlite\b|"
     r"\btempfile\b|\bSystemTime\b|\bInstant::now\b|\bthread::sleep\b")
 # The same rule at crate level: the core crates may depend only inward, never
 # on an adapter, the CLI, or a crate that reaches the database, temporary
 # files, or randomness. Adapters may not depend on the CLI.
-CORE_ALLOWED_HAYDN = {"haydn-analysis": set(), "haydn-core": {"haydn-analysis"}}
+CORE_ALLOWED_HAYDN = {"haydn-core": set()}
 CORE_DENIED_CRATES = {"rusqlite", "tempfile", "sha1", "clap"}
 CORE_DENIED_FEATURES = {"uuid": {"v4", "fast-rng"}}
 ROLE_FIELDS = {"name", "description"}

@@ -8,9 +8,6 @@ on:
 permissions:
   contents: read
 
-env:
-  GO_VERSION: "1.27.4"
-
 jobs:
   check:
     strategy:
@@ -23,10 +20,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -43,9 +36,7 @@ jobs:
       - name: Package every host
         run: |
           mkdir -p "$RUNNER_TEMP/bins"
-          cp target/release/haydn target/release/haydn-structural \
-            target/complexity/release/haydn-complexity \
-            target/go-complexity/haydn-go-complexity "$RUNNER_TEMP/bins/"
+          cp target/release/haydn "$RUNNER_TEMP/bins/"
           for host in claude codex cursor omp opencode agents; do
             python3 scripts/package.py "$host" --binaries "$RUNNER_TEMP/bins" --output dist
           done

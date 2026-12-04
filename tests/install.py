@@ -43,12 +43,11 @@ class InstallTests(unittest.TestCase):
         name = f"haydn_{version}_{PLATFORM}"
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w:gz") as tar:
-            for tool in ("haydn", "haydn-structural", "haydn-complexity", "haydn-go-complexity"):
-                body = (f'#!/bin/sh\necho "$0 $*" >> "{self.calls}"\n'
-                        f'[ "$1" = --version ] && echo "haydn {version}"\nexit 0\n').encode()
-                info = tarfile.TarInfo(f"{name}/bin/{tool}")
-                info.mode, info.size = 0o755, len(body)
-                tar.addfile(info, io.BytesIO(body))
+            body = (f'#!/bin/sh\necho "$0 $*" >> "{self.calls}"\n'
+                    f'[ "$1" = --version ] && echo "haydn {version}"\nexit 0\n').encode()
+            info = tarfile.TarInfo(f"{name}/bin/haydn")
+            info.mode, info.size = 0o755, len(body)
+            tar.addfile(info, io.BytesIO(body))
         folder = self.release / f"v{version}"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{name}.tar.gz").write_bytes(archive.getvalue())

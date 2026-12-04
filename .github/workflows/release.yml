@@ -17,9 +17,6 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  GO_VERSION: "1.27.4"
-
 jobs:
   identity:
     runs-on: ubuntu-22.04
@@ -54,10 +51,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
       - name: Build and pack
         env:
           SOURCE_DATE_EPOCH: "0"
@@ -119,7 +112,7 @@ jobs:
           export HAYDN_HOME="$RUNNER_TEMP/haydn-home"
           wrapper="$RUNNER_TEMP/marketplace/plugins/claude/skills/haydn/scripts/haydn"
           test "$(env -u HAYDN_BIN PATH=/usr/bin:/bin "$wrapper" --version)" = "haydn ${GITHUB_REF_NAME#v}"
-          test -x "$HAYDN_HOME/${GITHUB_REF_NAME#v}/bin/haydn-go-complexity"
+          test -x "$HAYDN_HOME/${GITHUB_REF_NAME#v}/bin/haydn"
           sh plugin/scripts/install.sh --opencode --version "$GITHUB_REF_NAME"
       - name: Publish the marketplace branch
         run: |
