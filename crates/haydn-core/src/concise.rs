@@ -220,6 +220,54 @@ pub const SPECS: &[Spec] = &[
         ],
     },
     Spec {
+        command: "quality signals",
+        keep: &[
+            "co_change_missed[].path",
+            "co_change_missed[].partner",
+            "new_cross_module[].modules",
+            "size[].path",
+            "size[].how",
+            "size[].candidate",
+            "size_decided",
+            "scattered_conditionals[].verifier",
+            "scattered_conditionals[].score",
+            "unavailable",
+        ],
+    },
+    Spec {
+        command: "quality coupling",
+        keep: &["partners[].path", "partners[].support", "partners[].strong"],
+    },
+    // The judge reads the packets whole; the summary only moves a packet
+    // over the budget to an artifact.
+    Spec {
+        command: "taste judge prepare",
+        keep: &["instructions", "orders", "simplicity"],
+    },
+    Spec {
+        command: "taste judge record",
+        keep: &[],
+    },
+    Spec {
+        command: "taste calibrate",
+        keep: &[
+            "instructions",
+            "packets",
+            "unavailable",
+            "scored",
+            "standing",
+        ],
+    },
+    Spec {
+        command: "taste list",
+        keep: &[
+            "entries[].id",
+            "entries[].principle",
+            "entries[].verdict",
+            "entries[].reason",
+        ],
+    },
+    Spec {
         command: "doctor",
         keep: &[],
     },
@@ -604,6 +652,16 @@ pub fn summary_schema(command: &str, mut schema: Value) -> Value {
     }
     relax(&mut schema);
     if let Some(object) = schema.as_object_mut() {
+        // An output that is one of several shapes has no properties of its
+        // own; its summary keeps the scalars and the fields it names, whichever
+        // shape it took.
+        if !object.contains_key("properties") {
+            for union in ["oneOf", "anyOf"] {
+                object.remove(union);
+            }
+            object.insert("type".into(), "object".into());
+            object.insert("properties".into(), Value::Object(Map::new()));
+        }
         if let Some(Value::Object(properties)) = object.get_mut("properties") {
             let scalars: Vec<String> = properties
                 .iter()
