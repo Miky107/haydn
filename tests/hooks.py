@@ -13,16 +13,16 @@ import tempfile
 import unittest
 import uuid
 
-from conformance import Fixture, opening, request, schema_errors
+from conformance import Fixture, opening, request, review_args, schema_errors
 
 FIXTURES = Path(__file__).parent / "fixtures" / "hooks"
 TARGET = "refs/haydn-test/target"
 
 
-def policy(extra=""):
+def policy(extra="", review=False):
     return (
         "schema_version = 1\n"
-        f'[delivery]\ntarget_ref = "{TARGET}"\nrequired_verifiers = ["unit"]\nindependent_review = false\n'
+        f'[delivery]\ntarget_ref = "{TARGET}"\nrequired_verifiers = ["unit"]\nindependent_review = {str(review).lower()}\n'
         '[[verifications]]\nid = "unit"\nstage = "verify"\n'
         'argv = ["/bin/sh", "test.sh"]\ncriterion = "CONTRIBUTING.md"\n' + extra
     )
@@ -207,20 +207,20 @@ class DetectorTests(unittest.TestCase):
 
     # A repository with one commit on `main`, a policy declaring `unit`, and
     # optionally a task branch with an open run.
-    def commit(self, script="true\n", gates=""):
+    def commit(self, script="true\n", gates="", review=False):
         git = self.fixture.git
         git("symbolic-ref", "HEAD", "refs/heads/main")
         self.fixture.tree({
-            ".haydn.toml": policy(gates), "CONTRIBUTING.md": "Run /bin/sh test.sh before delivery.\n",
+            ".haydn.toml": policy(gates, review), "CONTRIBUTING.md": "Run /bin/sh test.sh before delivery.\n",
             "test.sh": script, "src/lib.rs": "fn a() {}\n",
         })
         commit = git("commit-tree", git("write-tree"), "-m", "baseline")
         git("update-ref", "HEAD", commit)
         git("update-ref", TARGET, commit)
 
-    def open_run(self, branch="task/detect"):
+    def open_run(self, branch="task/detect", review=False):
         # The run's own gates are off, so a stop reaches the detectors.
-        self.commit(gates='[gates]\nverification = "off"\ncriteria = "off"\n')
+        self.commit(gates='[gates]\nverification = "off"\ncriteria = "off"\n', review=review)
         self.fixture.git("switch", "-q", "-c", branch)
         opened = opening("HEAD")
         opened["input"]["scope"] = []
@@ -324,7 +324,8 @@ class DetectorTests(unittest.TestCase):
         self.delegate(subagent_type="Explore", description="look", prompt="SECRET-PROMPT")
         self.delegate(description="no type", prompt="SECRET-PROMPT")
         details = [json.loads(row[5]) for row in self.rows("agent")]
-        self.assertEqual(details, [{"kind": "agent", "subagent_type": "Explore"}, {"kind": "agent"}])
+        self.assertEqual(details, [{"kind": "agent", "subagent_type": "Explore", "call": "call-1"},
+                                   {"kind": "agent", "call": "call-2"}])
         self.assertNotIn("SECRET-PROMPT", json.dumps(self.rows()))
 
     def test_a_stop_is_recorded_with_the_tree_and_never_the_reply(self):
@@ -789,6 +790,92 @@ class DetectorTests(unittest.TestCase):
             ("publish", "admit", "--store", self.fixture.store, "--run", self.run), "publish")
         self.assertEqual(decision["run_id"], self.run)
         self.assertEqual(self.approvals(), [])
+
+
+    # Independent review checked from events (ADR 0074)
+
+    def reviewed(self, *, edits=True, reviewer=None, model="claude-sonnet-5-5", events=True):
+        """Edit the run, launch the reviewer the way a session does, and record an unattested review."""
+        self.open_run(review=True)
+        if events:
+            self.hook("session-start", self.payload("SessionStart", source="startup", model=model))
+            if edits:
+                self.edit("src/lib.rs")
+            if reviewer:
+                self.delegate(subagent_type=reviewer[0], model=reviewer[1], description="Evaluate it")
+        candidate = self.fixture.tree({"src/lib.rs": "fn b() {}\n"})
+        store, run = self.fixture.store, self.run
+        released = self.fixture.confirm(
+            (*review_args(self.fixture, "prepare", run), "--subject", candidate), "review")
+        submission = {"schema_version": 1, "assignment_id": released["evaluation_id"],
+                      "review": {"findings": [], "coverage_gaps": []}}
+        recorded = json.loads(self.fixture.cli(
+            *review_args(self.fixture, "record", run), payload=json.dumps(submission)).stdout)
+        self.assertEqual(recorded["disposition"], "evaluation_recorded", recorded)
+        self.assertEqual(recorded["independence"]["status"], "unverified")
+        preview = self.fixture.request(request("inspect", run_id=run, delivery_subject=candidate))
+        reasons = {block["requirement"]: block["reason"] for block in preview["evidence"]["blockers"]}
+        report = self.fixture.cli("report", "--store", store).stdout
+        return reasons.get("independent_review"), report
+
+    def test_a_review_from_the_implementing_thread_blocks_delivery_and_the_report_says_who(self):
+        reason, report = self.reviewed()
+        self.assertEqual(reason, "review_not_independent")
+        self.assertIn("BLOCKED: independent review.", report)
+        self.assertIn("no reviewer agent was launched", report)
+        self.assertIn("the session's own thread", report)
+        self.assertIn("model claude-sonnet-5-5 (family sonnet)", report)
+        self.assertIn("It does not count", report)
+
+    def test_a_reviewer_agent_launched_for_the_review_counts(self):
+        reason, report = self.reviewed(reviewer=("haydn:haydn-evaluator", "opus"))
+        self.assertIsNone(reason)
+        self.assertIn("Independent review: Reviewed by agent `haydn:haydn-evaluator`", report)
+        self.assertIn("model opus (family opus)", report)
+        self.assertIn("model claude-sonnet-5-5 (family sonnet)", report)
+        self.assertNotIn("BLOCKED: independent review", report)
+
+    def test_a_reviewer_of_the_same_family_counts_for_a_run_with_no_kind_and_says_the_family_check_did_not_run(self):
+        reason, report = self.reviewed(reviewer=("haydn-reviewer", None))
+        self.assertIsNone(reason)
+        self.assertIn("this kind of run does not ask for another model family", report)
+
+    def test_a_review_without_any_recorded_events_still_needs_the_operators_attestation(self):
+        reason, report = self.reviewed(events=False)
+        self.assertEqual(reason, "review_independence_unverified")
+        self.assertIn("BLOCKED: independent review. No events say who reviewed", report)
+
+    def test_a_review_names_no_reviewer_in_its_submission(self):
+        self.open_run(review=True)
+        candidate = self.fixture.tree({"src/lib.rs": "fn b() {}\n"})
+        released = self.fixture.confirm(
+            (*review_args(self.fixture, "prepare", self.run), "--subject", candidate), "review")
+        submission = {"schema_version": 1, "assignment_id": released["evaluation_id"],
+                      "review": {"findings": [], "coverage_gaps": []},
+                      "reviewer": {"session": "someone-else", "model": "opus"}}
+        refused = self.fixture.cli(*review_args(self.fixture, "record", self.run),
+                                   payload=json.dumps(submission), check=False)
+        self.assertNotEqual(refused.returncode, 0)
+
+    def test_events_name_the_model_the_agent_and_the_launch(self):
+        self.commit()
+        # A session start alone makes no store; announcing the host's replies does.
+        self.hook("session-start", self.payload("SessionStart", source="startup", model="claude-opus-4"))
+        self.assertFalse(self.fixture.store.exists())
+        self.hook("session-start", self.payload("SessionStart", source="startup", model="claude-opus-4"), ("--answers",))
+        self.hook("session-start", self.payload("SessionStart", source="resume", model="claude-opus-4"), ("--answers",))
+        [row] = self.rows("model")
+        self.assertEqual((row[0], json.loads(row[5])), (self.session, {"kind": "model", "model": "claude-opus-4"}))
+        self.hook("post-tool-use", self.payload(
+            "PostToolUse", tool_name="Edit", agent_id="agent-7",
+            tool_input={"file_path": f"{self.repo}/src/lib.rs", "old_string": "a", "new_string": "b"}))
+        self.edit("src/lib.rs", content="c")
+        self.assertEqual([json.loads(row[5]).get("agent") for row in self.rows("edit")], ["agent-7", None])
+        self.delegate(subagent_type="haydn-evaluator", model="opus", description="d", prompt="SECRET-PROMPT")
+        [agent] = self.rows("agent")
+        self.assertEqual(json.loads(agent[5]), {"kind": "agent", "subagent_type": "haydn-evaluator",
+                                               "model": "opus", "call": f"call-{self.calls}"})
+        self.assertNotIn("SECRET-PROMPT", json.dumps(self.rows()))
 
 
 if __name__ == "__main__":
