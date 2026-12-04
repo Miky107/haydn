@@ -1837,6 +1837,34 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_session_event_keeps_only_the_latest_for_its_key() -> Result<()> {
+        use haydn_core::detect::Observation::UserTurn;
+        let directory = tempfile::tempdir()?;
+        let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
+        let turn = |text: &str| {
+            record(
+                "",
+                "user-turn",
+                Some("run"),
+                UserTurn {
+                    text: text.to_owned(),
+                },
+            )
+        };
+        let tx = store.begin()?;
+        tx.replace_session_event(&turn("first"))?;
+        tx.replace_session_event(&turn("second"))?;
+        tx.commit()?;
+        let found = store.read()?.session_events(None, Some("run"), None)?;
+        assert_eq!(found.len(), 1);
+        assert!(matches!(
+            &found[0].event.observation,
+            UserTurn { text } if text == "second"
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn a_store_before_format_13_upgrades_with_an_empty_event_record() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = format_1(directory.path())?;
