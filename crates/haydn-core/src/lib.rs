@@ -32,6 +32,7 @@ pub mod graph;
 pub mod home;
 pub mod honest;
 pub mod hooks;
+pub mod hygiene;
 pub mod independence;
 pub mod isolation;
 pub mod kinds;

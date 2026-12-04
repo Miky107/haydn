@@ -227,6 +227,12 @@ pub trait RepositoryView: SnapshotReader {
         Ok(None)
     }
 
+    /// What git holds: branches, worktrees and, when `trees` asks, the
+    /// tree of every commit a ref reaches.
+    fn facts(&self, _trees: bool) -> Result<crate::hygiene::GitFacts> {
+        Err("this repository cannot report its refs and worktrees".into())
+    }
+
     /// The index entries as staged, read without refreshing or writing the index.
     fn staged(&self) -> Result<Listing> {
         Err("this repository offers no staged view".into())

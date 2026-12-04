@@ -729,6 +729,54 @@ impl RepositoryView for Repository {
         Ok(None)
     }
 
+    fn facts(&self, trees: bool) -> Result<haydn_core::hygiene::GitFacts> {
+        let mut facts = haydn_core::hygiene::GitFacts::default();
+        let refs = git(
+            &self.root,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+            16 * 1024 * 1024,
+        )?;
+        for name in String::from_utf8(refs)?.lines() {
+            if let Some(branch) = name.strip_prefix("refs/heads/") {
+                facts.branches.insert(branch.to_owned());
+            } else if let Some(remote) = name.strip_prefix("refs/remotes/")
+                && !remote.ends_with("/HEAD")
+            {
+                facts.remote_branches.insert(remote.to_owned());
+            }
+        }
+        let listing = git(&self.root, &["worktree", "list", "--porcelain"], 1 << 20)?;
+        let mut path: Option<PathBuf> = None;
+        for line in String::from_utf8(listing)?.lines().chain(Some("")) {
+            if let Some(found) = line.strip_prefix("worktree ") {
+                path = Some(PathBuf::from(found));
+            } else if line.is_empty() {
+                facts.worktrees.extend(path.take());
+            } else if line == "prunable" || line.starts_with("prunable ") {
+                path = None;
+            }
+        }
+        if trees {
+            let listing = git(
+                &self.root,
+                &["log", "--all", "--format=%T"],
+                256 * 1024 * 1024,
+            )?;
+            facts.trees = Some(
+                String::from_utf8(listing)?
+                    .lines()
+                    .map(str::to_owned)
+                    .collect(),
+            );
+        }
+        Ok(facts)
+    }
+
     fn staged(&self) -> Result<Listing> {
         let output = git(&self.root, &INDEX_LISTING, 16 * 1024 * 1024)?;
         index_listing(&index_records(&output)?)
