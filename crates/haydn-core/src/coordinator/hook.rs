@@ -226,12 +226,7 @@ fn enforce(
         let unattended = run_is_unattended(records.as_ref(), &run);
         let asked = if !run.hooks.destructive_commands {
             None
-        } else if let Some(finding) = super::guard::assess(
-            repositories,
-            cwd,
-            command,
-            &super::guard::Scratch::from_environment(),
-        ) {
+        } else if let Some(finding) = super::guard::assess(repositories, cwd, command) {
             let bound =
                 checkout_of(repositories, cwd).is_some_and(|here| session::binds(&run, &here));
             if unattended {
@@ -346,13 +341,7 @@ fn guard_alone(
     if let Some(reason) = never(None, command) {
         return HookVerdict::Block(reason);
     }
-    super::guard::assess(
-        repositories,
-        cwd,
-        command,
-        &super::guard::Scratch::from_environment(),
-    )
-    .map_or_else(
+    super::guard::assess(repositories, cwd, command).map_or_else(
         || {
             super::shell::consequential(command).map_or(HookVerdict::Allow, |(what, why)| {
                 HookVerdict::Ask(format!("{what}. {why} The user confirms it."))

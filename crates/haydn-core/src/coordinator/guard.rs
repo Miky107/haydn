@@ -14,26 +14,23 @@ use super::hook::HookVerdict;
 use super::shell::{Discard, Intent, discards, scratch_variables};
 use crate::repository::{AtRisk, RepositoryProvider};
 
-/// Where a removal may happen without anyone losing work.
+/// Where a removal may happen without anyone losing work: the host's
+/// temporary directories, with their links followed, and what `~` means.
 pub(super) struct Scratch {
-    /// The system temporary directories.
     pub directories: Vec<PathBuf>,
-    /// What `~` means.
     pub home: Option<PathBuf>,
 }
 
 impl Scratch {
-    /// The host's temporary directories and home, read once.
-    pub(super) fn from_environment() -> Self {
-        let mut directories = vec![
-            std::env::temp_dir(),
-            PathBuf::from("/tmp"),
-            PathBuf::from("/var/tmp"),
-        ];
-        directories.extend(std::env::var_os("TMPDIR").map(PathBuf::from));
+    pub(super) fn of(repositories: &dyn RepositoryProvider) -> Self {
+        let places = repositories.places();
         Self {
-            directories,
-            home: std::env::var_os("HOME").map(PathBuf::from),
+            directories: places
+                .temporary
+                .iter()
+                .map(|directory| repositories.real_path(directory))
+                .collect(),
+            home: places.home,
         }
     }
 }
@@ -54,8 +51,8 @@ pub(super) fn assess(
     repositories: &dyn RepositoryProvider,
     cwd: &Path,
     command: &str,
-    scratch: &Scratch,
 ) -> Option<Finding> {
+    let scratch = &Scratch::of(repositories);
     let variables = scratch_variables(command);
     discards(command).into_iter().find_map(|discard| {
         let finding = |lost: String| Finding {
@@ -78,7 +75,7 @@ fn lost(
 ) -> Option<String> {
     let mut directory = cwd.to_path_buf();
     for moved in &discard.directories {
-        match resolve(moved, &directory, scratch.home.as_deref()) {
+        match resolve(repositories, moved, &directory, scratch.home.as_deref()) {
             Resolved::Path(path) => directory = path,
             Resolved::Unresolved => return Some("a directory Haydn cannot resolve".to_owned()),
         }
@@ -92,12 +89,12 @@ fn lost(
     let relative = |paths: &[String]| -> Vec<String> {
         paths
             .iter()
-            .filter_map(
-                |path| match resolve(path, &directory, scratch.home.as_deref()) {
+            .filter_map(|path| {
+                match resolve(repositories, path, &directory, scratch.home.as_deref()) {
                     Resolved::Path(path) => path.strip_prefix(&root).ok().map(slash),
                     Resolved::Unresolved => Some(String::new()),
-                },
-            )
+                }
+            })
             .collect()
     };
     let risks: Vec<AtRisk> = match &discard.intent {
@@ -152,7 +149,7 @@ fn removal(
     if from_mktemp(path, variables) {
         return None;
     }
-    let resolved = match resolve(path, directory, scratch.home.as_deref()) {
+    let resolved = match resolve(repositories, path, directory, scratch.home.as_deref()) {
         Resolved::Path(resolved) => resolved,
         Resolved::Unresolved => {
             return Some(format!(
@@ -168,7 +165,7 @@ fn removal(
         && scratch
             .directories
             .iter()
-            .any(|temporary| resolved.starts_with(real(temporary)))
+            .any(|temporary| resolved.starts_with(temporary))
     {
         return None;
     }
@@ -227,7 +224,12 @@ enum Resolved {
 /// The place a path word names, as the command line states it: `~`, `.`
 /// and `..` resolved, a glob cut back to the directory before it, links
 /// followed for the part that exists.
-fn resolve(word: &str, cwd: &Path, home: Option<&Path>) -> Resolved {
+fn resolve(
+    repositories: &dyn RepositoryProvider,
+    word: &str,
+    cwd: &Path,
+    home: Option<&Path>,
+) -> Resolved {
     // `$HOME` is the one variable the hook can read as the shell does.
     let word = &match (word.strip_prefix("${HOME}"), word.strip_prefix("$HOME")) {
         (Some(rest), _) | (_, Some(rest)) if rest.is_empty() || rest.starts_with('/') => {
@@ -258,28 +260,7 @@ fn resolve(word: &str, cwd: &Path, home: Option<&Path>) -> Resolved {
             other => path.push(other),
         }
     }
-    Resolved::Path(real(&path))
-}
-
-/// `path` with the links of its existing part followed.
-fn real(path: &Path) -> PathBuf {
-    let mut rest = Vec::new();
-    let mut head = path;
-    loop {
-        if let Ok(found) = std::fs::canonicalize(head) {
-            return rest
-                .iter()
-                .rev()
-                .fold(found, |built, name| built.join(name));
-        }
-        match (head.parent(), head.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name.to_owned());
-                head = parent;
-            }
-            _ => return path.to_path_buf(),
-        }
-    }
+    Resolved::Path(repositories.real_path(&path))
 }
 
 fn slash(path: &Path) -> String {
@@ -289,14 +270,14 @@ fn slash(path: &Path) -> String {
 /// The root of the checkout holding `path`, from its nearest existing
 /// directory; `None` outside every checkout.
 fn root_of(repositories: &dyn RepositoryProvider, path: &Path) -> Option<PathBuf> {
-    let directory = path.ancestors().find(|directory| directory.is_dir())?;
-    if let Some(located) = repositories.locate(directory) {
-        return Some(real(&located.root));
+    let directory = repositories.nearest_directory(path)?;
+    if let Some(located) = repositories.locate(&directory) {
+        return Some(repositories.real_path(&located.root));
     }
     repositories
-        .open(directory)
+        .open(&directory)
         .ok()
-        .map(|view| real(view.root()))
+        .map(|view| repositories.real_path(view.root()))
 }
 
 /// The verdict for `finding`: a hard denial where a bound run denied it
@@ -356,7 +337,7 @@ mod tests {
     #[test]
     fn paths_resolve_as_the_line_states_them() {
         let home = Path::new("/nowhere-home/a");
-        let at = |word| match resolve(word, Path::new("/w/r"), Some(home)) {
+        let at = |word| match resolve(&Links, word, Path::new("/w/r"), Some(home)) {
             Resolved::Path(path) => Some(path),
             Resolved::Unresolved => None,
         };
@@ -484,7 +465,23 @@ mod tests {
         loses: Vec<AtRisk>,
     }
 
+    /// A provider that follows no links and opens nothing.
+    struct Links;
+
+    impl RepositoryProvider for Links {
+        fn open(&self, _: &Path) -> crate::Result<Box<dyn RepositoryView>> {
+            Err("not a checkout".into())
+        }
+    }
+
     impl RepositoryProvider for Provider {
+        fn places(&self) -> crate::repository::Places {
+            crate::repository::Places {
+                temporary: vec![PathBuf::from("/scratch")],
+                home: Some(PathBuf::from("/home/a")),
+            }
+        }
+
         fn open(&self, path: &Path) -> crate::Result<Box<dyn RepositoryView>> {
             if path.starts_with(&self.root) {
                 Ok(Box::new(Checkout {
@@ -498,18 +495,12 @@ mod tests {
     }
 
     fn judge(loses: Vec<AtRisk>, command: &str) -> Option<Finding> {
-        let root = real(Path::new("/tmp/haydn-guard-unit/repo"));
+        let root = PathBuf::from("/work/repo");
         let provider = Provider {
             root: root.clone(),
             loses,
         };
-        let scratch = Scratch {
-            directories: vec![PathBuf::from("/tmp/haydn-guard-unit/scratch")],
-            home: Some(PathBuf::from("/home/a")),
-        };
-        // The checkout directory exists only for the nearest-directory search.
-        std::fs::create_dir_all(root.join("dist")).unwrap();
-        assess(&provider, &root, command, &scratch)
+        assess(&provider, &root, command)
     }
 
     #[test]
@@ -553,7 +544,7 @@ mod tests {
         assert!(finding.lost.contains("something"));
         assert!(judge(Vec::new(), "rm -rf dist").is_none());
         // Resolved scratch, outside the checkout.
-        let outside = "rm -rf /tmp/haydn-guard-unit/scratch/work";
+        let outside = "rm -rf /scratch/work";
         assert!(judge(untracked.clone(), outside).is_none());
         // Made by mktemp in the same command.
         assert!(judge(untracked.clone(), "D=$(mktemp -d) && rm -rf \"$D/dist\"").is_none());

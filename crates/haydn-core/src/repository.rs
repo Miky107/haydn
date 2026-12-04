@@ -65,6 +65,29 @@ pub trait RepositoryProvider {
     fn project_key(&self, _common_dir: &Path) -> Option<String> {
         None
     }
+
+    /// The host's temporary directories and its home directory.
+    fn places(&self) -> Places {
+        Places::default()
+    }
+
+    /// `path` with the links of its existing part followed.
+    fn real_path(&self, path: &Path) -> PathBuf {
+        path.to_path_buf()
+    }
+
+    /// The nearest directory that exists at or above `path`.
+    fn nearest_directory(&self, path: &Path) -> Option<PathBuf> {
+        Some(path.to_path_buf())
+    }
+}
+
+/// Places of the host a guard reads: where scratch work goes and what `~`
+/// means.
+#[derive(Clone, Debug, Default)]
+pub struct Places {
+    pub temporary: Vec<PathBuf>,
+    pub home: Option<PathBuf>,
 }
 
 /// The checkout a path is in, and the branch it has checked out.

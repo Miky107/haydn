@@ -17,8 +17,8 @@ use haydn_core::{
     Result,
     coordinator::ports::Refs,
     repository::{
-        AtRisk, Change, Commit, EntryKind, Listing, Located, RepositoryProvider, RepositoryView,
-        SnapshotReader, TreeEntry, Unresolved,
+        AtRisk, Change, Commit, EntryKind, Listing, Located, Places, RepositoryProvider,
+        RepositoryView, SnapshotReader, TreeEntry, Unresolved,
         UnresolvedReason::{self, *},
         text_sources, validate_path,
     },
@@ -70,6 +70,45 @@ impl RepositoryProvider for GitRepositories {
 
     fn project_key(&self, common_dir: &Path) -> Option<String> {
         history::project_key(common_dir)
+    }
+
+    fn places(&self) -> Places {
+        let mut temporary = vec![
+            std::env::temp_dir(),
+            PathBuf::from("/tmp"),
+            PathBuf::from("/var/tmp"),
+        ];
+        temporary.extend(std::env::var_os("TMPDIR").map(PathBuf::from));
+        Places {
+            temporary,
+            home: std::env::var_os("HOME").map(PathBuf::from),
+        }
+    }
+
+    fn real_path(&self, path: &Path) -> PathBuf {
+        let mut rest = Vec::new();
+        let mut head = path;
+        loop {
+            if let Ok(found) = fs::canonicalize(head) {
+                return rest
+                    .iter()
+                    .rev()
+                    .fold(found, |built, name| built.join(name));
+            }
+            match (head.parent(), head.file_name()) {
+                (Some(parent), Some(name)) => {
+                    rest.push(name.to_owned());
+                    head = parent;
+                }
+                _ => return path.to_path_buf(),
+            }
+        }
+    }
+
+    fn nearest_directory(&self, path: &Path) -> Option<PathBuf> {
+        path.ancestors()
+            .find(|directory| directory.is_dir())
+            .map(Path::to_path_buf)
     }
 }
 
