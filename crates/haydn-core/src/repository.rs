@@ -329,6 +329,8 @@ struct Bindings {
     handoff: Option<crate::relay::HandoffPolicy>,
     /// How many graph nodes fire at once and when a plan is sequential.
     graph: Option<crate::graph::GraphPolicy>,
+    /// `[output]`: how much a command prints before it keeps the rest (ADR 0081).
+    output: Option<crate::concise::OutputPolicy>,
 }
 
 /// What `discover` reports.
@@ -411,6 +413,7 @@ fn discover_tree(
         outbound: None,
         handoff: crate::relay::HandoffPolicy::default(),
         graph: crate::graph::GraphPolicy::default(),
+        output: crate::concise::OutputPolicy::default(),
         diagnostics: Vec::new(),
         warnings: Vec::new(),
     };
@@ -670,6 +673,12 @@ fn merge_policies(
                     .diagnostics
                     .push(graph.check().err().unwrap_or_default()),
             }
+            if let Some(output) = bindings.output {
+                match output.validate() {
+                    Ok(()) => discovery.output = output,
+                    Err(error) => discovery.diagnostics.push(format!("{source}: {error}")),
+                }
+            }
             if let Some(delivery) = bindings.delivery {
                 match validate_delivery(repository, &delivery) {
                     Ok(()) => discovery.delivery = Some(delivery),
@@ -764,6 +773,7 @@ fn read_bindings(
             || config.outbound.is_some()
             || config.handoff.is_some()
             || config.graph.is_some()
+            || config.output.is_some()
             || !config.budgets.is_empty()
             || !config.generated.is_empty()
             || config.preset.is_some()
@@ -772,7 +782,7 @@ fn read_bindings(
             return Err(
                 "a nested policy declares only verifications, a workflow and \
                  tighter gates; delivery, retention, report bars, verification, hooks, outbound, \
-                 handoff, graph, budgets, generated outputs, presets and extensions \
+                 handoff, graph, output, budgets, generated outputs, presets and extensions \
                  belong to the root policy"
                     .into(),
             );
@@ -1047,6 +1057,9 @@ pub struct RepositoryPolicy {
     pub handoff: crate::relay::HandoffPolicy,
     #[serde(skip_serializing_if = "crate::graph::GraphPolicy::is_default")]
     pub graph: crate::graph::GraphPolicy,
+    /// What `[output]` sets; the defaults when unset.
+    #[serde(skip_serializing_if = "crate::concise::OutputPolicy::is_default")]
+    pub output: crate::concise::OutputPolicy,
     pub diagnostics: Vec<String>,
     /// Policy gaps; a `blocking` one holds delivery whatever the verifiers report.
     #[serde(skip_serializing_if = "Vec::is_empty")]

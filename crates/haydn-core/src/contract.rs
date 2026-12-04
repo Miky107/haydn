@@ -113,7 +113,31 @@ pub const OUTPUTS: [(&str, &str); 78] = [
     ("text-check-output", "text check"),
 ];
 
+/// The commands whose concise result has its own schema, `NAME-summary`,
+/// as `haydn version` lists them: one per summarized command that has a
+/// published output schema. `--full` prints the document `NAME-output`
+/// describes; the summary adds `summary`, `command`, `counts`, `omitted`
+/// and `detail` (ADR 0081).
+pub fn summaries() -> impl Iterator<Item = (String, &'static str)> {
+    OUTPUTS
+        .iter()
+        .filter(|(_, command)| crate::concise::spec(command).is_some())
+        .map(|(name, command)| (name.replace("-output", "-summary"), *command))
+}
+
+fn summary_schema(name: &str) -> Option<Result<Schema>> {
+    let (_, command) = summaries().find(|(summary, _)| summary == name)?;
+    let full = name.replace("-summary", "-output");
+    Some(schema(&full).and_then(|full| {
+        let narrowed = crate::concise::summary_schema(command, serde_json::to_value(full)?);
+        Schema::try_from(narrowed).map_err(|error| error.to_string().into())
+    }))
+}
+
 pub fn schema(name: &str) -> Result<Schema> {
+    if let Some(summary) = summary_schema(name) {
+        return summary;
+    }
     Ok(match name {
         "review" => review::schema(),
         "coordinator-request" => coordinator::request_schema(),
@@ -221,6 +245,8 @@ pub struct Version {
     commands: Vec<String>,
     schemas: Vec<InputSchema>,
     outputs: Vec<OutputSchema>,
+    /// The schemas of the concise results, for the commands that print one.
+    summaries: Vec<OutputSchema>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -232,7 +258,7 @@ struct InputSchema {
 
 #[derive(Serialize, JsonSchema)]
 struct OutputSchema {
-    name: &'static str,
+    name: String,
     /// The command path that prints the output.
     command: &'static str,
 }
@@ -251,7 +277,13 @@ pub fn version(commands: &[String]) -> Version {
             .collect(),
         outputs: OUTPUTS
             .iter()
-            .map(|&(name, command)| OutputSchema { name, command })
+            .map(|&(name, command)| OutputSchema {
+                name: name.to_owned(),
+                command,
+            })
+            .collect(),
+        summaries: summaries()
+            .map(|(name, command)| OutputSchema { name, command })
             .collect(),
     }
 }
@@ -268,5 +300,28 @@ mod tests {
             assert!(schema.get("title").is_some(), "{name}");
         }
         assert!(schema("missing").is_err());
+    }
+
+    #[test]
+    fn every_summarized_command_publishes_a_summary_schema() {
+        let listed: Vec<_> = summaries().collect();
+        for spec in crate::concise::SPECS {
+            // A command without a published output schema has none to narrow.
+            let published = OUTPUTS.iter().any(|(_, command)| *command == spec.command);
+            assert_eq!(
+                listed.iter().any(|(_, command)| *command == spec.command),
+                published,
+                "{}",
+                spec.command
+            );
+        }
+        for (name, _) in &listed {
+            let summary = schema(name).unwrap();
+            let properties = summary.get("properties").unwrap();
+            assert!(properties.get("summary").is_some(), "{name}");
+            assert!(properties.get("detail").is_some(), "{name}");
+        }
+        assert!(schema("status-summary").is_ok());
+        assert!(schema("hook-summary").is_err());
     }
 }

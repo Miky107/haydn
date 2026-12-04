@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 mod home;
 
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use haydn_adapters_git as git;
 use haydn_adapters_oci::{OciBackend, OciCli, OciRunnerOptions, OciRuntime, PathProbe};
 use haydn_adapters_sqlite::{self as sqlite, SqliteRunStore, default_path};
@@ -43,9 +43,16 @@ use haydn_core::user_config::{RepositoryRunner, RunnerChoice, RunnerSettings, Us
 use haydn_core::{Result, checkpoint, commands, contract, coordinator, isolation, review};
 use haydn_core::{notes, ticket};
 
+mod concise;
+use concise::{emit, emit_with};
+
 #[derive(Parser)]
 #[command(name = "haydn", version, about = "Repository engineering workflows")]
 struct Cli {
+    /// Print the whole document, not the concise result most commands print
+    /// by default; a larger document is also kept as an artifact by digest.
+    #[arg(long, global = true)]
+    full: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -2806,6 +2813,25 @@ fn lever_value(
         .transpose()?)
 }
 
+/// What the concise `check` result shows of the verifier's output: the last
+/// lines of each stream and the lines its report format marks as failing
+/// (ADR 0081). `None` under `--full`, which prints the receipt's tails.
+fn check_excerpt(store: Option<PathBuf>, run: &str) -> Option<serde_json::Value> {
+    if !concise::summarizing() {
+        return None;
+    }
+    let policy = concise::policy();
+    let records = run_store(store).ok()?;
+    coordinator::attempt_excerpt(
+        run_context(&records).ok()?,
+        run,
+        policy.output.verifier_tail_lines as usize,
+        &policy.bars,
+    )
+    .ok()
+    .flatten()
+}
+
 /// `check --fault`: run the verifier on an isolated copy of the candidate
 /// with a seeded fault and record whether it noticed.
 #[allow(clippy::too_many_arguments)]
@@ -3450,7 +3476,10 @@ fn run_context(store: &SqliteRunStore) -> Result<RunContext<'_>> {
 }
 
 fn main() {
-    if let Err(error) = run(Cli::parse()) {
+    let matches = Cli::command().get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    concise::configure(&matches, cli.full);
+    if let Err(error) = run(cli) {
         eprintln!("haydn: {error}");
         std::process::exit(1);
     }
@@ -3952,8 +3981,9 @@ fn run(cli: Cli) -> Result<()> {
             )?)
         }
         Command::Check(check) => {
+            let store = check.store.clone();
             let checked = run_check(check)?;
-            emit(&checked)?;
+            emit_with(&checked, check_excerpt(store, &checked.run_id))?;
             // An instrument that missed the seeded fault is a refusal.
             if checked
                 .qualification
@@ -4279,7 +4309,8 @@ fn run(cli: Cli) -> Result<()> {
                 );
                 return Ok(());
             }
-            print!("{}", coordinator::report(context, &run)?);
+            concise::text(&coordinator::report(context, &run)?)?;
+
             // The report is now one a stop can point to: file the tree it
             // was produced for. A failure to file it never fails the report.
             let checkout = coordinator::working_checkout(context, &run, &here)?;
@@ -5300,14 +5331,6 @@ fn transfer(action: TransferAction) -> Result<()> {
             emit(&sqlite::import(run_store(store)?.path(), &bytes)?)
         }
     }
-}
-
-/// Print one command output as a line of JSON.
-fn emit(output: &impl Serialize) -> Result<()> {
-    let mut stdout = io::stdout().lock();
-    serde_json::to_writer(&mut stdout, output)?;
-    writeln!(stdout)?;
-    Ok(())
 }
 
 /// Every visible command path, such as `evaluate prepare`.

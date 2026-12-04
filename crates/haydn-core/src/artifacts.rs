@@ -83,7 +83,15 @@ pub enum Role {
     Patch,
     /// The kept input an attempt was launched against.
     LaunchInput,
+    /// A command's whole document, kept because its summary was shorter
+    /// (ADR 0081). Its run is the one the document names, or [`OUTPUT_RUN`].
+    Output,
 }
+
+/// The run an output artifact names when its command was not about a run.
+/// No run has this identifier, so such a payload is reclaimed by retention
+/// like one no run references.
+pub const OUTPUT_RUN: &str = "-";
 
 impl Role {
     pub fn as_str(self) -> &'static str {
@@ -96,6 +104,7 @@ impl Role {
             Self::SubjectManifest => "subject_manifest",
             Self::Patch => "patch",
             Self::LaunchInput => "launch_input",
+            Self::Output => "output",
         }
     }
 
@@ -109,6 +118,7 @@ impl Role {
             "subject_manifest" => Self::SubjectManifest,
             "patch" => Self::Patch,
             "launch_input" => Self::LaunchInput,
+            "output" => Self::Output,
             _ => return Err(format!("unknown artifact role {text}").into()),
         })
     }

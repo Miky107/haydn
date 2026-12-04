@@ -11,6 +11,7 @@ pub mod cases;
 pub mod catalog;
 pub mod checkpoint;
 pub mod commands;
+pub mod concise;
 pub mod contract;
 pub mod coordinator;
 pub mod detect;

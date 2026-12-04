@@ -47,7 +47,11 @@ pub fn prune_artifacts(ports: Pruning<'_>) -> Result<PruneReport> {
                 .saturating_add(RetentionPolicy::default().ms()),
             retention_ms: RetentionPolicy::default().ms(),
         });
-        let references = tx.artifact_references(&record.digest)?;
+        let references: Vec<_> = tx
+            .artifact_references(&record.digest)?
+            .into_iter()
+            .filter(|reference| reference.run_id != crate::artifacts::OUTPUT_RUN)
+            .collect();
         if !references.is_empty() {
             due = None;
             for reference in references {
