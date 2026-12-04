@@ -1748,6 +1748,31 @@ mod tests {
     }
 
     #[test]
+    fn a_run_reads_the_records_of_every_session_filed_under_it() -> Result<()> {
+        use haydn_core::detect::Observation::Agent;
+        let directory = tempfile::tempdir()?;
+        let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
+        let agent = || Agent {
+            subagent_type: Some("haydn-adversary".to_owned()),
+        };
+        let tx = store.begin()?;
+        tx.save_session_event(&record("s1", "a1", Some("run"), agent()))?;
+        tx.save_session_event(&record("s2", "a2", Some("run"), agent()))?;
+        tx.save_session_event(&record("s1", "a3", Some("other"), agent()))?;
+        tx.save_session_event(&record("s1", "a4", None, agent()))?;
+        tx.commit()?;
+        let keys: Vec<String> = store
+            .read()?
+            .run_events("run")?
+            .into_iter()
+            .map(|found| format!("{}:{}", found.session, found.key))
+            .collect();
+        assert_eq!(keys, ["s1:a1", "s2:a2"]);
+        assert!(store.read()?.run_events("missing")?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn session_events_record_once_per_key_and_read_back_in_order() -> Result<()> {
         use haydn_core::detect::Observation::{Edit, Report, Skill};
         let directory = tempfile::tempdir()?;
