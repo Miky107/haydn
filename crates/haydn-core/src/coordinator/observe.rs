@@ -747,7 +747,7 @@ pub fn record_log(
     {
         let now = context.clock.now_ms();
         let found = [super::properties::Decision {
-            text: entry.text.clone(),
+            text: entry.text.clone().unwrap_or_default(),
             because: entry.because.clone(),
             at_ms: now,
         }];

@@ -450,6 +450,8 @@ pub(super) fn check_of<'a>(run: &'a Run, id: &str) -> Option<(&'a str, Option<&'
         .find(|criterion| criterion.id == id && criterion.dropped.is_none())
         .and_then(|criterion| match &criterion.proof {
             Proof::Check { verifier, case, .. } => Some((verifier.as_str(), case.as_deref())),
+            Proof::Property { verifier, .. } => Some((verifier.as_str(), None)),
+            Proof::Counterexample { by, .. } => by.as_deref().map(|verifier| (verifier, None)),
             Proof::Attestation { .. } | Proof::Comparison { .. } | Proof::Repro { .. } => None,
         })
 }
@@ -461,6 +463,8 @@ pub(super) fn checks(run: &Run) -> Vec<(&str, Option<&str>)> {
         .filter(|criterion| criterion.dropped.is_none())
         .filter_map(|criterion| match &criterion.proof {
             Proof::Check { verifier, case, .. } => Some((verifier.as_str(), case.as_deref())),
+            Proof::Property { verifier, .. } => Some((verifier.as_str(), None)),
+            Proof::Counterexample { by, .. } => by.as_deref().map(|verifier| (verifier, None)),
             Proof::Attestation { .. } | Proof::Comparison { .. } | Proof::Repro { .. } => None,
         })
         .collect()
