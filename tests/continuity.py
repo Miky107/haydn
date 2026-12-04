@@ -177,7 +177,7 @@ class SessionStartTests(ContinuityCase):
         self.assertNotIn("deny", edit("queue/retry.py"))
         self.assertIn("does not write other.py", edit("other.py"))
         found = subprocess.run(
-            [BINARY, "status", "--store", self.fixture.store], cwd=worktree,
+            [BINARY, "--full", "status", "--store", self.fixture.store], cwd=worktree,
             capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(found.stdout)["run_id"], admitted["run_id"])
         advice = self.fixture.cli(

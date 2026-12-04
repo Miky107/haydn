@@ -57,7 +57,7 @@ class Base(unittest.TestCase):
     def at(self, *argv, payload=None, check=True):
         self.clock += 1_000
         return subprocess.run(
-            [BINARY, *argv], cwd=self.fixture.repo,
+            [BINARY, "--full", *argv], cwd=self.fixture.repo,
             input=None if payload is None else json.dumps(payload),
             text=True, capture_output=True, check=check, timeout=90,
             env={**os.environ, "HAYDN_TEST_CLOCK": str(self.clock)},

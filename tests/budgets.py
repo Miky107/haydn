@@ -36,7 +36,7 @@ class BudgetTests(unittest.TestCase):
 
     def at(self, clock, *argv, payload=None, check=True):
         return subprocess.run(
-            [BINARY, *argv], cwd=self.fixture.repo, input=payload, text=True,
+            [BINARY, "--full", *argv], cwd=self.fixture.repo, input=payload, text=True,
             capture_output=True, check=check, timeout=90,
             env={**os.environ, "HAYDN_TEST_CLOCK": str(clock)},
         )

@@ -155,9 +155,11 @@ class Fixture:
         project = self.git("write-tree")
         return self.cli("home", "tree", "--ref", f"{project}::home=working").stdout.strip()
 
-    def cli(self, *argv, payload=None, check=True, env=None):
+    def cli(self, *argv, payload=None, check=True, env=None, full=True):
+        # The suites read whole documents; the concise default is tested by
+        # concise_output.py, which passes full=False.
         return subprocess.run(
-            [BINARY, *argv], cwd=self.repo, input=payload, text=True,
+            [BINARY, *(["--full"] if full else []), *argv], cwd=self.repo, input=payload, text=True,
             capture_output=True, check=check, timeout=90,
             env=None if env is None else {**os.environ, **env},
         )

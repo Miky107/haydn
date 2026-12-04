@@ -72,6 +72,8 @@ class HookTests(unittest.TestCase):
     def cases(self, host):
         repo = str(self.fixture.repo)
         text = (FIXTURES / f"{host}.json").read_text(encoding="utf-8").replace("$REPO", repo)
+        # Each host is its own session: one that was told something is not told again.
+        text = text.replace('"session_id": "s1"', f'"session_id": "s1-{host}"')
         return json.loads(text)
 
     def stop(self, **env):

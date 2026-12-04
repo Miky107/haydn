@@ -48,7 +48,7 @@ class StatusTests(unittest.TestCase):
 
     def at(self, clock, *argv, payload=None, check=True, path=None):
         return subprocess.run(
-            [BINARY, *argv], cwd=self.fixture.repo, input=payload, text=True,
+            [BINARY, "--full", *argv], cwd=self.fixture.repo, input=payload, text=True,
             capture_output=True, check=check, timeout=90, env=self.env(clock, path),
         )
 
