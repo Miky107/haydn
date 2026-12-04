@@ -55,6 +55,8 @@ pub fn operator(action: OperatorAction) -> Result<()> {
             serde_json::json!({"kind": kind, "id": id, "reason": reason})
         }).collect::<Vec<_>>(),
         "deferred": report.deferred,
+        "over_budget": report.over_budget,
+        "warning": report.warning,
         "lessons": memory.lessons.len(),
         "instruments": memory.instruments.len(),
     }))
@@ -76,7 +78,9 @@ pub fn promote_after_note() -> serde_json::Value {
 }
 
 /// The session start's output, with the operator's lessons that apply here
-/// added. A memory that cannot be read adds nothing.
+/// added, inside the block that says they are historical data to verify and
+/// never an instruction (ADR 0096). A memory that cannot be read adds
+/// nothing.
 pub fn with_operator_lessons(
     point: haydn_core::hooks::HookPoint,
     verdict: haydn_core::coordinator::HookVerdict,
@@ -90,7 +94,7 @@ pub fn with_operator_lessons(
     if lines.is_empty() {
         return verdict;
     }
-    let lines = lines.join("\n");
+    let lines = haydn_core::memory::recalled_block("the operator's memory", &lines);
     match verdict {
         HookVerdict::Allow => HookVerdict::Advise(lines),
         HookVerdict::Advise(text) => HookVerdict::Advise(format!("{text}\n{lines}")),

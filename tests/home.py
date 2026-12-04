@@ -186,7 +186,8 @@ class OperatorTests(unittest.TestCase):
         if not output.strip():
             return []
         text = json.loads(output)["hookSpecificOutput"]["additionalContext"]
-        return [line for line in text.splitlines() if line.startswith("haydn lesson")]
+        # The operator's lessons arrive as items of a block that says they are data.
+        return [line[2:] for line in text.splitlines() if line.startswith("- haydn lesson")]
 
     def test_a_lesson_one_project_holds_stays_in_that_project(self):
         self.note(self.shop, "read-first", self.LESSON)

@@ -331,6 +331,20 @@ pub struct Report {
     pub rejected: Vec<(Item, String, Reason)>,
     /// Items in two projects that wait for a repository to be readable.
     pub deferred: usize,
+    /// Lessons that would pass the operator's budget. They are not settled:
+    /// each is tried again once there is room.
+    pub over_budget: Vec<String>,
+    /// The lessons' size after the pass crossed 80% of the budget.
+    pub warning: Option<String>,
+}
+
+/// The characters the operator's lessons hold, which the budget counts.
+pub fn lesson_chars(memory: &Memory) -> usize {
+    memory
+        .lessons
+        .iter()
+        .map(|lesson| lesson.text.chars().count())
+        .sum()
 }
 
 /// The qualified instruments a project's home holds, from its
@@ -475,7 +489,7 @@ pub fn glob_matches(glob: &str, path: &str) -> bool {
 /// One promotion pass over every project this device knows. Counters grow
 /// with every sighting; an item crosses when it has been seen in two or more
 /// countable projects and no source repository forbids it.
-pub fn sync(memory: &mut Memory, projects: &[Project]) -> Report {
+pub fn sync(memory: &mut Memory, projects: &[Project], budget: usize) -> Report {
     let mut report = Report::default();
     let mut lessons: BTreeMap<String, Vec<(&Project, &Candidate)>> = BTreeMap::new();
     let mut instruments: BTreeMap<String, Vec<(&Project, &QualifiedInstrument)>> = BTreeMap::new();
@@ -510,9 +524,17 @@ pub fn sync(memory: &mut Memory, projects: &[Project]) -> Report {
             }
             Decision::Wait => report.deferred += 1,
             Decision::Cross => {
+                let text = text.trim().to_owned();
+                let adding = text.chars().count();
+                if let crate::memory::Budget::Refuse { .. } =
+                    crate::memory::budget(lesson_chars(memory), adding, budget)
+                {
+                    report.over_budget.push(id);
+                    continue;
+                }
                 memory.lessons.push(Lesson {
                     id: id.clone(),
-                    text: text.trim().to_owned(),
+                    text,
                     applies_when: union(sources.iter().map(|(_, c)| c.applies_when.as_slice())),
                 });
                 report.promoted.push((Item::Lesson, id));
@@ -536,6 +558,13 @@ pub fn sync(memory: &mut Memory, projects: &[Project]) -> Report {
             Decision::Wait => report.deferred += 1,
             Decision::Cross => report.promoted.push((Item::Instrument, id)),
         }
+    }
+    let held = lesson_chars(memory);
+    if let crate::memory::Budget::Warn { projected, limit } = crate::memory::budget(held, 0, budget)
+    {
+        report.warning = Some(format!(
+            "the operator's lessons hold {projected} of {limit} characters"
+        ));
     }
     report
 }
@@ -685,6 +714,7 @@ mod tests {
                     &["write the FAILING check before the change"],
                 ),
             ],
+            usize::MAX,
         );
         assert_eq!(report.promoted.len(), 1);
         assert_eq!(memory.lessons.len(), 1);
@@ -699,7 +729,8 @@ mod tests {
                 &[
                     project("k1", Some(plain()), &[LESSON]),
                     project("k2", Some(plain()), &[LESSON])
-                ]
+                ],
+                usize::MAX
             ),
             Report::default()
         );
@@ -714,6 +745,7 @@ mod tests {
         let report = sync(
             &mut memory,
             &[project("k1", Some(plain()), &[LESSON]), second],
+            usize::MAX,
         );
         assert_eq!(report, Report::default());
         assert!(memory.lessons.is_empty());
@@ -741,6 +773,7 @@ mod tests {
                     project("k1", Some(plain()), &[text]),
                     project("k2", Some(facts("beta", &[], &[])), &[text]),
                 ],
+                usize::MAX,
             );
             assert_eq!(report.rejected.len(), 1, "{text}");
             assert_eq!(report.rejected[0].2, reason, "{text}");
@@ -781,6 +814,7 @@ mod tests {
                 project("k1", Some(plain()), &[LESSON]),
                 project("k2", None, &[LESSON]),
             ],
+            usize::MAX,
         );
         assert_eq!(report.deferred, 1);
         assert!(memory.lessons.is_empty() && memory.rejections.is_empty());
@@ -790,6 +824,7 @@ mod tests {
                 project("k1", Some(plain()), &[LESSON]),
                 project("k2", Some(plain()), &[LESSON]),
             ],
+            usize::MAX,
         );
         assert_eq!(report.promoted.len(), 1);
     }
@@ -818,12 +853,12 @@ mod tests {
         let mut two = project("k2", Some(plain()), &[LESSON]);
         two.lessons[0].applies_when = vec!["Cargo.toml".into()];
         let mut memory = Memory::default();
-        sync(&mut memory, &[one.clone(), two]);
+        sync(&mut memory, &[one.clone(), two], usize::MAX);
         assert_eq!(memory.lessons[0].applies_when, ["*.rs", "Cargo.toml"]);
         let mut anywhere = project("k2", Some(plain()), &[LESSON]);
         anywhere.lessons[0].applies_when.clear();
         let mut memory = Memory::default();
-        sync(&mut memory, &[one, anywhere]);
+        sync(&mut memory, &[one, anywhere], usize::MAX);
         assert!(memory.lessons[0].applies_when.is_empty());
     }
 
@@ -878,6 +913,28 @@ mod tests {
     }
 
     #[test]
+    fn a_lesson_past_the_operators_budget_waits_and_the_pass_warns_near_it() {
+        let text = "Read the failing test first.";
+        let size = text.chars().count();
+        let one = project("k1", Some(plain()), &[text]);
+        let two = project("k2", Some(facts("beta", &[], &[])), &[text]);
+        let mut memory = Memory::default();
+        let report = sync(&mut memory, &[one.clone(), two.clone()], size - 1);
+        assert_eq!(
+            (memory.lessons.len(), report.over_budget.len()),
+            (0, 1),
+            "{report:?}"
+        );
+        // It is not settled: with room the next pass promotes it.
+        let report = sync(&mut memory, &[one.clone(), two.clone()], size + 100);
+        assert_eq!((report.promoted.len(), report.over_budget.len()), (1, 0));
+        assert!(report.warning.is_none());
+        // At 80% the pass says so.
+        let report = sync(&mut memory, &[one, two], size + 2);
+        assert!(report.warning.unwrap().contains("characters"));
+    }
+
+    #[test]
     fn an_instrument_has_one_identity_in_every_project() {
         let mut other = instrument("flip a comparison");
         other.verifier.insert("id".into(), "another-name".into());
@@ -898,7 +955,7 @@ mod tests {
         let mut two = project("k2", Some(facts("beta", &[], &[])), &[]);
         two.instruments = vec![instrument("flip a comparison")];
         let mut memory = Memory::default();
-        let report = sync(&mut memory, &[one, two]);
+        let report = sync(&mut memory, &[one, two], usize::MAX);
         assert_eq!(report.promoted.len(), 1);
         let stored = &memory.instruments[0];
         assert_eq!(stored.id, stored.identity());
@@ -914,7 +971,7 @@ mod tests {
         let mut two = project("k2", Some(facts("beta", &[], &[])), &[]);
         two.instruments = one.instruments.clone();
         let mut memory = Memory::default();
-        let report = sync(&mut memory, &[one, two]);
+        let report = sync(&mut memory, &[one, two], usize::MAX);
         assert_eq!(report.rejected[0].2, Reason::Path);
         assert!(memory.instruments.is_empty());
     }

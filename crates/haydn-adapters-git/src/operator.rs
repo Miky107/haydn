@@ -178,7 +178,11 @@ pub fn lessons_elsewhere(own: &str) -> Result<BTreeSet<String>> {
 /// promoted items and refusals are written to the operator's repository.
 pub fn sync() -> Result<(Report, Memory)> {
     let mut memory = load()?;
-    let report = operator::sync(&mut memory, &observe()?);
+    // The budget is the operator's own setting, never a repository's.
+    let budget = config::load_default()
+        .map(|config| config.memory.operator_budget_chars)
+        .unwrap_or_else(|_| haydn_core::memory::Policy::default().operator_budget_chars);
+    let report = operator::sync(&mut memory, &observe()?, budget);
     store(&memory)?;
     Ok((report, memory))
 }
