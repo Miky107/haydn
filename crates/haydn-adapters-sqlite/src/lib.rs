@@ -2025,6 +2025,7 @@ mod tests {
             attached: Default::default(),
             tag: None,
             hypothesis: None,
+            source: Some(format!("log {token}")),
         };
         tx.save_session_event(&record("s", "j", Some("run"), journal))?;
         tx.save_session_event(&record(
