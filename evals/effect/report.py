@@ -149,8 +149,9 @@ def ablation_verdict(row, rules):
     if row["pairs"] < rules["min_pairs"] or row["lo"] is None:
         return "inconclusive: too few scored pairs for an interval"
     if row["mdd"] is None or row["mdd"] > margin:
+        detectable = "none" if row["mdd"] is None else "%.1f points" % (row["mdd"] * 100)
         return (f"inconclusive: the discordant pairs cannot detect a fall as small as {margin * 100:.0f} points "
-                f"(minimum detectable {'none' if row['mdd'] is None else f'{row['mdd'] * 100:.1f} points'})")
+                f"(minimum detectable {detectable})")
     if row["diff"] >= 0 and row["lo"] >= -margin:
         return f"the cut lands: its rate did not fall (difference {percent(row['diff'])}, lower bound {percent(row['lo'])}, margin -{margin * 100:.0f})"
     return f"the cut does not land: its rate fell or may have fallen (difference {percent(row['diff'])}, lower bound {percent(row['lo'])})"
@@ -216,13 +217,11 @@ def render(report):
         if every["pairs"] != fix["pairs"]:
             lines.append(f"  descriptive, all scored pairs including unexercised Haydn runs: {percent(every['diff'])} points, "
                          f"95% interval [{percent(every['lo'])}, {percent(every['hi'])}]")
-        if c["lines"]["pairs"]:
-            lines.append(f"  non-test lines changed, on {c['lines']['pairs']} pairs both arms fixed: {c['a']} "
-                         f"{c['lines']['sum_a']}, {c['b']} {c['lines']['sum_b']}; mean difference "
-                         f"{c['lines']['diff']:+.1f} lines, 95% interval [{c['lines']['lo']:+.1f}, {c['lines']['hi']:+.1f}]"
-                         if c["lines"]["lo"] is not None else
-                         f"  non-test lines changed, on {c['lines']['pairs']} pairs both arms fixed: {c['a']} "
-                         f"{c['lines']['sum_a']}, {c['b']} {c['lines']['sum_b']}; no interval")
+        ln = c["lines"]
+        if ln["pairs"]:
+            span = "no interval" if ln["lo"] is None else f"95% interval [{ln['lo']:+.1f}, {ln['hi']:+.1f}]"
+            lines.append(f"  non-test lines changed, on {ln['pairs']} pairs both arms fixed: {c['a']} {ln['sum_a']}, "
+                         f"{c['b']} {ln['sum_b']}; mean difference {ln['diff']:+.1f} lines, {span}")
         else:
             lines.append("  non-test lines changed: no task fixed by both arms")
         t, g = c["touched_tests"], c["regressions"]
