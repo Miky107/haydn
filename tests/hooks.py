@@ -218,12 +218,14 @@ class DetectorTests(unittest.TestCase):
         git("update-ref", "HEAD", commit)
         git("update-ref", TARGET, commit)
 
-    def open_run(self, branch="task/detect", review=False):
+    def open_run(self, branch="task/detect", review=False, kind=None):
         # The run's own gates are off, so a stop reaches the detectors.
         self.commit(gates='[gates]\nverification = "off"\ncriteria = "off"\n', review=review)
         self.fixture.git("switch", "-q", "-c", branch)
         opened = opening("HEAD")
         opened["input"]["scope"] = []
+        if kind:
+            opened["input"]["work_kind"] = kind
         self.run = self.fixture.request(opened)["run_id"]
         return self.run
 
@@ -920,9 +922,9 @@ class DetectorTests(unittest.TestCase):
 
     # Independent review checked from events (ADR 0074)
 
-    def reviewed(self, *, edits=True, reviewer=None, model="claude-sonnet-5-5", events=True):
+    def reviewed(self, *, edits=True, reviewer=None, model="claude-sonnet-5-5", events=True, kind=None):
         """Edit the run, launch the reviewer the way a session does, and record an unattested review."""
-        self.open_run(review=True)
+        self.open_run(review=True, kind=kind)
         if events:
             self.hook("session-start", self.payload("SessionStart", source="startup", model=model))
             if edits:
@@ -965,6 +967,22 @@ class DetectorTests(unittest.TestCase):
         reason, report = self.reviewed(reviewer=("haydn-reviewer", None))
         self.assertIsNone(reason)
         self.assertIn("this kind of run does not ask for another model family", report)
+
+    def test_a_feature_needs_a_reviewer_of_another_family(self):
+        reason, report = self.reviewed(reviewer=("haydn-reviewer", "sonnet"), kind="feature")
+        self.assertEqual(reason, "review_not_independent")
+        self.assertIn("BLOCKED: independent review.", report)
+        self.assertIn("family sonnet", report)
+
+    def test_a_feature_reviewed_by_another_family_is_independent(self):
+        reason, report = self.reviewed(reviewer=("haydn-reviewer", "opus"), kind="feature")
+        self.assertIsNone(reason)
+        self.assertIn("Independent review:", report)
+        self.assertNotIn("BLOCKED: independent review", report)
+
+    def test_a_bugfix_asks_for_another_agent_and_no_more(self):
+        reason, _ = self.reviewed(reviewer=("haydn-reviewer", "sonnet"), kind="bugfix")
+        self.assertIsNone(reason)
 
     def test_a_review_without_any_recorded_events_still_needs_the_operators_attestation(self):
         reason, report = self.reviewed(events=False)
