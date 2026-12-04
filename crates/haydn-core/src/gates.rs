@@ -15,7 +15,27 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use crate::catalog::{Gate, GateMode};
+/// How a verifier's result gates delivery. The root policy's own gate for
+/// the same verifier takes precedence.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Gate {
+    pub verifier: String,
+    pub mode: GateMode,
+}
+
+/// `off` drops a gate, `warning` reports it without holding and `error`
+/// (the default) holds; they are ordered from loosest to strictest.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum GateMode {
+    Off,
+    Warning,
+    #[default]
+    Error,
+}
 
 /// A requirement class a mode applies to.
 #[derive(

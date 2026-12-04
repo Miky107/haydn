@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::Result;
+use crate::gates::{Gate, GateMode};
 
 mod fetch;
 mod layer;
@@ -169,28 +170,6 @@ pub struct Preset {
 pub struct RunnerSuggestion {
     pub image: String,
     pub purpose: String,
-}
-
-/// How a verifier's result gates delivery. The root policy's own gate for
-/// the same verifier takes precedence.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Gate {
-    pub verifier: String,
-    pub mode: GateMode,
-}
-
-/// `off` drops a gate, `warning` reports it without holding and `error`
-/// (the default) holds; they are ordered from loosest to strictest.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum GateMode {
-    Off,
-    Warning,
-    #[default]
-    Error,
 }
 
 /// `preset = { ... }` in the root policy. `catalog` is a directory of the

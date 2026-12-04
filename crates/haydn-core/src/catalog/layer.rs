@@ -4,8 +4,9 @@
 
 use std::collections::BTreeSet;
 
-use super::{Catalog, Gate, Origin, PresetPin, RunnerSuggestion, Snapshot, validate_pin};
+use super::{Catalog, Origin, PresetPin, RunnerSuggestion, Snapshot, validate_pin};
 use crate::Result;
+use crate::gates::Gate;
 use crate::generated::Declaration;
 use crate::repository::{Binding, RepositoryView, Workflow};
 

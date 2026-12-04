@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::GateMode;
 use crate::gates::GateClass;
+use crate::gates::GateMode;
 use crate::isolation::{ContainerProbe, Isolation};
 use crate::repository::RepositoryPolicy;
 use crate::store::{Compatibility, StoreStatus};
