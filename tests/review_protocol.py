@@ -89,8 +89,8 @@ class ProtocolCase(unittest.TestCase):
         return {"session_id": self.session, "cwd": self.repo, "hook_event_name": name,
                 "tool_use_id": f"call-{self.calls}", **fields}
 
-    def hook(self, event, payload):
-        done = self.fixture.cli("hook", event, "--store", self.fixture.store,
+    def hook(self, event, payload, extra=()):
+        done = self.fixture.cli("hook", event, "--store", self.fixture.store, *extra,
                                 payload=json.dumps(payload), env=self.env)
         if not done.stdout.strip():
             return "silent", None
@@ -150,6 +150,19 @@ class ProtocolCase(unittest.TestCase):
                           description="Review", prompt="Review the candidate; it changes one file.")
         return released, self.record(released, body)
 
+    def user_answers(self, question, answer):
+        """What the host reports when the user answers a question the agent asked."""
+        return self.hook("post-tool-use", self.payload(
+            "PostToolUse", tool_name="AskUserQuestion",
+            tool_input={"questions": [{"question": question}]},
+            tool_response={"questions": [{"question": question}], "answers": {question: answer}}),
+            ("--answers",))
+
+    def deliver(self, subject):
+        return self.fixture.confirm(
+            ("deliver", "--store", self.fixture.store, "--run", self.run, "--subject", subject,
+             "--request-id", str(uuid.uuid4())), "deliver")
+
     def blockers(self, subject):
         preview = self.fixture.request(
             request("inspect", run_id=self.run, delivery_subject=subject))
@@ -184,6 +197,27 @@ class BriefTests(ProtocolCase):
                       prompt=f"haydn-packet {other}")
         recorded = self.record(released, review())
         self.assertEqual(recorded["independence"]["status"], "altered")
+
+    def test_a_host_that_reports_no_prompt_is_labelled_not_refused(self):
+        subject = self.candidate()
+        self.edit()
+        released = self.release(subject)
+        # The host's delegation event carries no prompt at all.
+        self.delegate(subagent_type="haydn:haydn-reviewer", model=OPUS, description="Review")
+        recorded = self.record(released, review())
+        self.assertEqual(self.reasons(subject, "independent_review"), [])
+        label = "brief unverified: host does not report subagent prompts"
+        self.assertIn(label, json.dumps(recorded))
+        self.assertIn(label, recorded["protocol"]["reports"])
+        text = self.fixture.cli("report", "--store", self.fixture.store, "--run", self.run,
+                                env=self.env).stdout
+        self.assertIn(label, text)
+
+    def test_a_prompt_without_the_hash_is_still_altered_when_the_host_reports_prompts(self):
+        subject = self.candidate()
+        _, recorded = self.round(review(), subject, verbatim=False)
+        self.assertEqual(recorded["independence"]["status"], "altered")
+        self.assertNotIn("brief unverified", json.dumps(recorded))
 
     def test_a_delegation_never_keeps_its_prompt(self):
         self.delegate(subagent_type="haydn-reviewer", model=OPUS, description="Review",
@@ -246,6 +280,27 @@ class FindingTests(ProtocolCase):
         self.assertEqual(self.reasons(subject, f"cannot_verify:{item}"), ["cannot_verify_unresolved"])
         self.log(f"{item} out of scope", "the migration belongs to another run")
         self.assertEqual(self.blockers(subject), [])
+
+    def test_an_item_the_user_accepted_by_name_lets_delivery_proceed(self):
+        subject = self.candidate()
+        released, _ = self.round(
+            review(cannot_verify=[{"item": "the migration path", "reason": "no schema in the packet"},
+                                  {"item": "the rollback", "reason": "no runbook in the packet"}]),
+            subject)
+        first, second = (released["evaluation_id"] + f".cv{n}" for n in (1, 2))
+        self.assertEqual(len(self.reasons(subject, "cannot_verify:")), 2)
+        # The agent's own note cannot accept an item for the user.
+        self.log(f"{first} accepted", "it looks safe to me")
+        self.assertEqual(self.reasons(subject, f"cannot_verify:{first}"), ["cannot_verify_unresolved"])
+        # The user answers a question that names the first item only.
+        self.hook("session-start", self.payload("SessionStart", source="startup", model=SONNET),
+                  ("--answers",))
+        self.user_answers(f"Accept {first} (the migration path) as unverified?", "Accept it")
+        self.assertEqual(self.reasons(subject, f"cannot_verify:{first}"), [])
+        self.assertEqual(self.reasons(subject, f"cannot_verify:{second}"), ["cannot_verify_unresolved"])
+        self.user_answers(f"Accept {second} (the rollback) as unverified?", "Yes")
+        self.assertEqual(self.blockers(subject), [])
+        self.assertEqual(self.deliver(subject)["disposition"], "local_delivery_recorded")
 
     def test_a_style_only_finding_does_not_block(self):
         subject = self.candidate()
@@ -424,6 +479,29 @@ class QualificationTests(ProtocolCase):
         found = released["evaluation_id"] + ".1"
         self.assertIn("finding_undisposed", self.reasons(subject, f"finding:{found}"))
         self.assertEqual(self.reasons(subject, "reviewer_qualification"), [])
+
+    def test_a_never_qualified_reviewer_is_refused_with_the_command_that_qualifies_it(self):
+        subject = self.candidate()
+        _, recorded = self.round(review(), subject)
+        [blocker] = [b for b in self.fixture.request(request(
+            "inspect", run_id=self.run, delivery_subject=subject))["evidence"]["blockers"]
+            if b["requirement"] == "reviewer_qualification"]
+        self.assertEqual(blocker["reason"], "reviewer_never_qualified")
+        for word in ("qualify-prepare", "qualify-record", f"--run {self.run}",
+                     "--role haydn:haydn-reviewer", f"--model {OPUS}", "--fixture removed-check"):
+            self.assertIn(word, blocker["hint"])
+        # The next step names it, in the status and in the next session's brief.
+        status = json.loads(self.fixture.cli("status", "--store", self.fixture.store,
+                                             "--run", self.run, env=self.env).stdout)
+        action = status["next_action"]
+        self.assertEqual(action["action"], "qualify_reviewer", action)
+        self.assertEqual((action["role"], action["model"]), ("haydn-reviewer", OPUS))
+        self.assertIn("qualify-record", " ".join(action["commands"][-1]["argv"]))
+        brief = self.hook("session-start", self.payload("SessionStart", source="resume", model=SONNET))[1]
+        self.assertIn("qualify-record", brief or "")
+        # Qualified, the same review is accepted.
+        self.assertEqual(self.qualify(CAUGHT).returncode, 0)
+        self.assertEqual(self.blockers(subject), [])
 
     def test_a_reviewer_that_found_it_is_qualified_for_its_empty_reviews(self):
         done = self.qualify(CAUGHT)

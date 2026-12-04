@@ -44,7 +44,9 @@ pub(super) fn capture(
         return Ok(());
     };
     let now = clock.now_ms();
-    let asking = awaits_the_operator(tx.as_ref(), &run, runner, store_path)?;
+    // An item the reviewer could not verify is the user's to accept.
+    let asking = awaits_the_operator(tx.as_ref(), &run, runner, store_path)?
+        || super::evaluation::cannot_verify_open(tx.as_ref(), &run)?;
     let record = |key: String, observation: Observation| SessionRecord {
         key,
         session: String::new(),

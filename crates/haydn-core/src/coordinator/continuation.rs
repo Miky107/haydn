@@ -193,6 +193,7 @@ pub fn continue_run(
             | NextAction::Deliver { .. }
             | NextAction::ResolveScope { .. }
             | NextAction::DisposeFindings { .. }
+            | NextAction::QualifyReviewer { .. }
             | NextAction::AssignmentHeld { .. } => {
                 return stop(Stop::NeedsAgent, transitions, action);
             }

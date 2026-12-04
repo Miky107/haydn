@@ -162,6 +162,7 @@ impl NextAction {
             | Self::Paused { commands, .. }
             | Self::ResolveScope { commands, .. }
             | Self::DisposeFindings { commands, .. }
+            | Self::QualifyReviewer { commands, .. }
             | Self::IntegrationHeld { commands, .. }
             | Self::AssignmentHeld { commands, .. }
             | Self::BudgetHeld { commands, .. }
@@ -279,6 +280,14 @@ pub enum NextAction {
     /// or defers it.
     DisposeFindings {
         finding_ids: Vec<String>,
+        commands: Vec<Invocation>,
+    },
+    /// The review of the candidate came from a reviewer never qualified
+    /// on a seeded defect, so its empty review is not approval: qualify
+    /// it, then record the review again.
+    QualifyReviewer {
+        role: String,
+        model: String,
         commands: Vec<Invocation>,
     },
     /// An integration checkpoint holds an integration; only the operator
@@ -524,6 +533,11 @@ pub(super) fn next_action(
             return Ok(action);
         }
         if let Some(action) = line.assignments(records)? {
+            return Ok(action);
+        }
+        if run.gates.enforced(GateClass::Review)
+            && let Some(action) = line.qualify_reviewer(records)?
+        {
             return Ok(action);
         }
     }
@@ -863,6 +877,45 @@ impl Line<'_> {
     }
 
     /// Holds the run while a review finding has no disposition.
+    fn qualify_reviewer(&self, records: &dyn Records) -> Result<Option<NextAction>> {
+        let Some(key) = super::evaluation::unqualified_reviewer(records, self.run)? else {
+            return Ok(None);
+        };
+        let role = format!("haydn:{}", key.role);
+        let id = request_id(records, self.run, "qualify-reviewer")?;
+        let mut prepare = self.base("evaluate");
+        prepare.extend(["qualify-prepare", "--fixture", "removed-check"].map(str::to_owned));
+        let mut record = self.base("evaluate");
+        record.extend(
+            [
+                "qualify-record",
+                "--run",
+                &self.run.id,
+                "--request-id",
+                &id,
+                "--role",
+                &role,
+                "--model",
+                &key.model,
+                "--fixture",
+                "removed-check",
+                "--draft",
+                "REVIEW_FILE",
+            ]
+            .map(str::to_owned),
+        );
+        let command = |argv| Invocation {
+            actor: Actor::Agent,
+            argv,
+            stdin: None,
+        };
+        Ok(Some(NextAction::QualifyReviewer {
+            role: key.role,
+            model: key.model,
+            commands: vec![command(prepare), command(record)],
+        }))
+    }
+
     fn dispose_findings(&self, records: &dyn Records) -> Result<Option<NextAction>> {
         let undisposed: Vec<_> = findings::open_findings(self.run)
             .into_iter()

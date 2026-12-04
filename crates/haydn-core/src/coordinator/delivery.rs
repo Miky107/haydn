@@ -366,7 +366,7 @@ pub(super) fn delivery_evidence_held(
     let protocol = super::evaluation::protocol_blockers(records, run, &evidence.subject)?;
     if !protocol.is_empty() {
         for (requirement, reason) in protocol {
-            let hint = super::evaluation::protocol_hint(&requirement, reason);
+            let hint = super::evaluation::protocol_hint(run, &requirement, reason);
             evidence.blockers.push(DeliveryBlocker {
                 requirement,
                 reason: reason.to_owned(),
