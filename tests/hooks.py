@@ -622,8 +622,8 @@ class DetectorTests(unittest.TestCase):
     def test_a_failed_check_is_attached_as_failed(self):
         self.open_run()
         self.criterion("C1")
-        self.fixture.tree({"test.sh": "exit 1\n"})
-        failing = self.fixture.git("write-tree")
+        # The snapshot a check runs on pins the project's home with the tree.
+        failing = self.fixture.tree({"test.sh": "exit 1\n"})
         attempt = self.check(failing, 1)
         self.log("with the failing script")
         attached, tree = self.journal_event("with the failing script")
