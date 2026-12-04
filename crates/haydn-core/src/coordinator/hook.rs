@@ -100,6 +100,12 @@ pub fn hook(
             if observer.answers {
                 observe::announce_answers(store, repositories, clock, cwd, observer.session)?;
             }
+            // A session start alone makes no store; one that exists keeps the model.
+            if let (Some(model), Some(session)) = (observer.model, observer.session)
+                && store.exists()
+            {
+                observe::record_model(store, repositories, clock, cwd, session, model)?;
+            }
             let reminders = if store.exists() {
                 observe::start_reminders(store, repositories, clock, cwd, observer.session)?
             } else {

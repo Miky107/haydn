@@ -6,6 +6,7 @@ use serde_json::value::RawValue;
 
 use crate::{
     Result,
+    independence::{self, ReviewIdentity, RunKind, Standing},
     review::{self, Finding, Manifest, Packet, ReviewDraft},
 };
 
@@ -35,6 +36,10 @@ enum Observation {
     Reviewed {
         review: ReviewDraft,
         independence: Independence,
+        /// Who reviewed and who implemented, from the events recorded when
+        /// the review was; never from the submission (ADR 0074).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        identity: Option<Box<ReviewIdentity>>,
     },
     Unavailable {
         reason: String,
@@ -215,6 +220,15 @@ pub fn record_review(
         ));
     }
     let review = packet.validate(submission.review.get().as_bytes())?;
+    let identity = {
+        let events = conn.run_events(run_id)?;
+        let identity = independence::identify(
+            events
+                .iter()
+                .map(|held| (held.session.as_str(), &held.event)),
+        );
+        identity.known().then(|| Box::new(identity))
+    };
     let independence = if let Some(attestation) = attestation {
         for value in [&attestation.session, &attestation.evidence]
             .into_iter()
@@ -261,6 +275,7 @@ pub fn record_review(
     assigned.observation = Some(Observation::Reviewed {
         review,
         independence: independence.clone(),
+        identity,
     });
     record_run(
         tx.as_ref(),
@@ -327,12 +342,22 @@ pub(super) fn review_for_delivery<'a>(
     let Some(Observation::Reviewed {
         review,
         independence,
+        identity,
     }) = &evaluation.observation
     else {
         return Err("review_unavailable");
     };
-    if evaluation.assigned && !matches!(independence, Independence::OperatorAttested { .. }) {
-        return Err("review_independence_unverified");
+    if !matches!(independence, Independence::OperatorAttested { .. }) {
+        // Without an operator's word, the events decide (ADR 0074).
+        match identity {
+            Some(identity) => {
+                if let Standing::Not(_) = independence::judge(identity, run_kind(run)) {
+                    return Err("review_not_independent");
+                }
+            }
+            None if evaluation.assigned => return Err("review_independence_unverified"),
+            None => {}
+        }
     }
     let packet = &evaluation.packet;
     if packet.baseline != run.baseline
@@ -389,6 +414,7 @@ pub(super) fn verdict_for(
             Some(Observation::Reviewed {
                 review,
                 independence: Independence::OperatorAttested { .. },
+                ..
             }) => review
                 .verdicts
                 .iter()
@@ -396,6 +422,55 @@ pub(super) fn verdict_for(
                 .map(|verdict| verdict.verdict()),
             _ => None,
         })
+}
+
+/// What kind of work the run declared at its start, as the independence
+/// judgment reads it.
+pub(super) fn run_kind(run: &Run) -> Option<RunKind> {
+    use crate::kinds::WorkKind;
+    run.kind.map(|kind| match kind {
+        WorkKind::Bugfix => RunKind::Bugfix,
+        WorkKind::Feature => RunKind::Feature,
+        WorkKind::Refactor => RunKind::Refactor,
+        WorkKind::Perf => RunKind::Perf,
+        WorkKind::Oneliner => RunKind::Oneliner,
+    })
+}
+
+/// What a report says about who reviewed the run's `subject` (the latest
+/// reviewed tree when none is given) and whether it counts.
+pub(super) fn independence_text(run: &Run, subject: Option<&str>) -> Option<String> {
+    let evaluation = run.evaluations.iter().rev().find(|evaluation| {
+        evaluation.state == EvaluationState::Observed
+            && subject.is_none_or(|subject| evaluation.subject == subject)
+    })?;
+    let Some(Observation::Reviewed {
+        independence,
+        identity,
+        ..
+    }) = &evaluation.observation
+    else {
+        return None;
+    };
+    let attested = matches!(independence, Independence::OperatorAttested { .. });
+    let described = identity
+        .as_ref()
+        .map(|identity| independence::describe(identity, run_kind(run)));
+    Some(match (attested, described) {
+        (true, _) => {
+            "Independent review: the operator attested that the review was independent.".to_owned()
+        }
+        (false, Some(text)) => match identity
+            .as_ref()
+            .map(|identity| independence::judge(identity, run_kind(run)))
+        {
+            Some(Standing::Not(_)) => format!("BLOCKED: independent review. {text}"),
+            _ => format!("Independent review: {text}"),
+        },
+        (false, None) => {
+            "BLOCKED: independent review. No events say who reviewed or who implemented, so only the operator's attestation can show it was independent.".to_owned()
+        }
+    })
 }
 
 /// A finding of an observed review, named `<evaluation id>.<n>`.

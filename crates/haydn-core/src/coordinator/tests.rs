@@ -233,6 +233,27 @@ impl Records for Session {
         Ok(self.tables.borrow().chat_approvals.clone())
     }
 
+    fn run_events(&self, run: &str) -> Result<Vec<super::ports::SessionRecord>> {
+        use crate::detect::Observation;
+        let tables = self.tables.borrow();
+        let sessions: Vec<&str> = tables
+            .session_events
+            .iter()
+            .filter(|record| record.run_id.as_deref() == Some(run))
+            .map(|record| record.session.as_str())
+            .collect();
+        Ok(tables
+            .session_events
+            .iter()
+            .filter(|record| {
+                record.run_id.as_deref() == Some(run)
+                    || (matches!(record.event.observation, Observation::Model { .. })
+                        && sessions.contains(&record.session.as_str()))
+            })
+            .cloned()
+            .collect())
+    }
+
     fn last_compaction_ms(&self, run: &str) -> Result<Option<u64>> {
         let tables = self.tables.borrow();
         Ok(tables

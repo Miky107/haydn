@@ -77,6 +77,9 @@ pub struct HookInput {
     /// What the user typed, read for an answer to an approval request and kept by nothing.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// The model the session runs, when the host says.
+    #[serde(default)]
+    pub model: Option<String>,
     /// What a tool returned; read only for the user's answers to a question.
     #[serde(default)]
     pub tool_response: Option<serde_json::Value>,
@@ -98,6 +101,9 @@ pub struct ToolInput {
     subagent_type: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    /// The model an `Agent` call asks for.
+    #[serde(default)]
+    model: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -168,6 +174,7 @@ impl HookInput {
                 return Some(HookEvent::Observe(Observed::Delegate {
                     subagent_type: input.subagent_type.clone(),
                     description: input.description.clone().unwrap_or_default(),
+                    model: input.model.clone().filter(|model| !model.trim().is_empty()),
                 }));
             }
             _ => return None,

@@ -377,6 +377,9 @@ pub fn hint(reason: &str) -> &'static str {
         "review_independence_unverified" => {
             "The assigned review is not attested as independent; the operator attests it."
         }
+        "review_not_independent" => {
+            "The review does not count as independent; `haydn report` says who reviewed and why. Launch the reviewer as a separate agent, from another model family for a feature or a refactor, or the operator attests it."
+        }
         "review_subject_unavailable" => {
             "The review covers another baseline, candidate or policy; review this candidate."
         }
@@ -522,6 +525,7 @@ mod tests {
             "review_pending",
             "review_unavailable",
             "review_independence_unverified",
+            "review_not_independent",
             "review_subject_unavailable",
             "review_packet_incomplete",
             "review_criteria_changed",

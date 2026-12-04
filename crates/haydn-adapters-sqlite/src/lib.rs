@@ -457,6 +457,48 @@ impl Records for Session {
         Ok(records)
     }
 
+    fn run_events(&self, run: &str) -> Result<Vec<SessionRecord>> {
+        if !table(&self.0, "session_events")? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.0.prepare_cached(
+            "SELECT key, session, run_id, repo, detail, tree, recorded_ms FROM session_events
+             WHERE run_id=?1
+                OR (kind='model' AND session IN (SELECT session FROM session_events WHERE run_id=?1))
+             ORDER BY seq",
+        )?;
+        let rows = statement.query_map([run], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (key, session, run_id, repo, detail, tree, at) = row?;
+            let Ok(observation) = serde_json::from_str(&detail) else {
+                continue;
+            };
+            records.push(SessionRecord {
+                key,
+                session,
+                run_id,
+                event: Event {
+                    observation,
+                    repo,
+                    tree,
+                    at_ms: u64::try_from(at)?,
+                },
+            });
+        }
+        Ok(records)
+    }
+
     fn chat_approvals(&self) -> Result<Vec<ChatApproval>> {
         if !table(&self.0, "chat_approvals")? {
             return Ok(Vec::new());
@@ -1699,6 +1741,7 @@ mod tests {
         let edit = Edit {
             paths: vec!["a.rs".to_owned()],
             attempts: None,
+            agent: None,
         };
         let tx = store.begin()?;
         assert!(tx.save_session_event(&record("s1", "t1", None, edit.clone()))?);

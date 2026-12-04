@@ -20,6 +20,7 @@ pub mod evidence;
 pub mod gates;
 pub mod generated;
 pub mod hooks;
+pub mod independence;
 pub mod isolation;
 pub mod kinds;
 pub mod levers;

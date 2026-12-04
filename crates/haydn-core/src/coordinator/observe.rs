@@ -43,6 +43,10 @@ pub struct Observer<'a> {
     pub shipped_skills: &'a dyn Fn() -> Option<Vec<String>>,
     /// The host reports the user's replies to `haydn hook`.
     pub answers: bool,
+    /// The delegated agent a payload comes from, when it comes from one.
+    pub agent: Option<&'a str>,
+    /// The model the host says the session runs.
+    pub model: Option<&'a str>,
 }
 
 /// A hook event that is recorded rather than enforced.
@@ -55,6 +59,8 @@ pub enum Observed {
     Delegate {
         subagent_type: Option<String>,
         description: String,
+        /// The model the launch asks for, when it names one.
+        model: Option<String>,
     },
     /// The agent claims to be done.
     Stopped { reply: Option<String> },
@@ -297,6 +303,7 @@ pub(super) fn observe(
                 Observation::Edit {
                     paths: relative,
                     attempts: run.map(|run| run.attempts.len() as u32),
+                    agent: observer.agent.map(str::to_owned),
                 },
             )
         }
@@ -304,10 +311,16 @@ pub(super) fn observe(
             call("skill", name),
             Observation::Skill { name: name.clone() },
         ),
-        Observed::Delegate { subagent_type, .. } => (
+        Observed::Delegate {
+            subagent_type,
+            model,
+            ..
+        } => (
             call("agent", subagent_type.as_deref().unwrap_or_default()),
             Observation::Agent {
                 subagent_type: subagent_type.clone(),
+                model: model.clone(),
+                call: observer.call.map(str::to_owned),
             },
         ),
         Observed::Stopped { .. } => (
@@ -350,6 +363,7 @@ pub(super) fn observe(
         Observed::Delegate {
             subagent_type,
             description,
+            ..
         } => vec![detect::generic_delegate(
             &situation,
             subagent_type.as_deref(),
@@ -729,4 +743,47 @@ pub fn answers_reported(
                     && record.event.at_ms.saturating_add(ANSWERS_MS) > now
             })
         })
+}
+
+/// Record the model a session runs, which tells model families apart for
+/// an independent review. Recorded once per session and model.
+pub(super) fn record_model(
+    store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
+    clock: &dyn Clock,
+    cwd: &Path,
+    session: &str,
+    model: &str,
+) -> Result<()> {
+    let model: String = model
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(100)
+        .collect();
+    if model.is_empty() {
+        return Ok(());
+    }
+    let repo = repositories
+        .locate(cwd)
+        .map(|located| located.root)
+        .or_else(|| {
+            repositories
+                .open(cwd)
+                .ok()
+                .map(|view| view.root().to_path_buf())
+        })
+        .map(|root| root.to_string_lossy().into_owned());
+    let tx = store.begin()?;
+    tx.save_session_event(&SessionRecord {
+        key: format!("model:{model}"),
+        session: session.to_owned(),
+        run_id: None,
+        event: Event {
+            observation: Observation::Model { model },
+            repo,
+            tree: None,
+            at_ms: clock.now_ms(),
+        },
+    })?;
+    tx.commit()
 }

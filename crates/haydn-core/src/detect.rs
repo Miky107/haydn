@@ -96,6 +96,9 @@ pub enum Observation {
         /// the run's own clock, which orders edits against checks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attempts: Option<u32>,
+        /// The delegated agent that wrote them; `None` for the session's own thread.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     /// A skill the session loaded.
     Skill { name: String },
@@ -103,7 +106,15 @@ pub enum Observation {
     Agent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subagent_type: Option<String>,
+        /// The model the launch asked for, when it named one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// The host's identifier of the launching call, which names the agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<String>,
     },
+    /// The model a session runs, as its host reported at a start.
+    Model { model: String },
     /// The agent claimed to be done; the event's tree is the tree then.
     Stop,
     /// `haydn report` was produced; the event's tree is the tree then.
@@ -138,6 +149,7 @@ impl Observation {
             Self::Journal { .. } => "journal",
             Self::Decision { .. } => "decision",
             Self::Answers => "answers",
+            Self::Model { .. } => "model",
         }
     }
 }
@@ -690,6 +702,7 @@ mod tests {
         event(Observation::Edit {
             paths: vec![path.to_owned()],
             attempts,
+            agent: None,
         })
     }
 
@@ -1089,12 +1102,23 @@ mod tests {
             Observation::Edit {
                 paths: vec!["a".to_owned()],
                 attempts: Some(2),
+                agent: Some("sub-1".to_owned()),
             },
             Observation::Skill {
                 name: "haydn:build".to_owned(),
             },
             Observation::Agent {
                 subagent_type: None,
+                model: None,
+                call: None,
+            },
+            Observation::Agent {
+                subagent_type: Some("haydn-evaluator".to_owned()),
+                model: Some("opus".to_owned()),
+                call: Some("toolu_1".to_owned()),
+            },
+            Observation::Model {
+                model: "opus-4".to_owned(),
             },
             Observation::Stop,
             Observation::Report,

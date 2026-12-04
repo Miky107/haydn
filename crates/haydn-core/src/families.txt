@@ -1,0 +1,9 @@
+# The family a model identifier names: a word it contains, then the family.
+# The first line whose word the identifier contains decides. One line per
+# family; add a line for a family that is missing, and nothing else changes.
+opus opus
+sonnet sonnet
+haiku haiku
+fable fable
+gpt- gpt
+gemini- gemini

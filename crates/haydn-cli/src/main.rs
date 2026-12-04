@@ -4747,6 +4747,8 @@ fn hook(
         working_tree: &working_tree,
         shipped_skills: &|| skills.then(shipped_skills).flatten(),
         answers,
+        agent: input.agent_id.as_deref(),
+        model: input.model.as_deref(),
     };
     let verdict = coordinator::hook(
         &records,
