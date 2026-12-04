@@ -407,7 +407,7 @@ fn record_refusal(
             observation: crate::detect::Observation::Guard {
                 what: finding.what.to_owned(),
                 lost: finding.lost.clone(),
-                instead: finding.instead.to_owned(),
+                instead: finding.instead.clone(),
             },
             repo: Some(run.repository.to_string_lossy().into_owned()),
             tree: None,

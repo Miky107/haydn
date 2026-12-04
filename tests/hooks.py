@@ -218,7 +218,12 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.shell("git clean -nd", ask=True)[0], "allow")
         self.assertEqual(self.shell("rm -rf notes.txt", ask=True)[0], "ask")
         self.assertEqual(self.shell("D=$(mktemp -d) && rm -rf \"$D\"", ask=True)[0], "allow")
-        self.assertEqual(self.shell("rm -rf \"$OUT\"", ask=True)[0], "ask")
+        # A path that starts with a variable that may be empty is denied even where the host can ask.
+        decision, why = self.shell("rm -rf \"$OUT/\"", ask=True)
+        self.assertEqual(decision, "deny", why)
+        self.assertIn("${OUT:?}", why)
+        self.assertEqual(self.shell("find . -name x | xargs rm", ask=True)[0], "ask")
+        self.assertEqual(self.shell("find . -name x | xargs -r rm", ask=True)[0], "allow")
         self.assertEqual(self.shell("git push --force origin x", ask=True)[0], "deny")
         (self.fixture.repo / "notes.txt").unlink()
         self.assertEqual(self.shell("git clean -fd", ask=True)[0], "allow")

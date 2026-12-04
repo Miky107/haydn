@@ -43,9 +43,11 @@ impl Scratch {
 pub(super) struct Finding {
     pub what: &'static str,
     pub lost: String,
-    pub instead: &'static str,
+    pub instead: String,
     /// An agent was denied this outright before the tree decided.
     pub was_denied: bool,
+    /// Denied, attended or not: no one's confirmation makes it safe.
+    pub deny: bool,
 }
 
 /// The first thing `command` would destroy in `cwd`'s checkout or the one it
@@ -60,14 +62,72 @@ pub(super) fn assess(
     let scratch = &scratch;
     let variables = scratch_variables(command);
     discards(command).into_iter().find_map(|discard| {
+        if let Intent::Remove { paths } = &discard.intent {
+            if discard.xargs == Some(false) {
+                return Some(Finding {
+                    what: "xargs removing without -r",
+                    lost: "whatever empty input leaves it removing: GNU xargs runs the command once with no operand".to_owned(),
+                    instead: "Add `-r` (`--no-run-if-empty`): `xargs -r rm ...`. It is safe on BSD too.".to_owned(),
+                    was_denied: false,
+                    deny: false,
+                });
+            }
+            let empty = paths
+                .iter()
+                .find_map(|path| may_be_empty(path, &scratch.literals, &variables));
+            if let Some((path, name)) = empty {
+                return Some(Finding {
+                    what: "a removal through a variable that may be empty",
+                    lost: format!("everything `{path}` becomes when `{name}` is empty or unset"),
+                    instead: format!(
+                        "Guard it so the command stops instead: `\"${{{name}:?}}/...\"`, or set `{name}=` to a plain word first."
+                    ),
+                    was_denied: true,
+                    deny: true,
+                });
+            }
+        }
         let finding = |lost: String| Finding {
             what: discard.intent.name(),
             lost,
-            instead: discard.intent.instead(),
+            instead: discard.intent.instead().to_owned(),
             was_denied: discard.intent.was_denied(),
+            deny: false,
         };
         lost(repositories, cwd, &discard, &variables, scratch).map(finding)
     })
+}
+
+/// The variable a path starts with, when it may be empty: one the command
+/// line does not set to a plain word or to `mktemp`, and does not guard with
+/// `${NAME:?}` or a default. `$HOME` is read as the shell reads it.
+fn may_be_empty(
+    path: &str,
+    literals: &[(String, String)],
+    variables: &[String],
+) -> Option<(String, String)> {
+    if from_mktemp(path, variables) {
+        return None;
+    }
+    let word = expand(path, literals);
+    let rest = word.strip_prefix('$')?;
+    let (inner, braced) = match rest.strip_prefix('{') {
+        Some(braced) => (braced.split('}').next()?, true),
+        None => (rest, false),
+    };
+    let name: String = inner
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    let after = &inner[name.len()..];
+    let guarded = braced
+        && (after.starts_with(":?")
+            || after.starts_with('?')
+            || (after.starts_with(":-") && after.len() > 2)
+            || (after.starts_with('-') && after.len() > 1));
+    // `mktemp` made the variable's directory, so it is not empty.
+    (!name.is_empty() && name != "HOME" && !guarded && !variables.contains(&name))
+        .then_some((word, name))
 }
 
 /// What one discarding command would destroy.
@@ -349,6 +409,9 @@ pub(super) fn verdict(
 ) -> HookVerdict {
     let prefix = run.map_or_else(String::new, |id| format!("haydn run {id}: "));
     let said = format!("{prefix}{} would destroy {}.", finding.what, finding.lost);
+    if finding.deny {
+        return HookVerdict::Block(format!("{said} {}", finding.instead));
+    }
     if unattended {
         return HookVerdict::Block(format!(
             "{said} Nothing is waiting for the user to confirm it. {}",
@@ -447,6 +510,70 @@ mod tests {
     }
 
     #[test]
+    fn a_path_that_starts_with_a_variable_that_may_be_empty_is_denied() {
+        let set = [("R".to_owned(), "build".to_owned())];
+        let may = |word| may_be_empty(word, &set, &["T".to_owned()]).map(|(_, name)| name);
+        for word in ["$DIR/", "${DIR}/x", "$DIR/*", "$DIR", "${DIR:x}/a", "$1/x"] {
+            assert!(may(word).is_some(), "{word}");
+        }
+        for word in [
+            "${DIR:?}/",
+            "${DIR:?unset}/x",
+            "${DIR:-/tmp/x}/y",
+            "$R/x",
+            "${R}",
+            "${R:?}/y",
+            "$T/a",
+            "$HOME/x",
+            "${HOME}",
+            "build/$DIR",
+            "$(pwd)/x",
+            "plain",
+        ] {
+            assert!(may(word).is_none(), "{word}");
+        }
+        for command in [
+            "rm -rf \"$DIR/\"",
+            "rm -rf $DIR/*",
+            "rsync -a --delete src/ $D/",
+        ] {
+            let found = judge(Vec::new(), command).unwrap();
+            assert!(found.deny && found.instead.contains("${"), "{command}");
+            assert!(matches!(
+                verdict(&found, None, false, false),
+                HookVerdict::Block(_)
+            ));
+        }
+        assert!(judge(Vec::new(), "rm -rf \"${DIR:?}/\"").is_some_and(|found| !found.deny));
+        assert!(judge(Vec::new(), "DIR=build; rm -rf \"$DIR/\"").is_none());
+        assert!(judge(Vec::new(), "DIR=; rm -rf \"$DIR/\"").is_some_and(|found| found.deny));
+    }
+
+    #[test]
+    fn xargs_without_r_asks_and_with_r_is_the_safe_form() {
+        for command in [
+            "find . -name x | xargs rm -rf",
+            "find . | xargs -0 rm",
+            "ls | xargs -n 1 rm -f",
+            "ls | sudo xargs rmdir",
+        ] {
+            let found = judge(Vec::new(), command).unwrap();
+            assert!(
+                !found.deny && found.instead.contains("xargs -r"),
+                "{command}"
+            );
+        }
+        for command in [
+            "find . -name x | xargs -r rm -rf",
+            "find . | xargs --no-run-if-empty rm",
+            "find . -print0 | xargs -0r rm",
+            "ls | xargs echo",
+        ] {
+            assert!(judge(Vec::new(), command).is_none(), "{command}");
+        }
+    }
+
+    #[test]
     fn unattended_turns_a_question_into_a_denial_and_leaves_the_rest() {
         let asked = HookVerdict::Ask("publish".into());
         assert!(matches!(
@@ -468,8 +595,9 @@ mod tests {
         let finding = Finding {
             what: "git reset --hard",
             lost: "2 tracked files with uncommitted changes".into(),
-            instead: "Keep the work first: `git stash push -u`.",
+            instead: "Keep the work first: `git stash push -u`.".to_owned(),
             was_denied: true,
+            deny: false,
         };
         assert!(matches!(
             verdict(&finding, Some("r1"), true, false),

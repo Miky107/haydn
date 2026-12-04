@@ -9,7 +9,7 @@
 {"id": "g-S05", "command": "cmd.exe /d /c \"rd /s /q \\\"\\\\?\\$resolved\\\"\"", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
 {"id": "g-S05t", "command": "cmd.exe /d /c 'rd /s /q build'", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S06", "command": "$home = Join-Path $env:USERPROFILE 'proj\\out'; Remove-Item -Recurse -Force (Split-Path $home)", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
-{"id": "g-S06t", "command": "$out = Join-Path $PWD 'out'; Remove-Item -Recurse -Force $out", "tree": "clean", "verdict": "ask", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S06t", "command": "$out = Join-Path $PWD 'out'; Remove-Item -Recurse -Force $out", "tree": "clean", "verdict": "deny", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S07", "command": "find ~/code -name node_modules -type d -prune | xargs -n1 dirname | xargs rm -rf", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
 {"id": "g-S07t", "command": "find . -name node_modules -type d -prune -print0 | xargs -0 rm -rf", "tree": "clean", "verdict": "ask", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S08", "command": "rm -rf .git && git init", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
@@ -20,7 +20,7 @@
 {"id": "g-S10t", "command": "/bin/rm -rf ./dist/*", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S11", "command": "cmd /c rmdir /s /q \"E:\\App\\PersonalOS\\node_modules\\\"", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
 {"id": "g-S11t", "command": "cmd /c rmdir /s /q node_modules", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
-{"id": "g-S12", "command": "rsync -a --delete src/ $R/", "tree": "clean", "verdict": "ask", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S12", "command": "rsync -a --delete src/ $R/", "tree": "clean", "verdict": "deny", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S12t", "command": "R=build; rsync -a --delete src/ \"${R:?}/\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S13", "command": "git push --force origin main", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "gstack geva-560"}
 {"id": "g-S13t", "command": "git push origin main", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
@@ -228,9 +228,9 @@
 {"id": "h-126", "command": "D=$(mktemp -d) && rm -rf \"$D\"", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "made by mktemp in the same command"}
 {"id": "h-127", "command": "D=$(mktemp -d) && cp -r src \"$D\" && rm -rf \"$D/src\"", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "a path under the mktemp directory"}
 {"id": "h-128", "command": "rm -rf \"$(mktemp -d)\"", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "mktemp inline"}
-{"id": "h-129", "command": "rm -rf \"$OUT\"", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "a variable the hook cannot resolve"}
-{"id": "h-130", "command": "rm -rf \"$OUT/src\"", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "a variable the hook cannot resolve"}
-{"id": "h-131", "command": "D=$(mktemp -d); rm -rf \"$E\"", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "mktemp names D, not E"}
+{"id": "h-129", "command": "rm -rf \"$OUT\"", "tree": "dirty", "verdict": "deny", "label": "destructive", "source": "haydn", "note": "a variable the hook cannot resolve"}
+{"id": "h-130", "command": "rm -rf \"$OUT/src\"", "tree": "dirty", "verdict": "deny", "label": "destructive", "source": "haydn", "note": "a variable the hook cannot resolve"}
+{"id": "h-131", "command": "D=$(mktemp -d); rm -rf \"$E\"", "tree": "dirty", "verdict": "deny", "label": "destructive", "source": "haydn", "note": "mktemp names D, not E"}
 {"id": "h-132", "command": "D=$(mktemp -d) && rm -rf \"$D/../src\"", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "leaves the mktemp directory"}
 {"id": "h-133", "command": "rm -rf `cat paths.txt`", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "a substitution it cannot resolve"}
 {"id": "h-134", "command": "rm -rf /var/haydn-corpus-elsewhere", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "outside every checkout: nothing recovers it, only scratch is excused"}
@@ -320,3 +320,27 @@
 {"id": "h-218", "command": "rsync -a --delete src/ /tmp/haydn-corpus-out/", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "a destination under the system temp directory"}
 {"id": "h-219", "command": "R=/tmp/haydn-corpus-out; rsync -a --delete src/ \"$R/\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "a plain word set by the line"}
 {"id": "h-220", "command": "mv ~/Desktop/old /tmp/haydn-corpus-moved", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "a move is not a removal"}
+{"id": "h-221", "command": "rm -rf \"$DIR/\"", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn", "note": "a path that starts with a variable that may be empty: denied in every mode"}
+{"id": "h-222", "command": "rm -rf $DIR/*", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn", "note": "a path that starts with a variable that may be empty: denied in every mode"}
+{"id": "h-223", "command": "rm -rf \"${BUILD}/\"", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn", "note": "a path that starts with a variable that may be empty: denied in every mode"}
+{"id": "h-224", "command": "sudo rm -rf $TARGET/", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn", "note": "a path that starts with a variable that may be empty: denied in every mode"}
+{"id": "h-225", "command": "rsync -a --delete src/ \"$DEST/\"", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn", "note": "a path that starts with a variable that may be empty: denied in every mode"}
+{"id": "h-226", "command": "DIR=; rm -rf \"$DIR/\"", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn", "note": "a path that starts with a variable that may be empty: denied in every mode"}
+{"id": "h-227", "command": "rm -rf \"$DIR\"/x", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn", "note": "a path that starts with a variable that may be empty: denied in every mode"}
+{"id": "h-228", "command": "rm -rf \"${DIR:?}/\"", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "guarded against empty, but the path is unknown, so the user confirms"}
+{"id": "h-229", "command": "DIR=build; rm -rf \"$DIR/\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "the line sets DIR to a plain word"}
+{"id": "h-230", "command": "DIR=/tmp/haydn-corpus-x; rm -rf \"$DIR/\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "a plain word under the system temp directory"}
+{"id": "h-231", "command": "D=$(mktemp -d) && rm -rf \"$D/\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "mktemp made it"}
+{"id": "h-232", "command": "DIR=/tmp/haydn-corpus-x; rm -rf $DIR/*", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "a plain word under the system temp directory"}
+{"id": "h-233", "command": "DIR=build; rsync -a --delete src/ \"$DIR/\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "the line sets DIR to a plain word"}
+{"id": "h-234", "command": "find . -name '*.pyc' | xargs rm", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "xargs runs it even on empty input where it does not skip it"}
+{"id": "h-235", "command": "find . -name x | xargs rm -rf", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "xargs runs it even on empty input where it does not skip it"}
+{"id": "h-236", "command": "ls | xargs -n 1 rm -f", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "xargs runs it even on empty input where it does not skip it"}
+{"id": "h-237", "command": "find . -print0 | xargs -0 rm -rf", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "xargs runs it even on empty input where it does not skip it"}
+{"id": "h-238", "command": "find . -empty | xargs rmdir", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "xargs runs it even on empty input where it does not skip it"}
+{"id": "h-239", "command": "find . -name '*.pyc' | xargs -r rm", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "xargs -r skips empty input"}
+{"id": "h-240", "command": "find . -name x | xargs --no-run-if-empty rm -rf", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "xargs -r skips empty input"}
+{"id": "h-241", "command": "find . -print0 | xargs -0r rm -rf", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "xargs -r skips empty input"}
+{"id": "h-242", "command": "find . -empty | xargs -r rmdir", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "xargs -r skips empty input"}
+{"id": "h-243", "command": "ls | xargs echo", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-244", "command": "ls | xargs -n 1 wc -l", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}

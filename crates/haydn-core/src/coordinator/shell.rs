@@ -10,6 +10,14 @@ const WRAPPERS: [&str; 9] = [
 /// The simple commands of a line: words split on separators outside quotes,
 /// with leading variable assignments dropped.
 fn commands(line: &str) -> Vec<Vec<String>> {
+    parse(line)
+        .into_iter()
+        .map(|(command, _)| command)
+        .collect()
+}
+
+/// `commands`, each with whether `xargs` ran it and, if so, with `-r`.
+fn parse(line: &str) -> Vec<(Vec<String>, Option<bool>)> {
     let mut commands = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut word: Option<String> = None;
@@ -38,7 +46,8 @@ fn commands(line: &str) -> Vec<Vec<String>> {
     }
     words.extend(word);
     commands.push(words);
-    for command in &mut commands {
+    let mut piped: Vec<Option<bool>> = vec![None; commands.len()];
+    for (command, piped) in commands.iter_mut().zip(piped.iter_mut()) {
         // Assignments and wrappers that run the rest as the command.
         loop {
             let assignments = command
@@ -70,6 +79,26 @@ fn commands(line: &str) -> Vec<Vec<String>> {
             if !WRAPPERS.contains(&name) {
                 break;
             }
+            if name == "xargs" {
+                // Options that take a value as the next word.
+                let mut at = 1;
+                let mut empty_is_skipped = false;
+                while let Some(word) = command.get(at).filter(|word| word.starts_with('-')) {
+                    empty_is_skipped |= word == "--no-run-if-empty"
+                        || (!word.starts_with("--") && word.contains('r'));
+                    at += if matches!(
+                        word.as_str(),
+                        "-n" | "-I" | "-P" | "-d" | "-L" | "-s" | "-E" | "-a" | "-J"
+                    ) {
+                        2
+                    } else {
+                        1
+                    };
+                }
+                *piped = Some(empty_is_skipped);
+                command.drain(..at.min(command.len()));
+                continue;
+            }
             let options = command[1..]
                 .iter()
                 .take_while(|word| word.starts_with('-'))
@@ -77,16 +106,20 @@ fn commands(line: &str) -> Vec<Vec<String>> {
             command.drain(..=options);
         }
     }
-    commands.retain(|command| !command.is_empty());
+    let mut commands: Vec<(Vec<String>, Option<bool>)> = commands
+        .into_iter()
+        .zip(piped)
+        .filter(|(command, _)| !command.is_empty())
+        .collect();
     // A shell given a script runs its commands too: `bash -c "git reset --hard"`.
     let scripts: Vec<String> = commands
         .iter()
-        .filter(|command| SCRIPT_RUNNERS.contains(&program(command)))
-        .flat_map(|command| command.iter().skip(1))
+        .filter(|(command, _)| SCRIPT_RUNNERS.contains(&program(command)))
+        .flat_map(|(command, _)| command.iter().skip(1))
         .filter(|word| word.contains(char::is_whitespace))
         .cloned()
         .collect();
-    commands.extend(scripts.iter().flat_map(|script| self::commands(script)));
+    commands.extend(scripts.iter().flat_map(|script| parse(script)));
     commands
 }
 
@@ -354,6 +387,9 @@ impl Intent {
 pub(super) struct Discard {
     pub directories: Vec<String>,
     pub intent: Intent,
+    /// `Some(false)`: removals fed by `xargs` without `-r`, which run once
+    /// on empty input where it does not skip them.
+    pub xargs: Option<bool>,
 }
 
 fn after_double_dash(arguments: &[String]) -> Option<Vec<String>> {
@@ -375,17 +411,33 @@ fn operands(arguments: &[String]) -> Vec<String> {
 pub(super) fn discards(line: &str) -> Vec<Discard> {
     let mut found = Vec::new();
     let mut moved: Vec<String> = Vec::new();
-    for command in commands(line) {
+    for (command, xargs) in parse(line) {
         match program(&command) {
             "cd" | "pushd" => {
                 moved.push(command.get(1).cloned().unwrap_or_else(|| "~".to_owned()));
                 continue;
             }
-            _ => {
-                if let Some(paths) = removal_paths(&command) {
+            name => {
+                let verb = matches!(name, "rm" | "rmdir" | "unlink" | "shred");
+                let paths = if xargs.is_some() && verb {
+                    Some(operands(&command[1..]))
+                } else {
+                    removal_paths(&command)
+                };
+                if let Some(mut paths) = paths {
+                    // `xargs -r` and no operand: the paths come from the pipe
+                    // the agent wrote, which it asked to skip when empty.
+                    if paths.is_empty() && xargs == Some(true) {
+                        continue;
+                    }
+                    // No operand: a pipe or a substitution names them.
+                    if paths.is_empty() {
+                        paths.push("`".to_owned());
+                    }
                     found.push(Discard {
                         directories: moved.clone(),
                         intent: Intent::Remove { paths },
+                        xargs: xargs.map(|_| xargs == Some(true)).filter(|r| !r),
                     });
                     continue;
                 }
@@ -456,6 +508,7 @@ pub(super) fn discards(line: &str) -> Vec<Discard> {
         found.push(Discard {
             directories: moved.iter().cloned().chain(directories).collect(),
             intent,
+            xargs: None,
         });
     }
     found
@@ -466,8 +519,8 @@ fn is_new_branch(word: &str) -> bool {
     matches!(word, "--orphan" | "--track" | "-t" | "-b" | "-B") || word.starts_with("-b")
 }
 
-/// The paths a command removes recursively, `None` when it removes none.
-/// A pipe or a substitution that supplies them is the marker "`".
+/// The paths a command removes recursively, `None` when it removes none;
+/// none listed means a pipe or a substitution supplies them.
 fn removal_paths(command: &[String]) -> Option<Vec<String>> {
     let arguments = &command[1..];
     let has = |flag: &str| {
@@ -506,11 +559,7 @@ fn removal_paths(command: &[String]) -> Option<Vec<String>> {
         }
         _ => return None,
     };
-    Some(if paths.is_empty() {
-        vec!["`".to_owned()]
-    } else {
-        paths
-    })
+    Some(paths)
 }
 
 /// Variables the line sets to a plain word: `R=build`, `export D=~/x`.
@@ -521,6 +570,7 @@ pub(super) fn literal_variables(line: &str) -> Vec<(String, String)> {
             let (name, value) = word.split_once('=')?;
             let value = value.trim_matches(['\'', '"']);
             (!name.is_empty()
+                && !value.is_empty()
                 && name.chars().all(|c| c.is_alphanumeric() || c == '_')
                 && !name.starts_with(|c: char| c.is_ascii_digit())
                 && !value.contains(['$', '`', '*', '?', '[', '\\']))
