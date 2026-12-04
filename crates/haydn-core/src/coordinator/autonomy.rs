@@ -2,17 +2,15 @@
 //! [`crate::autonomy`] read from the store and the run, the user's words a
 //! ruling quotes, the safe pause, and the side fixes that hold delivery.
 //!
-//! The user's last turn comes through [`quote_last_user_turn`] and
-//! [`keep_user_turn`], the only two places that touch it. They bridge what
-//! ADR 0079's `rulings` module does where it has landed: when it has, they
-//! are replaced by its `capture` and `quoted`, and nothing else here changes.
+//! The user's last turn is `rulings`' (ADR 0079): it keeps the turn, quotes
+//! it as a ruling and reads it back for a pause.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::chat_approval::ChatState;
-use super::observe::{Observer, place};
-use super::ports::{ArtifactStore, Clock, RunnerOptions, SessionRecord};
+use super::observe::Observer;
+use super::ports::{ArtifactStore, RunnerOptions, SessionRecord};
 use super::status::{Actor, NextAction, next_action};
 use super::*;
 use crate::artifacts::{LIMIT, digest};
@@ -20,78 +18,8 @@ use crate::autonomy::{Autonomy, Claim, Round, Waiting, WaitingKind};
 use crate::detect::{Event, KeptFile, Observation};
 use crate::transfer::Ownership;
 
-/// The longest turn kept, in characters. A longer one is not kept at all,
-/// because a quote must be the whole of what the user said.
-const TURN_LIMIT: usize = 4000;
 /// The fewest and most paths a refusal names.
 const NAMED: usize = 12;
-
-/// The user's words and when they were said.
-pub(super) struct Turn {
-    pub text: String,
-    pub at_ms: u64,
-}
-
-/// Keep the user's last turn in the context of `cwd`, replacing the one
-/// before it. Nothing is kept when no run is bound there, and a
-/// conversation is never stored.
-pub(super) fn keep_user_turn(
-    store: &dyn RunStore,
-    repositories: &dyn RepositoryProvider,
-    clock: &dyn Clock,
-    cwd: &Path,
-    text: &str,
-) -> Result<()> {
-    if !store.exists() {
-        return Ok(());
-    }
-    let tx = store.begin()?;
-    let Some(place) = place(tx.as_ref(), repositories, cwd)? else {
-        return Ok(());
-    };
-    let Some(run) = place.run else {
-        return Ok(());
-    };
-    let kept = if text.chars().count() <= TURN_LIMIT {
-        text.to_owned()
-    } else {
-        String::new()
-    };
-    tx.replace_session_event(&SessionRecord {
-        key: "user-turn".to_owned(),
-        session: String::new(),
-        run_id: Some(run.id.clone()),
-        event: Event {
-            observation: Observation::UserTurn { text: kept },
-            repo: place.repo,
-            tree: None,
-            at_ms: clock.now_ms(),
-        },
-    })?;
-    tx.commit()
-}
-
-/// The user's last turn in the run, as the hook recorded it. The agent
-/// supplies no part of it.
-pub(super) fn quote_last_user_turn(records: &dyn Records, run: &str) -> Result<Turn> {
-    let record = records
-        .session_events(None, Some(run), None)?
-        .into_iter()
-        .rev()
-        .find(|record| {
-            record.run_id.as_deref() == Some(run)
-                && matches!(record.event.observation, Observation::UserTurn { .. })
-        })
-        .ok_or("no user turn is recorded for this run; the host's prompt hook records it")?;
-    let at_ms = record.event.at_ms;
-    let Observation::UserTurn { text } = record.event.observation else {
-        unreachable!("filtered above")
-    };
-    if text.is_empty() {
-        return Err("the user's last turn is too long to quote".into());
-    }
-    Ok(Turn { text, at_ms })
-}
 
 /// One line for a next step: what it is, then the command that takes it.
 pub(super) fn describe(next: &NextAction) -> String {
@@ -554,7 +482,7 @@ pub fn savepoint(
             .filter(|record| record.run_id.as_deref() == Some(run.id.as_str()))
             .map(|record| record.event)
             .collect();
-        let turn = quote_last_user_turn(records.as_ref(), &run.id).ok();
+        let turn = super::rulings::last_turn(records.as_ref(), &run.id).ok();
         (
             run,
             next,
@@ -570,9 +498,9 @@ pub fn savepoint(
         if !spoke {
             return Err("the user's last turn is the one that set unattended work, or none came after it: a pause needs words they said later".into());
         }
-        Some(turn.ok_or("no user turn is recorded to quote")?.text)
+        Some(turn.ok_or("no user turn is recorded to quote")?.0)
     } else if request.quote_last_user_turn {
-        turn.map(|turn| turn.text)
+        turn.map(|(text, _)| text)
     } else {
         None
     };

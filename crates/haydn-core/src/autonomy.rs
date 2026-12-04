@@ -435,6 +435,7 @@ mod tests {
             repo: Some("/r".to_owned()),
             tree: Some("t".repeat(40)),
             binding: Binding::Bound(RunFacts {
+                kind: None,
                 id: "run-1".to_owned(),
                 baseline: "b".repeat(40),
                 criteria: met

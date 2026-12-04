@@ -119,6 +119,28 @@ fn awaits_the_operator(
         .any(|command| matches!(command.actor, Actor::Operator)))
 }
 
+/// The user's last turn in the run, as the hook recorded it, and when it was
+/// said. The agent supplies no part of it.
+pub(super) fn last_turn(records: &dyn Records, run: &str) -> Result<(String, u64)> {
+    let record = records
+        .session_events(None, Some(run), None)?
+        .into_iter()
+        .rev()
+        .find(|record| {
+            record.run_id.as_deref() == Some(run)
+                && matches!(record.event.observation, Observation::UserTurn { .. })
+        })
+        .ok_or("no user turn is recorded for this run; the host's prompt hook records it")?;
+    let at_ms = record.event.at_ms;
+    let Observation::UserTurn { text } = record.event.observation else {
+        unreachable!("filtered above")
+    };
+    if text.is_empty() {
+        return Err("the user's last turn is too long to quote".into());
+    }
+    Ok((text, at_ms))
+}
+
 /// The rulings a run holds, oldest first.
 pub(super) struct Quoted {
     pub at_ms: u64,
@@ -192,9 +214,13 @@ pub(super) fn section(rulings: &[Quoted]) -> String {
         let asked = ruling.asked.as_ref().map_or_else(String::new, |question| {
             format!(", answering \"{question}\"")
         });
+        let tag = ruling
+            .tag
+            .as_ref()
+            .map_or_else(String::new, |tag| format!(", {tag}"));
         let _ = writeln!(
             out,
-            "- {} ({}{asked}):",
+            "- {} ({}{tag}{asked}):",
             instant(ruling.at_ms),
             ruling.source.as_str()
         );

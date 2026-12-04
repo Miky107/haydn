@@ -1014,6 +1014,7 @@ pub fn recall(
                     text,
                     source,
                     asked,
+                    ..
                 } if topic.matches(text, &[]) => {
                     rulings.push((
                         record.event.at_ms,

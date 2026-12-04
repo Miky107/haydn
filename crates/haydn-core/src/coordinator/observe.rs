@@ -729,30 +729,10 @@ pub fn record_log(
         }
         EntryKind::Ruling => {
             let run = loaded.as_ref().expect("a run is required above");
-            let turn = tx
-                .session_events(None, Some(&run.id), None)?
-                .into_iter()
-                .rev()
-                .find(|record| {
-                    record.run_id.as_deref() == Some(run.id.as_str())
-                        && matches!(record.event.observation, Observation::UserTurn { .. })
-                })
-                .ok_or(
-                    "no user turn is recorded for this run; the host's prompt hook records it",
-                )?;
-            let Observation::UserTurn { text } = turn.event.observation else {
-                unreachable!("filtered above")
-            };
-            if text.is_empty() {
-                return Err("the user's last turn is too long to quote".into());
-            }
+            let (text, at_ms) = super::rulings::last_turn(tx.as_ref(), &run.id)?;
             quoted = Some(text.clone());
             (
-                format!(
-                    "ruling:{}:{}",
-                    turn.event.at_ms,
-                    tag.as_deref().unwrap_or_default()
-                ),
+                format!("ruling:{}:{}", at_ms, tag.as_deref().unwrap_or_default()),
                 Observation::Ruling {
                     text,
                     source: RulingSource::Marked,

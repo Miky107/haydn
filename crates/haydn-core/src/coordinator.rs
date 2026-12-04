@@ -3,9 +3,9 @@ mod archive;
 mod assignments;
 mod attribution;
 mod automatic;
+mod autonomy;
 mod babysit;
 mod babysit_run;
-mod autonomy;
 mod chat_approval;
 mod context;
 mod continuation;
@@ -96,12 +96,12 @@ pub use attribution::{Attribution, CaseHistory, attribute, case_history};
 pub use automatic::{
     AttemptEnvironment, PendingApproval, approve_automatically, awaiting_approval,
 };
+pub use autonomy::{Savepoint, SavepointReport, SavepointRequest, savepoint, savepoint_of};
 pub use babysit::{Mode as BabysitMode, ReplyKind, ReplyRecord};
 pub use babysit_run::{
     ClaimJudgment, NextReport as BabysitNext, RerunReport, approve_group, claim_attempt,
     draft_reply, next as babysit_next, rerun as babysit_rerun,
 };
-pub use autonomy::{Savepoint, SavepointReport, SavepointRequest, savepoint, savepoint_of};
 pub use chat_approval::{
     ChatApproval, ChatOperator, ChatState, LIFETIME_MS as APPROVAL_LIFETIME_MS, Reply, answer,
     settle as settle_chat_approvals,
