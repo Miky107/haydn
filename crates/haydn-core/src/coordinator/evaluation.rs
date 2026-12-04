@@ -46,12 +46,31 @@ enum Observation {
     },
 }
 
-/// Whether the operator attested that the review was independent.
+/// Whether the review was independent, and on whose word.
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(super) enum Independence {
-    OperatorAttested { attestation: ReviewerAttestation },
+    OperatorAttested {
+        attestation: ReviewerAttestation,
+    },
+    /// The session's hooks recorded the delegation of an agent of this role
+    /// after the packet existed (ADR 0076). It shows an agent was launched
+    /// to answer, not what it saw.
+    Delegated {
+        agent: String,
+        /// The host's session that delegated.
+        session: String,
+        /// The key of the recorded event, so one launch answers once.
+        event: String,
+    },
     Unverified,
+}
+
+impl Independence {
+    /// Whether something other than the author's own word backs it.
+    pub(super) fn is_verified(&self) -> bool {
+        !matches!(self, Self::Unverified)
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]

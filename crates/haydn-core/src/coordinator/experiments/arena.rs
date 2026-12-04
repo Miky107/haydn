@@ -1471,6 +1471,21 @@ pub(in crate::coordinator) fn decide(
             "arm {arm} did not meet every recorded criterion on its tree; only arms that did can be the base"
         )));
     }
+    // The base is integrated as it stands, so a kind of work that asks for an
+    // interrogation gets one of this tree before the choice is recorded.
+    if run
+        .kind
+        .is_some_and(crate::kinds::WorkKind::requires_interrogation)
+        && let Err(reason) = crate::coordinator::interrogation::cleared(run, &report.tree)
+    {
+        return Ok(refuse(
+            Disposition::Conflict,
+            format!(
+                "arm {arm} cannot be the base yet: {reason}. To clear it, {}",
+                crate::coordinator::interrogation::clearance_hint(reason)
+            ),
+        ));
+    }
     let measured_top = shown.rankings.measured.as_deref().and_then(top);
     let judgment_top = shown.rankings.judgment.as_deref().and_then(top);
     let follows_measured =

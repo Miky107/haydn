@@ -46,6 +46,9 @@ pub(super) struct Interrogation {
     subject: String,
     /// What the packet carried, without its texts.
     packet: Manifest,
+    /// When the packet was released: a delegation before this never saw it.
+    #[serde(default)]
+    prepared_ms: u64,
     adversaries: u32,
     /// The request the packet carried besides the run's criteria.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,6 +65,9 @@ pub(super) struct Interrogation {
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 struct Slot {
     slot: u32,
+    /// When the return was recorded.
+    #[serde(default)]
+    recorded_ms: u64,
     independence: Independence,
 }
 
@@ -211,6 +217,9 @@ struct AgentPacket {
     kind: PacketKind,
     interrogation_id: String,
     brief: String,
+    /// What kind of work the run declared at `start`, when it declared one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work_kind: Option<crate::kinds::WorkKind>,
     /// The user's request or ticket, when the run has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     request: Option<String>,
@@ -267,6 +276,9 @@ pub struct Interrogated {
     subject: String,
     stage: Stage,
     adversaries: Vec<SlotView>,
+    /// Who judged, once a judge has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    judge: Option<Independence>,
     findings: Vec<FindingView>,
     /// The next step, in a sentence.
     next: String,
@@ -459,6 +471,7 @@ fn agent_packet(
         kind,
         interrogation_id: interrogation.id.clone(),
         brief: brief.to_owned(),
+        work_kind: run.kind,
         request: interrogation.request.clone(),
         run_criteria: run_criteria(run),
         candidate,
@@ -571,6 +584,7 @@ fn view(run: &Run, interrogation: &Interrogation, packet: Option<AgentPacket>) -
                 }
             })
             .collect(),
+        judge: interrogation.judge.clone(),
         findings: finding_views(interrogation),
         next: next_step(run, interrogation),
         clearance: None,
@@ -632,6 +646,7 @@ pub fn prepare_interrogation(
         request_id: request_id.to_owned(),
         subject,
         packet: candidate.manifest(),
+        prepared_ms: context.clock.now_ms(),
         adversaries,
         request: request_text(&run, request.as_deref()),
         submissions: Vec::new(),
@@ -650,16 +665,103 @@ pub fn prepare_interrogation(
     Ok(view(&run, made, Some(packet)))
 }
 
-/// Who wrote a return, as far as Haydn can tell. This is the one place the
-/// answer lives: today it is the operator's attestation, as `evaluate record`
-/// takes it, and unverified without one. A recorded session identity from the
-/// host replaces it here.
-fn identity(
-    operator: &dyn Operator,
-    attestation: Option<ReviewerAttestation>,
-    what: &str,
-    subject: &str,
+/// Who answers: an adversary with the packet, or the judge.
+#[derive(Clone, Copy)]
+enum Role {
+    Adversary,
+    Judge,
+}
+
+impl Role {
+    /// The agent the plugin ships for this role.
+    fn agent(self) -> &'static str {
+        match self {
+            Self::Adversary => "haydn-adversary",
+            Self::Judge => "haydn-reviewer",
+        }
+    }
+
+    fn what(self) -> &'static str {
+        match self {
+            Self::Adversary => "return",
+            Self::Judge => "verdict",
+        }
+    }
+}
+
+/// The recorded delegation that answers for the next return of `role`: an
+/// agent of its type launched in a session of this run after the packet was
+/// released (the judge's, after the last adversary answered), and not yet
+/// taken by another return.
+fn delegation(
+    records: &dyn Records,
+    run: &Run,
+    interrogation: &Interrogation,
+    role: Role,
 ) -> Result<Option<Independence>> {
+    let taken: BTreeSet<&str> = run
+        .interrogations
+        .iter()
+        .flat_map(|known| {
+            known
+                .submissions
+                .iter()
+                .map(|slot| &slot.independence)
+                .chain(known.judge.iter())
+        })
+        .filter_map(|independence| match independence {
+            Independence::Delegated { event, .. } => Some(event.as_str()),
+            _ => None,
+        })
+        .collect();
+    let since = match role {
+        Role::Adversary => interrogation.prepared_ms,
+        Role::Judge => interrogation
+            .submissions
+            .iter()
+            .map(|slot| slot.recorded_ms)
+            .max()
+            .unwrap_or(interrogation.prepared_ms)
+            .max(interrogation.prepared_ms),
+    };
+    for record in records.run_events(&run.id)? {
+        let crate::detect::Observation::Agent {
+            subagent_type: Some(agent),
+        } = &record.event.observation
+        else {
+            continue;
+        };
+        if record.run_id.as_deref() == Some(run.id.as_str())
+            && !record.session.is_empty()
+            && agent.rsplit(':').next() == Some(role.agent())
+            && record.event.at_ms >= since
+            && !taken.contains(record.key.as_str())
+        {
+            return Ok(Some(Independence::Delegated {
+                agent: agent.clone(),
+                session: record.session,
+                event: record.key,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// Who wrote a return, as far as Haydn can tell. This is the one place the
+/// answer lives: the delegation the session's hooks recorded when there is
+/// one; else the operator's attestation, as `evaluate record` takes it; else
+/// unverified.
+fn identity(
+    records: &dyn Records,
+    operator: &dyn Operator,
+    run: &Run,
+    interrogation: &Interrogation,
+    role: Role,
+    attestation: Option<ReviewerAttestation>,
+) -> Result<Option<Independence>> {
+    if let Some(delegated) = delegation(records, run, interrogation, role)? {
+        return Ok(Some(delegated));
+    }
     let Some(attestation) = attestation else {
         return Ok(Some(Independence::Unverified));
     };
@@ -673,7 +775,9 @@ fn identity(
     }
     operator.require_available()?;
     let presentation = format!(
-        "Attest that this {what} came from a context that did not see the implementer's work?\nSubject: {subject}\nReviewer session: {:?}\nReviewer evidence: {:?}\nReviewer reference: {:?}",
+        "Attest that this {} came from a context that did not see the implementer's work?\nSubject: {}\nReviewer session: {:?}\nReviewer evidence: {:?}\nReviewer reference: {:?}",
+        role.what(),
+        interrogation.subject,
         attestation.session,
         attestation.evidence,
         attestation.reference.as_deref().unwrap_or("none"),
@@ -772,7 +876,15 @@ pub fn record_submission(
     let read = context.store.read()?;
     let seen = load_run(read.as_ref(), run_id)?.ok_or("unknown run")?;
     let known = find(&seen, &submission.interrogation_id).ok_or("unknown interrogation")?;
-    let Some(independence) = identity(operator, attestation, "return", &known.subject)? else {
+    let Some(independence) = identity(
+        read.as_ref(),
+        operator,
+        &seen,
+        known,
+        Role::Adversary,
+        attestation,
+    )?
+    else {
         return Err("independence attestation declined".into());
     };
     drop(read);
@@ -805,6 +917,7 @@ pub fn record_submission(
     }
     interrogation.submissions.push(Slot {
         slot: submission.slot,
+        recorded_ms: context.clock.now_ms(),
         independence,
     });
     for (claim, files) in submission.findings.into_iter().zip(touched) {
@@ -1178,10 +1291,19 @@ pub fn record_verdicts(
     );
     promises.extend(packet.requirement_texts().map(squash));
     let decided = decide(interrogation, &judgment.verdicts, &promises)?;
-    let Some(independence) = identity(operator, attestation, "verdict", &interrogation.subject)?
+    let records = context.store.read()?;
+    let Some(independence) = identity(
+        records.as_ref(),
+        operator,
+        &run,
+        interrogation,
+        Role::Judge,
+        attestation,
+    )?
     else {
         return Err("independence attestation declined".into());
     };
+    drop(records);
     let tx = context.store.begin()?;
     let mut run = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
     let at = run
@@ -1463,12 +1585,42 @@ pub(super) fn summaries(run: &Run) -> Vec<Summary> {
         .collect()
 }
 
+/// What an arena refusal tells the agent to do about `reason`.
+pub(super) fn clearance_hint(reason: &str) -> &'static str {
+    match reason {
+        "interrogation_missing" => {
+            "run `haydn interrogate prepare --subject TREE` on this tree, hand the packet to fresh adversaries and record their returns"
+        }
+        "interrogation_incomplete" => {
+            "finish the interrogation: record every adversary's return, rerun the claims and record the judge's verdicts (`haydn interrogate status`)"
+        }
+        "interrogation_independence_unverified" => {
+            "the delivery policy requires independent review: record the returns from delegated adversaries or attest them with `--reviewer-session` and `--reviewer-evidence`"
+        }
+        "criterion_unverified" => {
+            "run `haydn interrogate verify --subject TREE` so each kept break is rerun on this tree"
+        }
+        _ => "fix the break a kept finding proves, then `haydn interrogate verify --subject TREE`",
+    }
+}
+
 /// Why a tree may not be integrated on the strength of an interrogation, or
 /// `Ok` when the run interrogated its candidate, the judge decided every
 /// reproduced break, and each break that stays is met on `subject` or waived.
 /// Arena calls this before it integrates a base.
 pub(super) fn cleared(run: &Run, subject: &str) -> std::result::Result<(), &'static str> {
-    if run.interrogations.is_empty() {
+    // The tree itself was interrogated, or a fix of an interrogated tree was
+    // verified on it: an interrogation of another arm's tree says nothing here.
+    let covered = run.interrogations.iter().any(|interrogation| {
+        interrogation.subject == subject
+            || interrogation.findings.iter().any(|claimed| {
+                claimed
+                    .checks
+                    .iter()
+                    .any(|check| check.for_subject == subject)
+            })
+    });
+    if !covered {
         return Err("interrogation_missing");
     }
     for interrogation in &run.interrogations {
@@ -1482,11 +1634,11 @@ pub(super) fn cleared(run: &Run, subject: &str) -> std::result::Result<(), &'sta
             && (interrogation
                 .submissions
                 .iter()
-                .any(|slot| !matches!(slot.independence, Independence::OperatorAttested { .. }))
-                || !matches!(
-                    interrogation.judge,
-                    Some(Independence::OperatorAttested { .. }) | None
-                ))
+                .any(|slot| !slot.independence.is_verified())
+                || interrogation
+                    .judge
+                    .as_ref()
+                    .is_some_and(|judge| !judge.is_verified()))
         {
             return Err("interrogation_independence_unverified");
         }

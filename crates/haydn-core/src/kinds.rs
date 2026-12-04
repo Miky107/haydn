@@ -40,6 +40,13 @@ impl WorkKind {
             Self::Oneliner => "oneliner",
         }
     }
+
+    /// Whether an arena base of this kind of work must be interrogated
+    /// before it is chosen (ADR 0076). A oneliner is too small to stage an
+    /// adversary pass; a run without a kind keeps the gates it always had.
+    pub fn requires_interrogation(self) -> bool {
+        self != Self::Oneliner
+    }
 }
 
 /// What a `oneliner` may change before it is refused at delivery.
