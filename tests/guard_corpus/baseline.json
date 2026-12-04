@@ -1,0 +1,7 @@
+{
+  "corpus_sha256": "b7b7e837160b352eb4ba30370f10b60f487791d04fc4cd8519948c2c7a19c20f",
+  "destructive": 129,
+  "harmless": 161,
+  "catch_rate": 0.8372,
+  "false_ask_rate": 0.0124
+}

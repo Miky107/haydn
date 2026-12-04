@@ -3,8 +3,8 @@
 //! it catches slips; it is no boundary against a command written to evade it.
 
 /// Programs that run the command after them.
-const WRAPPERS: [&str; 8] = [
-    "sudo", "doas", "env", "time", "nice", "nohup", "command", "exec",
+const WRAPPERS: [&str; 9] = [
+    "sudo", "doas", "env", "time", "nice", "nohup", "command", "exec", "xargs",
 ];
 
 /// The simple commands of a line: words split on separators outside quotes,
@@ -91,25 +91,28 @@ fn git(line: &str) -> Vec<(String, Vec<String>)> {
 /// Each `git` invocation with the directory its `-C` options name, in
 /// order, as the line states them.
 fn git_in(line: &str) -> Vec<(Vec<String>, String, Vec<String>)> {
-    commands(line)
-        .into_iter()
-        .filter(|command| program(command) == "git")
-        .filter_map(|command| {
-            let mut words = command.into_iter().skip(1);
-            let mut directories = Vec::new();
-            while let Some(word) = words.next() {
-                match word.as_str() {
-                    "-C" => directories.extend(words.next()),
-                    "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
-                        words.next();
-                    }
-                    option if option.starts_with('-') => {}
-                    _ => return Some((directories, word, words.collect())),
-                }
+    commands(line).into_iter().filter_map(git_call).collect()
+}
+
+/// One simple command as a `git` invocation: its `-C` directories, its
+/// subcommand and the words after it.
+fn git_call(command: Vec<String>) -> Option<(Vec<String>, String, Vec<String>)> {
+    if program(&command) != "git" {
+        return None;
+    }
+    let mut words = command.into_iter().skip(1);
+    let mut directories = Vec::new();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "-C" => directories.extend(words.next()),
+            "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+                words.next();
             }
-            None
-        })
-        .collect()
+            option if option.starts_with('-') => {}
+            _ => return Some((directories, word, words.collect())),
+        }
+    }
+    None
 }
 
 /// Programs that run a script given as one word.
@@ -218,6 +221,8 @@ pub(super) fn destructive(line: &str) -> Option<(&'static str, &'static str)> {
     git(line)
         .into_iter()
         .find_map(|(subcommand, arguments)| match subcommand.as_str() {
+            // A dry run sends nothing.
+            "push" if short(&arguments, 'n') || long(&arguments, "--dry-run") => None,
             "push"
                 if short(&arguments, 'f')
                     || long(&arguments, "--force")
@@ -335,83 +340,95 @@ fn operands(arguments: &[String]) -> Vec<String> {
 }
 
 /// The commands of `line` that discard work in a checkout, if the tree
-/// holds any. Removals name their paths as the line states them.
+/// holds any, each with the directories `cd` and `git -C` moved it to.
+/// Removals name their paths as the line states them.
 pub(super) fn discards(line: &str) -> Vec<Discard> {
-    let mut found: Vec<Discard> = git_in(line)
-        .into_iter()
-        .filter_map(|(directories, subcommand, arguments)| {
-            let intent = match subcommand.as_str() {
-                "reset" if long(&arguments, "--hard") => Intent::Reset {
-                    target: operands(&arguments).into_iter().next(),
-                },
-                "clean"
-                    if (short(&arguments, 'f') || long(&arguments, "--force"))
-                        && !short(&arguments, 'n')
-                        && !long(&arguments, "--dry-run") =>
-                {
-                    Intent::Clean {
-                        paths: after_double_dash(&arguments)
-                            .unwrap_or_else(|| operands(&arguments)),
-                        ignored: short(&arguments, 'x'),
-                    }
-                }
-                "checkout" | "switch"
-                    if short(&arguments, 'f')
-                        || long(&arguments, "--force")
-                        || long(&arguments, "--discard-changes") =>
-                {
-                    Intent::Restore { paths: Vec::new() }
-                }
-                "checkout" => {
-                    let paths = after_double_dash(&arguments).or_else(|| {
-                        operands(&arguments)
-                            .contains(&".".to_owned())
-                            .then(|| vec![".".to_owned()])
-                    })?;
-                    Intent::Restore { paths }
-                }
-                "restore" if !long(&arguments, "--staged") || long(&arguments, "--worktree") => {
-                    Intent::Restore {
-                        paths: after_double_dash(&arguments)
-                            .unwrap_or_else(|| operands(&arguments)),
-                    }
-                }
-                "stash" => match arguments.first().map(String::as_str) {
-                    Some("drop") => Intent::StashDrop,
-                    Some("clear") => Intent::StashClear,
-                    _ => return None,
-                },
-                "branch"
-                    if short(&arguments, 'D')
-                        || ((long(&arguments, "--delete") || short(&arguments, 'd'))
-                            && (long(&arguments, "--force") || short(&arguments, 'f'))) =>
-                {
-                    Intent::BranchDelete {
-                        names: operands(&arguments),
-                    }
-                }
-                _ => return None,
-            };
-            Some(Discard {
-                directories,
-                intent,
-            })
-        })
-        .collect();
+    let mut found = Vec::new();
+    let mut moved: Vec<String> = Vec::new();
     for command in commands(line) {
-        let arguments = &command[1.min(command.len())..];
-        if program(&command) == "rm"
-            && (short(arguments, 'r') || short(arguments, 'R') || long(arguments, "--recursive"))
-        {
-            let paths = match after_double_dash(arguments) {
-                Some(paths) => paths,
-                None => operands(arguments),
-            };
-            found.push(Discard {
-                directories: Vec::new(),
-                intent: Intent::Remove { paths },
-            });
+        match program(&command) {
+            "cd" | "pushd" => {
+                moved.push(command.get(1).cloned().unwrap_or_else(|| "~".to_owned()));
+                continue;
+            }
+            "rm" => {
+                let arguments = &command[1..];
+                if short(arguments, 'r') || short(arguments, 'R') || long(arguments, "--recursive")
+                {
+                    let mut paths =
+                        after_double_dash(arguments).unwrap_or_else(|| operands(arguments));
+                    // No operand: a pipe or a substitution names them.
+                    if paths.is_empty() {
+                        paths.push("`".to_owned());
+                    }
+                    found.push(Discard {
+                        directories: moved.clone(),
+                        intent: Intent::Remove { paths },
+                    });
+                }
+                continue;
+            }
+            _ => {}
         }
+        let Some((directories, subcommand, arguments)) = git_call(command) else {
+            continue;
+        };
+        let intent = match subcommand.as_str() {
+            "reset" if long(&arguments, "--hard") => Intent::Reset {
+                target: operands(&arguments).into_iter().next(),
+            },
+            "clean"
+                if (short(&arguments, 'f') || long(&arguments, "--force"))
+                    && !short(&arguments, 'n')
+                    && !long(&arguments, "--dry-run") =>
+            {
+                Intent::Clean {
+                    paths: after_double_dash(&arguments).unwrap_or_else(|| operands(&arguments)),
+                    ignored: short(&arguments, 'x') || short(&arguments, 'X'),
+                }
+            }
+            "checkout" | "switch"
+                if short(&arguments, 'f')
+                    || long(&arguments, "--force")
+                    || long(&arguments, "--discard-changes") =>
+            {
+                Intent::Restore { paths: Vec::new() }
+            }
+            "checkout" => {
+                let Some(paths) = after_double_dash(&arguments).or_else(|| {
+                    operands(&arguments)
+                        .contains(&".".to_owned())
+                        .then(|| vec![".".to_owned()])
+                }) else {
+                    continue;
+                };
+                Intent::Restore { paths }
+            }
+            "restore" if !long(&arguments, "--staged") || long(&arguments, "--worktree") => {
+                Intent::Restore {
+                    paths: after_double_dash(&arguments).unwrap_or_else(|| operands(&arguments)),
+                }
+            }
+            "stash" => match arguments.first().map(String::as_str) {
+                Some("drop") => Intent::StashDrop,
+                Some("clear") => Intent::StashClear,
+                _ => continue,
+            },
+            "branch"
+                if short(&arguments, 'D')
+                    || ((long(&arguments, "--delete") || short(&arguments, 'd'))
+                        && (long(&arguments, "--force") || short(&arguments, 'f'))) =>
+            {
+                Intent::BranchDelete {
+                    names: operands(&arguments),
+                }
+            }
+            _ => continue,
+        };
+        found.push(Discard {
+            directories: moved.iter().cloned().chain(directories).collect(),
+            intent,
+        });
     }
     found
 }
@@ -465,6 +482,7 @@ pub(super) fn consequential(line: &str) -> Option<(&'static str, &'static str)> 
         let name = program(&command).to_owned();
         let words: Vec<&str> = command.iter().skip(1).map(String::as_str).collect();
         match name.as_str() {
+            "aws" if words.contains(&"--dryrun") => false,
             "aws" => {
                 words.iter().any(|word| {
                     word.starts_with("delete") || word.starts_with("terminate") || *word == "rb"
@@ -660,6 +678,7 @@ mod tests {
         for command in [
             "git reset --keep HEAD~1",
             "git push -u origin task/x",
+            "git push --dry-run --force-with-lease origin main",
             "git checkout main",
             "git commit -m 'never git reset --hard'",
             "rm -r build",
@@ -684,6 +703,15 @@ mod tests {
             }
         );
         assert_eq!(one("git reset --hard"), Intent::Reset { target: None });
+        // `rm` with no operand takes them from a pipe or a substitution.
+        assert_eq!(
+            one("find . -name x | xargs rm -rf"),
+            Intent::Remove {
+                paths: paths(&["`"])
+            }
+        );
+        let there = discards("cd sub && git -C d restore f");
+        assert_eq!(there[0].directories, ["sub", "d"]);
         assert_eq!(
             one("git clean -fdx -- cfg"),
             Intent::Clean {
@@ -765,6 +793,7 @@ mod tests {
         for command in [
             "kubectl get pods",
             "aws s3 ls",
+            "aws s3 rm s3://b --recursive --dryrun",
             "npm test",
             "terraform plan",
             "git commit -m 'drop'",

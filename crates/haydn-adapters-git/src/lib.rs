@@ -659,6 +659,21 @@ impl RepositoryView for Repository {
                 if !branch_is_plain(target) {
                     return Err("an unusual reset target".into());
                 }
+                // A revision that names nothing makes Git refuse the reset itself.
+                let found = git_unless(
+                    &self.root,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        &format!("{target}^{{commit}}"),
+                    ],
+                    4096,
+                    Some(1),
+                )?;
+                if found.is_none() {
+                    return Ok(None);
+                }
                 let current = git_unless(
                     &self.root,
                     &["symbolic-ref", "--quiet", "HEAD"],
@@ -1312,6 +1327,12 @@ mod tests {
                 target: "--all".into()
             })
             .is_err()
+        );
+        assert!(
+            risk(AtRisk::Rewound {
+                target: "no-such-revision".into()
+            })
+            .is_none()
         );
     }
 

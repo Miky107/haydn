@@ -86,7 +86,7 @@ fn lost(
     if let Intent::Remove { paths } = &discard.intent {
         return paths
             .iter()
-            .find_map(|path| removal(repositories, cwd, path, variables, scratch));
+            .find_map(|path| removal(repositories, &directory, path, variables, scratch));
     }
     let root = root_of(repositories, &directory)?;
     let relative = |paths: &[String]| -> Vec<String> {
@@ -144,7 +144,7 @@ fn ask(view: &dyn crate::repository::RepositoryView, risks: &[AtRisk]) -> Option
 /// What removing `path` would destroy.
 fn removal(
     repositories: &dyn RepositoryProvider,
-    cwd: &Path,
+    directory: &Path,
     path: &str,
     variables: &[String],
     scratch: &Scratch,
@@ -152,15 +152,15 @@ fn removal(
     if from_mktemp(path, variables) {
         return None;
     }
-    let resolved = match resolve(path, cwd, scratch.home.as_deref()) {
+    let resolved = match resolve(path, directory, scratch.home.as_deref()) {
         Resolved::Path(resolved) => resolved,
         Resolved::Unresolved => {
             return Some(format!(
-                "`{path}`, which Haydn cannot resolve to a place: a variable it cannot read"
+                "what `{path}` names, which Haydn cannot resolve to a place (a variable, a substitution or a pipe)"
             ));
         }
     };
-    let here = root_of(repositories, cwd);
+    let here = root_of(repositories, directory);
     let inside = here
         .as_deref()
         .is_some_and(|root| resolved.starts_with(root));
@@ -174,6 +174,10 @@ fn removal(
     }
     let root = root_of(repositories, &resolved)?;
     let relative = resolved.strip_prefix(&root).map(slash).unwrap_or_default();
+    // The repository's own history is work that exists, whatever the tree says.
+    if Path::new(&relative).starts_with(".git") {
+        return Some("the repository's history".to_owned());
+    }
     let view = repositories.open(&root).ok()?;
     ask(
         view.as_ref(),

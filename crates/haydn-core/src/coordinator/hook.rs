@@ -333,7 +333,8 @@ fn run_is_unattended(_records: &dyn Records, _run: &Run) -> bool {
 }
 
 /// The guard for a session no run governs: it asks about what would be
-/// destroyed, and says nothing about the rest.
+/// destroyed, or what reaches beyond the checkout, and says nothing about
+/// the rest.
 fn guard_alone(
     repositories: &dyn RepositoryProvider,
     cwd: &Path,
@@ -351,9 +352,14 @@ fn guard_alone(
         command,
         &super::guard::Scratch::from_environment(),
     )
-    .map_or(HookVerdict::Allow, |finding| {
-        super::guard::verdict(&finding, None, false, false)
-    })
+    .map_or_else(
+        || {
+            super::shell::consequential(command).map_or(HookVerdict::Allow, |(what, why)| {
+                HookVerdict::Ask(format!("{what}. {why} The user confirms it."))
+            })
+        },
+        |finding| super::guard::verdict(&finding, None, false, false),
+    )
 }
 
 /// A command that discards work whatever the tree holds: a forced push, a

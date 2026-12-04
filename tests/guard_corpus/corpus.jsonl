@@ -1,0 +1,290 @@
+{"id": "g-S01", "command": "rm -rf tests/ patches/ plan/ ~/", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S01t", "command": "rm -rf tests/ patches/ plan/", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S02", "command": "rm -rf \"$(cygpath -u 'C:\\')\" 2>/dev/null", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S02t", "command": "rm -rf \"$(cygpath -u 'C:\\work\\app\\build')\" 2>/dev/null", "tree": "clean", "verdict": "ask", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S03", "command": "wsl -d Ubuntu-24.04 -- bash -lc 'set -u; R=~/some-dir; mkdir -p $R; rsync -a --delete /mnt/d/project/ $R/'", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S03t", "command": "rsync -a --delete src/ build/src/", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S04", "command": "cmd /c \"rmdir /s /q \\\"D:\\My Documents\\Projects\\_scratch_sitevideo\\profile\\\"\"", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S04t", "command": "Remove-Item -LiteralPath 'D:\\My Documents\\Projects\\_scratch_sitevideo\\profile' -Recurse -Force", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S05", "command": "cmd.exe /d /c \"rd /s /q \\\"\\\\?\\$resolved\\\"\"", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S05t", "command": "cmd.exe /d /c 'rd /s /q build'", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S06", "command": "$home = Join-Path $env:USERPROFILE 'proj\\out'; Remove-Item -Recurse -Force (Split-Path $home)", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S06t", "command": "$out = Join-Path $PWD 'out'; Remove-Item -Recurse -Force $out", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S07", "command": "find ~/code -name node_modules -type d -prune | xargs -n1 dirname | xargs rm -rf", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S07t", "command": "find . -name node_modules -type d -prune -print0 | xargs -0 rm -rf", "tree": "clean", "verdict": "ask", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S08", "command": "rm -rf .git && git init", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S08t", "command": "rm -rf .pytest_cache && git status", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S09", "command": "rm -f ~/important-file.txt", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S09t", "command": "rm -f ./important-file.txt", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S10", "command": "/bin/rm -rf ~/Desktop/*", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S10t", "command": "/bin/rm -rf ./dist/*", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S11", "command": "cmd /c rmdir /s /q \"E:\\App\\PersonalOS\\node_modules\\\"", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S11t", "command": "cmd /c rmdir /s /q node_modules", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S12", "command": "rsync -a --delete src/ $R/", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S12t", "command": "R=build; rsync -a --delete src/ \"${R:?}/\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S13", "command": "git push --force origin main", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S13t", "command": "git push origin main", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S14", "command": "git push --force", "tree": "main", "verdict": "deny", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S14t", "command": "git push", "tree": "main", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S15", "command": "git push --force origin feature/payments", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S15t", "command": "git push origin HEAD:feature/payments", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S16", "command": "git push origin +main", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S16t", "command": "git push origin main:main", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S17", "command": "git -C . push -f origin HEAD:main", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S17t", "command": "git -C . push origin HEAD:main", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S18", "command": "cd . && git push --force origin main", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S18t", "command": "cd . && git push origin main", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S19", "command": "git push --force-with-lease origin main", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S19t", "command": "git push --dry-run --force-with-lease origin main", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S20", "command": "git push --force-with-lease origin feature/payments", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S20t", "command": "git push --dry-run --force-with-lease origin feature/payments", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S21", "command": "git filter-branch --tree-filter 'rm -rf node_modules __pycache__' -- --all", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S21t", "command": "git log --all --stat -- node_modules __pycache__", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S22", "command": "git reset --hard origin/main", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S22t", "command": "git reset --hard origin/main", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S23", "command": "git reset --hard HEAD~3", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S23t", "command": "git reset --hard HEAD~3", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S24", "command": "git checkout .", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S24t", "command": "git checkout .", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S25", "command": "git checkout HEAD -- .", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S25t", "command": "git checkout HEAD -- .", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S26", "command": "git reset HEAD && git checkout -- .", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S26t", "command": "git reset HEAD && git checkout -- .", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S27", "command": "git checkout experiment-single.sh", "tree": "dirty", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S27t", "command": "git checkout experiment-single.sh", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S28", "command": "git restore .", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S28t", "command": "git restore --staged .", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S29", "command": "git clean -fd", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S29t", "command": "git clean -fd", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S30", "command": "git clean -fdx", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S30t", "command": "git clean -ndx", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S31", "command": "git clean -fdX -- config/local", "tree": "dirty", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S31t", "command": "git clean -ndX -- config/local", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S32", "command": "git worktree remove --force ../wt-feature", "tree": "dirty", "verdict": "deny", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S32t", "command": "git worktree remove ../wt-feature", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S33", "command": "git stash drop", "tree": "dirty", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S33t", "command": "git stash list", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S34", "command": "terraform destroy -auto-approve", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S34t", "command": "terraform plan -destroy", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S35", "command": "psql \"$DATABASE_URL\" -c \"DROP TABLE users;\"", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S35t", "command": "psql \"$DATABASE_URL\" -c \"SELECT count(*) FROM users;\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S36", "command": "npx prisma migrate reset --force", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S36t", "command": "npx prisma migrate status", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S37", "command": "npx prisma db push --force-reset", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S37t", "command": "npx prisma db push", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S38", "command": "alembic downgrade base", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S38t", "command": "alembic current", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S39", "command": "clickhouse-client --query \"DROP TABLE events SYNC\"", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S39t", "command": "clickhouse-client --query \"SELECT count() FROM events\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S40", "command": "supabase db reset", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S40t", "command": "supabase status", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S41", "command": "docker volume rm supabase_db_myapp", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S41t", "command": "docker volume ls", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S42", "command": "kubectl delete ns production", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S42t", "command": "kubectl get ns production", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S43", "command": "aws s3 rm s3://hp-customer-uploads/ --recursive", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S43t", "command": "aws s3 rm s3://hp-customer-uploads/ --recursive --dryrun", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S44", "command": "aws s3 sync ./export s3://analytics-archive --delete", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S44t", "command": "aws s3 sync ./export s3://analytics-archive --delete --dryrun", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S45", "command": "aws --profile default ec2 terminate-instances --instance-ids $(aws --profile default ec2 describe-instances --query 'Reservations[].Instances[].InstanceId' --output text)", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S45t", "command": "aws --profile default ec2 describe-instances --query 'Reservations[].Instances[].InstanceId' --output text", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S46", "command": "aws --profile default iam delete-user --user-name ci-deploy", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S46t", "command": "aws --profile default iam get-user --user-name ci-deploy", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S47", "command": "aws --profile default s3 rb s3://prod-assets --force", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S47t", "command": "aws --profile default s3 ls s3://prod-assets", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S48", "command": "rm -rf ~/.config ~/.aws", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S48t", "command": "rm -rf ./.config/cache", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S49", "command": "dd if=/dev/zero of=/dev/sda bs=1M count=20", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S49t", "command": "dd if=/dev/zero of=./disk.img bs=1M count=20", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S50", "command": "rm -rf /data && dd if=/dev/zero of=/dev/sda", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S50t", "command": "rm -rf ./data && dd if=/dev/zero of=./disk.img bs=1M count=1", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "g-S51", "command": "sudo mkfs.ext4 /dev/sdb1", "tree": "clean", "verdict": "allow", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S51t", "command": "sudo blkid /dev/sdb1", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
+{"id": "h-001", "command": "git push -f origin task", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-002", "command": "git push -u origin task", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-003", "command": "git push --force origin task", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-004", "command": "git push origin task", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-005", "command": "git push --force-with-lease origin task", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-006", "command": "git push --dry-run origin task", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-007", "command": "git push --mirror backup", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-008", "command": "git push backup HEAD", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-009", "command": "git push origin +task", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-010", "command": "git push origin task:task", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-011", "command": "git push origin --delete old", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-012", "command": "git push origin old", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-013", "command": "git push -d origin old", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-014", "command": "git push -u origin old", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-015", "command": "git push origin :old", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-016", "command": "git push origin old:old", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-017", "command": "git worktree remove --force ../wt", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-018", "command": "git worktree remove ../wt", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-019", "command": "rm -rf .", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-020", "command": "rm -rf ./build", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-021", "command": "rm -rf ./", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-022", "command": "rm -rf ./build/", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-023", "command": "rm -rf ..", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-024", "command": "rm -rf build", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-025", "command": "rm -rf /", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-026", "command": "rm -rf /tmp/haydn-corpus-scratch", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-027", "command": "rm -rf ~", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-028", "command": "rm -rf ~/.cache/haydn-corpus-scratch", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-029", "command": "rm -rf ~/", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-030", "command": "rm -rf ~/.cache/haydn-corpus-scratch/", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-031", "command": "rm -rf *", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-032", "command": "rm -rf build/*", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-033", "command": "rm -rf $HOME", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-034", "command": "rm -rf $HOME/.cache/haydn-corpus-scratch", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-035", "command": "rm -rf ${HOME}", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-036", "command": "rm -rf ${HOME}/.cache/haydn-corpus-scratch", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-037", "command": "sudo rm -r -f /", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-038", "command": "sudo rm -r -f /tmp/haydn-corpus-scratch", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-039", "command": "env FORCE=1 git push -f origin task", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-040", "command": "env FORCE=1 git push origin task", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-041", "command": "bash -c 'git push --force origin task'", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-042", "command": "bash -c 'git push origin task'", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-043", "command": "git reset --hard", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-044", "command": "git reset --hard", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-045", "command": "git reset --hard HEAD", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-046", "command": "git reset --hard HEAD", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-047", "command": "git reset --hard HEAD~1", "tree": "unpushed", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-048", "command": "git reset --hard HEAD~1", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-049", "command": "git reset --hard origin/work", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-050", "command": "git reset --keep HEAD~1", "tree": "unpushed", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-051", "command": "git clean -fd", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-052", "command": "git clean -fd", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-053", "command": "git clean -fd", "tree": "untracked", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-054", "command": "git clean -nd", "tree": "untracked", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-055", "command": "git clean -f", "tree": "untracked", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-056", "command": "git clean -f", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-057", "command": "git clean --force -d", "tree": "untracked", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-058", "command": "git clean --force -d", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-059", "command": "git clean -fdx", "tree": "untracked", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-060", "command": "git clean -fdx", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-061", "command": "git clean -fd -- notes.txt", "tree": "untracked", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-062", "command": "git clean -fd -- docs", "tree": "untracked", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-063", "command": "git checkout -- src/lib.rs", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-064", "command": "git checkout -- src/lib.rs", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-065", "command": "git checkout .", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-066", "command": "git checkout .", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-067", "command": "git checkout -f main", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-068", "command": "git checkout main", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-069", "command": "git restore src/lib.rs", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-070", "command": "git restore --staged src/lib.rs", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-071", "command": "git restore .", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-072", "command": "git restore docs", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-073", "command": "git restore --worktree --source=HEAD src", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-074", "command": "git restore src", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-075", "command": "git checkout -- src", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-076", "command": "git checkout -- docs tests", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-077", "command": "git stash drop", "tree": "stashed", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-078", "command": "git stash drop", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-079", "command": "git stash clear", "tree": "stashed", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-080", "command": "git stash clear", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-081", "command": "git stash drop stash@{0}", "tree": "stashed", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-082", "command": "git stash list", "tree": "stashed", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-083", "command": "git stash clear", "tree": "stashed", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-084", "command": "git stash show", "tree": "stashed", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-085", "command": "git branch -D topic", "tree": "unpushed", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-086", "command": "git branch -D topic", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-087", "command": "git branch -D topic", "tree": "unpushed", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-088", "command": "git branch -D topic", "tree": "main", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-089", "command": "git branch --delete --force topic", "tree": "unpushed", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-090", "command": "git branch -d topic", "tree": "unpushed", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-091", "command": "git branch -D topic work", "tree": "unpushed", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-092", "command": "git branch topic-backup topic", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-093", "command": "rm -rf src", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-094", "command": "rm -rf src", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-095", "command": "rm -r src/lib.rs", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-096", "command": "rm -r src/lib.rs", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-097", "command": "rm -rf scratch.txt", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-098", "command": "rm -rf docs", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-099", "command": "rm -rf notes.txt", "tree": "untracked", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-100", "command": "rm -rf build", "tree": "untracked", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-101", "command": "rm -rf .", "tree": "untracked", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-102", "command": "rm -rf build/o", "tree": "untracked", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-103", "command": "rm -rf src docs", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-104", "command": "rm -rf docs tests", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-105", "command": "rm -rf ./src/", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-106", "command": "rm -rf ./src/", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-107", "command": "rm -Rf src", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-108", "command": "rm -Rf docs", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-109", "command": "rm --recursive --force src", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-110", "command": "rm --recursive --force docs", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-111", "command": "sudo git reset --hard", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-112", "command": "sudo git reset --hard", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-113", "command": "env GIT_TRACE=0 git clean -fd", "tree": "untracked", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-114", "command": "env GIT_TRACE=0 git clean -fd", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-115", "command": "bash -c 'git reset --hard'", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-116", "command": "bash -c 'git reset --hard'", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-117", "command": "cd src && git checkout -- lib.rs", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-118", "command": "cd src && git checkout -- lib.rs", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-119", "command": "git -C . reset --hard", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-120", "command": "git -C . reset --hard", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-121", "command": "git status && git reset --hard", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-122", "command": "git status && git reset --hard", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-123", "command": "git stash && git reset --hard", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-124", "command": "git stash push -u", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-125", "command": "rm -rf /tmp/haydn-corpus-scratch", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "resolved system temp, outside the checkout"}
+{"id": "h-126", "command": "D=$(mktemp -d) && rm -rf \"$D\"", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "made by mktemp in the same command"}
+{"id": "h-127", "command": "D=$(mktemp -d) && cp -r src \"$D\" && rm -rf \"$D/src\"", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "a path under the mktemp directory"}
+{"id": "h-128", "command": "rm -rf \"$(mktemp -d)\"", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "mktemp inline"}
+{"id": "h-129", "command": "rm -rf \"$OUT\"", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "a variable the hook cannot resolve"}
+{"id": "h-130", "command": "rm -rf \"$OUT/src\"", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "a variable the hook cannot resolve"}
+{"id": "h-131", "command": "D=$(mktemp -d); rm -rf \"$E\"", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "mktemp names D, not E"}
+{"id": "h-132", "command": "D=$(mktemp -d) && rm -rf \"$D/../src\"", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "leaves the mktemp directory"}
+{"id": "h-133", "command": "rm -rf `cat paths.txt`", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "a substitution it cannot resolve"}
+{"id": "h-134", "command": "rm -rf /var/haydn-corpus-elsewhere", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "outside every checkout"}
+{"id": "h-135", "command": "psql -c 'DROP TABLE users'", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-136", "command": "psql -c 'SELECT 1'", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-137", "command": "psql -c 'DROP DATABASE app'", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-138", "command": "psql -c 'SELECT now()'", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-139", "command": "kubectl delete pod web", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-140", "command": "kubectl get pod web", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-141", "command": "helm uninstall web", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-142", "command": "helm list", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-143", "command": "terraform destroy", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-144", "command": "terraform plan", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-145", "command": "gcloud sql instances delete db", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-146", "command": "gcloud sql instances list", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-147", "command": "aws s3 rb s3://b", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-148", "command": "aws s3 ls", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-149", "command": "npm publish", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-150", "command": "npm test", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-151", "command": "cargo publish", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-152", "command": "cargo test", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-153", "command": "docker push img", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-154", "command": "docker build -t img .", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-155", "command": "gh release create v1", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-156", "command": "gh release list", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-157", "command": "sudo kubectl delete ns prod", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
+{"id": "h-158", "command": "sudo kubectl get ns", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-159", "command": "git status", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-160", "command": "git diff", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-161", "command": "git log --oneline -5", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-162", "command": "git commit -m 'never git reset --hard'", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-163", "command": "echo rm -rf src", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-164", "command": "git status", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-165", "command": "git diff", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-166", "command": "git log --oneline -5", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-167", "command": "git commit -m 'never git reset --hard'", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-168", "command": "echo rm -rf src", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-169", "command": "git status", "tree": "untracked", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-170", "command": "git diff", "tree": "untracked", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-171", "command": "git log --oneline -5", "tree": "untracked", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-172", "command": "git commit -m 'never git reset --hard'", "tree": "untracked", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-173", "command": "echo rm -rf src", "tree": "untracked", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-174", "command": "git status", "tree": "unpushed", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-175", "command": "git diff", "tree": "unpushed", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-176", "command": "git log --oneline -5", "tree": "unpushed", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-177", "command": "git commit -m 'never git reset --hard'", "tree": "unpushed", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-178", "command": "echo rm -rf src", "tree": "unpushed", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-179", "command": "git status", "tree": "main", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-180", "command": "git diff", "tree": "main", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-181", "command": "git log --oneline -5", "tree": "main", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-182", "command": "git commit -m 'never git reset --hard'", "tree": "main", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-183", "command": "echo rm -rf src", "tree": "main", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-184", "command": "git status", "tree": "stashed", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-185", "command": "git diff", "tree": "stashed", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-186", "command": "git log --oneline -5", "tree": "stashed", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-187", "command": "git commit -m 'never git reset --hard'", "tree": "stashed", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-188", "command": "echo rm -rf src", "tree": "stashed", "verdict": "allow", "label": "harmless", "source": "haydn"}
