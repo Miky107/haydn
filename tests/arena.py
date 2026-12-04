@@ -59,7 +59,10 @@ def scored(packet, by_label, default=3):
     ]}
 
 
-class ArenaCase(unittest.TestCase):
+class ArenaBase(unittest.TestCase):
+    # The kind of work the run declares at open; none keeps the gates it always had.
+    KIND = None
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -71,7 +74,12 @@ class ArenaCase(unittest.TestCase):
         self.base_tree = self.fixture.tree(files)
         self.base = self.fixture.git("commit-tree", self.base_tree, "-m", "baseline")
         self.fixture.git("update-ref", TARGET, self.base)
-        self.run_id = self.fixture.request(opening(self.base_tree))["run_id"]
+        opened = opening(self.base_tree)
+        if self.KIND:
+            opened["input"]["work_kind"] = self.KIND
+            if self.KIND == "oneliner":
+                opened["input"]["description"] = "a one-line change"
+        self.run_id = self.fixture.request(opened)["run_id"]
         self.arms = {}
 
     # -- plumbing ---------------------------------------------------------
@@ -186,6 +194,8 @@ class ArenaCase(unittest.TestCase):
         for arm in ("cache-first", "stream-first"):
             self.assertEqual(self.report_arm(arm)["disposition"], "arena")
 
+
+class ArenaCase(ArenaBase):
     # -- the cases --------------------------------------------------------
 
     def test_an_arm_that_misses_a_recorded_criterion_is_out_and_cannot_be_the_base(self):
@@ -414,6 +424,77 @@ class ArenaCase(unittest.TestCase):
         manual = self.send(kind="admit_experiment_attempt", experiment_id=self.experiment,
                            arm="cache-first")
         self.assertEqual(manual["disposition"], "conflict", manual)
+
+
+class InterrogatedBaseCase(ArenaBase):
+    """A base is interrogated before it is chosen, when the run's kind asks for it (ADR 0076)."""
+    KIND = "feature"
+
+    def interrogate(self, action, *extra, payload=None):
+        done = self.fixture.cli(
+            "interrogate", action, "--store", self.fixture.store, "--run", self.run_id, *extra,
+            payload=None if payload is None else json.dumps(payload))
+        return json.loads(done.stdout)
+
+    def interrogated(self, tree):
+        """Two adversaries find nothing to break in `tree`."""
+        prepared = self.interrogate("prepare", "--subject", tree)
+        for slot in (1, 2):
+            self.interrogate("record", payload={
+                "schema_version": 1, "interrogation_id": prepared["interrogation_id"],
+                "slot": slot, "findings": []})
+        return prepared
+
+    def agreed(self):
+        self.two_passing_arms()
+        self.judge({"cache-first": 5, "stream-first": 2})
+        self.assertEqual(self.status()["verdict"], "choose")
+
+    def test_a_base_nobody_interrogated_is_not_chosen_and_nothing_is_recorded(self):
+        self.agreed()
+        refused = self.decide("cache-first")
+        self.assertEqual(refused["disposition"], "conflict", refused)
+        self.assertIn("interrogation_missing", refused["reason"])
+        self.assertIn("haydn interrogate prepare", refused["reason"])
+        self.assertEqual(self.status()["verdict"], "choose", "the arena still waits for the choice")
+        self.assertNotIn("decision", self.status())
+        arm = self.arms["cache-first"]
+        blocked = json.loads(self.fixture.cli(
+            "integrate", "--store", self.fixture.store, "--run", self.run_id,
+            "--assignment", arm["assignment"], "--commit", arm["commit"],
+            "--request-id", str(uuid.uuid4())).stdout)
+        self.assertEqual(blocked["blocker"]["kind"], "arena_undecided")
+
+    def test_the_base_is_chosen_once_its_tree_is_interrogated_and_judged(self):
+        self.agreed()
+        tree = self.arms["cache-first"]["tree"]
+        first = self.interrogate("prepare", "--subject", tree)
+        for slot in (1, 2):
+            self.interrogate("record", payload={
+                "schema_version": 1, "interrogation_id": first["interrogation_id"],
+                "slot": slot, "findings": []})
+            refused = self.decide("cache-first") if slot == 1 else None
+            if refused:
+                self.assertIn("interrogation_incomplete", refused["reason"], refused)
+        chosen = self.decide("cache-first")
+        self.assertEqual(chosen["disposition"], "arena", chosen)
+        self.assertEqual(chosen["verdict"], "decided")
+
+    def test_an_interrogation_of_the_other_arm_does_not_clear_this_base(self):
+        self.agreed()
+        self.interrogated(self.arms["stream-first"]["tree"])
+        refused = self.decide("cache-first")
+        self.assertEqual(refused["disposition"], "conflict", refused)
+        self.assertIn("interrogation_missing", refused["reason"])
+
+
+class UninterrogatedKindsCase(ArenaBase):
+    KIND = "oneliner"
+
+    def test_a_oneliner_chooses_its_base_without_an_interrogation(self):
+        self.two_passing_arms()
+        self.judge({"cache-first": 5, "stream-first": 2})
+        self.assertEqual(self.decide("cache-first")["disposition"], "arena")
 
 
 if __name__ == "__main__":

@@ -40,7 +40,7 @@ ADDS_THE_TEST = "".join((
     '+test "$(sh src/total.sh)" = 10\n',
 ))
 ALLOWED_KEYS = {
-    "schema_version", "kind", "interrogation_id", "brief", "request", "run_criteria",
+    "schema_version", "kind", "interrogation_id", "brief", "work_kind", "request", "run_criteria",
     "baseline", "candidate", "policy_tree", "scope", "criteria", "changes", "sources",
     "reproduced", "return_schema",
 }
@@ -59,6 +59,9 @@ BREAK = claim("The total drops the last item", ["sh", "tests/total.sh"], patch=A
 
 
 class InterrogationCase(unittest.TestCase):
+    KIND = None
+    POLICY = POLICY
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-interrogate-")
         self.addCleanup(folder.cleanup)
@@ -71,13 +74,14 @@ class InterrogationCase(unittest.TestCase):
         }
         git = self.fixture.git
         git("symbolic-ref", "HEAD", "refs/heads/main")
-        self.fixture.tree(BASE)
+        self.fixture.tree({**BASE, ".haydn.toml": self.POLICY})
         commit = git("commit-tree", git("write-tree"), "-m", "baseline")
         git("update-ref", "HEAD", commit)
         git("update-ref", TARGET, commit)
         git("switch", "-q", "-c", "task/interrogate")
         self.write("src/total.sh", BUGGY)
-        self.run_id = self.json("start", "--store", self.fixture.store)["run_id"]
+        kind = ["--kind", self.KIND] if self.KIND else []
+        self.run_id = self.json("start", "--store", self.fixture.store, *kind)["run_id"]
 
     # -- plumbing --
 
@@ -149,6 +153,16 @@ class InterrogationCase(unittest.TestCase):
             self.submit(first["interrogation_id"], slot, findings)
         return first
 
+    def delegate(self, agent, session="session-author"):
+        """The host's hook reports that the session launched `agent`, as it does for a Task call."""
+        self.calls = getattr(self, "calls", 0) + 1
+        self.cli("hook", "pre-tool-use", "--store", self.fixture.store, payload=json.dumps({
+            "session_id": session, "cwd": str(self.fixture.repo.resolve()),
+            "hook_event_name": "PreToolUse", "tool_name": "Agent",
+            "tool_use_id": f"call-{self.calls}",
+            "tool_input": {"subagent_type": agent, "description": "an interrogation"},
+        }))
+
     def finding_ids(self, interrogation):
         status = self.interrogate("status", "--interrogation", interrogation)
         return [found["finding_id"] for found in status["findings"]]
@@ -180,6 +194,29 @@ class PacketTests(InterrogationCase):
         self.assertNotIn(TRAIL, json.dumps(released), "a noted decision reached the adversary")
         self.assertEqual(packet.get("reproduced", []), [])
 
+    def test_journal_entries_never_reach_a_packet(self):
+        # The journal holds what the implementer chose, found and noted. Each
+        # kind carries the marker in every field it takes.
+        self.cli("log", f"{TRAIL} a note", "--kind", "note", "--store", self.fixture.store)
+        self.cli("log", f"{TRAIL} a finding", "--kind", "finding", "--store", self.fixture.store)
+        self.cli("log", f"{TRAIL} a decision", "--kind", "decision", "--because", f"{TRAIL} why",
+                 "--instead", f"{TRAIL} the other way", "--store", self.fixture.store)
+        self.assertIn(TRAIL, self.report(), "the entries are on the record")
+        released = self.prepare()
+        self.assertNotIn(TRAIL, json.dumps(released), "a journal entry reached the adversary")
+        # The judge's packet is built the same way, with the receipts added.
+        first = released["interrogation_id"]
+        self.submit(first, 1, [BREAK])
+        done = self.submit(first, 2, [])
+        self.assertEqual(done["stage"], "awaiting_verdicts", done)
+        judge = self.interrogate("judge", "--interrogation", first)
+        self.assertEqual(judge["packet"]["kind"], "judge")
+        self.assertNotIn(TRAIL, json.dumps(judge), "a journal entry reached the judge")
+        self.assertTrue(set(judge["packet"]) <= ALLOWED_KEYS, set(judge["packet"]) - ALLOWED_KEYS)
+
+    def test_a_run_without_a_kind_names_none(self):
+        self.assertNotIn("work_kind", self.prepare()["packet"])
+
     def test_the_packet_is_assembled_from_the_run_not_from_the_caller(self):
         released = self.prepare()
         packet = released["packet"]
@@ -202,6 +239,20 @@ class PacketTests(InterrogationCase):
         refused = self.cli("interrogate", "prepare", "--store", self.fixture.store,
                            "--adversaries", "5", check=False)
         self.assertNotEqual(refused.returncode, 0)
+
+
+class WorkKindTests(InterrogationCase):
+    KIND = "feature"
+
+    def test_the_packet_names_the_kind_the_run_declared(self):
+        released = self.prepare()
+        self.assertEqual(released["packet"]["work_kind"], "feature")
+        self.assertTrue(set(released["packet"]) <= ALLOWED_KEYS)
+        first = released["interrogation_id"]
+        self.submit(first, 1, [BREAK])
+        self.submit(first, 2, [])
+        self.assertEqual(self.interrogate("judge", "--interrogation", first)["packet"]["work_kind"],
+                         "feature")
 
 
 class ReproductionTests(InterrogationCase):
@@ -458,6 +509,108 @@ class AttestationTests(InterrogationCase):
         self.assertEqual(done["adversaries"][1]["independence"], {"status": "unverified"})
 
 
+class DelegationTests(InterrogationCase):
+    """Who answered, from the delegations the session's hooks recorded (ADR 0076)."""
+
+    def record(self, interrogation, slot):
+        return self.submit(interrogation, slot, [])["adversaries"][slot - 1]["independence"]
+
+    def test_a_return_is_attributed_to_the_adversary_the_session_launched_for_it(self):
+        first = self.prepare()["interrogation_id"]
+        self.delegate("haydn:haydn-adversary")
+        self.delegate("haydn:haydn-adversary", session="session-author")
+        one = self.record(first, 1)
+        self.assertEqual((one["status"], one["agent"], one["session"]),
+                         ("delegated", "haydn:haydn-adversary", "session-author"))
+        two = self.record(first, 2)
+        self.assertEqual(two["status"], "delegated")
+        self.assertNotEqual(one["event"], two["event"], "one launch answers once")
+
+    def test_without_a_delegation_the_return_stays_unverified_and_the_attestation_still_works(self):
+        first = self.prepare()["interrogation_id"]
+        # A launch of another kind of agent is not an adversary.
+        self.delegate("haydn:haydn-implementer")
+        self.delegate("Explore")
+        self.assertEqual(self.record(first, 1), {"status": "unverified"})
+        returned = self.folder / "return.json"
+        returned.write_text(json.dumps({"schema_version": 1, "interrogation_id": first, "slot": 2,
+                                        "findings": []}), encoding="utf-8")
+        argv = ("interrogate", "record", "--store", self.fixture.store, "--file", returned,
+                "--reviewer-session", "adversary-2", "--reviewer-evidence", "transcript.jsonl")
+        done = self.fixture.confirm(argv, "attest", env=self.env)
+        self.assertEqual(done["adversaries"][1]["independence"]["status"], "operator_attested")
+
+    def test_a_launch_before_the_packet_existed_saw_nothing_of_it(self):
+        self.delegate("haydn:haydn-adversary")
+        first = self.prepare()["interrogation_id"]
+        self.assertEqual(self.record(first, 1), {"status": "unverified"})
+
+    def test_a_launch_answers_one_return_across_interrogations(self):
+        first = self.prepare(adversaries=1)["interrogation_id"]
+        self.delegate("haydn-adversary")
+        self.assertEqual(self.record(first, 1)["status"], "delegated")
+        second = self.prepare(adversaries=1)["interrogation_id"]
+        self.assertEqual(self.record(second, 1), {"status": "unverified"})
+
+    def test_the_judge_is_the_reviewer_launched_after_the_returns(self):
+        first = self.prepare()["interrogation_id"]
+        # A reviewer launched while the adversaries still worked never saw the judge's packet.
+        self.delegate("haydn:haydn-reviewer")
+        self.delegate("haydn:haydn-adversary")
+        self.delegate("haydn:haydn-adversary")
+        self.submit(first, 1, [BREAK])
+        self.submit(first, 2, [])
+        (finding,) = self.finding_ids(first)
+        verdict = {"finding": finding, "outcome": "note", "rationale": "x"}
+        early = self.cli("interrogate", "verdict", "--store", self.fixture.store,
+                         payload=json.dumps(self.judgment(first, [verdict])))
+        self.assertEqual(json.loads(early.stdout)["judge"], {"status": "unverified"})
+
+    def test_a_reviewer_launched_for_the_judge_is_recorded_as_the_judge(self):
+        first = self.prepare()["interrogation_id"]
+        self.submit(first, 1, [BREAK])
+        self.submit(first, 2, [])
+        self.delegate("haydn:haydn-reviewer", session="session-judge-parent")
+        (finding,) = self.finding_ids(first)
+        done = self.cli("interrogate", "verdict", "--store", self.fixture.store,
+                        payload=json.dumps(self.judgment(first, [
+                            {"finding": finding, "outcome": "note", "rationale": "x"}])))
+        judge = json.loads(done.stdout)["judge"]
+        self.assertEqual((judge["status"], judge["agent"], judge["session"]),
+                         ("delegated", "haydn:haydn-reviewer", "session-judge-parent"))
+
+
+class IndependentReviewTests(InterrogationCase):
+    """A delivery policy that requires independent review accepts a recorded delegation."""
+    POLICY = POLICY.replace("independent_review = false", "independent_review = true")
+
+    def test_unverified_returns_do_not_clear_and_delegated_ones_do(self):
+        released = self.prepare()
+        tree, first = released["subject"], released["interrogation_id"]
+        self.submit(first, 1, [])
+        self.submit(first, 2, [])
+        refused = self.interrogate("status", "--subject", tree)
+        self.assertEqual(refused["clearance"]["reason"], "interrogation_independence_unverified")
+        second = self.prepare()["interrogation_id"]
+        self.delegate("haydn:haydn-adversary")
+        self.delegate("haydn:haydn-adversary")
+        self.submit(second, 1, [])
+        self.submit(second, 2, [])
+        # The first interrogation is still unverified, and the run holds both.
+        again = self.interrogate("status", "--subject", tree)
+        self.assertEqual(again["clearance"]["reason"], "interrogation_independence_unverified")
+
+    def test_a_run_whose_every_return_was_delegated_is_cleared(self):
+        released = self.prepare()
+        tree, first = released["subject"], released["interrogation_id"]
+        self.delegate("haydn:haydn-adversary")
+        self.delegate("haydn:haydn-adversary")
+        self.submit(first, 1, [])
+        self.submit(first, 2, [])
+        self.assertEqual(self.interrogate("status", "--subject", tree)["clearance"],
+                         {"tree": tree, "cleared": True})
+
+
 class ClearanceTests(InterrogationCase):
     def test_a_tree_is_cleared_only_when_it_was_interrogated_and_each_break_is_met(self):
         """The call the arena makes before it integrates a base."""
@@ -472,6 +625,15 @@ class ClearanceTests(InterrogationCase):
         clear = self.interrogate("status", "--subject", tree)
         self.assertEqual(clear["clearance"], {"tree": tree, "cleared": True})
         self.assertEqual(clear["stage"], "judged")
+
+    def test_an_interrogation_of_one_tree_does_not_clear_another(self):
+        released = self.prepare()
+        for slot in (1, 2):
+            self.submit(released["interrogation_id"], slot, [])
+        other = self.fixture.tree({"src/other.txt": "unrelated\n"})
+        self.assertNotEqual(other, released["subject"])
+        self.assertEqual(self.interrogate("status", "--subject", other)["clearance"],
+                         {"tree": other, "cleared": False, "reason": "interrogation_missing"})
 
 
 if __name__ == "__main__":
