@@ -302,12 +302,19 @@ impl Edge for SystemEdge {
 
 /// `(tip, branch on the remote)` for each ref the push sends.
 fn targets(root: &Path, spec: &PushSpec, branch: Option<&str>) -> Result<Vec<(String, String)>> {
-    let resolve = |name: &str| -> Result<String> {
-        git(
+    // A name that resolves to no commit sends nothing: Git itself refuses
+    // to push it.
+    let resolve = |name: &str| -> Result<Option<String>> {
+        Ok(git_ok(
             root,
-            &["rev-parse", "--verify", &format!("{name}^{{commit}}")],
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{name}^{{commit}}"),
+            ],
         )
-        .map(|tip| tip.trim().to_owned())
+        .map(|tip| tip.trim().to_owned()))
     };
     let mut targets = Vec::new();
     if spec.all {
@@ -317,14 +324,18 @@ fn targets(root: &Path, spec: &PushSpec, branch: Option<&str>) -> Result<Vec<(St
         )?
         .lines()
         {
-            targets.push((resolve(name)?, name.to_owned()));
+            if let Some(tip) = resolve(name)? {
+                targets.push((tip, name.to_owned()));
+            }
         }
     } else if spec.refspecs.is_empty() {
         if spec.tags {
             return Ok(targets);
         }
         let name = branch.ok_or("a detached HEAD names no branch to push to; name the refspec")?;
-        targets.push((resolve("HEAD")?, name.to_owned()));
+        if let Some(tip) = resolve("HEAD")? {
+            targets.push((tip, name.to_owned()));
+        }
     } else {
         for refspec in &spec.refspecs {
             let refspec = refspec.trim_start_matches('+');
@@ -337,10 +348,12 @@ fn targets(root: &Path, spec: &PushSpec, branch: Option<&str>) -> Result<Vec<(St
             } else {
                 destination
             };
-            targets.push((
-                resolve(source)?,
-                destination.trim_start_matches("refs/heads/").to_owned(),
-            ));
+            if let Some(tip) = resolve(source)? {
+                targets.push((
+                    tip,
+                    destination.trim_start_matches("refs/heads/").to_owned(),
+                ));
+            }
         }
     }
     Ok(targets)
