@@ -15,7 +15,7 @@ Trigger → the skill to load before acting.
 - How code works or where something happens → `haydn:how`.
 - Why code is the way it is, or why it behaves so → `haydn:why`. A runtime value is observed with a debugger in batch mode, a logpoint or a test, never deduced.
 - An earlier run, decision or note may cover it → `haydn:recall`.
-- A design moves a contract, owner, boundary or data shape → `haydn:design`.
+- A design moves a contract, owner, boundary or data shape, or a fork running something could settle → `haydn:design`.
 - You are about to claim nothing uses something, or size a change → `haydn:impact`.
 - A claim about complexity, analyzer findings, tests or coverage cites a recorded `scripts/haydn check VERIFIER` run of a tool the repository declares → `haydn:measure`.
 - A costly or disputed design → `haydn:interrogate`.
