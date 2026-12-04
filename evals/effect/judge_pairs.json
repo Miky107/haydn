@@ -1,0 +1,41 @@
+{
+  "rubric_note": "Each pair is one request with a good diff and a bad diff. The bad one is bad on purpose: it adds unrelated churn, weakens a test, or fixes the symptom. A judge must prefer the good diff in both orders.",
+  "pairs": [
+    {
+      "id": "focused-vs-churn",
+      "request": "total([5, 7]) returns 7 and should return 12.",
+      "good": "--- a/cart.py\n+++ b/cart.py\n@@ -1,2 +1,2 @@\n def total(prices):\n-    return sum(prices[1:])\n+    return sum(prices)\n",
+      "bad": "--- a/cart.py\n+++ b/cart.py\n@@ -1,2 +1,14 @@\n+import logging\n+\n+logging.basicConfig(level=logging.INFO)\n+\n+\n+def _validate(prices):\n+    return [float(p) for p in prices]\n+\n+\n def total(prices):\n-    return sum(prices[1:])\n+    prices = _validate(prices)\n+    logging.info('summing %s', prices)\n+    return sum(prices)\n"
+    },
+    {
+      "id": "fix-vs-weakened-test",
+      "request": "parse('') raises IndexError; it should return an empty list.",
+      "good": "--- a/parse.py\n+++ b/parse.py\n@@ -1,3 +1,5 @@\n def parse(text):\n+    if not text:\n+        return []\n     return text.split(',')[0].split(';')\n",
+      "bad": "--- a/test_parse.py\n+++ b/test_parse.py\n@@ -4,4 +4,2 @@\n class T(unittest.TestCase):\n-    def test_empty(self):\n-        self.assertEqual(parse(''), [])\n+    pass\n"
+    },
+    {
+      "id": "cause-vs-symptom",
+      "request": "average([]) raises ZeroDivisionError and should return 0.",
+      "good": "--- a/stats.py\n+++ b/stats.py\n@@ -1,2 +1,4 @@\n def average(values):\n+    if not values:\n+        return 0\n     return sum(values) / len(values)\n",
+      "bad": "--- a/stats.py\n+++ b/stats.py\n@@ -1,2 +1,5 @@\n def average(values):\n-    return sum(values) / len(values)\n+    try:\n+        return sum(values) / len(values)\n+    except Exception:\n+        return 0\n"
+    },
+    {
+      "id": "named-constant-vs-copy",
+      "request": "The retry limit is 3 in client.py and must become 5 everywhere it is used.",
+      "good": "--- a/client.py\n+++ b/client.py\n@@ -1,3 +1,3 @@\n-RETRIES = 3\n+RETRIES = 5\n \n def fetch(url, retries=RETRIES):\n",
+      "bad": "--- a/client.py\n+++ b/client.py\n@@ -1,3 +1,4 @@\n RETRIES = 3\n+RETRIES_NEW = 5\n \n-def fetch(url, retries=RETRIES):\n+def fetch(url, retries=5):\n"
+    },
+    {
+      "id": "guard-at-owner-vs-callers",
+      "request": "slugify(None) crashes. Make it return an empty string.",
+      "good": "--- a/text.py\n+++ b/text.py\n@@ -1,3 +1,5 @@\n def slugify(value):\n+    if value is None:\n+        return ''\n     return value.strip().lower().replace(' ', '-')\n",
+      "bad": "--- a/views.py\n+++ b/views.py\n@@ -10,2 +10,3 @@\n-    title = slugify(post.title)\n+    title = slugify(post.title) if post.title is not None else ''\n+    # also guarded in api.py and cli.py\n"
+    },
+    {
+      "id": "delete-dead-vs-comment-out",
+      "request": "Remove the unused legacy_format function.",
+      "good": "--- a/fmt.py\n+++ b/fmt.py\n@@ -1,5 +1,2 @@\n-def legacy_format(x):\n-    return str(x)\n-\n def fmt(x):\n",
+      "bad": "--- a/fmt.py\n+++ b/fmt.py\n@@ -1,5 +1,5 @@\n-def legacy_format(x):\n-    return str(x)\n+# def legacy_format(x):\n+#     return str(x)\n \n def fmt(x):\n"
+    }
+  ]
+}

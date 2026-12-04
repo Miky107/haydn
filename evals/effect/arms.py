@@ -252,3 +252,15 @@ def plugin_dir(spec, package, root):
 
 def final_prompt(spec, prompt):
     return f"{prompt}\n\n{spec['suffix']}" if spec.get("suffix") else prompt
+
+
+def current_hash(spec, package):
+    """The hash the plugin tree this arm would run with has now."""
+    base = spec["kind"] == "noise" and spec.get("of")
+    if spec["plugin_hash"] is None:
+        return None
+    if spec.get("plugin"):
+        return store.tree_hash(spec["plugin"])
+    if spec["kind"] == "full" or (base and spec["haydn"]):
+        return store.tree_hash(package)
+    return placebo_hash(package)
