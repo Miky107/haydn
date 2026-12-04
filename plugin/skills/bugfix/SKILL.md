@@ -13,8 +13,9 @@ Done when the failure is reproduced on the baseline, gone on the candidate, and 
 4. **Find the cause.** List the hypotheses the evidence allows, and at each step make the observation that removes the most: read the path (`haydn:how`), the history of the failing lines (`haydn:why`), and runtime values seen with a debugger in batch mode, a logpoint or a test, never deduced. Record the reproducible observation as a `check`.
 5. **Name the first wrong place**, not the symptom. A guard is a fix only when the state it handles is legitimate.
 6. **Add the regression test** and see it fail for that cause before the fix; record it as a criterion so delivery waits for it (`haydn:red-green`).
+6a. **Null-implementation fault**: write a patch that makes the unit under test do nothing and run `scripts/haydn check VERIFIER --fault PATCH`; every case the change adds must fail under it, or delivery holds with `vacuous_new_test` or `new_test_unproven`.
 7. **Fix at the owner**, with nothing the evidence does not justify. Revert changes made for refuted hypotheses.
-8. **Verify** with the same `check` on the candidate. For an intermittent failure, compare candidate and baseline with `scripts/haydn attribute --case NAME`; one passing retry proves nothing.
+8. **Verify** with the same `check` on the candidate. For an intermittent failure, compare candidate and baseline with `scripts/haydn attribute --case NAME`; one passing retry proves nothing: `check` reruns a failing case and marks one that then passes FLAKY, which is not green.
 9. **Look for siblings**: the same wrong assumption elsewhere, and affected consumers (`haydn:impact`). Report them; widen scope only with approval.
 10. **Two fixes sharing a premise failed?** Stop fixing: the next action observes that premise with a debugger or an instrumented check (`haydn:principle-new-fact-per-attempt`).
 11. **Report** the cause, the fix, the failing-then-passing receipts and what stays uncertain, after `haydn:evaluate`. Record the cause with `scripts/haydn notes add --id ID --kind trap --path PATH -- "cause"` when the code does not show it.
