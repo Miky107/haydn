@@ -54,6 +54,20 @@ pub struct Home {
     root: PathBuf,
 }
 
+/// The home another clone of this project made, whatever it called itself.
+fn sharing(repos: &Path, key: &ProjectKey) -> Option<PathBuf> {
+    let suffix = format!("-{}", key.key);
+    let mut found: Vec<PathBuf> = fs::read_dir(repos)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(&suffix))
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    found.sort();
+    found.into_iter().next()
+}
+
 impl Repository {
     /// The home of this repository's project.
     pub fn home(&self) -> Result<Home> {
@@ -61,7 +75,14 @@ impl Repository {
         let name = home::project_name(&common);
         let key = self.project_key(&common)?;
         let repos = config::data_dir()?.join("repos");
-        let directory = repos.join(key.directory(&name));
+        let mut directory = repos.join(key.directory(&name));
+        if key.source == KeySource::RootCommit && !directory.exists() {
+            // A clone made under another name is the same project: the key
+            // names it, and the name is only for people.
+            if let Some(shared) = sharing(&repos, &key) {
+                directory = shared;
+            }
+        }
         if key.source == KeySource::RootCommit && !directory.exists() {
             // The project had no commit, or no complete history, when its home
             // was made. Its home keeps its policy and notes under the new key.
