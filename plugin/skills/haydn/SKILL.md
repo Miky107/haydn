@@ -52,7 +52,7 @@ Trigger → the skill to load before acting.
 
 ## Report
 
-- Name each principle or technique skill that changed a decision, and what it changed. Cite only skills loaded this session.
+- Name each skill that changed a decision, and what it changed. Cite only skills loaded this session.
 - Every fact cites its command output or receipt; mark the rest as inference or unverified.
 
 ## Subagents
