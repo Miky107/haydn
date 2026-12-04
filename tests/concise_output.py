@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
 from conformance import BINARY, Fixture, schema_errors
@@ -173,6 +174,19 @@ class DetailTests(ConciseCase):
         self.assertEqual(json.loads(self.handoff())["detail"], detail)
         # --full prints no pointer: it is the document.
         self.assertNotIn("detail", json.loads(whole))
+
+    def test_an_output_artifact_is_reclaimed_by_retention(self):
+        self.open()
+        self.finish_a_check()
+        digest = json.loads(self.handoff())["detail"]["artifact"]
+        # No run holds it: it expires from its publication, not with the run.
+        self.assertEqual(self.json("artifact", "prune", "--store", self.store)["expired"], [])
+        later = str(int((time.time() + 400 * 24 * 3600) * 1000))
+        pruned = self.json("artifact", "prune", "--store", self.store,
+                           env={"HAYDN_TEST_CLOCK": later})
+        self.assertEqual([item["digest"] for item in pruned["expired"]], [digest])
+        shown = self.json("artifact", "show", "--store", self.store, "--digest", digest)
+        self.assertEqual(shown["availability"], "expired")
 
     def test_a_document_within_the_budget_names_no_artifact(self):
         self.open()
