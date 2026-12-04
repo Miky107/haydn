@@ -265,7 +265,10 @@ fn corrections(facts: &Facts, found: &mut Vec<Candidate>) {
         let mut evidence = vec![pointer(record), format!("note:{note}")];
         evidence.extend(repeats.iter().map(|earlier| format!("note:{earlier}")));
         let destination = match &lesson {
-            Some(text) if paths.is_empty() && facts.elsewhere.contains(&crate::operator::normalize(text)) => {
+            Some(text)
+                if paths.is_empty()
+                    && facts.elsewhere.contains(&crate::operator::normalize(text)) =>
+            {
                 Destination::OperatorMemory
             }
             _ if !paths.is_empty() || !repeats.is_empty() => Destination::Prevent,
@@ -519,13 +522,14 @@ pub fn mined(
     ];
     let mut candidate = match kind {
         Mined::Correction => {
-            let destination = if paths.is_empty() && elsewhere.contains(&crate::operator::normalize(text)) {
-                Destination::OperatorMemory
-            } else if paths.is_empty() {
-                Destination::Playbook
-            } else {
-                Destination::Prevent
-            };
+            let destination =
+                if paths.is_empty() && elsewhere.contains(&crate::operator::normalize(text)) {
+                    Destination::OperatorMemory
+                } else if paths.is_empty() {
+                    Destination::Playbook
+                } else {
+                    Destination::Prevent
+                };
             let mut candidate = Candidate::new(
                 Kind::Correction,
                 None,
@@ -1090,17 +1094,9 @@ pub fn confirmation(entry: &Entry, target: &str) -> String {
     )
 }
 
-/// A file to write: relative to Haydn's home for the project, or to the
-/// operator's memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Root {
-    Home,
-    Operator,
-}
-
+/// A file to write, relative to the project's home.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edit {
-    pub root: Root,
     pub path: String,
     pub content: String,
 }
@@ -1159,7 +1155,8 @@ pub fn add_rule(
         None => RulesFile::default(),
     };
     let same = crate::operator::normalize(&proposal.text);
-    file.rules.retain(|held| crate::operator::normalize(&held.text) != same);
+    file.rules
+        .retain(|held| crate::operator::normalize(&held.text) != same);
     file.backlog.retain(|held| held.candidate != candidate);
     match (&proposal.level, &proposal.check) {
         (Some(level), check) => file.rules.push(RuleEntry {
@@ -1175,208 +1172,6 @@ pub fn add_rule(
     }
     let header = "# Rules proposed by `haydn reflect`. Copy a [[rules]] entry into the project's policy and adopt it\n# with `revise-policy`; a [[backlog]] entry waits for a check, to be qualified with `haydn check --fault-from`.\n\n";
     Ok(header.to_owned() + &toml::to_string(&file)?)
-}
-
-/// The lessons one project's home keeps from its reflections: what
-/// promotion counts across projects.
-///
-/// Bridged from `task/haydn-home`, whose promotion reads a project's notes;
-/// until it lands the project keeps this file in its home.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-pub struct Sightings {
-    pub name: String,
-    pub key: String,
-    #[serde(default)]
-    pub lesson: Vec<Seen>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct Seen {
-    pub id: String,
-    pub text: String,
-}
-
-impl Sightings {
-    pub fn parse(text: &str) -> Result<Self> {
-        toml::from_str(text).map_err(|error| format!("the lessons file: {error}").into())
-    }
-
-    /// With `text` added, once.
-    pub fn with(mut self, text: &str) -> Self {
-        let id = crate::operator::lesson_id(text);
-        if !self.lesson.iter().any(|seen| seen.id == id) {
-            self.lesson.push(Seen {
-                id,
-                text: text.trim().to_owned(),
-            });
-        }
-        self
-    }
-
-    pub fn render(&self) -> Result<String> {
-        Ok(toml::to_string(self)?)
-    }
-
-    /// Whether the key identifies a project, not a path.
-    pub fn countable(&self) -> bool {
-        !self.key.starts_with("dir-")
-    }
-}
-
-#[derive(Default, Deserialize, Serialize)]
-struct LessonsFile {
-    #[serde(default)]
-    lesson: Vec<OperatorLesson>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct OperatorLesson {
-    id: String,
-    text: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    applies_when: Vec<String>,
-}
-
-#[derive(Default, Deserialize, Serialize)]
-struct CountersFile {
-    #[serde(default)]
-    counter: Vec<OperatorCounter>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct OperatorCounter {
-    kind: String,
-    id: String,
-    keys: Vec<String>,
-}
-
-/// Why a lesson stays in the projects that met it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refused {
-    pub id: String,
-    pub reason: &'static str,
-}
-
-/// What promoting did.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Promotion {
-    pub lessons: String,
-    pub counters: String,
-    pub promoted: Vec<String>,
-    pub refused: Vec<Refused>,
-}
-
-/// Why `text` may not leave the projects that met it, if it may not.
-///
-/// Conservative, because this bridge cannot read a project's tracked files,
-/// which is how `task/haydn-home` tells a path from a word: any token with a
-/// `/`, a file-like token, a URL, a remote address, or a repository's name
-/// keeps the lesson where it is.
-pub fn refusal(text: &str, names: &[String]) -> Option<&'static str> {
-    let lowered = text.to_lowercase();
-    if text.contains("://") {
-        return Some("it holds a URL");
-    }
-    if names
-        .iter()
-        .any(|name| name.chars().count() >= 3 && lowered.contains(&name.to_lowercase()))
-    {
-        return Some("it holds a repository's name");
-    }
-    let tokens = text
-        .split(|c: char| c.is_whitespace() || "`'\"()[]{}<>,;".contains(c))
-        .map(|token| token.trim_end_matches(['.', ':', '!', '?']))
-        .filter(|token| !token.is_empty());
-    for token in tokens {
-        if token
-            .split_once('@')
-            .is_some_and(|(user, rest)| !user.is_empty() && rest.contains(':'))
-        {
-            return Some("it holds a remote address");
-        }
-        let file_like = token.contains('/')
-            || token.contains('\\')
-            || token
-                .find('.')
-                .is_some_and(|dot| dot > 0 && dot + 1 < token.len());
-        if file_like {
-            return Some("it holds something that may name a path");
-        }
-    }
-    None
-}
-
-/// Promote every lesson that two or more projects met into the operator's
-/// memory. A project whose key is a directory does not count. `lessons` and
-/// `counters` are the memory's files as they are now.
-pub fn promote(
-    projects: &[Sightings],
-    lessons: Option<&str>,
-    counters: Option<&str>,
-) -> Result<Promotion> {
-    let mut memory: LessonsFile = match lessons {
-        Some(text) => toml::from_str(text).map_err(|error| format!("lessons.toml: {error}"))?,
-        None => LessonsFile::default(),
-    };
-    let mut counts: CountersFile = match counters {
-        Some(text) => toml::from_str(text).map_err(|error| format!("counters.toml: {error}"))?,
-        None => CountersFile::default(),
-    };
-    let mut met: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
-    for project in projects.iter().filter(|project| project.countable()) {
-        for seen in &project.lesson {
-            let entry = met
-                .entry(seen.id.clone())
-                .or_insert_with(|| (seen.text.clone(), BTreeSet::new()));
-            entry.1.insert(project.key.clone());
-        }
-    }
-    let names: Vec<String> = projects
-        .iter()
-        .map(|project| project.name.clone())
-        .collect();
-    let (mut promoted, mut refused) = (Vec::new(), Vec::new());
-    for (id, (text, keys)) in met {
-        if keys.len() < 2 {
-            continue;
-        }
-        if let Some(reason) = refusal(&text, &names) {
-            refused.push(Refused { id, reason });
-            continue;
-        }
-        if !memory.lesson.iter().any(|held| held.id == id) {
-            memory.lesson.push(OperatorLesson {
-                id: id.clone(),
-                text,
-                applies_when: Vec::new(),
-            });
-        }
-        match counts
-            .counter
-            .iter_mut()
-            .find(|held| held.kind == "lesson" && held.id == id)
-        {
-            Some(held) => {
-                let mut union: BTreeSet<String> = held.keys.iter().cloned().collect();
-                union.extend(keys);
-                held.keys = union.into_iter().collect();
-            }
-            None => counts.counter.push(OperatorCounter {
-                kind: "lesson".to_owned(),
-                id: id.clone(),
-                keys: keys.into_iter().collect(),
-            }),
-        }
-        promoted.push(id);
-    }
-    Ok(Promotion {
-        lessons: toml::to_string(&memory)?,
-        counters: toml::to_string(&counts)?,
-        promoted,
-        refused,
-    })
 }
 
 #[cfg(test)]

@@ -163,6 +163,17 @@ fn facts(root: &Path, name: &str) -> Option<Facts> {
     })
 }
 
+/// The method lessons, normalized, that the countable projects other than
+/// `own` hold in their notes: what makes a lesson a recurrence.
+pub fn lessons_elsewhere(own: &str) -> Result<BTreeSet<String>> {
+    Ok(observe()?
+        .into_iter()
+        .filter(|project| project.countable && project.key != own)
+        .flat_map(|project| project.lessons)
+        .map(|lesson| operator::normalize(&lesson.text))
+        .collect())
+}
+
 /// One promotion pass over every project's home on this device. Counters,
 /// promoted items and refusals are written to the operator's repository.
 pub fn sync() -> Result<(Report, Memory)> {

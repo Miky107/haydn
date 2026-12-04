@@ -17,6 +17,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import tomllib
 import unittest
 import uuid
 
@@ -263,14 +264,24 @@ class Home(unittest.TestCase):
         cls.data = cls.folder / "data"
         cls.project = Project(cls.folder, "alpha", cls.data)
         cls.project.script_the_run()
+        # The notes the run left live in the project's home: each test
+        # starts from the home as the run left it, without what reflecting
+        # wrote.
+        cls.pristine = cls.folder / "pristine"
+        shutil.copytree(cls.data, cls.pristine, symlinks=True)
 
     def setUp(self):
         self.p = self.project
         shutil.rmtree(self.data, ignore_errors=True)
+        shutil.copytree(self.pristine, self.data, symlinks=True)
         shutil.rmtree(Path(self.p.store).parent / "reflect", ignore_errors=True)
 
     def candidate(self, kind, **where):
         return self.p.by_kind(kind, **where)[0]
+
+    def assert_home_unchanged(self):
+        self.assertEqual(fingerprint(self.data), fingerprint(self.pristine),
+                         "reflecting wrote into the home or the operator's memory")
 
     def assert_untouched(self, work):
         before = (fingerprint(self.p.repo), self.p.fixture.git("status", "--porcelain"),
@@ -319,6 +330,7 @@ class CandidateTests(Home):
             "generic_delegate": {"trigger"},
             "repeated_failure": {"prevent"},
             "missing_check": {"trigger"},
+            "research_first": {"trigger"},
             "reverted_hypothesis": {"playbook"},
             "reverted_decision": {"playbook"},
             "stale_report": {"trigger"},
@@ -330,7 +342,7 @@ class CandidateTests(Home):
 
     def test_reading_candidates_changes_nothing_anywhere(self):
         self.assert_untouched(lambda: self.p.candidates())
-        self.assertFalse(self.data.exists())
+        self.assert_home_unchanged()
         self.assertFalse((Path(self.p.store).parent / "reflect").exists())
 
 
@@ -352,7 +364,7 @@ class ApprovalTests(Home):
             self.p.record(self.candidate("reverted_decision"), "backlog", "needs a lint first")
             self.p.record(self.candidate("reverted_hypothesis"), "reject", "a one-off")
         self.assert_untouched(judge)
-        self.assertFalse(self.data.exists())
+        self.assert_home_unchanged()
         shown = {c["id"]: c for c in self.p.candidates()}
         verdicts = sorted(c["verdict"] for c in shown.values() if "verdict" in c)
         self.assertEqual(verdicts, ["accept", "accept", "backlog", "reject"])
@@ -367,7 +379,7 @@ class ApprovalTests(Home):
         self.assertNotEqual(self.p.record(playbook, "reject", reason="", check=False).returncode, 0)
         unknown = self.p.reflect("record", "rf-00000000", "--verdict", "reject", "--reason", "x", check=False)
         self.assertIn("not a candidate", unknown.stderr)
-        self.assertFalse(self.data.exists())
+        self.assert_home_unchanged()
 
     def test_nothing_is_written_without_an_approval(self):
         self.accept_playbook()
@@ -375,18 +387,18 @@ class ApprovalTests(Home):
         refused = self.p.apply_without_terminal()
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("interactive terminal", refused.stderr)
-        self.assertFalse(self.data.exists())
+        self.assert_home_unchanged()
         code, stdout, shown = self.p.apply_tty(["no", "nope"])
         self.assertEqual(code, 0, shown)
         self.assertEqual(sorted(json.loads(stdout)["declined"]), sorted(
             c["id"] for c in self.p.candidates() if c.get("verdict") == "accept"))
-        self.assertFalse(self.data.exists())
+        self.assert_home_unchanged()
 
     def test_a_rejected_proposal_writes_nothing(self):
         for candidate in self.p.candidates():
             self.p.record(candidate, "reject", "a one-off")
         self.assert_untouched(lambda: self.assertEqual(self.p.apply_tty([])[0], 0))
-        self.assertFalse(self.data.exists())
+        self.assert_home_unchanged()
         code, stdout, shown = self.p.apply_tty([])
         self.assertTrue(json.loads(stdout)["nothing_waiting"])
         self.assertIn("## Rejected", shown)
@@ -523,7 +535,7 @@ class ChatApprovalTests(unittest.TestCase):
         self.assertEqual(len(requests), 2)
         self.assertEqual(len(set(requests)), 2)
         self.assertTrue(all("Haydn's home" in summary for summary in summaries), summaries)
-        self.assertFalse(self.data.exists())
+        self.assertFalse((self.p.home / "playbooks").exists())
         # The same questions, not new ones, while they are unanswered.
         self.assertEqual(self.asked(self.p.apply_without_terminal())[0], requests)
         self.user_approves(requests[0], summaries[0])
@@ -548,6 +560,7 @@ class PromotionTests(unittest.TestCase):
         self.data = Path(folder.name) / "data"
         self.alpha = Project(folder.name, "alpha", self.data)
         self.beta = Project(folder.name, "beta", self.data)
+        self.operator = self.data / "haydn" / "operator"
 
     def lesson_in(self, project, text, branch="task/reflect-demo"):
         project.open_run(kind=None, branch=branch)
@@ -561,8 +574,7 @@ class PromotionTests(unittest.TestCase):
         self.alpha.record(first, "accept", proposal=PLAYBOOK)
         self.assertEqual(self.alpha.apply_tty(["reflect"])[0], 0)
         # One project is not a recurrence: nothing crossed.
-        self.assertFalse((self.data / "haydn" / "operator").exists())
-        self.assertTrue((self.alpha.home / "reflect" / "lessons.toml").is_file())
+        self.assertFalse((self.operator / "lessons.toml").exists())
 
         second = self.lesson_in(self.beta, "ask  before DELETING data")
         self.assertEqual(second["destination"], "operator_memory")
@@ -572,18 +584,18 @@ class PromotionTests(unittest.TestCase):
         self.assertEqual(code, 0, shown)
         [applied] = json.loads(stdout)["applied"]
         self.assertEqual(len(applied["promoted"]), 1)
-        operator = self.data / "haydn" / "operator"
-        lessons = (operator / "lessons.toml").read_text()
+        lessons = (self.operator / "lessons.toml").read_text()
         self.assertIn(applied["promoted"][0], lessons)
-        self.assertIn("Ask before deleting data.", lessons)
-        counters = (operator / "counters.toml").read_text()
+        [held] = tomllib.loads(lessons)["lesson"]
+        self.assertEqual(" ".join(held["text"].lower().split()).rstrip("."), "ask before deleting data")
+        counters = (self.operator / "counters.toml").read_text()
         for project in (self.alpha, self.beta):
             self.assertIn(project.key, counters)
         self.assertEqual(before, fingerprint(self.beta.repo))
         self.assertEqual(self.beta.fixture.git("status", "--porcelain"), "")
 
     def test_a_lesson_that_names_a_place_stays_in_its_projects(self):
-        text = "Read src/config before you edit it."
+        text = "Read src/lib.rs before you edit it."
         first = self.lesson_in(self.alpha, text)
         self.alpha.record(first, "accept", proposal=PLAYBOOK)
         self.assertEqual(self.alpha.apply_tty(["reflect"])[0], 0)
@@ -592,7 +604,7 @@ class PromotionTests(unittest.TestCase):
         self.beta.record(second, "accept", reason="the same lesson")
         code, stdout, shown = self.beta.apply_tty(["reflect"])
         self.assertEqual(code, 0, shown)
-        self.assertFalse((self.data / "haydn" / "operator" / "lessons.toml").exists())
+        self.assertFalse((self.operator / "lessons.toml").exists())
 
     def test_a_lesson_tied_to_a_path_is_never_a_recurrence(self):
         for project in (self.alpha, self.beta):
@@ -602,7 +614,7 @@ class PromotionTests(unittest.TestCase):
             self.assertEqual(candidate["destination"], "prevent")
             project.record(candidate, "accept", proposal=RULE)
             self.assertEqual(project.apply_tty(["reflect"])[0], 0)
-        self.assertFalse((self.data / "haydn" / "operator").exists())
+        self.assertFalse((self.operator / "lessons.toml").exists())
 
 
 if __name__ == "__main__":

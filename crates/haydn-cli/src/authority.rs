@@ -95,9 +95,22 @@ pub fn authorized<T>(
     run: Option<&str>,
     act: impl FnOnce(&dyn Operator) -> Result<T>,
 ) -> Result<T> {
+    authorized_at(store, clock, run, git::snapshot_working_tree, act)
+}
+
+/// [`authorized`] with the tree an approval binds to given: a command that
+/// writes the project's home binds to the project's own tree, so one write
+/// does not void the approvals of the next.
+pub fn authorized_at<T>(
+    store: &SqliteRunStore,
+    clock: &dyn Clock,
+    run: Option<&str>,
+    working_tree: fn(&Path) -> Result<String>,
+    act: impl FnOnce(&dyn Operator) -> Result<T>,
+) -> Result<T> {
     let cwd = std::env::current_dir()?;
     let authority = Authority::open(store, clock, &cwd, run, &|directory| {
-        git::snapshot_working_tree(directory).ok()
+        working_tree(directory).ok()
     })?;
     let outcome = act(&authority);
     authority.settle(store, clock)?;

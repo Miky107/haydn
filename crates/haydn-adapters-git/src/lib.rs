@@ -38,7 +38,6 @@ const DEADLINE: Duration = Duration::from_secs(8);
 const FILE_LIMIT: usize = 16 * 1024 * 1024;
 const SNAPSHOT_LIMIT: usize = 128 * 1024 * 1024;
 
-
 pub struct Repository {
     root: PathBuf,
     /// A project's repository takes its home into every tree it names. A
@@ -847,6 +846,15 @@ fn validate_object(object: &str) -> Result<()> {
 /// files that are not ignored, and the project's home. A scratch index takes the writes, so the
 /// repository's index and checkout stay as they are.
 pub fn snapshot_working_tree(directory: &Path) -> Result<String> {
+    let tree = project_working_tree(directory)?;
+    // The snapshot carries the project's home as it stands, so an edit there
+    // is a proposal beside the candidate's own changes.
+    Repository::open(directory)?.snapshot(&tree, Some(home::WORKING))
+}
+
+/// The project's own working copy as a tree, without its home: what an
+/// approval binds to when the command writes the home itself.
+pub fn project_working_tree(directory: &Path) -> Result<String> {
     let root = git(directory, &["rev-parse", "--show-toplevel"], 4096)?;
     let root = PathBuf::from(String::from_utf8(root)?.trim_end_matches('\n'));
     let scratch = tempfile::tempdir()?;
@@ -860,10 +868,7 @@ pub fn snapshot_working_tree(directory: &Path) -> Result<String> {
     git_with(&root, &["read-tree", "HEAD"], &environment, None, 4096)?;
     git_with(&root, &["add", "--all"], &environment, None, 64 * 1024)?;
     let tree = git_with(&root, &["write-tree"], &environment, None, 4096)?;
-    let tree = String::from_utf8(tree)?.trim().to_owned();
-    // The snapshot carries the project's home as it stands, so an edit there
-    // is a proposal beside the candidate's own changes.
-    Repository::open(&root)?.snapshot(&tree, Some(home::WORKING))
+    Ok(String::from_utf8(tree)?.trim().to_owned())
 }
 
 /// Whether the repository at `directory` ignores `path`, by its own ignore

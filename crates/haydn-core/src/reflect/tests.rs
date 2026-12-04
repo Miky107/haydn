@@ -1,6 +1,6 @@
 use super::*;
 use crate::detect::{Attached, Detector, FailedAttempt};
-use crate::operator::{lesson_id, normalize};
+use crate::operator::normalize;
 
 fn record(key: &str, observation: Observation, tree: Option<&str>) -> Recorded {
     Recorded {
@@ -731,97 +731,8 @@ fn pending_rules_are_written_in_the_policys_shape_and_replaced_when_restated() {
     assert!(both.contains("[[backlog]]") && both.contains("fault_from = \"abc1234\""));
 }
 
-fn project(name: &str, key: &str, lessons: &[&str]) -> Sightings {
-    lessons.iter().fold(
-        Sightings {
-            name: name.to_owned(),
-            key: key.to_owned(),
-            lesson: Vec::new(),
-        },
-        |sightings, text| sightings.with(text),
-    )
-}
-
 #[test]
-fn a_lesson_met_in_two_projects_is_promoted_with_its_counter() {
-    let projects = [
-        project("alpha", "aaaa", &["Ask before deleting data."]),
-        project("beta", "bbbb", &["ask  before deleting data"]),
-        project("gamma", "cccc", &["Only gamma met this."]),
-    ];
-    let promoted = promote(&projects, None, None).unwrap();
-    assert_eq!(promoted.promoted, [lesson_id("ask before deleting data")]);
-    assert!(promoted.refused.is_empty());
-    assert!(promoted.lessons.contains("Ask before deleting data."));
-    assert!(promoted.counters.contains("keys = [\"aaaa\", \"bbbb\"]"));
-    assert!(!promoted.lessons.contains("Only gamma"));
-    // Promoting again changes nothing.
-    let again = promote(&projects, Some(&promoted.lessons), Some(&promoted.counters)).unwrap();
-    assert_eq!(
-        (again.lessons, again.counters),
-        (promoted.lessons, promoted.counters)
-    );
-}
-
-#[test]
-fn a_directory_key_never_counts_toward_promotion() {
-    let projects = [
-        project("alpha", "aaaa", &["Ask first."]),
-        project("beta", "dir-0123456789abcdef", &["Ask first."]),
-    ];
-    assert!(promote(&projects, None, None).unwrap().promoted.is_empty());
-}
-
-#[test]
-fn a_lesson_that_names_a_place_stays_in_its_projects() {
-    for (text, reason) in [
-        ("See https://example.com/doc first.", "it holds a URL"),
-        (
-            "Read src/config before editing.",
-            "it holds something that may name a path",
-        ),
-        (
-            "Edit settings.toml by hand never.",
-            "it holds something that may name a path",
-        ),
-        (
-            "Push to git@host:team/tool.git only.",
-            "it holds a remote address",
-        ),
-        (
-            "Never touch the alpha service.",
-            "it holds a repository's name",
-        ),
-    ] {
-        let projects = [
-            project("alpha", "aaaa", &[text]),
-            project("beta", "bbbb", &[text]),
-        ];
-        let promoted = promote(&projects, None, None).unwrap();
-        assert!(promoted.promoted.is_empty(), "{text}");
-        assert_eq!(promoted.refused.len(), 1, "{text}");
-        assert_eq!(promoted.refused[0].reason, reason, "{text}");
-    }
-}
-
-#[test]
-fn the_operators_memory_files_keep_the_homes_shape() {
-    let projects = [
-        project("alpha", "aaaa", &["Ask first."]),
-        project("beta", "bbbb", &["Ask first."]),
-    ];
-    let promoted = promote(&projects, None, None).unwrap();
-    let lessons: toml::Table = toml::from_str(&promoted.lessons).unwrap();
-    let lesson = lessons["lesson"][0].as_table().unwrap();
-    assert_eq!(lesson["id"].as_str().unwrap(), lesson_id("ask first"));
-    assert_eq!(lesson["id"].as_str().unwrap().len(), 32);
-    assert!(!lesson.contains_key("applies_when"));
-    let counters: toml::Table = toml::from_str(&promoted.counters).unwrap();
-    assert_eq!(counters["counter"][0]["kind"].as_str(), Some("lesson"));
-}
-
-#[test]
-fn normalization_is_the_one_both_branches_define() {
+fn a_lesson_is_compared_as_the_operators_memory_compares_it() {
     assert_eq!(
         normalize("  Ask   BEFORE\tdeleting. "),
         "ask before deleting"

@@ -5,7 +5,6 @@
 //! they need and writes the ones they plan, and writes nothing to the
 //! repository or to an installed plugin.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,14 +13,14 @@ use haydn_adapters_git as git;
 use haydn_adapters_sqlite::SqliteRunStore;
 use haydn_core::Result;
 use haydn_core::coordinator::{self, ports::RunContext};
-use haydn_core::notes::Correction;
+use haydn_core::notes::{self, Correction};
 use haydn_core::reflect::{
-    self, Candidate, Destination, Edit, Entry, Ledger, Mined, Proposal, Root, Sightings, State,
-    Verdict,
+    self, Candidate, Destination, Edit, Entry, Ledger, Mined, Proposal, State, Verdict,
 };
+use haydn_core::repository::RepositoryView as _;
 use serde::Serialize;
 
-use crate::authority::authorized;
+use crate::authority::authorized_at;
 
 #[derive(Subcommand)]
 pub enum Action {
@@ -88,16 +87,7 @@ pub fn run(scope: Scope<'_>, action: Option<Action>) -> Result<()> {
     let here = scope.repo.canonicalize()?;
     let run = coordinator::latest_run(scope.context, &here, scope.run.clone())?;
     let home = git::Repository::open(&here)?.home()?;
-    let others = other_projects(&home)?;
-    let elsewhere = others
-        .iter()
-        .flat_map(|project| {
-            project
-                .lesson
-                .iter()
-                .map(|seen| haydn_core::operator::normalize(&seen.text))
-        })
-        .collect::<BTreeSet<_>>();
+    let elsewhere = git::operator::lessons_elsewhere(&home.key.key)?;
     let ledger_path = ledger_path(scope.store, &run)?;
     let mut ledger = load(&ledger_path, &run)?;
     let extract = |notes: Vec<Correction>| -> Result<Vec<Candidate>> {
@@ -174,7 +164,7 @@ pub fn run(scope: Scope<'_>, action: Option<Action>) -> Result<()> {
                 "written": false,
             }))
         }
-        Some(Action::Apply) => apply(&scope, &home, &others, &run, &ledger_path, ledger),
+        Some(Action::Apply) => apply(&scope, &home, &run, &ledger_path, ledger),
     }
 }
 
@@ -275,37 +265,6 @@ fn write_atomically(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------
-// The lessons other projects kept: the bridge to the operator's memory
-
-/// Every project's reflected lessons on this device other than this one's,
-/// read from `repos/*/reflect/lessons.toml`. Bridged from `task/haydn-home`,
-/// whose promotion reads each project's notes.
-fn other_projects(home: &git::home::Home) -> Result<Vec<Sightings>> {
-    let mut found = Vec::new();
-    let Ok(listing) = fs::read_dir(home.directory.parent().map(Path::to_path_buf).unwrap_or_default()) else {
-        return Ok(found);
-    };
-    for entry in listing.flatten() {
-        if entry.path() == home.directory {
-            continue;
-        }
-        if let Ok(text) = fs::read_to_string(entry.path().join("reflect").join("lessons.toml"))
-            && let Ok(project) = Sightings::parse(&text)
-            && project.key != home.key.key
-        {
-            found.push(project);
-        }
-    }
-    found.sort_by(|a, b| a.key.cmp(&b.key));
-    Ok(found)
-}
-
-/// The operator's memory, outside every project.
-fn operator_directory() -> Result<PathBuf> {
-    git::operator::directory()
-}
-
 fn read_optional(path: &Path) -> Result<Option<String>> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
@@ -322,74 +281,33 @@ struct Plan {
     edits: Vec<(PathBuf, String)>,
     /// The file the proposal itself lands in, for the person approving.
     shown: PathBuf,
-    promoted: Vec<String>,
-    refused: Vec<(String, &'static str)>,
+    /// The lesson this approval makes the operator's memory consider.
+    crosses: Option<String>,
 }
 
-fn plan(entry: &Entry, home: &git::home::Home, others: &[Sightings]) -> Result<Plan> {
+fn plan(entry: &Entry, repo: &Path, home: &git::home::Home) -> Result<Plan> {
     let candidate = &entry.candidate;
-    let operator = operator_directory()?;
-    let base = |root: Root| match root {
-        Root::Home => home.directory.clone(),
-        Root::Operator => operator.clone(),
-    };
     let mut edits = Vec::new();
     let mut place = |edit: Edit| {
-        let path = base(edit.root).join(&edit.path);
+        let path = home.directory.join(&edit.path);
         edits.push((path.clone(), edit.content));
         path
     };
-    let (mut promoted, mut refused) = (Vec::new(), Vec::new());
+    let mut crosses = None;
     let shown = match candidate.destination {
         Destination::OperatorMemory => {
             let text = candidate
                 .lesson
                 .as_deref()
                 .ok_or("this lesson's note cannot be read now, so it cannot be promoted")?;
-            let lessons = sighted(home, text, &mut place)?;
-            let mut projects = others.to_vec();
-            projects.push(lessons.1);
-            let promotion = reflect::promote(
-                &projects,
-                read_optional(&operator_directory()?.join("lessons.toml"))?.as_deref(),
-                read_optional(&operator_directory()?.join("counters.toml"))?.as_deref(),
-            )?;
-            if !promotion.promoted.is_empty() {
-                place(Edit {
-                    root: Root::Operator,
-                    path: "lessons.toml".to_owned(),
-                    content: promotion.lessons,
-                });
-                place(Edit {
-                    root: Root::Operator,
-                    path: "counters.toml".to_owned(),
-                    content: promotion.counters,
-                });
-            }
-            let mine = haydn_core::operator::lesson_id(text);
-            promoted = promotion
-                .promoted
-                .into_iter()
-                .filter(|id| *id == mine)
-                .collect();
-            refused = promotion
-                .refused
-                .into_iter()
-                .filter(|found| found.id == mine)
-                .map(|found| (found.id, found.reason))
-                .collect();
-            if promoted.is_empty() {
-                lessons.0
-            } else {
-                operator_directory()?.join("lessons.toml")
-            }
+            crosses = Some(haydn_core::operator::lesson_id(text));
+            noted(repo, home, &candidate.id, text, &mut place)?
         }
         Destination::Trigger => {
             let Proposal::Trigger { skill, query } = parse(entry)? else {
                 return Err("the proposal is not a trigger".into());
             };
             place(Edit {
-                root: Root::Home,
                 path: format!("reflect/triggers/{}.patch.json", candidate.id),
                 content: reflect::trigger_patch(&skill, &query)?,
             })
@@ -402,7 +320,6 @@ fn plan(entry: &Entry, home: &git::home::Home, others: &[Sightings]) -> Result<P
             let content =
                 reflect::add_rule(read_optional(&file)?.as_deref(), &candidate.id, &rule)?;
             place(Edit {
-                root: Root::Home,
                 path: "reflect/rules.toml".to_owned(),
                 content,
             })
@@ -411,53 +328,72 @@ fn plan(entry: &Entry, home: &git::home::Home, others: &[Sightings]) -> Result<P
             let Proposal::Playbook { document } = parse(entry)? else {
                 return Err("the proposal is not a playbook change".into());
             };
-            let shown = place(Edit {
-                root: Root::Home,
+            place(Edit {
                 path: format!("playbooks/reflect-{}.md", candidate.id),
                 content: document,
-            });
-            if let Some(text) = candidate
-                .lesson
-                .as_deref()
-                .filter(|_| candidate.paths.is_empty())
-            {
-                sighted(home, text, &mut place)?;
-            }
-            shown
+            })
         }
     };
     Ok(Plan {
         edits,
         shown,
-        promoted,
-        refused,
+        crosses,
     })
 }
 
-/// This project's lessons file with `text` added: the edit, where it goes
-/// and what the project now holds.
-fn sighted(
+/// The project's notes with `text` as a lesson, when they do not hold it
+/// yet: what the operator's pass counts as this project having met it.
+/// Returns the notes file's path.
+fn noted(
+    repo: &Path,
     home: &git::home::Home,
+    id: &str,
     text: &str,
     place: &mut impl FnMut(Edit) -> PathBuf,
-) -> Result<(PathBuf, Sightings)> {
-    let file = home.directory.join("reflect").join("lessons.toml");
-    let held = match read_optional(&file)? {
-        Some(text) => Sightings::parse(&text)?,
-        None => Sightings::default(),
-    };
-    let project = Sightings {
-        name: home.name.clone(),
-        key: home.key.key.clone(),
-        lesson: held.lesson,
+) -> Result<PathBuf> {
+    let existing = home.read(haydn_core::home::NOTES_FILE)?.unwrap_or_default();
+    let wanted = haydn_core::operator::normalize(text);
+    let held = notes::lessons(&existing)?
+        .into_iter()
+        .any(|(held, _)| haydn_core::operator::normalize(&held) == wanted);
+    if held {
+        return Ok(home.directory.join(haydn_core::home::NOTES_FILE));
     }
-    .with(text);
-    let path = place(Edit {
-        root: Root::Home,
-        path: "reflect/lessons.toml".to_owned(),
-        content: project.render()?,
-    });
-    Ok((path, project))
+    let note = notes::NewNote {
+        id: format!("reflect-{id}"),
+        kind: notes::Kind::Lesson,
+        text: text.trim().to_owned(),
+        paths: Vec::new(),
+        applies_when: Vec::new(),
+    };
+    let tree = git::Repository::open(repo)?.tree(notes::CHECKOUT)?;
+    let (written, _) = notes::add(&existing, notes::NOTES, note, tree)?;
+    Ok(place(Edit {
+        path: haydn_core::home::NOTES_FILE.to_owned(),
+        content: written,
+    }))
+}
+
+/// The operator's pass over every project's notes, and where the lesson
+/// `mine` stands: in the operator's memory, or refused, and why. A note
+/// promotes when it is written, so the lesson may have crossed already.
+fn crossed(mine: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let (_, memory) = git::operator::sync()?;
+    let promoted = memory
+        .lessons
+        .iter()
+        .filter(|lesson| lesson.id == mine)
+        .map(|lesson| lesson.id.clone())
+        .collect();
+    let kept = memory
+        .rejections
+        .iter()
+        .filter(|rejection| {
+            rejection.kind == haydn_core::operator::Item::Lesson && rejection.id == mine
+        })
+        .map(|rejection| format!("{:?}", rejection.reason))
+        .collect();
+    Ok((promoted, kept))
 }
 
 fn parse(entry: &Entry) -> Result<Proposal> {
@@ -482,7 +418,6 @@ struct Applied {
 fn apply(
     scope: &Scope<'_>,
     home: &git::home::Home,
-    others: &[Sightings],
     run: &str,
     ledger_path: &Path,
     mut ledger: Ledger,
@@ -497,58 +432,74 @@ fn apply(
     let waiting: Vec<Entry> = ledger.pending().cloned().collect();
     let mut applied = Vec::new();
     let mut declined = Vec::new();
-    authorized(scope.store, scope.context.clock, Some(run), |operator| {
-        if waiting.is_empty() {
-            return Ok(());
-        }
-        operator.require_available()?;
-        let mut asked = Vec::new();
-        for entry in &waiting {
-            let id = &entry.candidate.id;
-            let plan = plan(entry, home, others)?;
-            let words = reflect::confirmation(entry, &plan.shown.display().to_string());
-            match operator.confirm(&words, "reflect") {
-                Ok(true) => {
-                    let mut written = Vec::new();
-                    for (path, content) in &plan.edits {
-                        write_atomically(path, content)?;
-                        written.push(path.display().to_string());
-                    }
-                    ledger.settle(
-                        id,
-                        State::Applied {
-                            at: plan.shown.display().to_string(),
-                        },
-                    );
-                    save(ledger_path, &ledger)?;
-                    applied.push(Applied {
-                        id: id.clone(),
-                        destination: entry.candidate.destination.as_str(),
-                        written,
-                        promoted: plan.promoted,
-                        kept_in_projects: plan
-                            .refused
-                            .iter()
-                            .map(|(_, reason)| (*reason).to_owned())
-                            .collect(),
-                    });
-                }
-                Ok(false) => {
-                    ledger.settle(id, State::Declined);
-                    save(ledger_path, &ledger)?;
-                    declined.push(id.clone());
-                }
-                // A chat that has not been answered yet: ask for the rest
-                // too, so the user answers every question once.
-                Err(error) => asked.push(error.to_string()),
+    // Writing the home changes its snapshot: approvals bind to the project.
+    authorized_at(
+        scope.store,
+        scope.context.clock,
+        Some(run),
+        git::project_working_tree,
+        |operator| {
+            if waiting.is_empty() {
+                return Ok(());
             }
-        }
-        if asked.is_empty() {
-            Ok(())
-        } else {
-            Err(asked.join("\n\n").into())
-        }
-    })?;
+            operator.require_available()?;
+            let mut asked = Vec::new();
+            for entry in &waiting {
+                let id = &entry.candidate.id;
+                let plan = plan(entry, scope.repo, home)?;
+                let words = reflect::confirmation(entry, &plan.shown.display().to_string());
+                match operator.confirm(&words, "reflect") {
+                    Ok(true) => {
+                        let mut written = Vec::new();
+                        for (path, content) in &plan.edits {
+                            write_atomically(path, content)?;
+                            written.push(path.display().to_string());
+                        }
+                        if written
+                            .iter()
+                            .any(|path| path.ends_with(haydn_core::home::NOTES_FILE))
+                        {
+                            home.record(
+                                haydn_core::home::NOTES_FILE,
+                                &format!("docs: note reflect-{id}"),
+                            )?;
+                        }
+                        let (promoted, kept) = match &plan.crosses {
+                            Some(mine) => crossed(mine)?,
+                            None => Default::default(),
+                        };
+                        ledger.settle(
+                            id,
+                            State::Applied {
+                                at: plan.shown.display().to_string(),
+                            },
+                        );
+                        save(ledger_path, &ledger)?;
+                        applied.push(Applied {
+                            id: id.clone(),
+                            destination: entry.candidate.destination.as_str(),
+                            written,
+                            promoted,
+                            kept_in_projects: kept,
+                        });
+                    }
+                    Ok(false) => {
+                        ledger.settle(id, State::Declined);
+                        save(ledger_path, &ledger)?;
+                        declined.push(id.clone());
+                    }
+                    // A chat that has not been answered yet: ask for the rest
+                    // too, so the user answers every question once.
+                    Err(error) => asked.push(error.to_string()),
+                }
+            }
+            if asked.is_empty() {
+                Ok(())
+            } else {
+                Err(asked.join("\n\n").into())
+            }
+        },
+    )?;
     emit(&serde_json::json!({
         "schema_version": 1,
         "run_id": run,

@@ -53,4 +53,3 @@ pub fn reflect_facts(
         elsewhere,
     })
 }
-
