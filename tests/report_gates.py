@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 import uuid
 
@@ -109,7 +110,9 @@ class ReportCase(unittest.TestCase):
             ".haydn.toml": toml, "CONTRIBUTING.md": "Run the meters before delivery.\n",
             **(FIXTURE_FILES if files is None else files),
         })
-        commit = git("commit-tree", git("write-tree"), "-m", "baseline")
+        # A root commit names the project, so each baseline must be its own root:
+        # two made in the same second from the same tree would be one project.
+        commit = git("commit-tree", git("write-tree"), "-m", f"baseline {time.time_ns()}")
         git("update-ref", "HEAD", commit)
         git("update-ref", TARGET, commit)
         git("switch", "-q", "-c", branch)
