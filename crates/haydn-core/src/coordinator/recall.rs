@@ -92,6 +92,10 @@ struct Detail {
     criteria: Vec<CriterionLine>,
     journal: Vec<JournalLine>,
     receipts: ReceiptCounts,
+    /// What each fired node and held slot has leased, as `continue` reads it
+    /// (ADR 0097).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    leases: Vec<super::resume::LeaseLine>,
 }
 
 #[derive(Serialize)]
@@ -340,7 +344,10 @@ fn build_run(
     let what = describe(run, own.branch.as_deref());
     let line = thread_line(&label, &what, Some((&run.id, state)), &activity);
 
-    let mut detail = Detail::default();
+    let mut detail = Detail {
+        leases: super::resume::leases(context, run)?,
+        ..Detail::default()
+    };
     for state in criteria::states(run) {
         let value = serde_json::to_value(&state)?;
         detail.criteria.push(CriterionLine {

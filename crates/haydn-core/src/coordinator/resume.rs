@@ -205,7 +205,7 @@ pub fn resume_point(
 
 /// What each fired node and each held slot has leased, read through the one
 /// function that answers it.
-fn leases(context: RunContext<'_>, run: &Run) -> Result<Vec<LeaseLine>> {
+pub(super) fn leases(context: RunContext<'_>, run: &Run) -> Result<Vec<LeaseLine>> {
     let mut found = Vec::new();
     for node in &run.graph {
         if !matches!(node.progress, crate::graph::Progress::Fired { .. }) {

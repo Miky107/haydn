@@ -164,6 +164,20 @@ class SessionTests(LeaseCase):
         [line] = json.loads(result.stdout)["resume"]["leases"]
         self.assertEqual((line["subject"], line["lease"]["label"]), ("node:n1", "orphaned: reclaimable"))
 
+    def test_recall_shows_the_same_lease_state_with_full(self):
+        self.open_run()
+        self.add("research", "one", node_id="n1")
+        self.fire_at(0, "n1", "a1")
+        env = {**os.environ, "HAYDN_TEST_CLOCK": str(T0 + 100 * MIN)}
+        result = self.fixture.cli("recall", "--full", "--store", self.fixture.store,
+                                  "--repo", self.fixture.repo, check=False, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        [thread] = [thread for group in report["contexts"] for thread in group["threads"]
+                    if thread["run"] == self.run]
+        [line] = thread["detail"]["leases"]
+        self.assertEqual((line["subject"], line["lease"]["label"]), ("node:n1", "orphaned: reclaimable"))
+
 
 class ReclaimTests(LeaseCase):
     def test_grace_then_reclaim_returns_the_node_and_records_the_recovery(self):
