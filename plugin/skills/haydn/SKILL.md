@@ -5,7 +5,7 @@ description: Operates the haydn CLI: runs, recorded checks, criteria, receipts, 
 
 # Operate Haydn
 
-`scripts/haydn` here holds delivery until evidence exists. Its JSON is concise: read it first, and add `--full` or read `detail.artifact` with `artifact show --digest DIGEST` only for what it omits. Keep going while the next action is yours; in `next_action`, `haydn` means this skill's `scripts/haydn`.
+`scripts/haydn` here holds delivery until evidence exists. Its JSON is concise; `--full` or `detail.artifact` has the rest. Keep going while the next action is yours; in `next_action`, `haydn` means this skill's `scripts/haydn`.
 
 ## Non-negotiables
 

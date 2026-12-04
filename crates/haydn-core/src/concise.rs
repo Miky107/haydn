@@ -145,7 +145,7 @@ pub const SPECS: &[Spec] = &[
     },
     Spec {
         command: "continue",
-        keep: &["stop", "next_action"],
+        keep: &["stop", "next_action", "resume"],
     },
     Spec {
         command: "handoff",
