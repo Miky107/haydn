@@ -129,7 +129,9 @@ class Harness:
         env = {"GIT_INDEX_FILE": index}
         self.git(cwd, "read-tree", "HEAD", env=env)
         self.git(cwd, "add", "-A", env=env)
-        return self.git(cwd, "write-tree", env=env)
+        project = self.git(cwd, "write-tree", env=env)
+        # A run's trees are snapshots: the project's tree with the home's files.
+        return self.cli("home", "tree", "--ref", f"{project}::home=working", cwd=cwd).stdout.strip()
 
     def passing_check(self, run, subject):
         """A passing `unit` receipt on `subject`, from a host process."""
@@ -213,6 +215,10 @@ class Project(unittest.TestCase):
         # Another project in the same store.
         (h.folder / "other-project").mkdir()
         other = Fixture(h.folder / "other-project")
+        # One device, one Haydn home: the other project's home is beside this one's.
+        other.data = h.fixture.data
+        os.environ["XDG_DATA_HOME"] = str(other.data)
+        os.environ["XDG_STATE_HOME"] = str(h.fixture.data.parent / "state-home")
         h.init(other, "two")
         cls.other_root = h.git(other.repo, "rev-list", "--max-parents=0", "HEAD")
         elsewhere = h.worktree("other", repo=other.repo)
@@ -351,8 +357,8 @@ class Records(unittest.TestCase):
                 " VALUES ('', ?, ?, ?, ?, ?, NULL, ?)",
                 (key, self.run, str(self.h.main), kind, json.dumps(detail), now_ms()))
 
-    def log(self, text, source=None, kind="finding"):
-        extra = ["--source", source] if source else []
+    def log(self, text, source="acme/tool#7", kind="finding"):
+        extra = ["--source", source] if source and kind == "finding" else []
         return self.h.json("log", text, "--kind", kind, *extra, "--store", self.h.store, cwd=self.wt)
 
     def test_a_ruling_is_quoted_as_the_user_said_it_with_its_time_and_run(self):
