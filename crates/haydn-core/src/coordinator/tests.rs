@@ -33,8 +33,8 @@ use crate::artifacts::{
 };
 use crate::limits::{Budget, Deadline, Governs, Kind, Limit, Unit};
 use crate::output::Output;
-use crate::repository::{Change, EntryKind, POLICY, RepositoryProvider, RepositoryView, TreeEntry};
 use crate::repository::SnapshotReader;
+use crate::repository::{Change, EntryKind, POLICY, RepositoryProvider, RepositoryView, TreeEntry};
 
 const ROOT: &str = "/repository";
 const POLICY_TEXT: &str = r#"

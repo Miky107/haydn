@@ -187,7 +187,10 @@ pub fn mutants(
 fn under(path: &str, paths: &[String]) -> bool {
     paths.iter().any(|prefix| {
         let prefix = prefix.trim_end_matches('/');
-        path == prefix || path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/'))
+        path == prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
     })
 }
 

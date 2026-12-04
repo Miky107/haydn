@@ -7,7 +7,6 @@ use schemars::JsonSchema;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-
 use crate::{
     Result,
     repository::{is_instruction_filename, validate_instruction_files, validate_path},

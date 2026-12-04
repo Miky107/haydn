@@ -1049,13 +1049,10 @@ impl Binding {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if [
-            self.case_report.is_some(),
-            self.regeneration.is_some(),
-        ]
-        .into_iter()
-        .filter(|present| *present)
-        .count()
+        if [self.case_report.is_some(), self.regeneration.is_some()]
+            .into_iter()
+            .filter(|present| *present)
+            .count()
             > 1
         {
             return Err("a verifier stdout can declare one report format".into());
