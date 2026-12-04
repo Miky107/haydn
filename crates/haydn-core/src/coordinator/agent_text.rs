@@ -14,29 +14,31 @@ use super::*;
 use crate::agent_text::{self as rules, Claim, Class, Entry};
 use crate::detect::{Event, Observation};
 
-/// The agent-text globs the project declared. Bridge: ADR 0071 puts the
-/// project's policy in Haydn's home, which this release does not have, so
-/// the confirmed declaration is a record in the run store, keyed by
-/// checkout. When the home lands, only this function changes.
-pub(super) fn declared_globs(records: &dyn Records, repo: &str) -> Result<Vec<String>> {
-    Ok(records
-        .session_events(None, None, Some(repo))?
-        .into_iter()
-        .rev()
-        .find_map(|record| match record.event.observation {
-            Observation::TextClasses { globs } if record.event.repo.as_deref() == Some(repo) => {
-                Some(globs)
-            }
-            _ => None,
-        })
-        .unwrap_or_default())
+/// The agent-text globs the project's policy declares (`[agent_text]`), which
+/// lives in Haydn's home (ADR 0071). None when it declares none or the
+/// repository has no commit to read the policy at.
+pub(super) fn declared_globs(
+    repositories: &dyn RepositoryProvider,
+    directory: &Path,
+) -> Vec<String> {
+    let Ok(repository) = repositories.open(directory) else {
+        return Vec::new();
+    };
+    repository
+        .tree("HEAD")
+        .and_then(|tree| crate::repository::policy_on_tree(repository.as_ref(), &tree, &[], &[]))
+        .map(|policy| policy.agent_text)
+        .unwrap_or_default()
 }
 
 /// What `haydn text propose` did.
 #[derive(Serialize)]
 pub struct Proposed {
-    pub declared: bool,
+    /// The globs the policy declares now.
     pub globs: Vec<String>,
+    /// The user confirmed them. The caller then records them in the policy
+    /// of the project's home, which the core cannot write.
+    pub confirmed: bool,
 }
 
 /// Ask the user to declare `globs` as the project's agent text. Without
@@ -48,49 +50,26 @@ pub fn propose(
     directory: &Path,
     globs: Vec<String>,
 ) -> Result<Proposed> {
-    let repository = context.repositories.open(directory)?;
-    let repo = repository.root().to_string_lossy().into_owned();
     if globs.is_empty() {
-        let globs = if context.store.exists() {
-            declared_globs(context.store.read()?.as_ref(), &repo)?
-        } else {
-            Vec::new()
-        };
         return Ok(Proposed {
-            declared: !globs.is_empty(),
-            globs,
+            globs: declared_globs(context.repositories, directory),
+            confirmed: false,
         });
     }
     rules::validate_globs(&globs)?;
     operator.require_available()?;
     let presentation = format!(
-        "Declare these globs as this project's agent-facing text, which `haydn text` scopes to a run's work: {}.\nIt reads nothing and writes nothing into the repository; only paths that match are recorded when a session opens them.",
+        "Declare these globs as this project's agent-facing text in its Haydn policy, which `haydn text` scopes to a run's work: {}.\nIt writes only the policy in Haydn's home, never the repository; only paths that match are recorded when a session opens them.",
         globs.join(", ")
     );
-    if !operator.confirm(&presentation, "textclasses")? {
-        return Ok(Proposed {
-            declared: false,
-            globs: Vec::new(),
-        });
-    }
-    let tx = context.store.begin()?;
-    tx.save_session_event(&SessionRecord {
-        key: format!("text_classes:{}", context.clock.now_ms()),
-        session: String::new(),
-        run_id: None,
-        event: Event {
-            observation: Observation::TextClasses {
-                globs: globs.clone(),
-            },
-            repo: Some(repo),
-            tree: None,
-            at_ms: context.clock.now_ms(),
-        },
-    })?;
-    tx.commit()?;
+    let confirmed = operator.confirm(&presentation, "textclasses")?;
     Ok(Proposed {
-        declared: true,
-        globs,
+        globs: if confirmed {
+            globs
+        } else {
+            declared_globs(context.repositories, directory)
+        },
+        confirmed,
     })
 }
 
@@ -121,7 +100,7 @@ pub(super) fn record_read(
         return Ok(());
     };
     let repo = root.to_string_lossy().into_owned();
-    let globs = declared_globs(store.read()?.as_ref(), &repo)?;
+    let globs = declared_globs(repositories, &root);
     let kept: Vec<String> = paths
         .iter()
         .filter_map(|path| rules::read_path(&globs, &root, path))
@@ -258,7 +237,7 @@ fn scope(
     subject: &str,
 ) -> Result<Scope> {
     let repo = run.repository.to_string_lossy().into_owned();
-    let globs = declared_globs(records, &repo)?;
+    let globs = declared_globs(repositories, &run.repository);
     let mut scope = Scope {
         globs,
         entries: Vec::new(),
@@ -369,7 +348,9 @@ fn scope(
             .unwrap_or_default();
         deleted.extend(rules::deleted_lines(&entry.path, &old, new));
     }
-    scope.outcome = rules::gate(&deleted, &scope.claims, &|cite| cite_standing(run, view.as_ref(), cite));
+    scope.outcome = rules::gate(&deleted, &scope.claims, &|cite| {
+        cite_standing(run, view.as_ref(), cite)
+    });
     Ok(scope)
 }
 
@@ -459,7 +440,7 @@ pub fn classify(
     let records = context.store.read()?;
     let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
     let repo = run.repository.to_string_lossy().into_owned();
-    let globs = declared_globs(records.as_ref(), &repo)?;
+    let globs = declared_globs(context.repositories, &run.repository);
     if globs.is_empty() {
         return Err(
             "no agent text is declared: propose its globs with `haydn text propose --glob G...`"

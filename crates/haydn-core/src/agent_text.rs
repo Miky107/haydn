@@ -23,6 +23,42 @@ const MAX_GLOBS: usize = 64;
 /// A file larger than this is listed but never read for mentions.
 pub const READ_LIMIT: usize = 1 << 20;
 
+/// `[agent_text]` of the project's policy, which lives in Haydn's home.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Declaration {
+    pub globs: Vec<String>,
+}
+
+/// The `[agent_text]` block that declares `globs` in the policy of the home.
+pub fn policy_block(globs: &[String]) -> String {
+    let quoted: Vec<String> = globs
+        .iter()
+        .map(|glob| serde_json::to_string(glob).unwrap_or_default())
+        .collect();
+    format!("[agent_text]\nglobs = [{}]\n", quoted.join(", "))
+}
+
+/// `policy` with its `[agent_text]` table replaced by one declaring `globs`.
+pub fn declare_in(policy: &str, globs: &[String]) -> String {
+    let mut kept = Vec::new();
+    let mut inside = false;
+    for line in policy.lines() {
+        let header = line.trim_start().starts_with('[');
+        if header {
+            inside = line.trim() == "[agent_text]";
+        }
+        if !inside {
+            kept.push(line);
+        }
+    }
+    let mut text = kept.join("\n").trim_end().to_owned();
+    if !text.is_empty() {
+        text.push_str("\n\n");
+    }
+    text + &policy_block(globs)
+}
+
 /// What the agent says a claim is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -493,6 +529,21 @@ mod tests {
         let out = gate(&[gone(1)], &[other], &|_| None);
         assert!(out.restated.is_empty());
         assert_eq!(out.unclassified.len(), 1);
+    }
+
+    #[test]
+    fn a_declaration_replaces_the_table_and_keeps_the_rest_of_the_policy() {
+        let new = globs(&["AGENTS.md", "docs/**"]);
+        let block = "[agent_text]\nglobs = [\"AGENTS.md\", \"docs/**\"]\n";
+        assert_eq!(declare_in("", &new), block);
+        let policy =
+            "schema_version = 1\n[agent_text]\nglobs = [\"old\"]\n[gates]\ncriteria = \"off\"\n";
+        let said = declare_in(policy, &new);
+        assert_eq!(
+            said,
+            format!("schema_version = 1\n[gates]\ncriteria = \"off\"\n\n{block}")
+        );
+        assert_eq!(declare_in(&said, &new), said);
     }
 
     #[test]

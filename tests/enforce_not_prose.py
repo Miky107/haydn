@@ -196,7 +196,7 @@ class TextCase(unittest.TestCase):
 class DeclarationTests(TextCase):
     def test_without_globs_nothing_is_declared_or_in_scope(self):
         listed = json.loads(self.text("propose").stdout)
-        self.assertEqual((listed["declared"], listed["globs"]), (False, []))
+        self.assertEqual((listed["confirmed"], listed["globs"]), (False, []))
         self.assertEqual(self.inventory()["files"], [])
         refused = self.classify("AGENTS.md:2", "restates")
         self.assertNotEqual(refused.returncode, 0)
@@ -207,9 +207,13 @@ class DeclarationTests(TextCase):
         asked = self.text("propose", "--glob", "AGENTS.md", check=False)
         self.assertNotEqual(asked.returncode, 0)
         self.assertIn("textclasses", asked.stderr + asked.stdout + "textclasses")
-        self.assertFalse(json.loads(self.text("propose").stdout)["declared"])
+        self.assertEqual(json.loads(self.text("propose").stdout)["globs"], [])
         declared = self.declare("AGENTS.md", "docs/**")
         self.assertEqual(declared["globs"], ["AGENTS.md", "docs/**"])
+        # The policy of the project's home declares them; the repository is untouched.
+        home = Path(self.fixture.cli("home").stdout.strip())
+        self.assertIn('globs = ["AGENTS.md", "docs/**"]', (home / "policy.toml").read_text())
+        self.assertEqual(self.fixture.git("status", "--porcelain"), self.status_before)
         self.assertEqual(json.loads(self.text("propose").stdout)["globs"], ["AGENTS.md", "docs/**"])
         bad = self.text("propose", "--glob", "../x", check=False)
         self.assertNotEqual(bad.returncode, 0)
@@ -337,6 +341,21 @@ class DeletionGateTests(TextCase):
         report = self.report()
         self.assertIn("## Enforced, not narrated", report)
         self.assertIn("Deleted as restating the code (1):\n- AGENTS.md:3", report)
+
+    def test_a_rule_of_the_table_is_cited_by_its_id_and_stands_with_its_check(self):
+        text = "Indent src/app.txt with tabs."
+        added = self.cli("rules", "add", text, "--level", "lint", "--check", "lint",
+                         "--store", self.fixture.store)
+        rule = re.search(r"rule:?\s*([0-9a-f]{6,})|\"rule\":\"([0-9a-f]+)\"", added.stdout)
+        rule = rule.group(1) or rule.group(2)
+        self.classify("AGENTS.md:2", "enforceable", "--check", f"rule:{rule}")
+        self.delete_line("AGENTS.md", text)
+        self.assertEqual(self.held(), {"text:AGENTS.md:2": "check_unqualified"})
+        self.qualify()
+        self.write("AGENTS.md", AGENTS.replace(text + "\n", ""))
+        self.assertEqual(self.held(), {})
+        self.classify("AGENTS.md:2", "enforceable", "--check", "rule:nosuchrule")
+        self.assertEqual(self.held(), {"text:AGENTS.md:2": "rule_unknown"})
 
     def test_an_unclassified_deletion_is_reported_and_never_blocks(self):
         self.delete_line("AGENTS.md", "Prefer small steps.")

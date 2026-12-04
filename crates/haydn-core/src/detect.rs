@@ -341,8 +341,6 @@ pub enum Observation {
     /// The host delivered a read tool's result, so reads it did not deliver
     /// were not reads. Without one, an inventory says reads are not reported.
     ReadsReported,
-    /// The project's agent-text globs, as the user confirmed them (ADR 0094).
-    TextClasses { globs: Vec<String> },
     /// The agent's word on one line of agent text as the run's baseline
     /// had it (ADR 0094).
     Classified {
@@ -383,7 +381,6 @@ impl Observation {
             Self::Bound { .. } => "bound",
             Self::Read { .. } => "read",
             Self::ReadsReported => "reads_reported",
-            Self::TextClasses { .. } => "text_classes",
             Self::Classified { .. } => "classified",
         }
     }
@@ -2028,9 +2025,6 @@ mod tests {
                 path: "RULES.md".to_owned(),
             },
             Observation::ReadsReported,
-            Observation::TextClasses {
-                globs: vec!["RULES.md".to_owned(), "docs/**".to_owned()],
-            },
             Observation::Classified {
                 file: "RULES.md".to_owned(),
                 line: 2,

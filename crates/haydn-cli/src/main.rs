@@ -5118,9 +5118,26 @@ fn run(cli: Cli) -> Result<()> {
                 TextAction::Propose { globs, store } => {
                     let records = run_store(store)?;
                     let context = run_context(&records)?;
-                    emit(&authorized(&records, clock()?, None, |operator| {
+                    let proposed = authorized(&records, clock()?, None, |operator| {
                         coordinator::propose(context, operator, &here, globs)
-                    })?)
+                    })?;
+                    if proposed.confirmed {
+                        // The user confirmed in the chat: the policy of the project's home
+                        // declares the globs, never the repository (ADR 0071).
+                        let home = git::Repository::open(&here)?.home()?;
+                        let policy = home
+                            .read(haydn_core::home::POLICY_FILE)?
+                            .unwrap_or_default();
+                        home.write(
+                            haydn_core::home::POLICY_FILE,
+                            haydn_core::agent_text::declare_in(&policy, &proposed.globs).as_bytes(),
+                        )?;
+                        home.record(
+                            haydn_core::home::POLICY_FILE,
+                            "feat: declare the project's agent text",
+                        )?;
+                    }
+                    emit(&proposed)
                 }
                 TextAction::Inventory { store, run } => {
                     let records = run_store(store)?;

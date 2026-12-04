@@ -456,6 +456,8 @@ struct Bindings {
     work_kinds: Option<kinds::Limits>,
     /// `[design]`: the thresholds of the design signals and the taste judge (ADR 0082).
     design: Option<crate::signals::Policy>,
+    /// `[agent_text]`: the globs of the project's agent-facing text (ADR 0094).
+    agent_text: Option<crate::agent_text::Declaration>,
     /// `[[rules]]`: the project's table of rules, each with how it is
     /// enforced (ADR 0080).
     #[serde(default)]
@@ -561,6 +563,7 @@ fn discover_tree(
         rules: Vec::new(),
         playbooks: crate::playbook::Policy::default(),
         design: crate::signals::Policy::default(),
+        agent_text: Vec::new(),
         verification: None,
         gates: GateModes::default(),
         hooks: HookPolicy::default(),
@@ -804,6 +807,12 @@ fn merge_policies(
             if let Some(design) = bindings.design {
                 match design.validate() {
                     Ok(()) => discovery.design = design,
+                    Err(error) => discovery.diagnostics.push(format!("{source}: {error}")),
+                }
+            }
+            if let Some(declared) = bindings.agent_text {
+                match crate::agent_text::validate_globs(&declared.globs) {
+                    Ok(()) => discovery.agent_text = declared.globs,
                     Err(error) => discovery.diagnostics.push(format!("{source}: {error}")),
                 }
             }
@@ -1226,6 +1235,9 @@ pub struct RepositoryPolicy {
     /// What `[design]` sets for the signals and the taste judge; the defaults when unset.
     #[serde(skip_serializing_if = "crate::signals::Policy::is_default")]
     pub design: crate::signals::Policy,
+    /// The globs `[agent_text]` declares for the project's agent-facing text (ADR 0094).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub agent_text: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verification: Option<VerificationPolicy>,
     /// Gate modes after nested files tightened the root's.

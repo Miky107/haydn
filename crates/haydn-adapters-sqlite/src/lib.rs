@@ -878,9 +878,7 @@ impl Transaction for Session {
 
     fn prune_session_events(&self, before_ms: u64) -> Result<()> {
         self.0.execute(
-            // A project's declared agent-text globs outlive the retention of what sessions saw.
-            "DELETE FROM session_events
-             WHERE recorded_ms < ?1 AND run_id IS NULL AND kind <> 'text_classes'",
+            "DELETE FROM session_events WHERE recorded_ms < ?1 AND run_id IS NULL",
             [i64::try_from(before_ms)?],
         )?;
         Ok(())
@@ -1949,7 +1947,7 @@ mod tests {
 
     #[test]
     fn reads_of_agent_text_are_read_back_by_checkout_and_a_newer_kind_is_skipped() -> Result<()> {
-        use haydn_core::detect::Observation::{Read, ReadsReported, TextClasses};
+        use haydn_core::detect::Observation::{Read, ReadsReported};
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("state/runs.sqlite3");
         let store = SqliteRunStore::new(path.clone());
@@ -1963,17 +1961,6 @@ mod tests {
         let mut elsewhere = record("s3", "r3", None, read("other.md"));
         elsewhere.event.repo = Some("/else".to_owned());
         tx.save_session_event(&elsewhere)?;
-        // The declaration of agent text outlives the retention of what sessions saw.
-        let mut declared = record(
-            "",
-            "t",
-            None,
-            TextClasses {
-                globs: vec!["RULES.md".to_owned()],
-            },
-        );
-        declared.event.at_ms = 1;
-        tx.save_session_event(&declared)?;
         // A record of a kind a newer release writes is skipped, not an error.
         tx.save_session_event(&record("s1", "n", None, read("x")))?;
         tx.commit()?;
@@ -1988,12 +1975,6 @@ mod tests {
             .map(|found| format!("{}:{}", found.session, found.event.observation.kind()))
             .collect();
         assert_eq!(kinds, ["s1:read", "s2:read", "s1:reads_reported"]);
-        let tx = store.begin()?;
-        tx.prune_session_events(1_000)?;
-        tx.commit()?;
-        let kept = store.read()?.session_events(None, None, Some("/r"))?;
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].event.observation.kind(), "text_classes");
         Ok(())
     }
 

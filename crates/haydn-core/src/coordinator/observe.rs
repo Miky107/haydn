@@ -516,7 +516,7 @@ pub(super) fn observe(
         Observed::Edited(paths) => {
             let mut verdicts = detect::after_edit(&situation, &events);
             if let Some(repo) = repo {
-                let globs = super::agent_text::declared_globs(tx.as_ref(), repo)?;
+                let globs = super::agent_text::declared_globs(repositories, cwd);
                 let edited: Vec<String> = paths
                     .iter()
                     .filter_map(|path| path.strip_prefix(repo).ok())
