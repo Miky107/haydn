@@ -847,18 +847,37 @@ fn verifier_id(finding_id: &str) -> String {
     format!("repro-{finding_id}")
 }
 
-fn plan_item(run: &Run, interrogation: &Interrogation, claimed: &Claimed) -> Result<PlanItem> {
-    let source = review_criteria_paths(run)
+/// The repository file a rerun is recorded against. A run records a command
+/// that no declared verifier owns against a file of its policy tree, and a
+/// declared verifier's own file (`.haydn.toml`) would claim the command is
+/// declared. Prefer a document the criteria cite.
+fn source_file(context: RunContext<'_>, run: &Run) -> Result<String> {
+    if let Some(cited) = review_criteria_paths(run)
         .into_iter()
-        .next()
-        .ok_or("the run cites no policy or criterion document to record the rerun against")?;
+        .find(|path| *path != ".haydn.toml")
+    {
+        return Ok(cited.to_owned());
+    }
+    repository_for_run(context.repositories, run)?
+        .tracked_files(&run.policy_tree)?
+        .into_iter()
+        .find(|path| path != ".haydn.toml")
+        .ok_or_else(|| "the run's policy tree has no file to record a rerun against".into())
+}
+
+fn plan_item(
+    context: RunContext<'_>,
+    run: &Run,
+    interrogation: &Interrogation,
+    claimed: &Claimed,
+) -> Result<PlanItem> {
     Ok(PlanItem {
         finding_id: claimed.id.clone(),
         verifier: verifier_id(&claimed.id),
         argv: claimed.claim.command.clone(),
         patch: claimed.claim.patch.clone(),
         original: interrogation.subject.clone(),
-        source: source.to_owned(),
+        source: source_file(context, run)?,
     })
 }
 
@@ -880,7 +899,7 @@ pub fn reproduction_plan(
         .findings
         .iter()
         .filter(|claimed| matches!(claimed.reproduction, Reproduction::Pending))
-        .map(|claimed| plan_item(&run, interrogation, claimed))
+        .map(|claimed| plan_item(context, &run, interrogation, claimed))
         .collect()
 }
 
@@ -890,7 +909,7 @@ pub fn verification_plan(context: RunContext<'_>, run_id: &str) -> Result<Vec<Pl
     let run = read_run(context, run_id)?;
     open_repros(&run)
         .into_iter()
-        .map(|(interrogation, claimed)| plan_item(&run, interrogation, claimed))
+        .map(|(interrogation, claimed)| plan_item(context, &run, interrogation, claimed))
         .collect()
 }
 
@@ -1370,10 +1389,16 @@ pub(super) fn repro_shortfall(
     if waived(run, finding_id) {
         return None;
     }
-    let (Some(subject), Ok((index, at))) = (subject, locate(run, finding_id)) else {
+    let Ok((index, at)) = locate(run, finding_id) else {
         return Some(criteria::UNVERIFIED);
     };
     let claimed = &run.interrogations[index].findings[at];
+    // Probes never make a candidate the run's latest, so a status with none
+    // reads the tree the repro was last run on.
+    let Some(subject) = subject.or_else(|| claimed.checks.last().map(|c| c.for_subject.as_str()))
+    else {
+        return Some(criteria::UNVERIFIED);
+    };
     let latest = claimed
         .checks
         .iter()
