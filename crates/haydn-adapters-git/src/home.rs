@@ -108,15 +108,25 @@ impl Repository {
         )?)
     }
 
-    /// The root commit's hash identifies the project in every clone. Walking
-    /// a long history takes time, so the answer is kept beside the homes.
+    /// The root commit's hash identifies the project in every clone. The
+    /// answer is kept beside the homes and checked against HEAD each time.
     fn project_key(&self, common: &Path) -> Result<ProjectKey> {
         let cache = config::data_dir()?
             .join("keys")
             .join(home::directory_digest(common));
         if let Ok(key) = fs::read_to_string(&cache) {
             let key = key.trim();
-            if validate_object(key).is_ok() {
+            // A rewritten history leaves the old root in the object store and
+            // the cache; the key stands only while HEAD still descends from it.
+            let current = validate_object(key).is_ok()
+                && git_unless(
+                    &self.root,
+                    &["merge-base", "--is-ancestor", key, "HEAD"],
+                    64,
+                    Some(1),
+                )
+                .is_ok_and(|reached| reached.is_some());
+            if current {
                 return Ok(ProjectKey {
                     key: key.to_owned(),
                     source: KeySource::RootCommit,

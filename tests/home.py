@@ -87,6 +87,14 @@ class HomeTests(unittest.TestCase):
             env={**os.environ, **self.env}).stdout)
         self.assertEqual((here["key"], here["directory"]), (there["key"], there["directory"]))
 
+    def test_a_rewritten_history_is_a_new_project(self):
+        fixture = self.projects.project("shop", {"README.md": "x\n"})
+        before = json.loads(self.cli(fixture, "home", "--json").stdout)["key"]
+        fixture.git("update-ref", "HEAD", commit_files(fixture, {"README.md": "rewritten\n"}))
+        root = fixture.git("rev-list", "--max-parents=0", "HEAD")
+        self.assertNotEqual(root, before)
+        self.assertEqual(json.loads(self.cli(fixture, "home", "--json").stdout)["key"], root)
+
     def test_a_repository_that_still_carries_haydn_files_is_imported_not_edited(self):
         fixture = self.projects.project("shop", {
             "README.md": "Run test.sh.\n", "test.sh": "true\n", ".haydn.toml": POLICY,
