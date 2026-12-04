@@ -40,6 +40,29 @@ pub struct Finding {
     pub id: String,
 }
 
+impl Report {
+    /// One line per failing result: rule, place and message.
+    pub fn failures(&self) -> Vec<String> {
+        self.results
+            .values()
+            .flatten()
+            .map(|finding| {
+                let place = match (&finding.path, finding.line) {
+                    (Some(path), Some(line)) => format!(" {path}:{line}"),
+                    (Some(path), None) => format!(" {path}"),
+                    _ => String::new(),
+                };
+                let message = finding
+                    .message
+                    .as_deref()
+                    .map(|message| format!(" {}", message.lines().next().unwrap_or_default()))
+                    .unwrap_or_default();
+                format!("{}{place}{message}", finding.rule_id)
+            })
+            .collect()
+    }
+}
+
 pub fn parse(text: &str) -> Result<Report> {
     let document: Value = serde_json::from_str(text)?;
     if document.get("version").and_then(Value::as_str) != Some(VERSION) {

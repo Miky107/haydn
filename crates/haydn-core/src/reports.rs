@@ -72,6 +72,31 @@ pub fn parse(format: Format, text: &str) -> Result<Report> {
     })
 }
 
+impl Report {
+    /// The failing parts of this report, one line each: SARIF results, JUnit
+    /// cases that failed, metric units past their bar.
+    pub fn failures(&self, bars: &Bars) -> Vec<String> {
+        match self {
+            Self::Metrics(report) => report.failures(bars),
+            Self::Sarif(report) => report.failures(),
+            Self::Junit(report) => report.failures(),
+        }
+    }
+}
+
+/// What a verifier's stdout reports as failing under its declared `format`,
+/// one line each. Text that does not parse as the format says so in one
+/// line, so the caller never mistakes it for a clean report.
+pub fn failure_lines(format: Format, text: &str, bars: &Bars) -> Vec<String> {
+    match parse(format, text) {
+        Ok(report) => report.failures(bars),
+        Err(error) => vec![format!(
+            "the output does not parse as {}: {error}",
+            format.as_str()
+        )],
+    }
+}
+
 /// The bars a repository may set in `[report.bars]`. A name is a metric
 /// score, or `sarif_results` or `junit_skipped`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -376,4 +401,42 @@ pub fn compare_text(
         )
     })?;
     compare(&base, &candidate, context)
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    #[test]
+    fn each_format_names_what_fails() {
+        let sarif = r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}},"results":[
+            {"ruleId":"r1","message":{"text":"bad thing"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.txt"},"region":{"startLine":3}}}]}]}]}"#;
+        assert_eq!(
+            failure_lines(Format::Sarif, sarif, &Bars::default()),
+            ["r1 a.txt:3 bad thing"]
+        );
+        let junit = r#"<testsuites><testsuite><testcase classname="s" name="ok"/>
+            <testcase classname="s" name="bad"><failure message="no"/></testcase>
+            <testcase name="err"><error/></testcase><testcase name="skip"><skipped/></testcase>
+            </testsuite></testsuites>"#;
+        assert_eq!(
+            failure_lines(Format::Junit, junit, &Bars::default()),
+            ["err", "s::bad"]
+        );
+        let metrics = r#"{"schema_version":1,"provider":{"name":"p","version":"1","method":"m","configuration":"c"},
+            "files":[{"path":"a.txt","units":[
+              {"symbol":["f"],"scores":{"cyclomatic":3}},
+              {"symbol":["g"],"scores":{"cyclomatic":12}}]}]}"#;
+        assert_eq!(
+            failure_lines(Format::Metrics, metrics, &Bars::default()),
+            ["a.txt::g cyclomatic 12 > 10"]
+        );
+    }
+
+    #[test]
+    fn text_that_does_not_parse_says_so_instead_of_passing() {
+        let lines = failure_lines(Format::Junit, "not xml", &Bars::default());
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("the output does not parse as junit"));
+    }
 }

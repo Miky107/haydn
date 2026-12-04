@@ -81,6 +81,24 @@ pub struct Unit {
     pub symbol: Vec<String>,
 }
 
+impl Report {
+    /// One line per unit with a score past its bar: the unit, the score
+    /// and the bar.
+    pub fn failures(&self, bars: &super::Bars) -> Vec<String> {
+        let mut lines = Vec::new();
+        for (unit, measured) in &self.units {
+            for (name, score) in &measured.scores {
+                if let Some(bar) = bars.score(name)
+                    && *score > bar
+                {
+                    lines.push(format!("{} {name} {score} > {bar}", label(unit)));
+                }
+            }
+        }
+        lines
+    }
+}
+
 pub fn parse(text: &str) -> Result<Report> {
     let wire: Wire = serde_json::from_str(text)?;
     if wire.schema_version != 1 {

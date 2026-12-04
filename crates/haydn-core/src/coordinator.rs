@@ -137,10 +137,10 @@ pub use performance::{
 use policy::{PolicyRevision, apply_policy_change, workflow_step};
 pub use policy::{WorkflowStep, revise_policy};
 pub use porcelain::{
-    CheckChoice, add_arena_criterion, add_criterion, assign, current_run, decide_arena,
-    judge_arena, latest_observation, latest_run, open_arena, printed_evidence, report,
-    report_arena_arm, reserve_check, retire_assignment, run_baseline, start_run, verified_trees,
-    working_checkout,
+    CheckChoice, add_arena_criterion, add_criterion, assign, attempt_excerpt, current_run,
+    decide_arena, judge_arena, latest_observation, latest_run, open_arena, printed_evidence,
+    report, report_arena_arm, reserve_check, retire_assignment, run_baseline, start_run,
+    verified_trees, working_checkout,
 };
 pub use preview::{PreviewReport, preview};
 pub use publish::{PublishDecision, admit_publication, revoke_publication};

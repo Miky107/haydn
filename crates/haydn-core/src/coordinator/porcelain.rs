@@ -466,6 +466,62 @@ fn push_section(out: &mut String, section: &str) {
     }
 }
 
+/// What `check` shows of the latest attempt's output instead of all of it
+/// (ADR 0081): the last lines of each stream, and the lines that mark a
+/// failure in the format the verifier declares, so the output that matters
+/// is never lost to a long run's scroll. The receipt keeps everything.
+pub fn attempt_excerpt(
+    context: RunContext<'_>,
+    run_id: &str,
+    tail_lines: usize,
+    bars: &crate::reports::Bars,
+) -> Result<Option<serde_json::Value>> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    let Some(attempt) = run.attempts.last() else {
+        return Ok(None);
+    };
+    let Some(mut receipt) = attempt.receipt.clone() else {
+        return Ok(None);
+    };
+    receipt.redact();
+    let Some(exit) = receipt.exit() else {
+        return Ok(None);
+    };
+    let tail = |output: &Option<crate::output::ReceiptOutput>| {
+        output
+            .as_ref()
+            .map(|output| crate::concise::tail_lines(&output.text, tail_lines))
+    };
+    let mut failures = Vec::new();
+    if let (Some(binding), Some(stdout)) = (&attempt.binding.report, &exit.stdout) {
+        failures.extend(crate::reports::failure_lines(
+            binding.format,
+            &stdout.text,
+            bars,
+        ));
+    }
+    if let Some(report) = &exit.case_report {
+        failures.extend(
+            report
+                .cases
+                .iter()
+                .filter(|case| case.disposition == crate::cases::CaseState::Failed)
+                .map(|case| format!("case {} failed", case.name)),
+        );
+    }
+    const LISTED: usize = 20;
+    let more = failures.len().saturating_sub(LISTED);
+    failures.truncate(LISTED);
+    if more > 0 {
+        failures.push(format!("… {more} more in the receipt"));
+    }
+    Ok(Some(serde_json::json!({
+        "tail": {"stdout": tail(&exit.stdout), "stderr": tail(&exit.stderr)},
+        "failures": failures,
+    })))
+}
+
 /// What the run shows about its latest candidate, for people: what was
 /// verified, how, and what is still open. Every line comes from records.
 pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {

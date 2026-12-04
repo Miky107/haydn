@@ -48,6 +48,17 @@ struct Observed {
     instances: usize,
 }
 
+impl Report {
+    /// The label of each case that failed or errored.
+    pub fn failures(&self) -> Vec<String> {
+        self.cases
+            .iter()
+            .filter(|(_, observed)| observed.status == Status::Failed)
+            .map(|(key, _)| key.label())
+            .collect()
+    }
+}
+
 pub fn parse(text: &str) -> Result<Report> {
     let root = xml::parse(text)?;
     if !matches!(root.name.as_str(), "testsuites" | "testsuite") {
