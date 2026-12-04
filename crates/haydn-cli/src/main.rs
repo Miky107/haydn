@@ -7470,7 +7470,12 @@ fn around(
             if let Some(transcript) = &input.transcript_path {
                 memory::bind(
                     &view,
-                    &haydn_core::memory::Binding::new("hook", run, "transcript", transcript),
+                    &haydn_core::memory::Binding::new(
+                        "hook",
+                        run,
+                        "transcript",
+                        &transcript.to_string_lossy(),
+                    ),
                 )?;
             }
             if event == HookPoint::Stop
