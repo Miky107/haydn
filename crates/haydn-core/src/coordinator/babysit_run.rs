@@ -687,6 +687,7 @@ pub fn claim_attempt(
                 require: None,
             },
             false,
+            false,
         )?;
         match response.disposition {
             Disposition::CriterionRecorded { .. } => criterion = Some(id),

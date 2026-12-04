@@ -2539,6 +2539,8 @@ fn claim(
                 command,
                 network: false,
                 fault: None,
+                fault_from: None,
+                revert: false,
                 probe_file,
             })?;
             let id = checked
