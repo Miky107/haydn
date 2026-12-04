@@ -111,16 +111,21 @@ pub trait Operator {
     fn require_available(&self) -> Result<()>;
     fn confirm(&self, presentation: &str, word: &str) -> Result<bool>;
 
-    /// Show `count` numbered items in one presentation and return the
-    /// zero-based positions the operator approves. The default approves all
-    /// or none, as one confirmation does.
-    fn choose(&self, presentation: &str, count: usize) -> Result<Vec<usize>> {
-        Ok(if self.confirm(presentation, "approve")? {
-            (0..count).collect()
-        } else {
-            Vec::new()
-        })
+    /// Put several items to the operator at once and take a verdict on
+    /// each: `Some(true)` approves it, `Some(false)` rejects it, `None`
+    /// leaves it undecided. An operator that cannot take a verdict on each
+    /// item refuses; one answer is never stretched over several items.
+    fn choose(&self, _heading: &str, _items: &[Choice]) -> Result<Vec<Option<bool>>> {
+        Err("this operator cannot decide on each item separately".into())
     }
+}
+
+/// One item of a group the operator decides on item by item.
+pub struct Choice {
+    /// A short name, such as the review thread a reply answers.
+    pub label: String,
+    /// The item in full, which is what an approval authorizes.
+    pub text: String,
 }
 
 pub trait RunStore {

@@ -28,6 +28,10 @@ pub(super) struct ExternalDraft {
     /// The local operator approved `body_digest` at a terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) approved_ms: Option<u64>,
+    /// The local operator refused `body_digest`; the draft stays as it is
+    /// and a corrected text is drafted again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) rejected_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) publication: Option<Publication>,
     /// The review thread this draft answers and the evidence it cites; the
@@ -49,15 +53,17 @@ pub(super) struct Publication {
 pub(super) enum DraftState {
     Drafted,
     Approved,
+    Rejected,
     Published,
 }
 
 impl ExternalDraft {
     pub(super) fn state(&self) -> DraftState {
-        match (&self.publication, self.approved_ms) {
-            (Some(_), _) => DraftState::Published,
-            (None, Some(_)) => DraftState::Approved,
-            (None, None) => DraftState::Drafted,
+        match (&self.publication, self.approved_ms, self.rejected_ms) {
+            (Some(_), _, _) => DraftState::Published,
+            (None, Some(_), _) => DraftState::Approved,
+            (None, None, Some(_)) => DraftState::Rejected,
+            (None, None, None) => DraftState::Drafted,
         }
     }
 }
@@ -125,6 +131,7 @@ pub(super) fn draft(
         body_digest: digest(body.as_bytes()),
         body,
         approved_ms: None,
+        rejected_ms: None,
         publication: None,
         reply,
     };
@@ -158,16 +165,64 @@ pub(super) fn approve(
             "the digest does not name this draft's body",
         ));
     }
-    if draft.state() != DraftState::Drafted {
-        return Ok(refuse(
-            Disposition::Conflict,
-            "the draft was already approved",
-        ));
+    match draft.state() {
+        DraftState::Drafted => {}
+        DraftState::Rejected => {
+            return Ok(refuse(
+                Disposition::Conflict,
+                "the operator rejected the draft; edit it and draft it again",
+            ));
+        }
+        _ => {
+            return Ok(refuse(
+                Disposition::Conflict,
+                "the draft was already approved",
+            ));
+        }
     }
     draft.approved_ms = Some(clock.now_ms());
     let draft = draft.clone();
     record_run(tx, clock, run, "external_approved")?;
     Ok(Disposition::ExternalApproved {
+        run_id: run.id.clone(),
+        decided_revision: run.revision.to_string(),
+        draft: Box::new(draft),
+    }
+    .into())
+}
+
+/// The operator refused the draft whose body has this digest. It stays a
+/// draft, marked rejected, and is never approved or published.
+pub(super) fn reject_draft(
+    clock: &dyn Clock,
+    tx: &dyn Transaction,
+    run: &mut Run,
+    draft_id: &str,
+    body_digest: &str,
+) -> Result<Response> {
+    let Some(draft) = run
+        .external_drafts
+        .iter_mut()
+        .find(|draft| draft.draft_id == draft_id)
+    else {
+        return Ok(reject("the run records no such draft"));
+    };
+    if draft.body_digest != body_digest {
+        return Ok(refuse(
+            Disposition::Stale,
+            "the digest does not name this draft's body",
+        ));
+    }
+    if draft.state() != DraftState::Drafted {
+        return Ok(refuse(
+            Disposition::Conflict,
+            "only a draft that waits for approval can be rejected",
+        ));
+    }
+    draft.rejected_ms = Some(clock.now_ms());
+    let draft = draft.clone();
+    record_run(tx, clock, run, "external_rejected")?;
+    Ok(Disposition::ExternalRejected {
         run_id: run.id.clone(),
         decided_revision: run.revision.to_string(),
         draft: Box::new(draft),
@@ -197,6 +252,12 @@ pub(super) fn record_published(
         return Ok(refuse(
             Disposition::Conflict,
             format!("the draft was already published at {}", publication.url),
+        ));
+    }
+    if draft.state() == DraftState::Rejected {
+        return Ok(refuse(
+            Disposition::Conflict,
+            "the operator rejected the draft; edit it and draft it again before publishing",
         ));
     }
     if draft.approved_ms.is_none() {

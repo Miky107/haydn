@@ -162,6 +162,13 @@ pub(super) enum Disposition {
         decided_revision: String,
         draft: Box<ExternalDraft>,
     },
+    /// The operator rejected the draft's body; it stays a draft and is
+    /// never published.
+    ExternalRejected {
+        run_id: String,
+        decided_revision: String,
+        draft: Box<ExternalDraft>,
+    },
     /// The agent published the approved body at `draft.publication.url`.
     ExternalPublished {
         run_id: String,
@@ -553,6 +560,7 @@ impl Response {
             | QualificationRecorded { run_id, .. }
             | ExternalDrafted { run_id, .. }
             | ExternalApproved { run_id, .. }
+            | ExternalRejected { run_id, .. }
             | ExternalPublished { run_id, .. }
             | ApprovalsObserved { run_id, .. }
             | BabysitRecorded { run_id, .. }

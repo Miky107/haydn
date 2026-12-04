@@ -10,7 +10,7 @@ use haydn_adapters_system::terminal::TerminalOperator;
 use haydn_core::Result;
 use haydn_core::coordinator::{
     self, ChatOperator,
-    ports::{Clock, Operator, RunStore},
+    ports::{Choice, Clock, Operator, RunStore},
 };
 use haydn_core::repository::RepositoryProvider as _;
 
@@ -34,17 +34,12 @@ impl Operator for Authority {
         }
     }
 
-    /// At a terminal the operator names the replies to approve. In the chat
-    /// one answer covers the whole presentation, so it is all or nothing;
-    /// approving some replies there is `external approve` for each.
-    fn choose(&self, presentation: &str, count: usize) -> Result<Vec<usize>> {
+    /// A verdict on each item: typed at a terminal, or chosen in the chat
+    /// from one multiple choice with an option for each item.
+    fn choose(&self, heading: &str, items: &[Choice]) -> Result<Vec<Option<bool>>> {
         match self {
-            Self::Terminal(operator) => operator.choose(presentation, count),
-            Self::Chat(operator) => Ok(if operator.confirm(presentation, "approve")? {
-                (0..count).collect()
-            } else {
-                Vec::new()
-            }),
+            Self::Terminal(operator) => operator.choose(heading, items),
+            Self::Chat(operator) => operator.choose(heading, items),
         }
     }
 }

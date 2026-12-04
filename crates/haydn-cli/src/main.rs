@@ -1622,9 +1622,11 @@ enum ExternalAction {
         #[arg(long, requires = "thread")]
         change: Option<String>,
     },
-    /// Show every drafted reply of the run in one confirmation and approve
-    /// the ones the operator names, at an interactive local terminal. Each
-    /// approval is recorded alone, against its own text.
+    /// Show every drafted reply of the run in one confirmation and record a
+    /// verdict on each: approved, or rejected and kept as a draft to edit.
+    /// At an interactive local terminal, or in the chat as one multiple
+    /// choice with an option per reply. Each verdict is recorded alone,
+    /// against its own text.
     ApproveGroup {
         #[arg(long)]
         store: Option<PathBuf>,

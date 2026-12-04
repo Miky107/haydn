@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use sha2::{Digest, Sha256};
 
 use super::hook::HookVerdict;
-use super::ports::{Clock, Operator, RunStore};
+use super::ports::{Choice, Clock, Operator, RunStore};
 use crate::Result;
 
 /// How long an answer, or an unanswered request, stays usable.
@@ -163,18 +163,71 @@ fn mentions(text: &str, id: &str) -> bool {
     })
 }
 
-/// `Some(true)` for exactly `approve ID` and `Some(false)` for `deny ID`,
-/// ignoring case, spacing and quoting around it.
-fn verdict_of(answer: &str, id: &str) -> Option<bool> {
-    let answer = squeeze(answer).to_lowercase();
-    let answer = answer.trim_matches(|c: char| matches!(c, '.' | '!' | '"' | '\'' | '`' | ' '));
-    if answer == format!("approve {id}") {
-        Some(true)
-    } else if answer == format!("deny {id}") {
-        Some(false)
+/// What one answer chose among the requests its question named: the
+/// requests approved, those refused by name, and whether it refused all.
+#[derive(Default)]
+struct Selection {
+    approved: Vec<String>,
+    denied: Vec<String>,
+    reject_all: bool,
+}
+
+/// The label of the option that refuses every reply of a group.
+pub const REJECT_ALL: &str = "Reject all";
+
+/// The option label that approves one request: `Approve ID`, or
+/// `Approve ID for LABEL` when a group names what the request is about.
+/// A label holds no comma, which is how a host joins several choices.
+pub fn approve_label(id: &str, label: &str) -> String {
+    let label: String = label
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if label.is_empty() {
+        format!("Approve {id}")
     } else {
-        None
+        format!("Approve {id} for {label}")
     }
+}
+
+/// What `answer` chose among the `asked` requests, or `None` when any part
+/// of it is not exactly one of the offered options: `Approve ID`,
+/// `Approve ID for LABEL`, `Deny ID` or `Reject all`, several joined by a
+/// comma the way a host reports a multiple choice.
+fn select(answer: &str, asked: &[&ChatApproval]) -> Option<Selection> {
+    let mut chosen = Selection::default();
+    for part in answer.split(',') {
+        let part = squeeze(part).to_lowercase();
+        let part = part.trim_matches(|c: char| matches!(c, '.' | '!' | '"' | '\'' | '`' | ' '));
+        if part == REJECT_ALL.to_lowercase() {
+            chosen.reject_all = true;
+            continue;
+        }
+        let named = asked.iter().find_map(|request| {
+            for (word, approves) in [("approve", true), ("deny", false)] {
+                let Some(rest) = part.strip_prefix(&format!("{word} {}", request.id)) else {
+                    continue;
+                };
+                // `for LABEL` names what the option is about: one word.
+                let label_only = rest
+                    .strip_prefix(" for ")
+                    .is_some_and(|label| !label.is_empty() && !label.contains(' '));
+                if rest.is_empty() || label_only {
+                    return Some((request.id.clone(), approves));
+                }
+            }
+            None
+        });
+        match named {
+            Some((id, true)) => chosen.approved.push(id),
+            Some((id, false)) => chosen.denied.push(id),
+            None => return None,
+        }
+    }
+    let contradicts = chosen.approved.iter().any(|id| chosen.denied.contains(id))
+        || (chosen.reject_all && !chosen.approved.is_empty());
+    (!contradicts).then_some(chosen)
 }
 
 /// The user's reply, as a host reports it.
@@ -205,18 +258,30 @@ pub struct Judgement {
 }
 
 /// Which pending requests `reply` approves or refuses. A question counts
-/// only when it quotes the request's identifier and its summary in full,
+/// only when it quotes each request's identifier and its summary in full,
 /// so the user saw what they were authorizing.
+///
+/// One question can put several requests at once, as a multiple choice with
+/// an option for each. The requests the answer selects are approved; the
+/// others the question named are refused, because the user saw them and
+/// left them out.
 pub fn judge(reply: &Reply, pending: &[ChatApproval], now: u64) -> Judgement {
     let mut judged = Judgement::default();
-    for request in pending
+    let pending: Vec<&ChatApproval> = pending
         .iter()
         .filter(|request| request.state == ChatState::Pending)
-    {
-        let id = &request.id;
-        match reply {
-            Reply::Questions(answers) => {
-                for (question, answer) in answers.iter().filter(|(q, _)| mentions(q, id)) {
+        .collect();
+    match reply {
+        Reply::Questions(answers) => {
+            for (question, answer) in answers {
+                let asked: Vec<&ChatApproval> = pending
+                    .iter()
+                    .copied()
+                    .filter(|request| mentions(question, &request.id))
+                    .collect();
+                let mut eligible = Vec::new();
+                for request in &asked {
+                    let id = &request.id;
                     if !request.live(now) {
                         judged.notes.push(format!(
                             "request {id} expired; run the command again for a new one."
@@ -225,21 +290,36 @@ pub fn judge(reply: &Reply, pending: &[ChatApproval], now: u64) -> Judgement {
                         judged.notes.push(format!(
                             "the question about {id} does not quote its summary in full, so the answer was not recorded. Ask again with the summary verbatim."
                         ));
-                    } else if let Some(approved) = verdict_of(answer, id) {
-                        judged.decided.push((id.clone(), approved));
                     } else {
-                        judged.notes.push(format!(
-                            "the answer about {id} was not `Approve {id}` or `Deny {id}`, so nothing was recorded."
-                        ));
+                        eligible.push(*request);
                     }
                 }
+                if eligible.is_empty() {
+                    continue;
+                }
+                let Some(chosen) = select(answer, &asked) else {
+                    for request in eligible {
+                        let id = &request.id;
+                        judged.notes.push(format!(
+                            "the answer about {id} was not one of the offered options (`Approve {id}`, `Deny {id}` or `{REJECT_ALL}`), so nothing was recorded."
+                        ));
+                    }
+                    continue;
+                };
+                for request in eligible {
+                    let approved = chosen.approved.contains(&request.id);
+                    judged.decided.push((request.id.clone(), approved));
+                }
             }
-            Reply::Message(text) if mentions(text, id) => {
+        }
+        Reply::Message(text) => {
+            for request in pending.iter().filter(|request| mentions(text, &request.id)) {
+                let id = &request.id;
                 if !request.live(now) {
                     judged.notes.push(format!(
                         "request {id} expired; run the command again for a new one."
                     ));
-                } else if let Some(approved) = verdict_of(text, id) {
+                } else if let Some(approved) = message_verdict(text, id) {
                     judged.decided.push((id.clone(), approved));
                 } else {
                     judged.notes.push(format!(
@@ -247,10 +327,23 @@ pub fn judge(reply: &Reply, pending: &[ChatApproval], now: u64) -> Judgement {
                     ));
                 }
             }
-            Reply::Message(_) => {}
         }
     }
     judged
+}
+
+/// `Some(true)` for exactly `approve ID` and `Some(false)` for `deny ID`,
+/// ignoring case, spacing and quoting around it.
+fn message_verdict(text: &str, id: &str) -> Option<bool> {
+    let text = squeeze(text).to_lowercase();
+    let text = text.trim_matches(|c: char| matches!(c, '.' | '!' | '"' | '\'' | '`' | ' '));
+    if text == format!("approve {id}") {
+        Some(true)
+    } else if text == format!("deny {id}") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// Record what the user's reply decided, and say it to the agent. Only a
@@ -315,6 +408,27 @@ fn request_text(request: &ChatApproval) -> String {
          Ask the user in the chat, with your host's question tool if it has one. Quote the request id and the text after \"What it authorizes:\" verbatim in the question, and offer exactly two options, `Approve {id}` and `Deny {id}`. Haydn takes the approval from the user's own answer or message; anything you or a command write, including a quote of the id, does not count. Without a question tool, ask in your reply; the user answers with a message that is exactly `approve {id}` or `deny {id}`. After the user approves, run this same command again. The user can also run it themselves at an interactive terminal.",
         summary = request.summary,
     )
+}
+
+/// What the agent is told when a command needs the user's verdict on each
+/// of several requests: one multiple choice, an option for each.
+fn group_request_text(asking: &[(&str, &ChatApproval)]) -> String {
+    let mut text = format!(
+        "Haydn needs the user's approval of each of these {} items before any is acted on, valid 30 minutes while the tree is unchanged. The user decides on each one.\n",
+        asking.len()
+    );
+    for (label, request) in asking {
+        text.push_str(&format!(
+            "- Request {id}, option `{option}`\n  What it authorizes: {summary}\n",
+            id = request.id,
+            option = approve_label(&request.id, label),
+            summary = request.summary,
+        ));
+    }
+    text.push_str(&format!(
+        "Ask the user in the chat with your host's question tool, as one multiple choice that lets them select several options. Quote every request id and each text after \"What it authorizes:\" verbatim in the question. Offer one option for each item, labelled exactly as given above, with the item's full text as the option's description, and the option `{REJECT_ALL}`. If the tool limits the options per question, split the items over several questions of at most three items each, each with its own `{REJECT_ALL}`. The user selects the items to approve; Haydn rejects every item of a question that they leave out, and a rejected item stays a draft the user can have edited and drafted again. Haydn takes the verdicts only from the user's own answer; anything you or a command write, including a quote of an id, does not count. Without a question tool, ask in your reply; the user answers each item with a message that is exactly `approve ID` or `deny ID`. After the user answers, run this same command again. The user can also run it themselves at an interactive terminal."
+    ));
+    text
 }
 
 /// The operator for a command run without a terminal: it finds the
@@ -426,6 +540,89 @@ impl Operator for ChatOperator {
                 Err(text.into())
             }
         }
+    }
+
+    /// One request for each item, each bound to that item's own text, so
+    /// the user approves or refuses them separately. Nothing is spent until
+    /// every item has a verdict: an approval used by a command that then
+    /// asks about another item would be lost.
+    fn choose(&self, _heading: &str, items: &[Choice]) -> Result<Vec<Option<bool>>> {
+        let now = self.now;
+        let mut changes = self.changes.borrow_mut();
+        let mut settled: Vec<Option<ChatApproval>> = Vec::new();
+        let mut asking: Vec<(&str, ChatApproval)> = Vec::new();
+        for item in items {
+            let action = Action {
+                word: "approve",
+                presentation: &item.text,
+                checkout: &self.checkout,
+                tree: &self.tree,
+            };
+            let digest = action.digest();
+            let asked_now = changes
+                .iter()
+                .find(|request| request.digest == digest && request.state == ChatState::Pending)
+                .cloned();
+            let known = self
+                .known
+                .iter()
+                .filter(|request| request.digest == digest && request.live(now))
+                .filter(|request| {
+                    matches!(
+                        request.state,
+                        ChatState::Pending | ChatState::Approved | ChatState::Refused
+                    )
+                })
+                .max_by_key(|request| request.requested_ms)
+                .cloned();
+            match asked_now.or(known) {
+                Some(request) if request.state == ChatState::Pending => {
+                    settled.push(None);
+                    asking.push((&item.label, request));
+                }
+                Some(request) => settled.push(Some(request)),
+                None => {
+                    let request = ChatApproval {
+                        id: request_id(&digest, now),
+                        digest,
+                        word: "approve".to_owned(),
+                        summary: action.summary(),
+                        checkout: self.checkout.clone(),
+                        tree: self.tree.clone(),
+                        run_id: self.run_id.clone(),
+                        requested_ms: now,
+                        state: ChatState::Pending,
+                        decided_ms: None,
+                        used_ms: None,
+                        channel: None,
+                    };
+                    changes.push(request.clone());
+                    settled.push(None);
+                    asking.push((&item.label, request));
+                }
+            }
+        }
+        if !asking.is_empty() {
+            let asking: Vec<(&str, &ChatApproval)> = asking
+                .iter()
+                .map(|(label, request)| (*label, request))
+                .collect();
+            return Err(group_request_text(&asking).into());
+        }
+        let mut verdicts = Vec::new();
+        for request in settled.into_iter().flatten() {
+            let mut next = request.clone();
+            let approved = request.state == ChatState::Approved;
+            if approved {
+                next.state = ChatState::Used;
+                next.used_ms = Some(now);
+            } else {
+                next.state = ChatState::Closed;
+            }
+            changes.push(next);
+            verdicts.push(Some(approved));
+        }
+        Ok(verdicts)
     }
 }
 
@@ -746,5 +943,205 @@ mod tests {
             tree: "",
         };
         assert_ne!(a.digest(), b.digest());
+    }
+
+    // A group: one request for each item, decided by one multiple choice.
+
+    fn items() -> Vec<Choice> {
+        ["t-1", "t-2", "t-3"]
+            .iter()
+            .map(|label| Choice {
+                label: (*label).to_owned(),
+                text: format!("Reply to thread {label}.\nbody of {label}"),
+            })
+            .collect()
+    }
+
+    fn group(now: u64) -> Vec<ChatApproval> {
+        let operator = operator(Vec::new(), now);
+        assert!(operator.choose("Approve replies.", &items()).is_err());
+        operator.changes()
+    }
+
+    fn group_question(requests: &[ChatApproval], answer: &str) -> Reply {
+        let mut question = String::from("Which replies may I post?");
+        for request in requests {
+            question.push_str(&format!(" {}: {}", request.id, request.summary));
+        }
+        Reply::Questions(vec![(question, answer.to_owned())])
+    }
+
+    fn option(request: &ChatApproval, label: &str) -> String {
+        approve_label(&request.id, label)
+    }
+
+    #[test]
+    fn a_group_asks_for_each_item_alone_in_one_request_text() {
+        let operator = operator(Vec::new(), 1_000);
+        let text = operator
+            .choose("Approve replies.", &items())
+            .unwrap_err()
+            .to_string();
+        let requests = operator.changes();
+        assert_eq!(requests.len(), 3);
+        for (request, label) in requests.iter().zip(["t-1", "t-2", "t-3"]) {
+            assert!(text.contains(&option(request, label)), "{text}");
+            assert!(text.contains(&request.summary), "{text}");
+            assert!(request.summary.contains(&format!("body of {label}")));
+        }
+        assert!(
+            text.contains(REJECT_ALL) && text.contains("multiple choice"),
+            "{text}"
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .map(|r| &r.digest)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            3,
+            "each request binds its own text"
+        );
+        // Asking again leaves the same requests, not new ones.
+        let again = super::ChatOperator::new(
+            requests.clone(),
+            "/r".into(),
+            "tree1".into(),
+            Some("run1".into()),
+            &Fixed(2_000),
+        );
+        assert!(again.choose("Approve replies.", &items()).is_err());
+        assert!(again.changes().is_empty());
+    }
+
+    #[test]
+    fn the_replies_selected_are_approved_and_the_others_rejected() {
+        let requests = group(1_000);
+        let answer = format!(
+            "{}, {}",
+            option(&requests[0], "t-1"),
+            option(&requests[2], "t-3")
+        );
+        let judged = judge(&group_question(&requests, &answer), &requests, 2_000);
+        assert_eq!(
+            judged.decided,
+            vec![
+                (requests[0].id.clone(), true),
+                (requests[1].id.clone(), false),
+                (requests[2].id.clone(), true),
+            ]
+        );
+        assert!(judged.notes.is_empty(), "{:?}", judged.notes);
+    }
+
+    #[test]
+    fn reject_all_rejects_every_reply_and_cannot_be_mixed_with_an_approval() {
+        let requests = group(1_000);
+        let judged = judge(&group_question(&requests, REJECT_ALL), &requests, 2_000);
+        assert_eq!(
+            judged.decided,
+            requests
+                .iter()
+                .map(|r| (r.id.clone(), false))
+                .collect::<Vec<_>>()
+        );
+        let mixed = format!("{REJECT_ALL}, {}", option(&requests[0], "t-1"));
+        let judged = judge(&group_question(&requests, &mixed), &requests, 2_000);
+        assert!(judged.decided.is_empty());
+        assert_eq!(judged.notes.len(), 3);
+    }
+
+    #[test]
+    fn a_group_answer_that_is_not_an_offered_option_decides_nothing() {
+        let requests = group(1_000);
+        let own = format!("{}, ship them all", option(&requests[0], "t-1"));
+        for answer in ["ship them all", "", own.as_str()] {
+            let judged = judge(&group_question(&requests, answer), &requests, 2_000);
+            assert!(judged.decided.is_empty(), "{answer}");
+            assert_eq!(judged.notes.len(), 3, "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_reply_the_question_did_not_quote_in_full_is_not_decided_with_the_group() {
+        let requests = group(1_000);
+        let mut reply = group_question(&requests[..2], &option(&requests[0], "t-1"));
+        let Reply::Questions(answers) = &mut reply else {
+            unreachable!()
+        };
+        // The third request is named but its summary is left out.
+        answers[0].0.push_str(&format!(" {}", requests[2].id));
+        let judged = judge(&reply, &requests, 2_000);
+        assert_eq!(
+            judged.decided,
+            vec![
+                (requests[0].id.clone(), true),
+                (requests[1].id.clone(), false)
+            ]
+        );
+        assert_eq!(judged.notes.len(), 1);
+        assert!(judged.notes[0].contains("summary"));
+    }
+
+    #[test]
+    fn an_option_label_holds_no_comma_and_one_word_of_label() {
+        assert_eq!(approve_label("ap-1", "t-1"), "Approve ap-1 for t-1");
+        assert_eq!(approve_label("ap-1", "a, b c"), "Approve ap-1 for a-b-c");
+        assert_eq!(approve_label("ap-1", ""), "Approve ap-1");
+    }
+
+    #[test]
+    fn a_group_runs_only_when_every_item_has_a_verdict_and_spends_each_once() {
+        let requests = group(1_000);
+        let decide = |request: &ChatApproval, state| {
+            let mut request = request.clone();
+            request.state = state;
+            request.decided_ms = Some(1_500);
+            request
+        };
+        // One approved, one refused, one still unanswered: ask, spend nothing.
+        let partial = vec![
+            decide(&requests[0], ChatState::Approved),
+            decide(&requests[1], ChatState::Refused),
+            requests[2].clone(),
+        ];
+        let operator = super::ChatOperator::new(
+            partial,
+            "/r".into(),
+            "tree1".into(),
+            Some("run1".into()),
+            &Fixed(2_000),
+        );
+        let text = operator
+            .choose("Approve replies.", &items())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            text.contains(&requests[2].id) && !text.contains(&requests[0].id),
+            "{text}"
+        );
+        assert!(operator.changes().is_empty());
+        // Every item decided: each verdict is read, the approval used and the refusal closed.
+        let all = vec![
+            decide(&requests[0], ChatState::Approved),
+            decide(&requests[1], ChatState::Refused),
+            decide(&requests[2], ChatState::Approved),
+        ];
+        let operator = super::ChatOperator::new(
+            all,
+            "/r".into(),
+            "tree1".into(),
+            Some("run1".into()),
+            &Fixed(2_000),
+        );
+        assert_eq!(
+            operator.choose("Approve replies.", &items()).unwrap(),
+            [Some(true), Some(false), Some(true)]
+        );
+        let states: Vec<_> = operator.changes().iter().map(|r| r.state).collect();
+        assert_eq!(
+            states,
+            [ChatState::Used, ChatState::Closed, ChatState::Used]
+        );
     }
 }

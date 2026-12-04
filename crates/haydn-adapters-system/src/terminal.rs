@@ -1,6 +1,9 @@
 use std::io::{self, BufRead, IsTerminal, Write};
 
-use haydn_core::{Result, coordinator::ports::Operator};
+use haydn_core::{
+    Result,
+    coordinator::ports::{Choice, Operator},
+};
 
 pub struct TerminalOperator;
 
@@ -23,58 +26,66 @@ impl Operator for TerminalOperator {
         Ok(line.trim() == word)
     }
 
-    fn choose(&self, presentation: &str, count: usize) -> Result<Vec<usize>> {
+    fn choose(&self, heading: &str, items: &[Choice]) -> Result<Vec<Option<bool>>> {
         self.require_available()?;
         let mut error = io::stderr().lock();
-        writeln!(error, "{presentation}")?;
+        writeln!(error, "{heading}")?;
+        for (index, item) in items.iter().enumerate() {
+            writeln!(error, "\n[{}] {}\n{}", index + 1, item.label, item.text)?;
+        }
         write!(
             error,
-            "Type approve for all {count}, approve 1,3 for some, or anything else for none: "
+            "Type approve for all {count}, approve 1,3 to approve those and reject the rest, reject for none, or anything else to decide nothing: ",
+            count = items.len()
         )?;
         error.flush()?;
         let mut line = String::new();
         io::stdin().lock().read_line(&mut line)?;
-        Ok(approved_positions(line.trim(), count))
+        Ok(verdicts(line.trim(), items.len()))
     }
 }
 
-/// The zero-based positions an answer approves: `approve` for every item,
-/// `approve 1,3` for the numbered ones, and nothing for anything else.
-fn approved_positions(answer: &str, count: usize) -> Vec<usize> {
+/// A verdict for each of `count` items from one typed answer: `approve` for
+/// every item, `approve 1,3` for the numbered ones with the rest rejected,
+/// `reject` for every item, and no verdict on any for anything else.
+fn verdicts(answer: &str, count: usize) -> Vec<Option<bool>> {
+    let undecided = vec![None; count];
+    if answer == "reject" {
+        return vec![Some(false); count];
+    }
     let Some(rest) = answer.strip_prefix("approve") else {
-        return Vec::new();
+        return undecided;
     };
     let rest = rest.trim();
     if rest.is_empty() {
-        return (0..count).collect();
+        return vec![Some(true); count];
     }
-    let mut chosen = Vec::new();
+    let mut verdicts = vec![Some(false); count];
     for part in rest.split(',') {
         match part.trim().parse::<usize>() {
-            Ok(number) if (1..=count).contains(&number) => {
-                if !chosen.contains(&(number - 1)) {
-                    chosen.push(number - 1);
-                }
-            }
-            // An answer that names something else approves nothing.
-            _ => return Vec::new(),
+            Ok(number) if (1..=count).contains(&number) => verdicts[number - 1] = Some(true),
+            // An answer that names something else decides nothing.
+            _ => return undecided,
         }
     }
-    chosen
+    verdicts
 }
 
 #[cfg(test)]
 mod tests {
-    use super::approved_positions;
+    use super::verdicts;
+
+    const YES: Option<bool> = Some(true);
+    const NO: Option<bool> = Some(false);
 
     #[test]
-    fn an_answer_approves_all_some_or_none() {
-        assert_eq!(approved_positions("approve", 3), [0, 1, 2]);
-        assert_eq!(approved_positions("approve 1,3", 3), [0, 2]);
-        assert_eq!(approved_positions("approve 2", 3), [1]);
-        assert!(approved_positions("approve 4", 3).is_empty());
-        assert!(approved_positions("approve 1,x", 3).is_empty());
-        assert!(approved_positions("yes", 3).is_empty());
-        assert!(approved_positions("", 3).is_empty());
+    fn an_answer_approves_rejects_or_decides_nothing_for_each_item() {
+        assert_eq!(verdicts("approve", 3), [YES, YES, YES]);
+        assert_eq!(verdicts("approve 1,3", 3), [YES, NO, YES]);
+        assert_eq!(verdicts("approve 2", 3), [NO, YES, NO]);
+        assert_eq!(verdicts("reject", 2), [NO, NO]);
+        for undecided in ["approve 4", "approve 1,x", "yes", "no", ""] {
+            assert_eq!(verdicts(undecided, 3), [None, None, None], "{undecided}");
+        }
     }
 }

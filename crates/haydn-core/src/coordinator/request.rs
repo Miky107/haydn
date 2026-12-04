@@ -425,6 +425,12 @@ pub(super) enum Input {
         draft_id: String,
         body_digest: String,
     },
+    /// The operator's refusal of the draft whose body has this digest. The
+    /// draft stays, marked rejected.
+    RejectExternal {
+        draft_id: String,
+        body_digest: String,
+    },
     /// Where the agent published an approved draft, and the digest of the
     /// body it published. It needs no run revision.
     RecordPublished {

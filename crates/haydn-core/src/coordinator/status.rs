@@ -424,7 +424,7 @@ fn pending_writes(
         let (action, actor) = match state {
             DraftState::Drafted => ("approve", Actor::Operator),
             DraftState::Approved => ("record-published", Actor::Agent),
-            DraftState::Published => continue,
+            DraftState::Rejected | DraftState::Published => continue,
         };
         let mut argv = vec!["haydn".to_owned(), "external".to_owned(), action.to_owned()];
         if let Some(store) = store {

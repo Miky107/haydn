@@ -1207,6 +1207,11 @@ fn submit(
             "approving an outward write requires local operator confirmation",
         ));
     }
+    if matches!(input, Input::RejectExternal { .. }) && !operator_confirmed {
+        return Ok(reject(
+            "rejecting an outward write requires local operator confirmation",
+        ));
+    }
     if matches!(input, Input::RecordBabysit { .. }) && !operator_confirmed {
         return Ok(reject(
             "reruns and claims are recorded only by `haydn change rerun` and `haydn change claim`",
@@ -1436,6 +1441,18 @@ fn submit(
                     &draft_id,
                     &body_digest,
                 )?
+            } else if let Input::RejectExternal {
+                draft_id,
+                body_digest,
+            } = input
+            {
+                external::reject_draft(
+                    context.clock,
+                    tx.as_ref(),
+                    &mut run,
+                    &draft_id,
+                    &body_digest,
+                )?
             } else if let Input::RecordPublished {
                 draft_id,
                 body_digest,
@@ -1570,6 +1587,7 @@ fn submit(
                     | Input::Decide { .. }
                     | Input::ReportUsage { .. }
                     | Input::ApproveExternal { .. }
+                    | Input::RejectExternal { .. }
                     | Input::RecordPublished { .. }
                     | Input::RecordBabysit { .. }
                     | Input::ObserveApprovals { .. } => {
