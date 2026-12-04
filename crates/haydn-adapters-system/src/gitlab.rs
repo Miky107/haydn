@@ -14,8 +14,8 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use haydn_core::coordinator::{
-    CheckState, ProviderApproval, ProviderCheck, ProviderError, ProviderFailure, ProviderReview,
-    ProviderThread, ports::ProviderApprovals,
+    AuthorKind, CheckState, ProviderApproval, ProviderCheck, ProviderError, ProviderFailure,
+    ProviderReview, ProviderThread, ports::ProviderApprovals,
 };
 
 use crate::github::OriginRemote;
@@ -316,6 +316,7 @@ fn map(
                 author: first
                     .author
                     .map_or_else(|| "unknown".to_owned(), |author| author.username),
+                author_kind: AuthorKind::Human,
                 opening: first.body.chars().take(OPENING_LIMIT).collect(),
             })
         })
@@ -330,6 +331,8 @@ fn map(
             .collect(),
         approvals,
         base,
+        head_ref: request.source_branch,
+        base_ref: request.target_branch,
         draft: request.draft,
         mergeable: request.detailed_merge_status,
         checks,
@@ -347,6 +350,8 @@ struct MergeRequest {
     diff_refs: Option<DiffRefs>,
     #[serde(default)]
     reviewers: Vec<User>,
+    source_branch: Option<String>,
+    target_branch: Option<String>,
 }
 
 #[derive(Deserialize)]

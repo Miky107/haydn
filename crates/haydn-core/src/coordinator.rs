@@ -81,8 +81,9 @@ use ports::{
 };
 
 pub use approvals::{
-    CheckAttribution, CheckOrigin, CheckState, ProviderApproval, ProviderCheck, ProviderError,
-    ProviderFailure, ProviderReview, ProviderThread, attribute_checks, observe_approvals,
+    AuthorKind, CheckAttribution, CheckOrigin, CheckState, ProviderApproval, ProviderCheck,
+    ProviderError, ProviderFailure, ProviderReview, ProviderThread, attribute_checks,
+    observe_approvals,
 };
 pub use archive::{Archival, archive_run, show_artifact};
 pub use assignments::integrate;

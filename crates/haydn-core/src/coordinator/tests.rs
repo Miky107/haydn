@@ -3179,6 +3179,8 @@ fn review_of(head: &str) -> super::ProviderReview {
             commit: head.into(),
         }],
         base: None,
+        head_ref: None,
+        base_ref: None,
         draft: false,
         mergeable: None,
         checks: Vec::new(),

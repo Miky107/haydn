@@ -25,6 +25,12 @@ pub struct ProviderReview {
     /// The commit the change request merges into, as the provider names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// The name of the branch the head is on, as the provider shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_ref: Option<String>,
+    /// The name of the branch the change request merges into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub draft: bool,
     /// The provider's own word for whether the change can merge.
@@ -72,7 +78,19 @@ pub struct ProviderThread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<u64>,
     pub author: String,
+    /// Whether a person or a tool opened it.
+    #[serde(default)]
+    pub author_kind: AuthorKind,
     pub opening: String,
+}
+
+/// Who opened a review thread.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorKind {
+    #[default]
+    Human,
+    Bot,
 }
 
 /// One reviewer's approval and the commit it was given on.
@@ -440,6 +458,8 @@ mod tests {
                     })
                     .collect(),
                 base: None,
+                head_ref: None,
+                base_ref: None,
                 draft: false,
                 mergeable: None,
                 checks: Vec::new(),

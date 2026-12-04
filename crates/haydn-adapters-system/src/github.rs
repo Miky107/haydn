@@ -18,8 +18,8 @@ use serde::Deserialize;
 
 use haydn_core::Result;
 use haydn_core::coordinator::{
-    CheckState, ProviderApproval, ProviderCheck, ProviderError, ProviderFailure, ProviderReview,
-    ProviderThread, ports::ProviderApprovals,
+    AuthorKind, CheckState, ProviderApproval, ProviderCheck, ProviderError, ProviderFailure,
+    ProviderReview, ProviderThread, ports::ProviderApprovals,
 };
 
 use crate::process::{Capture, capture};
@@ -136,7 +136,7 @@ impl GitHub {
 }
 
 /// Review threads with the comment that opens each. Nothing in it writes.
-const THREADS: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved path line comments(first:1){nodes{author{login} body}}}}}}}";
+const THREADS: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved path line comments(first:1){nodes{author{login __typename} body}}}}}}}";
 const OPENING_LIMIT: usize = 500;
 
 impl GitHub {
@@ -199,13 +199,17 @@ fn open_threads(answer: ThreadAnswer) -> Vec<ProviderThread> {
         .filter(|thread| !thread.is_resolved)
         .map(|thread| {
             let first = thread.comments.nodes.into_iter().next();
-            let (author, body) = first.map_or_else(Default::default, |comment| {
-                (comment.author.map(|author| author.login), comment.body)
-            });
+            let (author, body) =
+                first.map_or_else(Default::default, |comment| (comment.author, comment.body));
+            let kind = match &author {
+                Some(author) if author.is_bot() => AuthorKind::Bot,
+                _ => AuthorKind::Human,
+            };
             ProviderThread {
                 path: thread.path,
                 line: thread.line,
-                author: author.unwrap_or_else(|| "unknown".to_owned()),
+                author: author.map_or_else(|| "unknown".to_owned(), |author| author.login),
+                author_kind: kind,
                 opening: body.chars().take(OPENING_LIMIT).collect(),
             }
         })
@@ -317,8 +321,22 @@ struct Thread {
 }
 
 #[derive(Deserialize)]
+struct Commenter {
+    login: String,
+    /// GraphQL names the account's type: `User`, `Bot`, `Organization`.
+    #[serde(default, rename = "__typename")]
+    typename: Option<String>,
+}
+
+impl Commenter {
+    fn is_bot(&self) -> bool {
+        self.typename.as_deref() == Some("Bot") || self.login.ends_with("[bot]")
+    }
+}
+
+#[derive(Deserialize)]
 struct Comment {
-    author: Option<Login>,
+    author: Option<Commenter>,
     #[serde(default)]
     body: String,
 }
@@ -545,6 +563,9 @@ struct Pull {
 #[derive(Deserialize)]
 struct Head {
     sha: String,
+    /// The branch's name.
+    #[serde(default, rename = "ref")]
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -626,6 +647,8 @@ fn map(change: String, pull: Pull, reviews: &[Review]) -> ProviderReview {
         .collect();
     ProviderReview {
         base: None,
+        head_ref: pull.head.name.clone(),
+        base_ref: pull.base.as_ref().and_then(|base| base.name.clone()),
         draft: pull.draft,
         mergeable: pull.mergeable_state.clone(),
         checks: Vec::new(),
@@ -765,7 +788,10 @@ mod tests {
 
     fn pull(requested: &[&str], teams: &[&str]) -> Pull {
         Pull {
-            head: Head { sha: HEAD.into() },
+            head: Head {
+                sha: HEAD.into(),
+                name: None,
+            },
             requested_reviewers: requested
                 .iter()
                 .map(|login| Login {
