@@ -120,6 +120,18 @@ pub trait RunStore {
     fn begin(&self) -> Result<Box<dyn Transaction>>;
 }
 
+/// One observation a host hook reported, as the store keeps it (ADR 0070).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionRecord {
+    /// Names the hook event, so a delivery repeated by the host records once.
+    pub key: String,
+    /// The host's session; empty for a record of a run or a checkout.
+    pub session: String,
+    /// The run bound to the session when it was recorded.
+    pub run_id: Option<String>,
+    pub event: crate::detect::Event,
+}
+
 pub trait Records {
     fn run_state(&self, id: &str) -> Result<Option<String>>;
     fn request(&self, id: &str) -> Result<Option<(String, String)>>;
@@ -150,6 +162,14 @@ pub trait Records {
     fn compactions(&self, run: &str) -> Result<u32>;
     /// When host hooks last recorded a compaction for a run, in Unix epoch milliseconds.
     fn last_compaction_ms(&self, run: &str) -> Result<Option<u64>>;
+    /// A session's recorded observations, oldest first, with the records
+    /// of `run` and the checkout's unbound ones, which belong to no session.
+    fn session_events(
+        &self,
+        session: Option<&str>,
+        run: Option<&str>,
+        repo: Option<&str>,
+    ) -> Result<Vec<SessionRecord>>;
 }
 
 pub trait Transaction: Records {
@@ -168,6 +188,10 @@ pub trait Transaction: Records {
     fn save_archive(&self, record: &ArchiveRecord) -> Result<()>;
     /// Record that the host compacted a session working on the run.
     fn save_compaction(&self, run: &str, recorded_ms: u64) -> Result<()>;
+    /// Record an observation once per session and key; `false` when it was already there.
+    fn save_session_event(&self, record: &SessionRecord) -> Result<bool>;
+    /// Forget unbound observations recorded before `before_ms`.
+    fn prune_session_events(&self, before_ms: u64) -> Result<()>;
     fn commit(self: Box<Self>) -> Result<()>;
 }
 

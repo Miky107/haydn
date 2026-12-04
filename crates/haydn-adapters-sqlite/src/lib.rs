@@ -15,7 +15,8 @@ use haydn_core::{
         ArchiveRecord, ArtifactRecord, ArtifactReference, CleanupObligation, CleanupRecord,
         Expiration, RetiredRequest,
     },
-    coordinator::ports::{Records, RunStore, Transaction},
+    coordinator::ports::{Records, RunStore, SessionRecord, Transaction},
+    detect::Event,
     store::{
         Compatibility, Maintenance, Migration, Position, Snapshot, StoreBackup, StoreStatus,
         StoreUpgrade, VERSION,
@@ -24,7 +25,7 @@ use haydn_core::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 12;
+pub const FORMAT: u32 = 13;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -92,6 +93,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 11,
         to: 12,
         apply: format_12,
+    },
+    Step {
+        from: 12,
+        to: 13,
+        apply: format_13,
     },
 ];
 
@@ -222,6 +228,22 @@ fn format_12(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
         "CREATE TABLE host_events(run_id TEXT NOT NULL,
              kind TEXT NOT NULL CHECK(kind IN ('compaction')), recorded_ms INTEGER NOT NULL);
          CREATE INDEX host_events_run ON host_events(run_id);",
+    )
+}
+
+/// What host hooks observed about a session: edited paths, loaded skills,
+/// launched subagents, stops, reports, assumptions and the detectors'
+/// decisions (ADR 0070). Names and paths only; `session` is empty for a
+/// record that belongs to a run or a checkout rather than to one session.
+fn format_13(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE session_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,
+             session TEXT NOT NULL, key TEXT NOT NULL, run_id TEXT, repo TEXT,
+             kind TEXT NOT NULL, detail TEXT NOT NULL, tree TEXT, recorded_ms INTEGER NOT NULL,
+             UNIQUE(session, key));
+         CREATE INDEX session_events_session ON session_events(session, seq);
+         CREATE INDEX session_events_run ON session_events(run_id) WHERE run_id IS NOT NULL;
+         CREATE INDEX session_events_age ON session_events(recorded_ms);",
     )
 }
 
@@ -366,6 +388,53 @@ impl Records for Session {
         Ok(u32::try_from(count)?)
     }
 
+    fn session_events(
+        &self,
+        session: Option<&str>,
+        run: Option<&str>,
+        repo: Option<&str>,
+    ) -> Result<Vec<SessionRecord>> {
+        if !table(&self.0, "session_events")? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.0.prepare_cached(
+            "SELECT key, session, run_id, repo, detail, tree, recorded_ms FROM session_events
+             WHERE session=?1 OR (session='' AND run_id=?2) OR (session='' AND run_id IS NULL AND repo=?3)
+             ORDER BY seq",
+        )?;
+        let rows = statement.query_map(params![session, run, repo], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (key, session, run_id, repo, detail, tree, at) = row?;
+            // A record a newer release wrote in a shape this one does not know is skipped.
+            let Ok(observation) = serde_json::from_str(&detail) else {
+                continue;
+            };
+            records.push(SessionRecord {
+                key,
+                session,
+                run_id,
+                event: Event {
+                    observation,
+                    repo,
+                    tree,
+                    at_ms: u64::try_from(at)?,
+                },
+            });
+        }
+        Ok(records)
+    }
+
     fn last_compaction_ms(&self, run: &str) -> Result<Option<u64>> {
         if !table(&self.0, "host_events")? {
             return Ok(None);
@@ -496,6 +565,32 @@ impl Transaction for Session {
         self.0.execute(
             "INSERT INTO host_events(run_id, kind, recorded_ms) VALUES (?1, 'compaction', ?2)",
             params![run, i64::try_from(recorded_ms)?],
+        )?;
+        Ok(())
+    }
+
+    fn save_session_event(&self, record: &SessionRecord) -> Result<bool> {
+        let changed = self.0.execute(
+            "INSERT OR IGNORE INTO session_events(session, key, run_id, repo, kind, detail, tree, recorded_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                record.session,
+                record.key,
+                record.run_id,
+                record.event.repo,
+                record.event.observation.kind(),
+                serde_json::to_string(&record.event.observation)?,
+                record.event.tree,
+                i64::try_from(record.event.at_ms)?,
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    fn prune_session_events(&self, before_ms: u64) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM session_events WHERE recorded_ms < ?1 AND run_id IS NULL",
+            [i64::try_from(before_ms)?],
         )?;
         Ok(())
     }
@@ -1019,6 +1114,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use haydn_core::detect::Observation;
 
     const FORMAT_1_STORE: &str = include_str!("../../../tests/fixtures/store-format-1.sql");
     const RUN: &str = "9746617b-e80f-4c14-9cc5-5f646985707e";
@@ -1459,6 +1555,93 @@ mod tests {
         store.begin()?.commit()?;
         upgrade(store.path())?;
         assert_eq!(status(store.path())?.maintenance, None);
+        Ok(())
+    }
+
+    fn record(
+        session: &str,
+        key: &str,
+        run: Option<&str>,
+        observation: Observation,
+    ) -> SessionRecord {
+        SessionRecord {
+            key: key.to_owned(),
+            session: session.to_owned(),
+            run_id: run.map(str::to_owned),
+            event: Event {
+                observation,
+                repo: Some("/r".to_owned()),
+                tree: Some("tree".to_owned()),
+                at_ms: 10,
+            },
+        }
+    }
+
+    #[test]
+    fn session_events_record_once_per_key_and_read_back_in_order() -> Result<()> {
+        use haydn_core::detect::Observation::{Edit, Report, Skill};
+        let directory = tempfile::tempdir()?;
+        let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
+        let edit = Edit {
+            paths: vec!["a.rs".to_owned()],
+            attempts: None,
+        };
+        let tx = store.begin()?;
+        assert!(tx.save_session_event(&record("s1", "t1", None, edit.clone()))?);
+        assert!(!tx.save_session_event(&record("s1", "t1", None, edit.clone()))?);
+        assert!(tx.save_session_event(&record("s2", "t1", None, edit.clone()))?);
+        assert!(tx.save_session_event(&record(
+            "s1",
+            "t2",
+            Some("run"),
+            Skill {
+                name: "haydn:build".to_owned()
+            }
+        ))?);
+        assert!(tx.save_session_event(&record("", "r1", Some("run"), Report))?);
+        tx.commit()?;
+        let records = store.read()?;
+        let kinds = |session, run| -> Result<Vec<String>> {
+            Ok(records
+                .session_events(session, run, None)?
+                .iter()
+                .map(|found| format!("{}:{}", found.session, found.key))
+                .collect())
+        };
+        assert_eq!(kinds(Some("s1"), None)?, ["s1:t1", "s1:t2"]);
+        assert_eq!(kinds(Some("s1"), Some("run"))?, ["s1:t1", "s1:t2", ":r1"]);
+        assert_eq!(kinds(Some("s3"), Some("run"))?, [":r1"]);
+        assert!(kinds(Some("s3"), None)?.is_empty());
+        // Unbound records of a checkout that belong to no session.
+        let tx = store.begin()?;
+        tx.save_session_event(&record("", "a1", None, Report))?;
+        tx.commit()?;
+        let found = store.read()?.session_events(Some("s3"), None, Some("/r"))?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].event.tree.as_deref(), Some("tree"));
+        // Pruning forgets old unbound records and keeps a run's.
+        let tx = store.begin()?;
+        tx.prune_session_events(11)?;
+        tx.commit()?;
+        assert_eq!(kinds(Some("s1"), Some("run"))?, ["s1:t2", ":r1"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_store_before_format_13_upgrades_with_an_empty_event_record() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = format_1(directory.path())?;
+        assert!(
+            SqliteRunStore::new(path.clone())
+                .read()?
+                .session_events(Some("s"), None, None)?
+                .is_empty()
+        );
+        upgrade(&path)?;
+        let tx = SqliteRunStore::new(path.clone()).begin()?;
+        let edit = haydn_core::detect::Observation::Stop;
+        assert!(tx.save_session_event(&record("s", "k", None, edit))?);
+        tx.commit()?;
         Ok(())
     }
 

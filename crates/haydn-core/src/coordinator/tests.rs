@@ -60,6 +60,7 @@ struct Tables {
     expirations: BTreeMap<String, crate::artifacts::Expiration>,
     retired: BTreeMap<String, crate::artifacts::RetiredRequest>,
     compactions: Vec<(String, u64)>,
+    session_events: Vec<super::ports::SessionRecord>,
 }
 
 #[derive(Clone, Default)]
@@ -205,6 +206,28 @@ impl Records for Session {
             .count() as u32)
     }
 
+    fn session_events(
+        &self,
+        session: Option<&str>,
+        run: Option<&str>,
+        repo: Option<&str>,
+    ) -> Result<Vec<super::ports::SessionRecord>> {
+        let tables = self.tables.borrow();
+        Ok(tables
+            .session_events
+            .iter()
+            .filter(|record| {
+                Some(record.session.as_str()) == session
+                    || (record.session.is_empty()
+                        && (record.run_id.as_deref() == run && run.is_some()
+                            || record.run_id.is_none()
+                                && record.event.repo.as_deref() == repo
+                                && repo.is_some()))
+            })
+            .cloned()
+            .collect())
+    }
+
     fn last_compaction_ms(&self, run: &str) -> Result<Option<u64>> {
         let tables = self.tables.borrow();
         Ok(tables
@@ -274,6 +297,27 @@ impl Transaction for Session {
             .expirations
             .entry(expiration.digest.clone())
             .or_insert_with(|| expiration.clone());
+        Ok(())
+    }
+
+    fn save_session_event(&self, record: &super::ports::SessionRecord) -> Result<bool> {
+        let mut tables = self.tables.borrow_mut();
+        if tables
+            .session_events
+            .iter()
+            .any(|held| held.session == record.session && held.key == record.key)
+        {
+            return Ok(false);
+        }
+        tables.session_events.push(record.clone());
+        Ok(true)
+    }
+
+    fn prune_session_events(&self, before_ms: u64) -> Result<()> {
+        self.tables
+            .borrow_mut()
+            .session_events
+            .retain(|record| record.run_id.is_some() || record.event.at_ms >= before_ms);
         Ok(())
     }
 
