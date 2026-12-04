@@ -28,6 +28,10 @@ pub enum Proof {
     },
     /// The named person or role confirms it at the operator's terminal.
     Attestation { by: String },
+    /// A declared performance comparison has measurements, and Haydn ran
+    /// every one of them; a protocol that is only a rough estimate may rely
+    /// on sets the agent published (ADR 0078).
+    Comparison { comparison: String },
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -59,6 +63,8 @@ pub enum Settlement {
 pub(super) const UNVERIFIED: &str = "criterion_unverified";
 pub(super) const NEVER_FAILED: &str = "criterion_never_failed";
 pub(super) const UNATTESTED: &str = "criterion_unattested";
+pub(super) const UNMEASURED: &str = "comparison_unmeasured";
+pub(super) const AGENT_MEASURED: &str = "comparison_agent_executed";
 
 fn text(value: &str, limit: usize) -> bool {
     !value.trim().is_empty()
@@ -137,6 +143,17 @@ pub(super) fn add(
             return Ok(reject("name who attests, in 1 to 100 characters"));
         }
         Proof::Attestation { .. } => {}
+        Proof::Comparison { comparison } => {
+            if !run
+                .performance
+                .iter()
+                .any(|found| found.protocol.id == *comparison)
+            {
+                return Ok(reject(format!(
+                    "comparison {comparison} is not declared; declare its protocol with `performance protocol` first"
+                )));
+            }
+        }
     }
     run.criteria.push(Criterion {
         id: id.clone(),
@@ -332,6 +349,27 @@ fn shortfall(run: &Run, criterion: &Criterion, subject: Option<&str>) -> Option<
             let attested = subject
                 .is_some_and(|subject| criterion.attested.iter().any(|tree| tree == subject));
             (!attested).then_some(UNATTESTED)
+        }
+        Proof::Comparison { comparison } => {
+            let Some(found) = run
+                .performance
+                .iter()
+                .find(|found| found.protocol.id == *comparison)
+            else {
+                return Some(UNMEASURED);
+            };
+            if !found
+                .measurements
+                .iter()
+                .any(|recording| recording.role == crate::performance::Role::Candidate)
+            {
+                return Some(UNMEASURED);
+            }
+            (!found.protocol.rough_estimate
+                && found.measurements.iter().any(|recording| {
+                    recording.executed_by == crate::performance::ExecutedBy::Agent
+                }))
+            .then_some(AGENT_MEASURED)
         }
         Proof::Check {
             verifier,

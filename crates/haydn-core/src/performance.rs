@@ -7,9 +7,11 @@
 //! another measurement, so 10000 is unchanged and 10500 is 5% higher.
 
 mod assess;
+mod run;
 mod selection;
 #[cfg(test)]
 mod tests;
+mod verdict;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,13 +27,19 @@ pub use assess::{
     MeasurementReport, Observed, PendingReason, PopulationReport, PopulationStatus, Preference,
     Resolution, Setup, Status, assess,
 };
+pub use run::{DEFAULT_SAMPLES, Identity, MIN_SAMPLES, Turn, executed_set, schedule};
 pub use selection::{Claim, ConfirmationOutcome, Investigation, Selection, Target};
+pub use verdict::{
+    Observation, Reason, ReasonCode, Relevance, SpeedupBound, Verdict, VerdictKind, max_speedup_bp,
+    past_bound,
+};
 
 /// A ratio of equal measures, in basis points.
 pub const UNCHANGED: u64 = 10_000;
 const MAX_TEXT: usize = 2_000;
 const MAX_ITEMS: usize = 64;
 const MAX_SAMPLES: usize = 100_000;
+const MAX_ROUNDS: u32 = 200;
 
 /// What a comparison decides and how, declared before its measurements.
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -66,6 +74,57 @@ pub struct Protocol {
     #[serde(default)]
     pub rough_estimate: bool,
     pub method: Method,
+    /// How each side is configured. A new protocol must state it; one
+    /// declared before this field existed reads as absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuning: Option<Tuning>,
+    /// The declared verifier whose stdout is one measurement sample set,
+    /// which `performance run` runs on each side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measuring: Option<Measuring>,
+    /// The share of the measured path the change touches, in basis points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_share_bp: Option<u32>,
+    /// A micro measure beside the end-to-end measure it contributes to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_to_end: Option<EndToEnd>,
+    /// A Haydn-run set is noisy when the load per core at its start or end
+    /// exceeds this, in basis points; 5000 is half a busy core per core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noisy_load_per_core_bp: Option<u32>,
+}
+
+/// One line per side on how it is configured, such as build profile, flags,
+/// pools and cache state. Whether that tuning is right is the agent's
+/// judgment; Haydn checks that both sides state it.
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Tuning {
+    pub baseline: String,
+    pub candidate: String,
+    /// The configuration is what the comparison tests, so the sides may
+    /// differ.
+    #[serde(default)]
+    pub configuration_compared: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Measuring {
+    /// A verifier the run declares; it prints one measurement sample set.
+    pub verifier: String,
+    /// Samples per side, at least 5; 5 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<u32>,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EndToEnd {
+    /// The measure of the part the change touches.
+    pub micro: String,
+    /// The measure of the whole path a user waits on.
+    pub end_to_end: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -92,6 +151,11 @@ pub struct Measure {
     pub id: String,
     pub statistic: Statistic,
     pub population: Population,
+    /// The named latency series the measure is taken over, such as the
+    /// end-to-end path beside a micro measure; absent, the set's own
+    /// latencies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -260,6 +324,9 @@ pub struct MeasurementSet {
     pub counters: BTreeMap<String, u64>,
     #[serde(default)]
     pub latencies: Latencies,
+    /// Further latency samples by series name, in the protocol's unit.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub series: BTreeMap<String, Vec<u64>>,
     pub correctness: Correctness,
     /// Maintenance obligations the variant adds, such as an invalidation path.
     #[serde(default)]
@@ -269,9 +336,64 @@ pub struct MeasurementSet {
     /// Measurement sets whose data tuned this variant.
     #[serde(default)]
     pub tuned_on: Vec<String>,
+    /// Who ran the measurement. A set the agent publishes is always marked
+    /// as the agent's.
+    #[serde(default)]
+    pub executed_by: ExecutedBy,
+    /// What Haydn recorded about a run it executed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<Execution>,
 }
 
+/// Who ran a measurement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutedBy {
+    Haydn,
+    #[default]
+    Agent,
+}
+
+/// The run Haydn executed: its place in the alternation, its receipt, and
+/// the machine it ran on.
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Execution {
+    /// The alternation round, from 1; a baseline and a candidate set of one
+    /// round are a pair.
+    pub round: u32,
+    /// The attempt of the run whose receipt holds the verifier's output.
+    pub attempt_id: String,
+    pub machine: Machine,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Machine {
+    pub start: Load,
+    pub end: Load,
+    /// The approved runner's identity.
+    pub runner: String,
+    /// The container the verifier ran in.
+    pub container: String,
+}
+
+/// The one-minute load average, in thousandths, and the core count.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Load {
+    pub load_milli: u64,
+    pub cores: u32,
+}
+
+impl Load {
+    /// The load per core, in basis points.
+    pub fn per_core_bp(self) -> u64 {
+        self.load_milli.saturating_mul(10) / u64::from(self.cores.max(1))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Baseline,
@@ -343,6 +465,40 @@ pub struct Comparison {
     pub declared_ms: u64,
     #[serde(default)]
     pub measurements: Vec<Recording>,
+    /// What limits the measured number, from a separate profiling run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiter: Option<Limiter>,
+}
+
+/// What limits the measured path: one line, and the artifact of a profiling
+/// run, separate from the measuring runs, that shows it. The agent decides
+/// what the limiter is; Haydn checks that the evidence exists.
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Limiter {
+    pub statement: String,
+    pub evidence: Evidence,
+}
+
+impl Limiter {
+    pub fn validate(&self) -> Result<()> {
+        text("limiter", &self.statement)?;
+        match &self.evidence {
+            Evidence::Artifact { digest } => text("evidence digest", digest),
+            Evidence::Attempt { attempt_id } => {
+                validate_id(attempt_id).map_err(|_| "the evidence attempt is an identifier".into())
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Evidence {
+    /// A stored artifact, by digest.
+    Artifact { digest: String },
+    /// An attempt of the run whose output `haydn evidence` shows.
+    Attempt { attempt_id: String },
 }
 
 /// Where a measurement set is published and what selection needs from it.
@@ -357,6 +513,14 @@ pub struct Recording {
     pub recorded_ms: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tuned_on: Vec<String>,
+    #[serde(default)]
+    pub executed_by: ExecutedBy,
+    /// The attempt whose receipt holds the output of a set Haydn ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    /// The alternation round of a set Haydn ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
 }
 
 /// A recording and its payload as read back from the artifact store.
@@ -423,6 +587,9 @@ impl Protocol {
         )?;
         unique("criterion", self.criteria.iter().map(Criterion::id))?;
         for measure in &self.measures {
+            if let Some(series) = &measure.series {
+                validate_id(series).map_err(|_| "a series name is an identifier")?;
+            }
             if let Statistic::Percentile { p } = measure.statistic
                 && !(1..=100).contains(&p)
             {
@@ -468,6 +635,49 @@ impl Protocol {
             if equivalence.within_bp >= UNCHANGED {
                 return Err("an equivalence bound is below 10000 basis points".into());
             }
+        }
+        let Some(tuning) = &self.tuning else {
+            return Err(
+                "a protocol states how each side is configured: add `tuning` with a line for the baseline and one for the candidate"
+                    .into(),
+            );
+        };
+        text("baseline tuning", &tuning.baseline)?;
+        text("candidate tuning", &tuning.candidate)?;
+        if tuning.baseline != tuning.candidate && !tuning.configuration_compared {
+            return Err(
+                "the sides are configured differently; make the tuning equal, or set `configuration_compared` when the configuration is what is compared"
+                    .into(),
+            );
+        }
+        if let Some(measuring) = &self.measuring {
+            validate_id(&measuring.verifier)
+                .map_err(|_| "the measuring verifier is an identifier")?;
+            let floor = if self.rough_estimate { 1 } else { MIN_SAMPLES };
+            if measuring
+                .samples
+                .is_some_and(|samples| samples < floor || samples > MAX_ROUNDS)
+            {
+                return Err(
+                    format!("samples per side are between {floor} and {MAX_ROUNDS}").into(),
+                );
+            }
+        }
+        if self
+            .changed_share_bp
+            .is_some_and(|share| share == 0 || u64::from(share) > UNCHANGED)
+        {
+            return Err("the changed share is between 1 and 10000 basis points".into());
+        }
+        if let Some(path) = &self.end_to_end {
+            declared(&path.micro)?;
+            declared(&path.end_to_end)?;
+            if path.micro == path.end_to_end {
+                return Err("the micro and end-to-end measures are different measures".into());
+            }
+        }
+        if self.noisy_load_per_core_bp == Some(0) {
+            return Err("the noisy load per core is above zero".into());
         }
         if let Some(rule) = &self.confirmation {
             if rule.max_confirmations == 0 {
@@ -531,6 +741,13 @@ impl MeasurementSet {
                 return Err(format!("{name} latencies hold one sample per {name} item").into());
             }
         }
+        items("series", &self.series.keys().collect::<Vec<_>>())?;
+        for (name, samples) in &self.series {
+            validate_id(name).map_err(|_| "a series name is an identifier")?;
+            if samples.len() > MAX_SAMPLES {
+                return Err(format!("more than {MAX_SAMPLES} samples in series {name}").into());
+            }
+        }
         items("obligations", &self.obligations)?;
         for obligation in &self.obligations {
             text("obligation", obligation)?;
@@ -550,6 +767,9 @@ impl MeasurementSet {
                 return Err("an estimate's interval is inverted".into());
             }
             text("estimate method", &estimate.method)?;
+        }
+        if (self.executed_by == ExecutedBy::Haydn) != self.execution.is_some() {
+            return Err("a set Haydn ran carries its execution, and only such a set does".into());
         }
         items("tuned_on", &self.tuned_on)?;
         if let Some(missing) = self.tuned_on.iter().find(|id| !known(id)) {

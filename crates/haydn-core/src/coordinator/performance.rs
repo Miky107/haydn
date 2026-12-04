@@ -8,7 +8,8 @@ use super::{load_run, record_run};
 use crate::Result;
 use crate::artifacts::{ArtifactRecord, ArtifactReference, Availability, LIMIT, Role, digest};
 use crate::performance::{
-    Comparison, ComparisonReport, Loaded, MeasurementSet, Protocol, Recording, assess,
+    Comparison, ComparisonReport, Evidence, ExecutedBy, Limiter, Loaded, MeasurementSet, Protocol,
+    Recording, assess,
 };
 
 /// What `performance protocol` reports.
@@ -62,6 +63,19 @@ pub fn declare_protocol(
     protocol.validate()?;
     let tx = context.store.begin()?;
     let mut run = load_run(tx.as_ref(), run_id)?.ok_or("run does not exist")?;
+    if let Some(measuring) = &protocol.measuring
+        && !run.bindings.is_empty()
+        && !run
+            .bindings
+            .iter()
+            .any(|binding| binding.id == measuring.verifier)
+    {
+        return Err(format!(
+            "the measuring verifier {} is not a verifier the run's policy declares",
+            measuring.verifier
+        )
+        .into());
+    }
     let recorded = |run: &super::Run, declared_ms, replayed| ProtocolRecorded {
         schema_version: 1,
         run_id: run.id.clone(),
@@ -89,14 +103,47 @@ pub fn declare_protocol(
         protocol: protocol.clone(),
         declared_ms,
         measurements: Vec::new(),
+        limiter: None,
     });
     record_run(tx.as_ref(), context.clock, &mut run, "performance_declared")?;
     tx.commit()?;
     Ok(recorded(&run, declared_ms, false))
 }
 
-/// Publish one measurement set and index it in its comparison.
+/// Publish a set the agent measured and index it in its comparison. The
+/// set is marked as the agent's: only `performance run` marks a set as
+/// Haydn's.
 pub fn record_measurement(
+    context: RunContext<'_>,
+    artifacts: &dyn ArtifactStore,
+    run_id: &str,
+    comparison: &str,
+    set: MeasurementSet,
+) -> Result<MeasurementRecorded> {
+    if set.executed_by != ExecutedBy::Agent || set.execution.is_some() {
+        return Err(
+            "a published set is the agent's own measurement: it cannot claim to be run by Haydn; use `performance run`"
+                .into(),
+        );
+    }
+    publish(context, artifacts, run_id, comparison, set)
+}
+
+/// Publish a set Haydn ran, with the receipt of the attempt that ran it.
+pub fn record_executed(
+    context: RunContext<'_>,
+    artifacts: &dyn ArtifactStore,
+    run_id: &str,
+    comparison: &str,
+    set: MeasurementSet,
+) -> Result<MeasurementRecorded> {
+    if set.executed_by != ExecutedBy::Haydn || set.execution.is_none() {
+        return Err("a set Haydn ran is marked as run by Haydn".into());
+    }
+    publish(context, artifacts, run_id, comparison, set)
+}
+
+fn publish(
     context: RunContext<'_>,
     artifacts: &dyn ArtifactStore,
     run_id: &str,
@@ -181,6 +228,12 @@ pub fn record_measurement(
         size,
         recorded_ms,
         tuned_on: set.tuned_on,
+        executed_by: set.executed_by,
+        attempt_id: set
+            .execution
+            .as_ref()
+            .map(|execution| execution.attempt_id.clone()),
+        round: set.execution.map(|execution| execution.round),
     };
     run.performance[index].measurements.push(recording.clone());
     record_run(tx.as_ref(), context.clock, &mut run, "performance_recorded")?;
@@ -192,6 +245,179 @@ pub fn record_measurement(
         comparison: comparison.to_owned(),
         recording,
         replayed: false,
+    })
+}
+
+/// What `performance limiter` reports.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct LimiterRecorded {
+    schema_version: u32,
+    run_id: String,
+    revision: String,
+    comparison: String,
+    limiter: Limiter,
+    /// The same limiter was already recorded; nothing changed.
+    replayed: bool,
+}
+
+/// Record what limits the measured path, with the artifact of a separate
+/// profiling run that shows it. Haydn checks that the evidence exists and
+/// is not one of the comparison's measuring runs; the agent decides what
+/// the limiter is.
+pub fn record_limiter(
+    context: RunContext<'_>,
+    artifacts: &dyn ArtifactStore,
+    run_id: &str,
+    comparison: &str,
+    limiter: Limiter,
+) -> Result<LimiterRecorded> {
+    existing(context)?;
+    limiter.validate()?;
+    let tx = context.store.begin()?;
+    let mut run = load_run(tx.as_ref(), run_id)?.ok_or("run does not exist")?;
+    let index = run
+        .performance
+        .iter()
+        .position(|found| found.protocol.id == comparison)
+        .ok_or_else(|| format!("comparison {comparison} is not declared"))?;
+    match &limiter.evidence {
+        Evidence::Artifact { digest } => {
+            if artifacts.get(digest, LIMIT)?.is_none() {
+                return Err(format!("no stored artifact {digest} to point at").into());
+            }
+        }
+        Evidence::Attempt { attempt_id } => {
+            let attempt = run
+                .attempts
+                .iter()
+                .find(|attempt| attempt.id == *attempt_id)
+                .ok_or_else(|| format!("the run has no attempt {attempt_id}"))?;
+            let found = &run.performance[index];
+            let measuring = found
+                .protocol
+                .measuring
+                .as_ref()
+                .is_some_and(|measuring| measuring.verifier == attempt.binding.id)
+                || found
+                    .measurements
+                    .iter()
+                    .any(|recording| recording.attempt_id.as_deref() == Some(attempt_id));
+            if measuring {
+                return Err(
+                    "the limiter's evidence is a profiling run apart from the measuring runs; this attempt measured the comparison"
+                        .into(),
+                );
+            }
+            if attempt.receipt.is_none() {
+                return Err(format!("attempt {attempt_id} has no receipt to point at").into());
+            }
+        }
+    }
+    let replayed = run.performance[index].limiter.as_ref() == Some(&limiter);
+    if !replayed {
+        run.performance[index].limiter = Some(limiter.clone());
+        record_run(tx.as_ref(), context.clock, &mut run, "performance_limiter")?;
+        tx.commit()?;
+    }
+    Ok(LimiterRecorded {
+        schema_version: 1,
+        run_id: run.id.clone(),
+        revision: run.revision.to_string(),
+        comparison: comparison.to_owned(),
+        limiter,
+        replayed,
+    })
+}
+
+/// What `performance run` needs before it measures.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct MeasuringPlan {
+    pub verifier: String,
+    pub protocol: Protocol,
+    /// The tree the baseline side runs on.
+    pub baseline: String,
+    /// The alternation round the next set takes; rounds continue across
+    /// invocations so a baseline and a candidate set pair by round.
+    pub next_round: u32,
+}
+
+/// The measuring verifier of a declared comparison, the baseline tree and
+/// the next round.
+pub fn measuring_plan(
+    context: RunContext<'_>,
+    run_id: &str,
+    comparison: &str,
+) -> Result<MeasuringPlan> {
+    existing(context)?;
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("run does not exist")?;
+    let found = run
+        .performance
+        .iter()
+        .find(|found| found.protocol.id == comparison)
+        .ok_or_else(|| format!("comparison {comparison} is not declared"))?;
+    let verifier = found
+        .protocol
+        .measuring
+        .as_ref()
+        .map(|measuring| measuring.verifier.clone())
+        .ok_or("the protocol names no measuring verifier: add `measuring` to the protocol, or publish the sets with `performance record`")?;
+    let rounds = found
+        .measurements
+        .iter()
+        .filter_map(|recording| recording.round)
+        .max()
+        .unwrap_or(0);
+    Ok(MeasuringPlan {
+        verifier,
+        protocol: found.protocol.clone(),
+        baseline: run.baseline.clone(),
+        next_round: rounds + 1,
+    })
+}
+
+/// A finished measuring attempt: its output and where it ran.
+pub struct MeasuredAttempt {
+    pub attempt_id: String,
+    pub subject: String,
+    pub succeeded: bool,
+    pub stdout: String,
+    pub truncated: bool,
+    pub runner: String,
+    pub container: String,
+}
+
+/// What an attempt printed, read from its receipt.
+pub fn measured_attempt(
+    context: RunContext<'_>,
+    run_id: &str,
+    attempt_id: &str,
+) -> Result<MeasuredAttempt> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("run does not exist")?;
+    let attempt = run
+        .attempts
+        .iter()
+        .find(|attempt| attempt.id == attempt_id)
+        .ok_or("no such attempt")?;
+    let mut receipt = attempt
+        .receipt
+        .clone()
+        .ok_or("the measuring attempt has no receipt")?;
+    receipt.redact();
+    let output = receipt.exit().and_then(|exit| exit.stdout.as_ref());
+    Ok(MeasuredAttempt {
+        attempt_id: attempt.id.clone(),
+        subject: attempt.subject.clone(),
+        succeeded: receipt.outcome == super::Outcome::CommandSucceeded,
+        stdout: output.map(|output| output.text.clone()).unwrap_or_default(),
+        truncated: output.is_some_and(|output| output.truncated),
+        runner: attempt.runner.clone().unwrap_or_default(),
+        container: attempt
+            .execution
+            .as_ref()
+            .map(|execution| execution.execution_id.clone())
+            .unwrap_or_default(),
     })
 }
 

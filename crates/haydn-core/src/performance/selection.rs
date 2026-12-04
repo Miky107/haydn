@@ -104,7 +104,7 @@ pub enum Claim {
 }
 
 /// The measure selection ranks on.
-fn primary(protocol: &Protocol) -> Option<&Measure> {
+pub(super) fn primary(protocol: &Protocol) -> Option<&Measure> {
     let id = match (&protocol.objective, &protocol.equivalence) {
         (Objective::Speed { measure }, _) => Some(measure),
         (Objective::Maintenance, Some(equivalence)) => Some(&equivalence.measure),

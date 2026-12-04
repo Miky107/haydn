@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::selection::{Selection, select};
+use super::verdict::{self, Relevance, SpeedupBound, Verdict};
 use super::*;
 
 #[derive(Serialize, JsonSchema)]
@@ -14,6 +15,17 @@ pub struct ComparisonReport {
     pub measurements: Vec<MeasurementReport>,
     pub preferences: Vec<Preference>,
     pub selection: Selection,
+    /// Exactly one of faster, slower, no measurable difference, or
+    /// inconclusive with its reasons.
+    pub verdict: Verdict,
+    /// What limits the number, as the agent recorded it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limiter: Option<Limiter>,
+    /// The possible speedup, when the protocol declares the changed share.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speedup_bound: Option<SpeedupBound>,
+    /// The micro change as a share of the end-to-end path.
+    pub relevance: Relevance,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -32,6 +44,26 @@ pub struct MeasurementReport {
     /// Absent for a baseline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision: Option<Decision>,
+    pub executed_by: ExecutedBy,
+    /// What Haydn observed of the machine; absent for a set it did not run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineReport>,
+}
+
+/// The machine a Haydn-run set was taken on, and whether it was busy.
+#[derive(Serialize, JsonSchema)]
+pub struct MachineReport {
+    pub start: Load,
+    pub end: Load,
+    pub runner: String,
+    pub container: String,
+    pub start_load_per_core_bp: u64,
+    pub end_load_per_core_bp: u64,
+    /// The limit the protocol sets, in basis points of load per core.
+    pub limit_bp: u64,
+    /// The load per core exceeded the limit at the start or the end. This
+    /// labels the set; it widens no interval.
+    pub noisy: bool,
 }
 
 #[derive(Clone, Serialize, JsonSchema)]
@@ -208,12 +240,21 @@ pub fn assess(comparison: &Comparison, loaded: &[Loaded<'_>]) -> ComparisonRepor
         .collect();
     let preferences = preferences(protocol, loaded, &measurements);
     let selection = select(protocol, loaded, &measurements);
+    let verdict::Judged {
+        verdict,
+        relevance,
+        bound,
+    } = verdict::judge(comparison, loaded, &measurements);
     ComparisonReport {
         protocol: protocol.clone(),
         declared_ms: comparison.declared_ms,
         measurements,
         preferences,
         selection,
+        verdict,
+        limiter: comparison.limiter.clone(),
+        speedup_bound: bound,
+        relevance,
     }
 }
 
@@ -257,6 +298,8 @@ fn measurement(
                 Vec::new()
             },
             decision: candidate.then_some(Decision::Pending),
+            executed_by: item.recording.executed_by,
+            machine: None,
         };
     };
     let population = population(protocol, set);
@@ -288,6 +331,20 @@ fn measurement(
         correctness: Some(set.correctness.status),
         criteria,
         decision,
+        executed_by: set.executed_by,
+        machine: set.execution.as_ref().map(|execution| {
+            let machine = &execution.machine;
+            MachineReport {
+                start: machine.start,
+                end: machine.end,
+                runner: machine.runner.clone(),
+                container: machine.container.clone(),
+                start_load_per_core_bp: machine.start.per_core_bp(),
+                end_load_per_core_bp: machine.end.per_core_bp(),
+                limit_bp: protocol.noisy_limit_bp(),
+                noisy: verdict::noisy(protocol, machine),
+            }
+        }),
     }
 }
 
@@ -325,6 +382,15 @@ fn population(protocol: &Protocol, set: &MeasurementSet) -> PopulationReport {
 
 /// A measure's samples, sorted, or `None` when they were not recorded.
 pub(super) fn samples(measure: &Measure, set: &MeasurementSet) -> Option<Vec<u64>> {
+    if let Some(series) = &measure.series {
+        let mut samples = set
+            .series
+            .get(series)
+            .filter(|found| !found.is_empty())?
+            .clone();
+        samples.sort_unstable();
+        return Some(samples);
+    }
     let latencies = &set.latencies;
     let mut samples = match measure.population {
         Population::Succeeded if latencies.succeeded.is_empty() && set.counts.succeeded > 0 => {
@@ -368,9 +434,13 @@ fn value(protocol: &Protocol, measure: &Measure, set: &MeasurementSet) -> Measur
         measure: measure.id.clone(),
         statistic: measure.statistic,
         population: measure.population,
-        count: match measure.population {
-            Population::Succeeded => counts.succeeded,
-            Population::Finished => counts.succeeded + counts.failed,
+        count: match (&measure.series, measure.population) {
+            (Some(series), _) => set
+                .series
+                .get(series)
+                .map_or(0, |samples| samples.len() as u64),
+            (None, Population::Succeeded) => counts.succeeded,
+            (None, Population::Finished) => counts.succeeded + counts.failed,
         },
         excluded_timed_out: counts.timed_out,
         unit: protocol.latency_unit.clone(),
