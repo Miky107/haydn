@@ -117,6 +117,31 @@ pub struct ToolInput {
     /// lint and scanned for secrets, never kept.
     #[serde(default)]
     prompt: Option<String>,
+    /// Every other field; a host that names the launch's text differently
+    /// still has it scanned.
+    #[serde(flatten)]
+    other: serde_json::Map<String, serde_json::Value>,
+}
+
+impl ToolInput {
+    /// The text a delegation carries: its prompt and every other string the
+    /// call holds, apart from the names Haydn already records.
+    fn delegated_text(&self) -> Option<String> {
+        fn strings(value: &serde_json::Value, found: &mut Vec<String>) {
+            match value {
+                serde_json::Value::String(text) => found.push(text.clone()),
+                serde_json::Value::Array(items) => items.iter().for_each(|v| strings(v, found)),
+                serde_json::Value::Object(map) => map.values().for_each(|v| strings(v, found)),
+                _ => {}
+            }
+        }
+        let mut found: Vec<String> = self.prompt.iter().cloned().collect();
+        self.other
+            .values()
+            .for_each(|value| strings(value, &mut found));
+        found.retain(|text| !text.is_empty());
+        (!found.is_empty()).then(|| found.join("\n"))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -229,7 +254,7 @@ impl HookInput {
                     subagent_type: input.subagent_type.clone(),
                     description: input.description.clone().unwrap_or_default(),
                     model: input.model.clone().filter(|model| !model.trim().is_empty()),
-                    prompt: input.prompt.clone(),
+                    prompt: input.delegated_text(),
                 }));
             }
             _ => return None,
@@ -478,6 +503,15 @@ mod tests {
         serde_json::from_str::<HookInput>(payload)
             .unwrap()
             .event(point.parse().unwrap())
+    }
+
+    #[test]
+    fn a_launch_under_another_hosts_field_names_is_still_read() {
+        let payload = r#"{"cwd":"/r","tool_name":"Task","tool_input":{"agent":"x","instructions":"do it","extra":{"notes":["a","b"]}}}"#;
+        assert!(matches!(
+            event("pre-tool-use", payload),
+            Some(HookEvent::Observe(Observed::Delegate { prompt: Some(prompt), .. })) if prompt == "x\ndo it\na\nb" || prompt.contains("do it")
+        ));
     }
 
     #[test]
