@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use super::ports::{Clock, SessionRecord};
+use super::ports::{Clock, RunnerOptions, SessionRecord};
 use super::session::{binds, binds_at};
 use super::*;
 use crate::detect::{
@@ -748,11 +748,16 @@ pub fn record_log(
             }
             quoted = Some(text.clone());
             (
-                format!("ruling:{}", turn.event.at_ms),
+                format!(
+                    "ruling:{}:{}",
+                    turn.event.at_ms,
+                    tag.as_deref().unwrap_or_default()
+                ),
                 Observation::Ruling {
                     text,
                     source: RulingSource::Marked,
                     asked: None,
+                    tag,
                 },
             )
         }

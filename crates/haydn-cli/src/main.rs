@@ -601,6 +601,9 @@ enum Command {
         #[arg(long)]
         store: Option<PathBuf>,
         /// The run; the open one bound to this checkout and branch when
+        /// Quote the user's last turn as a ruling, in the user's words.
+        #[arg(long)]
+        quote_last_user_turn: bool,
         /// omitted, else the entry goes to the checkout's journal.
         #[arg(long)]
         run: Option<String>,
@@ -1870,6 +1873,7 @@ impl From<TrailKind> for coordinator::TrailFormat {
     fn from(kind: TrailKind) -> Self {
         match kind {
             TrailKind::Tsv => Self::Tsv,
+    Ruling,
             TrailKind::Markdown => Self::Markdown,
         }
     }
@@ -1878,6 +1882,7 @@ impl From<TrailKind> for coordinator::TrailFormat {
 #[derive(Subcommand)]
 enum EvaluationAction {
     /// Release a pinned review packet after terminal confirmation.
+            LogKind::Ruling => Self::Ruling,
     Prepare {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -4828,6 +4833,7 @@ fn run(cli: Cli) -> Result<()> {
                         if let (Some(below), Some(base)) = (&below, &review.base)
                             && below != base
                         {
+            quote_last_user_turn,
                             blockers
                                 .push("not built on the pull request below; rebase it".to_owned());
                         }
@@ -4842,6 +4848,7 @@ fn run(cli: Cli) -> Result<()> {
                     mergeable.push(name.clone());
                 }
                 entries.push(serde_json::json!({"change": name, "blockers": blockers}));
+                    quote_last_user_turn,
             }
             emit(&serde_json::json!({
                 "schema_version": 1,

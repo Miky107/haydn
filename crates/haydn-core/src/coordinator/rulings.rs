@@ -76,6 +76,7 @@ pub(super) fn capture(
                         text: kept,
                         source: RulingSource::Approval,
                         asked: None,
+                        tag: None,
                     },
                 ))?;
             }
@@ -92,6 +93,7 @@ pub(super) fn capture(
                             text: text.clone(),
                             source: RulingSource::Approval,
                             asked: Some(asked.clone()),
+                            tag: None,
                         },
                     ))?;
                 }
@@ -123,6 +125,9 @@ pub(super) struct Quoted {
     pub source: RulingSource,
     pub text: String,
     pub asked: Option<String>,
+    /// What the agent said the ruling is about; `unattended` and `attended`
+    /// set the mode of the run (ADR 0089).
+    pub tag: Option<String>,
 }
 
 pub(super) fn quoted(records: &dyn Records, run: &str) -> Result<Vec<Quoted>> {
@@ -135,11 +140,13 @@ pub(super) fn quoted(records: &dyn Records, run: &str) -> Result<Vec<Quoted>> {
                 text,
                 source,
                 asked,
+                tag,
             } => Some(Quoted {
                 at_ms: record.event.at_ms,
                 source,
                 text,
                 asked,
+                tag,
             }),
             _ => None,
         })
