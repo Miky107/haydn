@@ -85,11 +85,14 @@ Contents: [output size](#output-size) · [read-only facts](#read-only-facts) · 
 | Which result did each attempt give each required case, and which failing inputs are kept? | `cases [--store PATH] --run RUN_UUID [--case NAME]` |
 | Did the candidate break a case under matched conditions? | `attribute [--store PATH] --run RUN_UUID --case NAME [--verifier ID] [--candidate TREE_ID]` |
 | Keep the input that made a case fail | `keep-input [--store PATH] --run RUN_UUID --revision REV --attempt ATTEMPT_UUID --case NAME --input FILE --kind concrete\|seed\|replay_token\|reference --generator NAME [--minimized-from sha256:HEX]` |
-| Draft a PR comment, issue comment or ticket update for the operator to approve | `external draft [--store PATH] --run RUN_UUID --revision REV --request-id UUID --target pr_comment\|issue_comment\|ticket_update --target-ref REF [--body-file FILE]` |
+| Draft a PR comment, issue comment or ticket update for the operator to approve | `external draft [--store PATH] --run RUN_UUID --revision REV --request-id UUID --target pr_comment\|issue_comment\|ticket_update --target-ref REF [--body-file FILE] [--change N --thread KEY --reply fixed\|disputed --evidence COMMIT\|receipt:ATTEMPT\|path:line]` |
 | Record where you published an approved draft | `external record-published [--store PATH] --run RUN_UUID --draft DRAFT_UUID --request-id UUID --body-file FILE --url URL` |
 | What do a pull request's head, checks, base checks and open threads show? Records nothing | `change status [--repo PATH] --change OWNER/REPO#N` |
 | Which pull requests of a stack can merge in order, and what holds each | `change stack [--repo PATH] --change BOTTOM --change NEXT...` |
 | Wait until a pull request's checks finish, at most N minutes | `change watch [--repo PATH] --change N [--minutes 30]` |
+| The ordered blockers of a pull request and the one next action; records each look in the run | `change next [--repo PATH] [--store PATH] [--run RUN_UUID] --change N` |
+| Allow and record the one rerun a failing check gets on a head | `change rerun [--repo PATH] [--store PATH] [--run RUN_UUID] --change N --check NAME` |
+| Reproduce what a review thread claims: a reproduction becomes a red criterion | `change claim [--repo PATH] [--store PATH] [--run RUN_UUID] --change N --thread KEY (--attempt ID \| NAME --source FILE [--probe-file LOCAL=PATH] -- COMMAND...)` |
 | Files a check printed between evidence markers, such as screenshots | `evidence [--run RUN_UUID] [--attempt ATTEMPT_UUID] --to NEW_DIR` |
 | What did the run verify on its latest tree, and what is open, as Markdown | `report [--run RUN_UUID]` |
 | What design signals does a change show: co-change missed, new cross-module coupling, scatter, size crossings, scattered conditionals? Records nothing | `quality signals [--repo PATH] [--store PATH] [--run RUN_UUID] [--base REF] [--candidate REF]` |
@@ -188,6 +191,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 | Attest that an adversary's or judge's return came from a fresh context, when no recorded launch of the role answers for it | `interrogate record` or `interrogate verdict` with `--file FILE --reviewer-session ID --reviewer-evidence LOCATOR` |
 | Record delivery of a candidate | `deliver --run RUN_UUID --subject TREE_ID --request-id UUID` |
 | Approve the exact body of an outward write | `external approve --run RUN_UUID --draft DRAFT_UUID --digest SHA256 --request-id UUID` |
+| Approve every drafted reply in one confirmation, all or some, each by its own text | `external approve-group --run RUN_UUID` |
 | Hand a run to another store | `transfer export --run RUN_UUID --to-store STORE_ID --to NEW_PATH` |
 | Take a run handed to this store | `transfer import --from BUNDLE_PATH` |
 | Close a settled run and clean up its containers | `run archive --run RUN_UUID [--container-client PATH --container-socket PATH]` |

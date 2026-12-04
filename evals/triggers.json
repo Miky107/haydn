@@ -633,7 +633,9 @@
    "get this PR ready for merge",
    "open a stack of PRs for these slices",
    "watch the checks on PR 42",
-   "the PR checks fail, is it us or main"
+   "the PR checks fail, is it us or main",
+   "babysit this PR until it is ready to merge",
+   "keep an eye on my pull request and clear whatever blocks it"
   ],
   "should_not": [
    "ship this package to npm",

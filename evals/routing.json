@@ -134,7 +134,8 @@
  ],
  "ship": [
   "open a pull request and fix the failing CI",
-  "answer the review threads on my PR"
+  "answer the review threads on my PR",
+  "babysit this PR until it is ready to merge"
  ],
  "environment": [
   "check says no_runner",
