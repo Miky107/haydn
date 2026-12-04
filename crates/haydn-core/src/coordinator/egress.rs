@@ -35,6 +35,8 @@ pub(super) enum Send {
         label: &'static str,
         /// Files the command reads its body from.
         files: Vec<String>,
+        /// Other text that goes with it, by name.
+        also: Vec<(&'static str, String)>,
     },
 }
 
@@ -77,6 +79,7 @@ fn visit(line: &str, model_clis: &[String], found: &mut Vec<Send>, depth: usize)
                 destination: tool.to_owned(),
                 label: "prompt",
                 files: Vec::new(),
+                also: Vec::new(),
             }),
             _ => {}
         }
@@ -160,6 +163,7 @@ fn gh(command: &[String]) -> Option<Send> {
             destination: format!("gh {group} {action}{}{in_repository}", target(&words)),
             label: "body",
             files: body_files(&words),
+            also: Vec::new(),
         }),
         ["api", ..] => {
             let writes = words.iter().enumerate().any(|(at, word)| {
@@ -182,6 +186,7 @@ fn gh(command: &[String]) -> Option<Send> {
                 destination: format!("gh api {}{in_repository}", endpoint(&words)),
                 label: "body",
                 files: body_files(&words),
+                also: Vec::new(),
             })
         }
         _ => None,
@@ -279,7 +284,7 @@ type Source = (crate::egress::EgressPolicy, redact::RedactPolicy);
 
 /// The decision for `event`: `Some` denies; `None` lets it go on, after
 /// the send was scanned and recorded.
-pub(super) fn gate(
+pub(crate) fn gate(
     store: &dyn RunStore,
     observer: &Observer<'_>,
     cwd: &Path,
@@ -321,14 +326,13 @@ pub(super) fn gate(
                 destination,
                 label: "prompt",
                 files: Vec::new(),
+                // The description travels with the prompt.
+                also: (!description.is_empty())
+                    .then(|| ("description", description.clone()))
+                    .into_iter()
+                    .collect(),
             };
-            // The description travels with the prompt.
-            let text = if description.is_empty() {
-                prompt.clone()
-            } else {
-                format!("{description}\n{prompt}")
-            };
-            vec![(delegation, text)]
+            vec![(delegation, prompt.clone())]
         }
         _ => return Ok(None),
     };
@@ -385,9 +389,16 @@ fn send_all(
                 destination,
                 label,
                 files,
+                also,
                 ..
             } => {
                 let mut content = Content::text(label, text.as_str());
+                for (label, text) in also {
+                    content.units.push(scan::Unit::Text {
+                        label: (*label).to_owned(),
+                        text: text.clone(),
+                    });
+                }
                 for (path, body) in edge.read_files(cwd, &files) {
                     content.units.push(scan::Unit::Text {
                         label: path,

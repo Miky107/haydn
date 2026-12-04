@@ -481,6 +481,30 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_carries_its_prompt_for_the_edge_and_a_failed_hook_holds_a_send() {
+        let payload = r#"{"cwd":"/r","tool_name":"Task","tool_input":{"subagent_type":"x","description":"d","prompt":"do it","model":"opus"}}"#;
+        assert!(matches!(
+            event("pre-tool-use", payload),
+            Some(HookEvent::Observe(Observed::Delegate { prompt: Some(prompt), .. })) if prompt == "do it"
+        ));
+        let held = |point, raw: &str| send_held(point, raw.as_bytes()).is_some();
+        assert!(held(HookPoint::PreToolUse, payload));
+        assert!(!held(HookPoint::PostToolUse, payload));
+        for (command, send) in [
+            ("git push origin main", true),
+            ("gh pr comment 1 -b x", true),
+            ("codex exec hi", true),
+            ("git status", false),
+        ] {
+            let raw = format!(
+                r#"{{"cwd":"/r","tool_name":"Bash","tool_input":{{"command":"{command}"}}}}"#
+            );
+            assert_eq!(held(HookPoint::PreToolUse, &raw), send, "{command}");
+        }
+        assert!(!held(HookPoint::PreToolUse, "not json"));
+    }
+
+    #[test]
     fn what_the_agent_is_told_never_holds_a_secret() {
         let token = format!("{}{}", "ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6");
         for verdict in [

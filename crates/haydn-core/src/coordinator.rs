@@ -14,6 +14,8 @@ mod control;
 mod criteria;
 mod delivery;
 mod egress;
+#[cfg(test)]
+pub(crate) use egress::gate as egress_gate;
 pub use egress::is_send;
 mod evaluation;
 mod execution;
