@@ -1,0 +1,234 @@
+{
+  "since": "2026-11-27T00:00:00+00:00",
+  "hosts": {
+    "claude": {
+      "eval": {
+        "autonomous_skill_sessions": 117,
+        "command_sessions": 112,
+        "commands": {
+          "assignment": 6,
+          "cancel": 1,
+          "change": 7,
+          "check": 77,
+          "continue": 3,
+          "coordinator": 15,
+          "criterion": 69,
+          "discover": 34,
+          "environment": 5,
+          "extension": 39,
+          "history": 2,
+          "integrate": 5,
+          "integrity": 7,
+          "notes": 4,
+          "packages": 4,
+          "performance": 2,
+          "preview": 1,
+          "propose-restriction": 3,
+          "publish": 3,
+          "read-source": 3,
+          "review": 15,
+          "review-schema": 7,
+          "runs": 2,
+          "start": 70,
+          "status": 22,
+          "structural": 1,
+          "surface": 2,
+          "ticket": 4,
+          "validate-review": 7
+        },
+        "editing_sessions": 93,
+        "evaluate_sessions": 0,
+        "fact_sessions": 20,
+        "sessions": 133,
+        "skill_sessions": 117,
+        "skills": {
+          "build": {
+            "autonomous": 79,
+            "typed": 0
+          },
+          "haydn": {
+            "autonomous": 14,
+            "typed": 0
+          },
+          "plan": {
+            "autonomous": 16,
+            "typed": 0
+          },
+          "review": {
+            "autonomous": 14,
+            "typed": 0
+          }
+        },
+        "subagents": {
+          "by_type": {
+            "haydn:haydn-implementer": 24
+          },
+          "haydn": 24,
+          "other": 0
+        },
+        "typed_skill_sessions": 0
+      },
+      "real": {
+        "autonomous_skill_sessions": 13,
+        "command_sessions": 11,
+        "commands": {
+          "approve": 1,
+          "assignment": 1,
+          "attribute": 1,
+          "change": 1,
+          "check": 3,
+          "complexity": 1,
+          "continue": 1,
+          "coordinator": 1,
+          "criterion": 7,
+          "discover": 2,
+          "doctor": 1,
+          "environment": 1,
+          "evidence": 1,
+          "executable": 1,
+          "extension": 5,
+          "hook": 1,
+          "integrate": 1,
+          "integrity": 1,
+          "keep-input": 1,
+          "mentions": 1,
+          "mutants": 1,
+          "notes": 2,
+          "packages": 1,
+          "performance": 1,
+          "publish": 3,
+          "read-source": 1,
+          "report": 1,
+          "review": 1,
+          "review-schema": 1,
+          "revoke-standing": 1,
+          "runs": 2,
+          "schema": 1,
+          "setup": 1,
+          "similar": 1,
+          "start": 6,
+          "status": 4,
+          "structural": 1,
+          "surface": 2,
+          "ticket": 2,
+          "trace": 1,
+          "validate-review": 1
+        },
+        "editing_sessions": 25,
+        "evaluate_sessions": 0,
+        "fact_sessions": 4,
+        "sessions": 55,
+        "skill_sessions": 27,
+        "skills": {
+          "build": {
+            "autonomous": 15,
+            "typed": 0
+          },
+          "haydn": {
+            "autonomous": 0,
+            "typed": 5
+          },
+          "plan": {
+            "autonomous": 6,
+            "typed": 6
+          },
+          "review": {
+            "autonomous": 4,
+            "typed": 6
+          }
+        },
+        "subagents": {
+          "by_type": {
+            "(default)": 44,
+            "(other plugins)": 88,
+            "Explore": 38,
+            "fork": 4,
+            "general-purpose": 109,
+            "haydn:haydn-implementer": 3,
+            "haydn:haydn-investigator": 6
+          },
+          "haydn": 9,
+          "other": 283
+        },
+        "typed_skill_sessions": 14
+      }
+    },
+    "codex": {
+      "real": {
+        "autonomous_skill_sessions": 13,
+        "command_sessions": 0,
+        "commands": {},
+        "editing_sessions": 0,
+        "evaluate_sessions": 0,
+        "fact_sessions": 0,
+        "sessions": 38,
+        "skill_sessions": 13,
+        "skills": {
+          "build": {
+            "autonomous": 9,
+            "typed": 0
+          },
+          "haydn": {
+            "autonomous": 4,
+            "typed": 0
+          },
+          "plan": {
+            "autonomous": 11,
+            "typed": 0
+          },
+          "review": {
+            "autonomous": 1,
+            "typed": 0
+          }
+        },
+        "subagents": {
+          "by_type": {},
+          "haydn": 0,
+          "other": 0
+        },
+        "typed_skill_sessions": 0
+      }
+    },
+    "omp": {
+      "real": {
+        "autonomous_skill_sessions": 3,
+        "command_sessions": 4,
+        "commands": {
+          "notes": 1,
+          "runs": 2,
+          "status": 3
+        },
+        "editing_sessions": 8,
+        "evaluate_sessions": 0,
+        "fact_sessions": 2,
+        "sessions": 15,
+        "skill_sessions": 3,
+        "skills": {
+          "build": {
+            "autonomous": 2,
+            "typed": 0
+          },
+          "haydn": {
+            "autonomous": 2,
+            "typed": 0
+          },
+          "plan": {
+            "autonomous": 1,
+            "typed": 0
+          }
+        },
+        "subagents": {
+          "by_type": {},
+          "haydn": 0,
+          "other": 0
+        },
+        "typed_skill_sessions": 0
+      }
+    }
+  },
+  "runs": {
+    "await_approval": 9,
+    "select_verifier": 24,
+    "verified": 3
+  }
+}

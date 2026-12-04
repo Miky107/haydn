@@ -246,7 +246,8 @@ python3 scripts/package.py claude             # bundles haydn with its complexit
 python3 scripts/validate-packages.py          # core boundary, plugin source, built packages
 python3 evals/routing.py                      # each request ranks its own skill
 python3 evals/behavior.py                     # real sessions graded from tool calls; spends tokens
-for suite in conformance discovery structural complexity dependencies scope_revisions definitions repository_metrics; do
+python3 evals/usage.py --since 14d            # how your own agent sessions used Haydn
+for suite in conformance discovery structural complexity dependencies scope_revisions definitions repository_metrics usage_report; do
   HAYDN_TEST_BINARY=dist/claude/haydn/libexec/haydn PYTHONPATH=tests python3 tests/$suite.py
 done
 ```
