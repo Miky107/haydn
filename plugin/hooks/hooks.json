@@ -14,11 +14,22 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|apply_patch|Skill",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|apply_patch|Skill|AskUserQuestion",
         "hooks": [
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook post-tool-use",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook user-prompt-submit",
             "timeout": 10
           }
         ]
@@ -51,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook session-start",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook session-start --answers",
             "timeout": 30
           }
         ]

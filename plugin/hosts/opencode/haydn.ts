@@ -36,10 +36,10 @@ function once(key: string | undefined, work: () => Verdict | undefined, window =
   return { verdict, fresh: true };
 }
 
-function decide(event: "stop" | "pre-tool-use" | "post-tool-use" | "session-start", payload: Record<string, unknown>): Verdict | undefined {
+function decide(event: "stop" | "pre-tool-use" | "post-tool-use" | "user-prompt-submit" | "session-start", payload: Record<string, unknown>, answers = false): Verdict | undefined {
   const store = process.env.HAYDN_RUN_STORE;
   // `--skills`: this host reports skill loads, so a stop can say which skills a reply names unloaded.
-  const argv = ["hook", event, ...(store ? ["--store", store] : []), ...(event === "stop" ? ["--skills"] : [])];
+  const argv = ["hook", event, ...(store ? ["--store", store] : []), ...(event === "stop" ? ["--skills"] : []), ...(event === "session-start" && answers ? ["--answers"] : [])];
   const result = spawnSync(executable, argv, {
     input: JSON.stringify(payload), encoding: "utf8", timeout: 30000, env: { ...process.env, HAYDN_PLUGIN_ROOT: root },
   });
@@ -60,6 +60,8 @@ function decide(event: "stop" | "pre-tool-use" | "post-tool-use" | "session-star
 type Host = {
   session(id: string): Promise<{ main: boolean; directory: string }>;
   say(id: string, text: string, reply: boolean): Promise<unknown>;
+  // This generation reports what the user types, so an approval can be asked for in the chat.
+  answers: boolean;
 };
 
 function behaviour(host: Host) {
@@ -102,7 +104,17 @@ function behaviour(host: Host) {
       if (!main) return;
       const { verdict, fresh } = once(`${source}:${sessionID}`, () => decide("session-start", {
         cwd: directory, hook_event_name: "SessionStart", session_id: sessionID, source,
-      }), source === "startup" ? Infinity : 5000);
+      }, host.answers), source === "startup" ? Infinity : 5000);
+      if (fresh && verdict?.context) await host.say(sessionID, verdict.context, false);
+    },
+    // What the user typed, read for `approve ap-...` or `deny ap-...`; nothing else counts.
+    async answer(sessionID: string, text: string) {
+      if (text.length > 200 || !/ap-[0-9a-f]{8}/i.test(text)) return;
+      const { main, directory } = await host.session(sessionID);
+      if (!main) return;
+      const { verdict, fresh } = once(`answer:${sessionID}:${text}`, () => decide("user-prompt-submit", {
+        cwd: directory, hook_event_name: "UserPromptSubmit", session_id: sessionID, prompt: text,
+      }), 2000);
       if (fresh && verdict?.context) await host.say(sessionID, verdict.context, false);
     },
     // A main session going idle; a hold sends the reason back as the next turn.
@@ -137,6 +149,7 @@ async function setup(context: any) {
       return info;
     },
     say: (id, text) => context.session.synthetic({ sessionID: id, text, metadata: { source: "haydn" } }).catch(() => undefined),
+    answers: false,
   });
   await context.tool.hook("execute.before", async (call: any) => {
     const reason = await behave.guard(call.sessionID, call.tool, call.id, call.input ?? {});
@@ -169,8 +182,13 @@ async function server({ client, directory }: any) {
       return { main: !record?.parentID, directory };
     },
     say: (id, text, reply) => client.session.prompt({ path: { id }, body: { noReply: !reply, parts: [{ type: "text", text }] } }).catch(() => undefined),
+    answers: true,
   });
   return {
+    "chat.message": async (input: any, output: any) => {
+      const typed = (output.parts ?? []).filter((part: any) => part.type === "text" && !part.synthetic && !part.ignored);
+      await behave.answer(input.sessionID, typed.map((part: any) => part.text).join("\n"));
+    },
     "tool.execute.before": async (input: any, output: any) => {
       const reason = await behave.guard(input.sessionID, input.tool, input.callID, output.args ?? {});
       if (reason) throw new Error(reason);
