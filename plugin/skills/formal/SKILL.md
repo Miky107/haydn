@@ -1,17 +1,19 @@
 ---
 name: formal
-description: Use when work touches concurrency, retries, state machines, parsers or unsafe code and the risk is worth it. Model one property and qualify it by faults.
+description: Use when a flow, retry, state machine or concurrency risk is worth a model, or to draw its states. State the rules, check them, chart the breaks.
 ---
 
-# Model one property
+# Model a flow, state the rules, chart the breaks
 
-For concurrency, retries, state machines, parsers and unsafe code, tests reach least where a bug costs most. This is never mandatory: use it when the work touches such logic and you judge the risk worth it. `scripts/haydn` is in this skill's directory.
+Never mandatory: use it where a bug costs most and tests reach least. `scripts/haydn` is in this skill's directory; the formats and examples are in [properties](references/properties.md).
 
-1. **Pick one property** where a bug costs most and tests reach least: no lost update, a retry that terminates, a state that cannot be reached, an input the parser must reject.
-2. **Pick the tool that fits.** TLA+, Lean, an SMT verifier, or property-based tests on the real code: whichever the repository or ecosystem already uses (`haydn:principle-research-first`). Haydn knows none of them. The model must exit non-zero when the property fails and say why.
-3. **Keep it close to the code.** A model that drifts from the code proves nothing. Name the code the model abstracts, and cover that path.
-4. **Register it** as a lever (`haydn:lever`): `lever = { kind = "formal", covers = ["PATHS/THE/MODEL/ABSTRACTS"] }`, files under `levers/ID/` in the project's home (the run sees `.haydn/levers/ID/`). Run `scripts/haydn check ID`.
-5. **Qualify each property** with `scripts/haydn check ID --fault PATCH`, a patch that breaks it: drop the lock, remove the retry bound, add the forbidden transition. The model must fail on each. This is the equivalent of mutations for a model; a property no patch can break is a tautology.
-6. **Keep it fresh.** A change to a covered path reads `lever_stale`; qualify again.
+1. **Write each rule in the reader's words**, one line each, and have them agree to it. Give it a name (`no-lost-update`). Never weaken a rule to make it hold; a weaker rule is a decision to log.
+2. **Pick the tool** the repository or ecosystem uses: TLA+ with TLC, Lean, an SMT solver, property tests on the real code (`haydn:principle-research-first`). Haydn ships none: install it into the runner environment (`haydn:environment`). The tool computes the graph and violations; you write the labels.
+3. **Register it** as a lever (`haydn:lever`): `lever = { kind = "formal", covers = ["CODE/THE/MODEL/ABSTRACTS"], properties = ["no-lost-update"], chart = "states.mmd" }` with a `report` format. Files go under `levers/ID/` in the project's home (the run sees `.haydn/levers/ID/`). Removing or renaming a property is a policy change: log a decision naming it, and the operator adopts the policy.
+4. **Print one status per property** as JUnit, SARIF or metrics. A property the report skips, bounds or omits is `unchecked`: unverified, never green. Print each broken property's counterexample, and the chart, between evidence markers on stderr.
+5. **Hold delivery on each rule**: `scripts/haydn criterion add --id ID --lever LEVER --property NAME "statement"`. Quote the user's own words when they stated or approved the rule.
+6. **Qualify each property**: `scripts/haydn check LEVER --fault PATCH`, a patch that breaks it. The model must go red; a property no patch breaks is a tautology.
+7. **Each counterexample becomes a code test.** A broken property adds "the code reproduces counterexample DIGEST of NAME". Write a verifier on the real code that fails on the baseline, bind it with `scripts/haydn criterion bind --id ID --check VERIFIER` (never the model), then fix the code. A model fix does not fix code: when a property turns green and only the lever's files changed, log `haydn log --kind decision "NAME was wrong" --because "why"`.
+8. **Draw the chart for the reader**: their words for the states, the states that break a rule marked, the shortest path to each violation. Haydn stores it and `scripts/haydn report` links it.
 
-Report the property, the tool, which faults it caught, and what the model leaves out (sizes, fairness, anything abstracted away).
+Report each rule's status, each counterexample and its code test, the chart, the faults caught, what the model leaves out (sizes, fairness, abstractions) and what stayed unchecked.

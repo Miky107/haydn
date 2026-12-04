@@ -1156,7 +1156,13 @@
    "the unsafe block needs more than tests, how do we gain confidence",
    "break my model with a fault patch to show the property can fail",
    "is a formal model worth it for this reconnect logic",
-   "write a Lean proof that the state machine never skips a state"
+   "write a Lean proof that the state machine never skips a state",
+   "draw the states of this checkout flow and mark where it can go wrong",
+   "make a statechart of the retry logic",
+   "model this flow and show me the shortest path to a double charge",
+   "state the rules for the order lifecycle and check them against a model",
+   "chart the states of the reconnect loop for the product owner",
+   "the model says a property broke, turn its counterexample into a test"
   ],
   "should_not": [
    "add a unit test for this function",
@@ -1166,7 +1172,11 @@
    "summarize this paragraph",
    "translate 'good morning' to French",
    "write a unit test for the parser",
-   "explain what concurrency is"
+   "explain what concurrency is",
+   "draw the architecture of our services as a diagram",
+   "draw a flowchart of the signup page for the docs",
+   "what is a statechart",
+   "make a bar chart of weekly signups"
   ]
  }
 }
