@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::Result;
-use crate::repository::{RepositoryView, text_sources};
+use crate::repository::RepositoryView;
 
 /// The gate classes a project can declare.
 pub const CLASSES: [&str; 5] = ["tests", "ci", "lint-config", "snapshots", "gate-config"];
@@ -1146,8 +1146,8 @@ pub fn presentation(effects: &[&Effect]) -> String {
 pub fn inputs(view: &dyn RepositoryView, base: &str, candidate: &str) -> Result<Vec<Input>> {
     let changes = view.changes(base, candidate)?;
     let paths: Vec<&str> = changes.iter().map(|change| change.path.as_str()).collect();
-    let before = text_sources(view, base, &paths)?;
-    let after = text_sources(view, candidate, &paths)?;
+    let before = view.text_sources(base, &paths)?;
+    let after = view.text_sources(candidate, &paths)?;
     Ok(changes
         .iter()
         .zip(before)
@@ -1211,6 +1211,44 @@ pub fn home(view: &dyn RepositoryView) -> Result<(Policy, Approvals)> {
 /// work connects.
 pub fn case_effects(_base: &str, _candidate: &str) -> Vec<Effect> {
     Vec::new()
+}
+
+/// The report's section on gate changes: each with whether the user approved
+/// it, and the coverage. Empty when there is nothing to say: no change found
+/// and nothing left unread, or no gate file touched.
+pub fn report_text(view: &dyn RepositoryView, base: &str, candidate: &str) -> Result<String> {
+    let (policy, approvals) = home(view)?;
+    let mut found = measure(view, &policy, base, candidate)?;
+    found.effects.extend(case_effects(base, candidate));
+    let partial = found.coverage.inspected != found.coverage.hunks
+        || found.coverage.uninspected_files > 0
+        || !found.coverage.messages;
+    if found.effects.is_empty() && (!partial || found.files.is_empty()) {
+        return Ok(String::new());
+    }
+    let mut text = String::from("## Gate changes\n\n");
+    text.push_str(&format!("{}.\n\n", found.summary));
+    for effect in &found.effects {
+        let state = if approvals.covers(effect) {
+            "approved"
+        } else {
+            "awaiting the user's approval"
+        };
+        text.push_str(&format!(
+            "- [{}] {} ({state})\n",
+            effect.class,
+            effect.describe()
+        ));
+    }
+    for file in found.files.iter().filter(|file| file.uninspected.is_some()) {
+        text.push_str(&format!(
+            "- {} not inspected: {}\n",
+            file.path,
+            file.uninspected.as_deref().unwrap_or_default()
+        ));
+    }
+    text.push('\n');
+    Ok(text)
 }
 
 /// A delivery requirement for each class that has gate changes without an

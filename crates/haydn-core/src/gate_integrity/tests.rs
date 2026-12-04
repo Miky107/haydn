@@ -1,4 +1,5 @@
 use super::*;
+use crate::repository::RepositoryView;
 
 fn policy() -> Policy {
     Policy::parse(
@@ -519,4 +520,120 @@ fn the_presentation_names_each_effect_exactly() {
     let text = presentation(&effects.iter().collect::<Vec<_>>());
     assert!(text.starts_with("What it authorizes:"));
     assert!(text.contains("ci.yml: timeout 10 -> 30"));
+}
+
+struct Stub {
+    policy: &'static str,
+    approvals: Option<String>,
+    files: Vec<(&'static str, &'static str, &'static str)>,
+}
+
+impl crate::repository::SnapshotReader for Stub {
+    fn text_sources(&self, tree: &str, paths: &[&str]) -> Result<Vec<(String, Option<String>)>> {
+        Ok(paths
+            .iter()
+            .map(|path| {
+                let found = self.files.iter().find(|file| file.0 == *path);
+                let text = found.map(|file| if tree == "base" { file.1 } else { file.2 });
+                ((*path).to_owned(), text.map(str::to_owned))
+            })
+            .collect())
+    }
+}
+
+impl RepositoryView for Stub {
+    fn root(&self) -> &std::path::Path {
+        std::path::Path::new("/stub")
+    }
+    fn tree(&self, reference: &str) -> Result<String> {
+        Ok(reference.to_owned())
+    }
+    fn entries(&self, _: &str) -> Result<Vec<crate::repository::TreeEntry>> {
+        Ok(Vec::new())
+    }
+    fn blob(&self, _: &str, _: usize) -> Result<Vec<u8>> {
+        Err("none".into())
+    }
+    fn check_ref_name(&self, _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn changes(&self, _: &str, _: &str) -> Result<Vec<crate::repository::Change>> {
+        Ok(self
+            .files
+            .iter()
+            .map(|file| crate::repository::Change {
+                status: "M".to_owned(),
+                path: file.0.to_owned(),
+            })
+            .collect())
+    }
+    fn materialize(&self, _: &str, _: &std::path::Path) -> Result<()> {
+        Ok(())
+    }
+    fn gate_policy(&self) -> Result<Option<String>> {
+        Ok(Some(self.policy.to_owned()))
+    }
+    fn gate_approvals(&self) -> Result<Option<String>> {
+        Ok(self.approvals.clone())
+    }
+}
+
+fn stub() -> Stub {
+    Stub {
+        policy: "[classes]\nci = [\"ci.yml\"]\n",
+        approvals: None,
+        files: vec![("ci.yml", "timeout: 10\n", "timeout: 30\n")],
+    }
+}
+
+#[test]
+fn delivery_holds_a_class_with_an_unapproved_effect_and_names_it() {
+    let held = holds(&stub(), "base", "candidate").unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].0, "gate:ci");
+    assert!(
+        held[0].1.contains("ci.yml: timeout 10 -> 30"),
+        "{}",
+        held[0].1
+    );
+}
+
+#[test]
+fn delivery_is_not_held_once_the_exact_effect_is_approved() {
+    let mut approvals = Approvals::default();
+    approvals.approve(&[effect("ci.yml", "timeout", "10", "30")], 1);
+    let approved = Stub {
+        approvals: Some(approvals.to_text().unwrap()),
+        ..stub()
+    };
+    assert!(holds(&approved, "base", "candidate").unwrap().is_empty());
+    let mut further = approved;
+    further.files[0].2 = "timeout: 99\n";
+    assert_eq!(holds(&further, "base", "candidate").unwrap().len(), 1);
+}
+
+#[test]
+fn a_policy_that_does_not_parse_is_an_error_not_an_empty_policy() {
+    let broken = Stub {
+        policy: "[classes]\nbogus = [\"x\"]\n",
+        ..stub()
+    };
+    assert!(holds(&broken, "base", "candidate").is_err());
+}
+
+#[test]
+fn the_report_shows_each_change_with_its_approval_state_and_what_it_could_not_read() {
+    let text = report_text(&stub(), "base", "candidate").unwrap();
+    assert!(text.starts_with("## Gate changes"), "{text}");
+    assert!(
+        text.contains("[ci] ci.yml: timeout 10 -> 30 (awaiting the user's approval)"),
+        "{text}"
+    );
+    let quiet = Stub {
+        files: vec![("ci.yml", "a: 1\n", "a: 1\nb: 2\n")],
+        ..stub()
+    };
+    // Nothing found, but the commit messages were not read: say so, never "clean".
+    let text = report_text(&quiet, "base", "candidate").unwrap();
+    assert!(text.contains("commit messages not read"), "{text}");
 }

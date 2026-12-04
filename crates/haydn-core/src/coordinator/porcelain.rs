@@ -694,6 +694,11 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
         writeln!(out, "## {}", levers.trim_end())?;
         out.push('\n');
     }
+    if let Ok(view) = super::repository_for_run(context.repositories, &run)
+        && let Ok(text) = crate::gate_integrity::report_text(view.as_ref(), &run.baseline, &subject)
+    {
+        out.push_str(&text);
+    }
     writeln!(out, "## Verification\n")?;
     writeln!(out, "Candidate tree `{}`.\n", short(&subject))?;
     // The latest result of each check on this tree.
