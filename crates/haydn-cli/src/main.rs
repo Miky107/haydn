@@ -2243,10 +2243,33 @@ enum CriterionAction {
         /// waits until every set of it is Haydn's.
         #[arg(long, conflicts_with_all = ["check", "attest"])]
         comparison: Option<String>,
+        /// A formal lever whose declared property proves it: pass with
+        /// `--property`. Met when the property held on the candidate, in
+        /// the lever's report.
+        #[arg(long, requires = "property", conflicts_with_all = ["check", "attest", "comparison", "existing"])]
+        lever: Option<String>,
+        /// The property of `--lever`, as its policy declares it.
+        #[arg(long, requires = "lever")]
+        property: Option<String>,
         /// The behavior already holds, so its check need not have failed.
         #[arg(long)]
         existing: bool,
         statement: String,
+    },
+    /// Bind the criterion Haydn made from a broken property (`the code
+    /// reproduces counterexample ...`) to a verifier that runs on the
+    /// real code. It must fail before the fix and pass after it.
+    Bind {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Defaults to the only run bound to this checkout and branch.
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        id: String,
+        /// A verifier that is not the model.
+        #[arg(long)]
+        check: String,
     },
     /// Confirm that a criterion a person judges is met on one candidate.
     Attest {
@@ -4807,6 +4830,8 @@ fn run(cli: Cli) -> Result<()> {
                     require,
                     attest,
                     comparison,
+                    lever,
+                    property,
                     existing,
                     statement,
                 },
@@ -4815,6 +4840,12 @@ fn run(cli: Cli) -> Result<()> {
             let context = run_context(&records)?;
             let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
             let proof = match (check, attest, comparison) {
+                (None, None, None) if lever.is_some() && property.is_some() => {
+                    coordinator::Proof::Property {
+                        verifier: lever.unwrap_or_default(),
+                        property: property.unwrap_or_default(),
+                    }
+                }
                 (Some(verifier), None, None) => coordinator::Proof::Check {
                     verifier,
                     case,
@@ -4823,12 +4854,29 @@ fn run(cli: Cli) -> Result<()> {
                 (None, Some(by), None) => coordinator::Proof::Attestation { by },
                 (None, None, Some(comparison)) => coordinator::Proof::Comparison { comparison },
                 _ => {
-                    return Err("give --check VERIFIER, --attest WHO or --comparison ID".into());
+                    return Err(
+                        "give --check VERIFIER, --attest WHO, --comparison ID or --lever ID --property NAME"
+                            .into(),
+                    );
                 }
             };
             emit(&coordinator::add_criterion(
                 context, &run, id, statement, proof, existing,
             )?)
+        }
+        Command::Criterion {
+            action:
+                CriterionAction::Bind {
+                    store,
+                    run,
+                    id,
+                    check,
+                },
+        } => {
+            let records = run_store(store)?;
+            let context = run_context(&records)?;
+            let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
+            emit(&coordinator::bind_criterion(context, &run, id, check)?)
         }
         Command::Criterion {
             action:
@@ -4933,6 +4981,7 @@ fn run(cli: Cli) -> Result<()> {
                     (target, coordinator::Settlement::Drop { reason })
                 }
                 CriterionAction::Add { .. }
+                | CriterionAction::Bind { .. }
                 | CriterionAction::Import { .. }
                 | CriterionAction::Waive { .. } => {
                     unreachable!("handled above")
