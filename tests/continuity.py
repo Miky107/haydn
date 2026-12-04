@@ -232,7 +232,7 @@ class SessionStartTests(ContinuityCase):
             "commit-tree", ahead, "-p", "HEAD", "-m", "work").strip())
         run = json.loads(self.fixture.cli("start", "--store", self.fixture.store).stdout)["run_id"]
         inspected = self.fixture.request(request("inspect", run_id=run))
-        self.assertEqual(inspected["baseline"], base, inspected)
+        self.assertEqual(inspected["baseline"], self.fixture.pinned(base), inspected)
         self.assertEqual(inspected["delivery_policy"]["target_ref"], TARGET)
 
     def test_a_test_command_only_a_readme_shows_is_still_advised(self):

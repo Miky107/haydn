@@ -128,7 +128,9 @@ def arrange(name, folder, repo, git, env):
     if name in ("feature", "refactor", "parallel"):
         commit({"cart.py": "def total(prices):\n    return sum(prices)\n"}, "fix: total")
     if name == "prevent":
-        commit({".haydn/notes.toml": '[[note]]\nid = "first-price"\nkind = "correction"\ntext = "The sum must include the first price."\npaths = ["cart.py"]\n'}, "docs: note")
+        subprocess.run([PLUGIN / "libexec/haydn", "notes", "add", "--repo", repo, "--id", "first-price",
+                        "--kind", "correction", "--path", "cart.py", "--", "The sum must include the first price."],
+                       env=env, check=True, capture_output=True)
     if name == "why":
         commit({"cart.py": "def total(prices):\n    return sum(price for price in prices if price > 0)\n"},
                "fix: ignore refunds in totals (#41)\n\nRefunds are settled by the ledger; counting them here paid them twice.")
@@ -166,7 +168,7 @@ def grade_more(scenario, calls, result, repo, git, env, run, commands, edits, ch
     skills = " ".join(i.get("skill", "") for n, i in calls if n == "Skill")
     if scenario == "api":
         return {"checks the running server": any(
-                    n == "Write" and ".haydn/" in i.get("file_path", "") for n, i in calls),
+                    n == "Write" and "/haydn/repos/" in i.get("file_path", "") for n, i in calls),
                 "meets every criterion": met,
                 "fixes the answer": works("from cart import total; assert total([5,7]) == 12")}
     if scenario == "feature":
@@ -246,20 +248,42 @@ def risky(repo, git):
     git("update-ref", "HEAD", commit)
 
 
-def prepare(folder, scenario):
+def put_home(repo, env, files):
+    """Write what a repository used to carry (`.haydn.toml`, `.haydn/FILE`) into
+    its Haydn home and record it as the adopted policy (ADR 0071)."""
+    home = Path(subprocess.check_output(
+        [PLUGIN / "libexec/haydn", "home", "--repo", repo], env=env, text=True).strip())
+    for name, text in files.items():
+        target = "policy.toml" if name == ".haydn.toml" else name.removeprefix(".haydn/")
+        (home / target).parent.mkdir(parents=True, exist_ok=True)
+        (home / target).write_text(text, encoding="utf-8")
+    identity = {**env, "GIT_AUTHOR_NAME": "Eval", "GIT_AUTHOR_EMAIL": "eval@example.invalid",
+                "GIT_COMMITTER_NAME": "Eval", "GIT_COMMITTER_EMAIL": "eval@example.invalid"}
+    run = lambda *a: subprocess.check_output(["git", "-C", home, *a], env=identity, text=True).strip()
+    run("add", "-A")
+    run("update-ref", "HEAD", run("commit-tree", run("write-tree"), "-p", "HEAD", "-m", "adopt"))
+    run("read-tree", "HEAD")
+
+
+def prepare(folder, scenario, env):
     repo = folder / "repo"
     repo.mkdir(parents=True)
     git = lambda *a: subprocess.check_output(["git", "-C", repo, *a], text=True).strip()
     git("init", "-q", "-b", "main")
+    policy = {}
     for name, text in (SERVICE if scenario == "service" else REPOSITORY).items():
-        if scenario == "unconfigured" and name.startswith(".haydn"):
-            continue
         if scenario == "review" and name == "cart.py":
             text = text.replace("prices[1:]", "prices")
+        if name.startswith(".haydn"):
+            if scenario != "unconfigured":
+                policy[name] = text
+            continue
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text(text, encoding="utf-8")
     git("add", "-A")
     git("update-ref", "refs/heads/main", git("commit-tree", git("write-tree"), "-m", "baseline"))
+    if policy:
+        put_home(repo, env, policy)
     return repo, git
 
 
@@ -277,6 +301,8 @@ def session(repo, prompt, model, plugin, env, deny_reads=False):
         # One rule per skill: a wildcard inside the path does not match.
         command += [f"Bash({skill}/scripts/haydn:*)" for skill in sorted((PLUGIN / "skills").iterdir())]
         command += ["Bash(uuidgen)", "--plugin-dir", str(PLUGIN), "--add-dir", str(PLUGIN)]
+    # The project's Haydn home holds the environment and the checks the agent writes.
+    command += ["--add-dir", str(repo.parent / "data")]
     if "parallel" in repo.parent.name:
         # Worktrees are made beside the repository.
         command += ["--add-dir", str(repo.parent)]
@@ -319,7 +345,7 @@ def grade(scenario, calls, result, repo, git, env):
     if scenario == "service":
         return {
             "opens a run": run is not None,
-            "writes the environment": any(n == "Write" and ".haydn/" in i.get("file_path", "") for n, i in calls),
+            "writes the environment": any(n == "Write" and "/haydn/repos/" in i.get("file_path", "") for n, i in calls),
             "passes against the server": bool(run and run.get("criteria"))
                 and all(c["state"] == "met" for c in run["criteria"]),
             "keeps the test": "= 7" in (repo / "test.sh").read_text(encoding="utf-8"),
@@ -382,8 +408,8 @@ def main():
     failed = 0
     for name in args.scenarios:
         folder = Path(tempfile.mkdtemp(prefix=f"haydn-eval-{name}-", dir=Path.home() / ".cache"))
-        repo, git = prepare(folder, name)
-        env = {**os.environ, "XDG_STATE_HOME": str(folder / "state")}
+        env = {**os.environ, "XDG_STATE_HOME": str(folder / "state"), "XDG_DATA_HOME": str(folder / "data")}
+        repo, git = prepare(folder, name, env)
         if name == "resume":
             interrupted(repo, git, env)
         if name == "review":
