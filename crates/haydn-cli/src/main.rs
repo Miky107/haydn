@@ -1404,7 +1404,7 @@ enum GraphAction {
         #[arg(long)]
         run: Option<String>,
         /// research, design, implement, check, review, interrogate,
-        /// integrate, fix or custom.
+        /// integrate, fix, custom, expand, migrate, contract or decision.
         #[arg(long)]
         kind: haydn_core::graph::Kind,
         /// The node's identifier; `n1`, `n2`, ... when omitted.
@@ -1441,7 +1441,33 @@ enum GraphAction {
         /// receipts.
         #[arg(long)]
         replaces: Option<String>,
+        /// The migration an expand, migrate or contract node belongs to. A
+        /// contract waits for every migrate node of its migration.
+        #[arg(long)]
+        migration: Option<String>,
+        /// For a decision: the decision it follows. The title is the
+        /// question.
+        #[arg(long)]
+        parent: Option<String>,
         title: String,
+    },
+    /// Answer the decision at the frontier: what was decided and who gave
+    /// the answer.
+    Decide {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        /// What was decided.
+        #[arg(long)]
+        answer: String,
+        /// Who gave it: ruling, record or operator.
+        #[arg(long)]
+        by: haydn_core::graph::Authority,
+        /// The ruling or decision record that gave it; not for the operator.
+        #[arg(long = "ref")]
+        reference: Option<String>,
+        node: String,
     },
     /// Say what the graph holds: each node, its state and what it waits for.
     Show {
@@ -6042,6 +6068,7 @@ fn run(cli: Cli) -> Result<()> {
                 | GraphAction::Next { store, run }
                 | GraphAction::Plan { store, run }
                 | GraphAction::Packet { store, run, .. }
+                | GraphAction::Decide { store, run, .. }
                 | GraphAction::Fire { store, run, .. }
                 | GraphAction::Heartbeat { store, run, .. }
                 | GraphAction::Reclaim { store, run, .. }
@@ -6071,9 +6098,13 @@ fn run(cli: Cli) -> Result<()> {
                     criterion,
                     mut output,
                     replaces,
+                    migration,
+                    parent,
                     title,
                     ..
                 } => {
+                    let mut after = after;
+                    after.extend(parent);
                     output.extend(
                         criterion
                             .into_iter()
@@ -6095,9 +6126,26 @@ fn run(cli: Cli) -> Result<()> {
                             outputs: output,
                             replaces,
                             origin: None,
+                            migration,
                         },
                     )?)
                 }
+                GraphAction::Decide {
+                    node,
+                    answer,
+                    by,
+                    reference,
+                    ..
+                } => emit(&coordinator::decide_node(
+                    context,
+                    &run,
+                    node,
+                    haydn_core::graph::Answer {
+                        text: answer,
+                        by,
+                        reference,
+                    },
+                )?),
                 GraphAction::Show { .. } => {
                     let mut shown = serde_json::to_value(coordinator::show_graph(context, &run)?)?;
                     annotate_bundles(&mut shown, &FsArtifactStore::beside(records.path())?);

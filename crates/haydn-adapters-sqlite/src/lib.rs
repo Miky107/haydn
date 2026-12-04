@@ -28,7 +28,7 @@ use haydn_core::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 18;
+pub const FORMAT: u32 = 19;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -126,6 +126,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 17,
         to: 18,
         apply: format_18,
+    },
+    Step {
+        from: 18,
+        to: 19,
+        apply: format_19,
     },
 ];
 
@@ -323,6 +328,14 @@ fn format_17(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
 /// An older release would prune the records and refuse the role, so the format marks
 /// stores that may hold them.
 fn format_18(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    Ok(())
+}
+
+/// Run graph nodes of the kinds `expand`, `migrate`, `contract` and `decision` live in the
+/// run state, and a decision's answer and a migration's id with them (ADR 0100). Their tables
+/// are unchanged, but an older release would fail to read a run holding a kind it does not
+/// know, so the format marks stores that may hold them.
+fn format_19(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
     Ok(())
 }
 

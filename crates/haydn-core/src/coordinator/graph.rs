@@ -507,6 +507,28 @@ pub(super) fn fire(
             ));
         }
     }
+    if run.graph[at].kind == graph::Kind::Decision {
+        return Ok(refused(
+            run,
+            node,
+            format!("node {node} is a decision: ask it and answer it with `graph decide`"),
+            Vec::new(),
+        ));
+    }
+    if let Some(found) = graph::fog(&run.graph)
+        .into_iter()
+        .find(|found| found.node == node)
+    {
+        return Ok(refused(
+            run,
+            node,
+            format!(
+                "node {node} is in fog: decision {} is not answered yet; ask it and answer it with `graph decide`",
+                found.blocked_by.join(", ")
+            ),
+            found.blocked_by,
+        ));
+    }
     if let Some(held) = control::admission_hold(run) {
         return Ok(held);
     }
@@ -616,6 +638,14 @@ pub(super) fn done(
         Ok(at) => at,
         Err(response) => return Ok(*response),
     };
+    if run.graph[at].kind == graph::Kind::Decision {
+        return Ok(refused(
+            run,
+            node,
+            format!("node {node} is a decision: it is done when answered, with `graph decide`"),
+            Vec::new(),
+        ));
+    }
     let seen = Seen::gather(tx, run)?;
     match &run.graph[at].progress {
         Progress::Fired { .. } => {
@@ -679,6 +709,76 @@ pub(super) fn done(
     drop(seen);
     run.graph[at].progress = Progress::Done { commit };
     record_run(tx, context.clock, run, "graph_node_done")?;
+    let seen = Seen::gather(tx, run)?;
+    let after = enabled(run, &seen);
+    Ok(changed(
+        run,
+        vec![node.to_owned()],
+        Some(State::Done),
+        &before,
+        &after,
+    ))
+}
+
+/// Answer the decision at the frontier. Its parents are answered, and the
+/// answer says who gave it: a ruling, a decision record or the operator.
+pub(super) fn decide(
+    context: RunContext<'_>,
+    tx: &dyn Transaction,
+    run: &mut Run,
+    node: &str,
+    answer: graph::Answer,
+) -> Result<Response> {
+    let at = match node_at(run, node) {
+        Ok(at) => at,
+        Err(response) => return Ok(*response),
+    };
+    if run.graph[at].kind != graph::Kind::Decision {
+        return Ok(refused(
+            run,
+            node,
+            format!("node {node} is not a decision"),
+            Vec::new(),
+        ));
+    }
+    if !text(&answer.text, 1000)
+        || answer
+            .reference
+            .as_deref()
+            .is_some_and(|text_| !text(text_, 128))
+    {
+        return Ok(reject(
+            "an answer is 1 to 1000 printable characters, and its reference 1 to 128",
+        ));
+    }
+    if answer.by != graph::Authority::Operator && answer.reference.is_none() {
+        return Ok(reject(
+            "a ruling or a decision record gives the answer: name it with `--ref ID`",
+        ));
+    }
+    if !matches!(run.graph[at].progress, Progress::Open) {
+        return Ok(refused(
+            run,
+            node,
+            format!("decision {node} is already answered, failed or retired"),
+            Vec::new(),
+        ));
+    }
+    let seen = Seen::gather(tx, run)?;
+    let missing = unsatisfied(run, &seen, at);
+    if !missing.is_empty() {
+        return Ok(refused(
+            run,
+            node,
+            format!("decision {node} is not at the frontier: its parent is not answered"),
+            missing,
+        ));
+    }
+    let before = enabled(run, &seen);
+    drop(seen);
+    run.graph[at].answer = Some(answer);
+    run.graph[at].progress = Progress::Done { commit: None };
+    record_run(tx, context.clock, run, "graph_decision_answered")?;
     let seen = Seen::gather(tx, run)?;
     let after = enabled(run, &seen);
     Ok(changed(
@@ -1412,6 +1512,13 @@ pub struct NodeView {
     /// retired (ADR 0099).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundle: Option<crate::quality::Bundle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migration: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<graph::Answer>,
+    /// The unanswered decisions this node waits on; it is `in fog`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub in_fog: Vec<String>,
 }
 
 /// One integration slot and its lease.
@@ -1483,6 +1590,7 @@ pub fn show(context: RunContext<'_>, run_id: &str) -> Result<GraphView> {
     let seen = Seen::gather(records.as_ref(), &run)?;
     let now = context.clock.now_ms();
     let counts = graph::counters(&run.graph, &seen);
+    let fogged = graph::fog(&run.graph);
     let nodes = run
         .graph
         .iter()
@@ -1524,6 +1632,13 @@ pub fn show(context: RunContext<'_>, run_id: &str) -> Result<GraphView> {
                     .iter()
                     .find(|bundle| bundle.subject == format!("node:{}", node.id))
                     .cloned(),
+                migration: node.migration.clone(),
+                answer: node.answer.clone(),
+                in_fog: fogged
+                    .iter()
+                    .find(|found| found.node == node.id)
+                    .map(|found| found.blocked_by.clone())
+                    .unwrap_or_default(),
             }
         })
         .collect();
@@ -1556,10 +1671,22 @@ pub struct ReadyNode {
     pub writes: Vec<String>,
 }
 
+/// A question to ask now.
+#[derive(Serialize)]
+pub struct Question {
+    pub id: String,
+    pub question: String,
+    /// The decision it follows, already answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+}
+
 #[derive(Serialize)]
 pub struct NextReport {
     pub run_id: String,
     pub revision: String,
+    /// The decisions to ask, one at a time: their parents are answered.
+    pub decisions: Vec<Question>,
     /// Nodes the rules just created.
     pub prescribed: Vec<String>,
     /// Launch these, in this order: the critical path first, then creation
@@ -1600,9 +1727,19 @@ pub fn next(context: RunContext<'_>, run_id: &str) -> Result<NextReport> {
             writes: node.writes.clone(),
         })
         .collect();
+    let decisions = graph::frontier(&run.graph, &seen)
+        .iter()
+        .filter_map(|id| run.graph.iter().find(|node| &node.id == id))
+        .map(|node| Question {
+            id: node.id.clone(),
+            question: node.title.clone(),
+            parent: node.after.first().cloned(),
+        })
+        .collect();
     Ok(NextReport {
         run_id: run.id.clone(),
         revision: run.revision.to_string(),
+        decisions,
         prescribed,
         ready,
         held: found.held,
@@ -1724,6 +1861,15 @@ pub fn finish_node(
             agent,
         },
     )
+}
+
+pub fn decide_node(
+    context: RunContext<'_>,
+    run_id: &str,
+    node: String,
+    answer: graph::Answer,
+) -> Result<Response> {
+    super::porcelain::submit_now(context, run_id, Input::GraphDecide { node, answer })
 }
 
 pub fn fail_node(

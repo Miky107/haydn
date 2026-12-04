@@ -438,6 +438,11 @@ pub(super) enum Input {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
     },
+    /// Answer a decision whose parents are answered.
+    GraphDecide {
+        node: String,
+        answer: crate::graph::Answer,
+    },
     /// A node could not do its work. A named agent must own the node.
     GraphFail {
         node: String,

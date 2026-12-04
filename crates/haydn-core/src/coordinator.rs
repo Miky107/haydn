@@ -137,7 +137,8 @@ pub use findings::{Evidence, FindingDisposition, FindingReport, dispose_finding}
 pub use generation::generated_evidence;
 use generation::regeneration_check;
 pub use graph::{
-    GraphView, Lending, NextReport, PlanReport, ReclaimPlan, SlotsReport, add_node, fail_node,
+    GraphView, Lending, NextReport, PlanReport, ReclaimPlan, SlotsReport, add_node, decide_node,
+    fail_node,
     finish_node, fire_node, heartbeat, next, node_lease_state, packet, plan, prescribe,
     reclaim_orphans, reclaim_plan, release_slot, retire_node, show as show_graph, show_slots,
     take_slot,
@@ -1818,6 +1819,9 @@ fn submit(
                     } => graph::slot_take(context, tx.as_ref(), &mut run, &target, &agent, ttl_ms)?,
                     Input::SlotRelease { target, agent } => {
                         graph::slot_release(context, tx.as_ref(), &mut run, &target, agent)?
+                    }
+                    Input::GraphDecide { node, answer } => {
+                        graph::decide(context, tx.as_ref(), &mut run, &node, answer)?
                     }
                     Input::GraphRetire {
                         node,
