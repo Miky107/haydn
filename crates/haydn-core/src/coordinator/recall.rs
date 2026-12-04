@@ -688,13 +688,6 @@ fn note_kind(kind: Option<notes::Kind>) -> Option<&'static str> {
     })
 }
 
-/// Hypotheses nothing has settled, for `run`. Registering and closing them
-/// is ADR 0079's, which had not landed when this was written: until it does
-/// no run holds one.
-fn unresolved_hypotheses(_records: &dyn Records, _run: &str) -> Vec<String> {
-    Vec::new()
-}
-
 /// What a thread's run shows besides its status.
 struct Scanned {
     run: String,
@@ -747,11 +740,21 @@ fn scan_run(run: &Run, events: &[SessionRecord], records: &dyn Records) -> Resul
             runs: vec![run.id.clone()],
         });
     }
-    for hypothesis in unresolved_hypotheses(records, &run.id) {
+    // The hypotheses the run's own record leaves unsettled: the states
+    // delivery waits for, as `continue` reports them.
+    for view in super::hypotheses::views(records, run, None, None)?
+        .into_iter()
+        .filter(|view| view.state.unresolved())
+    {
         problems.push(Problem {
             kind: ProblemKind::UnresolvedHypothesis,
             count: 1,
-            text: hypothesis,
+            text: format!(
+                "hypothesis {} \"{}\": {}",
+                view.id,
+                view.text,
+                view.detail.as_deref().unwrap_or("no receipt after it yet")
+            ),
             runs: vec![run.id.clone()],
         });
     }
