@@ -192,25 +192,50 @@ pub(super) fn announce_reads(
     tx.commit()
 }
 
-/// Whether the standing of a cited check, rule, lever or gate rule is
-/// current, or why it is not. Bridge: the rules table and `--fault-from`
-/// (task/research-prevent) are not in this release, so a `rule:` citation
-/// cannot be qualified yet; a verifier, which a lever and a gate rule are,
-/// is qualified by `check --fault` as the report gate reads it. When the
-/// table lands, only this function changes.
-pub(super) fn cite_standing(run: &Run, cite: &str) -> Option<String> {
-    if cite.starts_with("rule:") {
-        return Some("rules_table_unavailable".to_owned());
-    }
-    let Some(binding) = run.bindings.iter().find(|binding| binding.id == cite) else {
+/// Why a cited check, rule, lever or gate rule does not stand in for a
+/// deleted claim, or `None` when its qualification is current. A verifier
+/// (a check, a lever, a gate rule's verifier) stands when `check --fault`
+/// or `--fault-from` showed it catches a mistake in this environment, and a
+/// lever also while its covered paths are unchanged. `rule:ID` cites the
+/// rules table ([ADR 0080]): the rule must be raised to a level a check
+/// enforces, and that check must stand.
+pub(super) fn cite_standing(
+    run: &Run,
+    repository: &dyn crate::repository::RepositoryView,
+    cite: &str,
+) -> Option<String> {
+    let check = match cite.strip_prefix("rule:") {
+        Some(id) => {
+            let Some(entry) = super::rules::table(run)
+                .into_iter()
+                .find(|entry| entry.rule.id() == id)
+            else {
+                return Some("rule_unknown".to_owned());
+            };
+            let rule = entry.rule;
+            if !rule.level.enforced() {
+                return Some(super::rules::RULE_NOT_RAISED.to_owned());
+            }
+            match rule.check.as_deref() {
+                Some(check) => check.to_owned(),
+                None => return Some(super::rules::RULE_UNQUALIFIED.to_owned()),
+            }
+        }
+        None => cite.to_owned(),
+    };
+    let Some(binding) = run.bindings.iter().find(|binding| binding.id == check) else {
         return Some("check_unknown".to_owned());
     };
+    let current = matches!(
+        super::report_gate::standing_of(run, repository, &check),
+        Ok((super::report_gate::Standing::Current, _))
+    );
     let stale = binding.lever.is_some()
         && matches!(
-            super::lever_gate::shortfall(run, cite, super::unmet::latest_subject(run)),
+            super::lever_gate::shortfall(run, &check, super::unmet::latest_subject(run)),
             Some(super::lever_gate::UNQUALIFIED | super::lever_gate::STALE)
         );
-    (!super::report_gate::qualified(run, cite) || stale).then(|| "check_unqualified".to_owned())
+    (!current || stale).then(|| "check_unqualified".to_owned())
 }
 
 /// Everything the run's records and trees say about its agent text.
@@ -344,7 +369,7 @@ fn scope(
             .unwrap_or_default();
         deleted.extend(rules::deleted_lines(&entry.path, &old, new));
     }
-    scope.outcome = rules::gate(&deleted, &scope.claims, &|cite| cite_standing(run, cite));
+    scope.outcome = rules::gate(&deleted, &scope.claims, &|cite| cite_standing(run, view.as_ref(), cite));
     Ok(scope)
 }
 

@@ -256,8 +256,8 @@ pub fn hint(reason: &str) -> &'static str {
         "enforceable_without_check" => {
             "The change deletes a line classified enforceable; cite what replaces it with `haydn text classify FILE:LINE --class enforceable --check ID --reason TEXT`, or keep the line."
         }
-        "check_unknown" | "check_unqualified" | "rules_table_unavailable" => {
-            "The check cited for a deleted enforceable claim has no current qualification; show it catches the mistake with `haydn check ID --fault PATCH`, or keep the line."
+        "check_unknown" | "check_unqualified" | "rule_unknown" => {
+            "The check cited for a deleted enforceable claim has no current qualification; show it catches the mistake with `haydn check ID --fault PATCH` or `--fault-from COMMIT`, or cite a rule of `haydn rules list` as `rule:ID`; else keep the line."
         }
         "metered_ceiling_reached" => {
             "Reported usage reached a run-wide ceiling; only the operator can raise it."
