@@ -335,7 +335,7 @@ class DetectorTests(unittest.TestCase):
         self.edit("src/lib.rs")
         self.assertEqual(self.stop("SECRET-REPLY")[0], "proceed")
         [row] = self.rows("stop")
-        self.assertEqual(row[6], self.fixture.git("rev-parse", "HEAD^{tree}"))
+        self.assertEqual(row[6], self.fixture.pinned(self.fixture.git("rev-parse", "HEAD^{tree}")))
         self.assertNotIn("SECRET-REPLY", json.dumps(self.rows()))
 
     def test_a_subagent_stop_is_not_recorded_or_judged(self):
@@ -350,7 +350,7 @@ class DetectorTests(unittest.TestCase):
         self.fixture.cli("report", "--store", self.fixture.store)
         [row] = self.rows("report")
         self.assertEqual((row[0], row[2]), ("", self.run))
-        self.assertEqual(row[6], self.fixture.git("rev-parse", "HEAD^{tree}"))
+        self.assertEqual(row[6], self.fixture.pinned(self.fixture.git("rev-parse", "HEAD^{tree}")))
 
     def test_recording_never_fails_the_host(self):
         self.commit()
@@ -386,6 +386,28 @@ class DetectorTests(unittest.TestCase):
             payload = self.payload("PostToolUse", cwd=str(elsewhere), tool_name="Edit",
                                    tool_input={"file_path": str(elsewhere / name)})
             self.assertEqual(self.hook("post-tool-use", payload)[0], "silent")
+
+    def home_write(self, name, tool="Write"):
+        path = str(self.fixture.home() / name)
+        result = self.fixture.cli(
+            "hook", "pre-tool-use", "--store", self.fixture.store, env=self.env,
+            payload=json.dumps(self.payload("PreToolUse", tool_name=tool, tool_input={"file_path": path})))
+        return json.loads(result.stdout) if result.stdout.strip() else None
+
+    def test_a_projects_policy_is_edited_only_as_a_proposal_of_a_run(self):
+        self.commit()
+        for tool in ("Write", "Edit", "MultiEdit"):
+            denied = self.home_write("policy.toml", tool)["hookSpecificOutput"]
+            self.assertEqual(denied["permissionDecision"], "deny", tool)
+            self.assertIn("haydn start", denied["permissionDecisionReason"])
+        nested = self.home_write("scopes/crates/a/policy.toml")["hookSpecificOutput"]
+        self.assertEqual(nested["permissionDecision"], "deny")
+        # What is not policy stays writable: notes, the environment, a lever's files.
+        for name in ("notes.toml", "environment.toml", "Containerfile", "levers/guard/check.sh"):
+            self.assertIsNone(self.home_write(name), name)
+        # Under a run the edit is a proposal the operator adopts.
+        self.open_run()
+        self.assertIsNone(self.home_write("policy.toml"))
 
     def test_a_policy_that_turns_hooks_off_keeps_the_detector_quiet(self):
         self.commit()

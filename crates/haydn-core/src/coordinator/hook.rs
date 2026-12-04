@@ -146,6 +146,17 @@ fn enforce(
             *compacted,
         );
     }
+    if let HookEvent::Edit { paths } = event
+        && let Some(path) = paths.iter().find(|path| crate::home::is_policy_path(path))
+        && !(store.exists() && active_run(store.read()?.as_ref(), cwd)?.is_some())
+    {
+        // A project's policy changes only as a proposal of a run, which the
+        // operator adopts (ADR 0071).
+        return Ok(HookVerdict::Block(format!(
+            "haydn: {} is a project's policy. An edit to it is a proposal for a run: `haydn start` first, and the operator adopts it with `haydn revise-policy --adopt-home`.",
+            path.display()
+        )));
+    }
     if !store.exists() {
         return Ok(HookVerdict::Allow);
     }
