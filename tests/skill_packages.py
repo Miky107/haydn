@@ -202,8 +202,13 @@ class WarningTests(unittest.TestCase):
         text = "Ask with AskUserQuestion, then edit with apply_patch."
         self.assertEqual(validator.foreign_tools("codex", text), ["AskUserQuestion"])
         self.assertEqual(validator.foreign_tools("claude", text), ["apply_patch"])
-        self.assertEqual(validator.foreign_tools("agents", text), ["AskUserQuestion", "apply_patch"])
+        for host in validator.UNLINTED_HOSTS:
+            self.assertEqual(validator.foreign_tools(host, text), [], host)
         self.assertEqual(validator.foreign_tools("claude", "Read the file with your own tools."), [])
+
+    def test_every_host_is_linted_or_named_as_unlinted_and_none_is_both(self):
+        self.assertEqual(set(validator.HOST_TOOLS) | set(validator.UNLINTED_HOSTS), set(validator.PACKAGES))
+        self.assertFalse(set(validator.HOST_TOOLS) & set(validator.UNLINTED_HOSTS))
 
     def test_the_skill_set_names_no_foreign_tool_today(self):
         for host in validator.HOST_TOOLS:

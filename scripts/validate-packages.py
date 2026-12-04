@@ -87,17 +87,19 @@ COMPACTION_TOKENS = {"claude": 5000}
 # Tokens are estimated from characters; four per token is the usual rule of thumb.
 CHARACTERS_PER_TOKEN = 4
 # Tool names that belong to some host and to no other: a skill packaged for a
-# host should not name another's. The names are minimum sets, taken from each
-# host's tool documentation; `agents` is the generic package and names none.
+# host should not name another's. Each table cites its source; a host with no
+# source we can cite is not linted, and the validator says so once.
 HOST_TOOLS = {
-    "claude": {"AskUserQuestion", "TodoWrite", "NotebookEdit", "WebFetch", "WebSearch", "MultiEdit",
-               "ExitPlanMode"},
-    "codex": {"apply_patch", "update_plan", "request_user_input"},
-    "cursor": {"WebSearch", "WebFetch"},
-    "omp": {"todo_write", "ask_user_question", "web_fetch"},
-    "opencode": {"apply_patch", "todo_write", "web_fetch"},
-    "agents": set(),
+    # https://code.claude.com/docs/en/tools-reference lists each of these.
+    "claude": {"AskUserQuestion", "TodoWrite", "NotebookEdit", "WebFetch", "WebSearch", "ExitPlanMode"},
+    # OpenAI's Codex prompting guide names apply_patch and update_plan:
+    # https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide
+    "codex": {"apply_patch", "update_plan"},
 }
+# Hosts packaged here with no cited source for their tool names: plugin/hosts/omp
+# and plugin/hosts/opencode only map edit, write, bash and patch (none is a
+# distinctive name), and cursor and the generic agents package document none.
+UNLINTED_HOSTS = ("cursor", "omp", "opencode", "agents")
 # Two skill descriptions whose normalized word sets overlap more than this
 # (Jaccard) compete for the same triggers. The set today peaks at 0.29
 # (principle-research-first and research); 0.35 leaves room above that.
@@ -395,6 +397,8 @@ def compaction_warning(host, name, text):
 
 def foreign_tools(host, text):
     """The tool names `text` uses that another host has and `host` lacks."""
+    if host not in HOST_TOOLS:
+        return []
     known = set().union(*HOST_TOOLS.values())
     named = {token for token in re.findall(r"[A-Za-z_]+", text) if token in known}
     return sorted(named - HOST_TOOLS[host])
@@ -724,6 +728,8 @@ def main():
     if args.marketplace:
         check_marketplace(Path(args.marketplace), version, roles)
         found.append("marketplace")
+    if skipped := [host for host in UNLINTED_HOSTS if host in PACKAGES]:
+        warn(f"hosts not linted for tool names (no cited source): {', '.join(skipped)}")
     for message in WARNINGS:
         print(f"warning: {message}", file=sys.stderr)
     print(f"Verified the core boundary, the plugin source ({listing} characters of skill listing), "
