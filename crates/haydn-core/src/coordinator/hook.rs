@@ -215,6 +215,11 @@ fn enforce(
     }
     let id = &run.id;
     if let HookEvent::Shell { command } = event {
+        if run.hooks.destructive_commands
+            && let Some(reason) = never(Some(id), command)
+        {
+            return Ok(HookVerdict::Block(reason));
+        }
         if let Some(reason) = shell_block(repositories, &run, cwd, command) {
             return Ok(HookVerdict::Block(reason));
         }
@@ -337,6 +342,9 @@ fn guard_alone(
     let HookEvent::Shell { command } = event else {
         return HookVerdict::Allow;
     };
+    if let Some(reason) = never(None, command) {
+        return HookVerdict::Block(reason);
+    }
     super::guard::assess(
         repositories,
         cwd,
@@ -346,6 +354,16 @@ fn guard_alone(
     .map_or(HookVerdict::Allow, |finding| {
         super::guard::verdict(&finding, None, false, false)
     })
+}
+
+/// A command that discards work whatever the tree holds: a forced push, a
+/// removal of the checkout or the home directory (ADR 0095).
+fn never(run: Option<&str>, command: &str) -> Option<String> {
+    let (what, instead) = destructive(command)?;
+    let prefix = run.map_or_else(String::new, |id| format!("haydn run {id}: "));
+    Some(format!(
+        "{prefix}{what} can lose work. {instead} The user can run it themselves."
+    ))
 }
 
 /// Keep in the run's trail that an unattended run was refused.
@@ -382,32 +400,21 @@ fn record_refusal(
     Ok(())
 }
 
-/// Deny a command that discards work, or publishes what was not admitted,
-/// in the checkout and branch `run` is bound to. Elsewhere the run says
-/// nothing.
+/// Deny a command that publishes what was not admitted, or that the project
+/// forbids, in the checkout and branch `run` is bound to. Elsewhere the run
+/// says nothing.
 fn shell_block(
     repositories: &dyn RepositoryProvider,
     run: &Run,
     cwd: &Path,
     command: &str,
 ) -> Option<String> {
-    if !(run.hooks.destructive_commands
-        || run.hooks.publish_admission
-        || !run.hooks.deny_commands.is_empty())
-    {
+    if !(run.hooks.publish_admission || !run.hooks.deny_commands.is_empty()) {
         return None;
     }
     let here = checkout_of(repositories, cwd)?;
     if !session::binds(run, &here) {
         return None;
-    }
-    if run.hooks.destructive_commands
-        && let Some((what, instead)) = destructive(command)
-    {
-        return Some(format!(
-            "haydn run {}: {what} can lose work. {instead} The user can run it themselves.",
-            run.id
-        ));
     }
     if let Some(denied) = run
         .hooks

@@ -61,6 +61,15 @@ fn commands(line: &str) -> Vec<Vec<String>> {
         }
     }
     commands.retain(|command| !command.is_empty());
+    // A shell given a script runs its commands too: `bash -c "git reset --hard"`.
+    let scripts: Vec<String> = commands
+        .iter()
+        .filter(|command| SCRIPT_RUNNERS.contains(&program(command)))
+        .flat_map(|command| command.iter().skip(1))
+        .filter(|word| word.contains(char::is_whitespace))
+        .cloned()
+        .collect();
+    commands.extend(scripts.iter().flat_map(|script| self::commands(script)));
     commands
 }
 
@@ -713,6 +722,11 @@ mod tests {
             Intent::Remove {
                 paths: paths(&["out", "cache"])
             }
+        );
+        // A shell given the script runs it.
+        assert_eq!(
+            one("bash -lc \"cd x && git stash drop\""),
+            Intent::StashDrop
         );
         let moved = discards("git -C ../other reset --hard");
         assert_eq!(moved[0].directories, ["../other"]);

@@ -224,6 +224,13 @@ enum Resolved {
 /// and `..` resolved, a glob cut back to the directory before it, links
 /// followed for the part that exists.
 fn resolve(word: &str, cwd: &Path, home: Option<&Path>) -> Resolved {
+    // `$HOME` is the one variable the hook can read as the shell does.
+    let word = &match (word.strip_prefix("${HOME}"), word.strip_prefix("$HOME")) {
+        (Some(rest), _) | (_, Some(rest)) if rest.is_empty() || rest.starts_with('/') => {
+            format!("~{rest}")
+        }
+        _ => word.to_owned(),
+    };
     if word.contains(['$', '`']) {
         return Resolved::Unresolved;
     }
@@ -352,7 +359,10 @@ mod tests {
         assert_eq!(at("x/../y"), Some(PathBuf::from("/w/r/y")));
         assert_eq!(at("~/q"), Some(PathBuf::from("/nowhere-home/a/q")));
         assert_eq!(at("out/*.o"), Some(PathBuf::from("/w/r/out")));
-        assert_eq!(at("$HOME/x"), None);
+        assert_eq!(at("$HOME/x"), Some(PathBuf::from("/nowhere-home/a/x")));
+        assert_eq!(at("${HOME}"), Some(PathBuf::from("/nowhere-home/a")));
+        assert_eq!(at("$HOMEX/x"), None);
+        assert_eq!(at("$OTHER/x"), None);
         assert_eq!(at("\"`pwd`\""), None);
         assert_eq!(at("~other/x"), None);
     }
