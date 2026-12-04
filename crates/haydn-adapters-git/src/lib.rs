@@ -17,7 +17,7 @@ use haydn_core::{
     Result,
     coordinator::ports::Refs,
     repository::{
-        Change, Commit, EntryKind, Listing, Located, RepositoryProvider, RepositoryView,
+        AtRisk, Change, Commit, EntryKind, Listing, Located, RepositoryProvider, RepositoryView,
         SnapshotReader, TreeEntry, Unresolved,
         UnresolvedReason::{self, *},
         text_sources, validate_path,
@@ -580,6 +580,101 @@ impl RepositoryView for Repository {
         working::working(&self.root, included)
     }
 
+    fn work_at_risk(&self, risk: &AtRisk) -> Result<Option<String>> {
+        let specs = |paths: &[String]| -> Vec<String> {
+            paths.iter().map(|path| format!(":(top){path}")).collect()
+        };
+        let listed = |head: &[&str], paths: &[String]| -> Result<Vec<u8>> {
+            let mut args: Vec<String> = head.iter().map(|word| (*word).to_owned()).collect();
+            args.push("--".into());
+            args.extend(if paths.is_empty() {
+                vec![":(top)".to_owned()]
+            } else {
+                specs(paths)
+            });
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            git(&self.root, &args, 4 * 1024 * 1024)
+        };
+        let revision = |name: &str| -> Result<bool> {
+            Ok(git_unless(
+                &self.root,
+                &["rev-parse", "--verify", "--quiet", name],
+                4096,
+                Some(1),
+            )?
+            .is_some())
+        };
+        let ahead = |args: &[&str]| -> Result<bool> {
+            Ok(!git(&self.root, args, 4096)?
+                .iter()
+                .all(u8::is_ascii_whitespace))
+        };
+        Ok(match risk {
+            AtRisk::Uncommitted { paths } => {
+                let status = listed(
+                    &["status", "--porcelain=v1", "-z", "--untracked-files=no"],
+                    paths,
+                )?;
+                let count = status.split_terminator_bytes().count();
+                (count > 0).then(|| {
+                    format!(
+                        "{count} tracked file{} with uncommitted changes",
+                        if count == 1 { "" } else { "s" }
+                    )
+                })
+            }
+            AtRisk::Untracked { paths, ignored } => {
+                let mut head = vec!["ls-files", "-z", "--others"];
+                if !ignored {
+                    head.push("--exclude-standard");
+                }
+                let found = listed(&head, paths)?;
+                let count = found.split_terminator_bytes().count();
+                (count > 0).then(|| {
+                    format!(
+                        "{count} untracked file{} no commit holds",
+                        if count == 1 { "" } else { "s" }
+                    )
+                })
+            }
+            AtRisk::Stash => revision("refs/stash")?.then(|| "stashed changes".to_owned()),
+            AtRisk::Unmerged { branch } => {
+                let name = format!("refs/heads/{branch}");
+                (branch_is_plain(branch)
+                    && revision(&name)?
+                    && ahead(&[
+                        "rev-list",
+                        "-n1",
+                        &name,
+                        "--not",
+                        &format!("--exclude={name}"),
+                        "--branches",
+                        "--remotes",
+                        "--tags",
+                        "HEAD",
+                    ])?)
+                .then(|| format!("commits on {branch} that no other branch, tag or remote has"))
+            }
+            AtRisk::Rewound { target } => {
+                if !branch_is_plain(target) {
+                    return Err("an unusual reset target".into());
+                }
+                let current = git_unless(
+                    &self.root,
+                    &["symbolic-ref", "--quiet", "HEAD"],
+                    4096,
+                    Some(1),
+                )?
+                .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned());
+                let exclude = current.map(|name| format!("--exclude={name}"));
+                let mut args = vec!["rev-list", "-n1", "HEAD", "--not", target.as_str()];
+                args.extend(exclude.as_deref());
+                args.extend(["--branches", "--remotes", "--tags"]);
+                ahead(&args)?.then(|| format!("commits that only HEAD reaches, not {target}"))
+            }
+        })
+    }
+
     fn patched(&self, base: &str, patch: &[u8]) -> Result<Listing> {
         validate_object(base)?;
         let objects = git(
@@ -1068,6 +1163,11 @@ fn run(
     } else {
         Err(format!("Git {} unavailable ({reason}): {}", args[0], detail.trim()).into())
     }
+}
+
+/// A branch name or revision that cannot pass for an option or hold a control.
+fn branch_is_plain(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('-') && !name.chars().any(char::is_control)
 }
 
 trait NulRecords {

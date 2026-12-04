@@ -209,6 +209,12 @@ pub trait RepositoryView: SnapshotReader {
     fn working_state(&self) -> Result<WorkingState> {
         Err("this repository offers no working-tree state".into())
     }
+
+    /// What `risk` would destroy in this checkout, in words, or `None` when
+    /// nothing would be lost. Read with plumbing and without writes.
+    fn work_at_risk(&self, _risk: &AtRisk) -> Result<Option<String>> {
+        Err("this repository cannot say what a command would discard".into())
+    }
 }
 
 /// A local branch as `branches` lists it.
@@ -276,6 +282,22 @@ impl WorkingState {
     pub fn dirty(&self) -> bool {
         self.head_tree.as_deref() != Some(self.working_tree.as_str())
     }
+}
+
+/// Work a command may destroy, asked of the checkout before it runs. Paths
+/// are relative to the checkout's root; none means the whole checkout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AtRisk {
+    /// Edits to tracked files, staged or not.
+    Uncommitted { paths: Vec<String> },
+    /// Files Git does not track, and the ignored ones when `ignored`.
+    Untracked { paths: Vec<String>, ignored: bool },
+    /// Entries in the stash.
+    Stash,
+    /// Commits of the branch that no other ref reaches.
+    Unmerged { branch: String },
+    /// Commits of HEAD that no other ref and no `target` reach.
+    Rewound { target: String },
 }
 
 /// One commit as the repository records it. Its message is text a person or
