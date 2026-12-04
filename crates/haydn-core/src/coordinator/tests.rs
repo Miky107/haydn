@@ -798,6 +798,7 @@ impl World {
                     subject: "main".into(),
                     input: None,
                     probe: false,
+                    selection: Vec::new(),
                 },
             },
             None,
@@ -1472,6 +1473,7 @@ fn a_replayed_reservation_charges_once() {
             subject: "main".into(),
             input: None,
             probe: false,
+            selection: Vec::new(),
         },
     };
     let bytes = serde_json::to_vec(&request).unwrap();
@@ -2828,6 +2830,7 @@ fn archive_removes_the_owned_container_and_preserves_a_replacement() {
             subject: "main".into(),
             input: None,
             probe: false,
+            selection: Vec::new(),
         },
     })
     .unwrap();

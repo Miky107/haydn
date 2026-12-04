@@ -155,6 +155,11 @@ pub(super) enum Input {
         /// the check catches it; its failure shows nothing about the change.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         probe: bool,
+        /// Run only these cases or files, through the report's `select`
+        /// template. The receipt records the narrowing, and a narrowed
+        /// receipt never satisfies a criterion (ADR 0092).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        selection: Vec<String>,
     },
     Propose {
         binding: Binding,

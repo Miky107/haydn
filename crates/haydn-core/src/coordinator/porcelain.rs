@@ -12,6 +12,12 @@ use crate::transfer::Ownership;
 /// A verifier the policy declares, or a command the repository documents.
 pub enum CheckChoice {
     Declared(String),
+    /// A declared verifier narrowed to these cases or files with its
+    /// report's `select`. The receipt records the narrowing (ADR 0092).
+    Selected {
+        verifier: String,
+        cases: Vec<String>,
+    },
     Documented {
         verifier: String,
         argv: Vec<String>,
@@ -442,7 +448,12 @@ pub fn reserve_check(
             .map(|attempt| {
                 let same = attempt.subject == subject
                     && match &check {
-                        CheckChoice::Declared(verifier) => attempt.binding.id == *verifier,
+                        CheckChoice::Declared(verifier) => {
+                            attempt.binding.id == *verifier && attempt.selection.is_empty()
+                        }
+                        CheckChoice::Selected { verifier, cases } => {
+                            attempt.binding.id == *verifier && attempt.selection == *cases
+                        }
                         CheckChoice::Documented { argv, .. } => attempt.binding.argv == *argv,
                     };
                 let idle = matches!(
@@ -482,6 +493,14 @@ pub fn reserve_check(
             subject,
             input: None,
             probe,
+            selection: Vec::new(),
+        },
+        CheckChoice::Selected { verifier, cases } => Input::Reserve {
+            verifier,
+            subject,
+            input: None,
+            probe,
+            selection: cases,
         },
         CheckChoice::Documented {
             verifier,

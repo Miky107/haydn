@@ -872,6 +872,8 @@ mod tests {
             work_mib: Some(1024),
             timeout_seconds: None,
             network: false,
+            hang_seconds: None,
+            hang_milli_cpu: None,
         };
         let flags = limit_flags(&limits);
         for expected in [

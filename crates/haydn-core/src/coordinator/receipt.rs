@@ -13,6 +13,9 @@ pub enum Outcome {
     CommandSucceeded,
     CommandFailed,
     DeadlineExceeded,
+    /// The output stood still and the process tree idled for the hang
+    /// window, so Haydn killed it (ADR 0092). Distinct from a timeout.
+    Hung,
     LaunchUnavailable,
     #[serde(rename = "outcome_unknown")]
     Unknown,
@@ -46,8 +49,16 @@ pub(super) struct Receipt {
 #[serde(untagged)]
 pub(super) enum Evidence {
     Exit(Box<Exit>),
-    Launch { argv: Vec<String>, detail: String },
-    Withdrawn { provider_execution_id: String },
+    Launch {
+        argv: Vec<String>,
+        detail: String,
+        /// Why it did not run: the environment, certainly (ADR 0092).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<crate::honest::Cause>,
+    },
+    Withdrawn {
+        provider_execution_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -71,6 +82,10 @@ pub(super) struct Exit {
     /// Absent for a container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enforcement: Option<crate::isolation::Enforcement>,
+    /// Why the command did not pass: the diff, or the environment with its
+    /// proof (ADR 0092). Absent when it passed or never finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<crate::honest::Cause>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -93,6 +108,15 @@ impl Receipt {
             for output in [&mut exit.stdout, &mut exit.stderr].into_iter().flatten() {
                 output.redact();
             }
+        }
+    }
+
+    /// Why the attempt did not pass, when it said.
+    pub fn cause(&self) -> Option<&crate::honest::Cause> {
+        match &self.evidence {
+            Evidence::Exit(exit) => exit.cause.as_ref(),
+            Evidence::Launch { cause, .. } => cause.as_ref(),
+            Evidence::Withdrawn { .. } => None,
         }
     }
 

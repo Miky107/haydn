@@ -30,6 +30,7 @@ fn reserve(world: &World, run: &str, request_id: &str, input: Option<&str>) -> R
                 subject: "main".into(),
                 input: input.map(str::to_owned),
                 probe: false,
+                selection: Vec::new(),
             },
         },
         None,

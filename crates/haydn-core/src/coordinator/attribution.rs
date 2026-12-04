@@ -558,7 +558,7 @@ fn classify(attempt: &Attempt, case: &str) -> CaseResult {
     };
     match receipt.outcome {
         Outcome::CommandSucceeded | Outcome::CommandFailed => {}
-        Outcome::DeadlineExceeded => return CaseResult::DeadlineExceeded,
+        Outcome::DeadlineExceeded | Outcome::Hung => return CaseResult::DeadlineExceeded,
         Outcome::Unknown | Outcome::Cancelled => return CaseResult::Interrupted,
         Outcome::LaunchUnavailable
         | Outcome::ScopeChangedBeforeStart

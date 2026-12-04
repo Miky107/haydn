@@ -123,6 +123,18 @@ pub struct AttemptSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enforcement: Option<Enforcement>,
     pub outcome: Outcome,
+    /// Why the check did not pass: the diff, or the environment with its
+    /// proof (ADR 0092). Absent when it passed and in older receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<crate::honest::Cause>,
+    /// What the case-level result proves: cases ran, no evidence, or "case
+    /// count unknown" when the verifier printed none. Absent in older receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_evidence: Option<crate::honest::Evidence>,
+    /// The cases or files the run was narrowed to. Empty: the verifier ran
+    /// as declared, which is all a criterion accepts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selection: Vec<String>,
     pub exit_code: Option<i32>,
     /// How the exit status was observed.
     pub exit_source: Option<String>,
@@ -375,6 +387,9 @@ pub(crate) mod tests {
             limits: None,
             enforcement: None,
             outcome: Outcome::CommandSucceeded,
+            cause: None,
+            case_evidence: None,
+            selection: Vec::new(),
             exit_code: Some(0),
             exit_source: Some("docker_inspect".into()),
             detail: None,

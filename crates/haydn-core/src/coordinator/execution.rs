@@ -186,6 +186,7 @@ pub(super) fn launch(
             execution_id,
             snapshot: snapshot.path().to_owned(),
             deadline_exceeded: false,
+            hung: false,
             supervisor_pid: None,
         };
         if let Err(error) = record_execution(
@@ -343,6 +344,10 @@ pub fn supervise(
             .wait_for_deadline(&execution.execution_id)?
         {
             execution.deadline_exceeded = true;
+            execution.hung = executor
+                .backend
+                .hung(&execution.execution_id)
+                .unwrap_or(false);
             let recorded = record_execution(
                 store,
                 context.clock,
@@ -603,6 +608,11 @@ pub(super) fn observe_execution(
                 isolation: attempt.isolation(),
                 evidence: Evidence::Launch {
                     argv: attempt.binding.argv.clone(),
+                    cause: crate::honest::classify(&crate::honest::Facts {
+                        launch_failure: Some(&error),
+                        ..Default::default()
+                    })
+                    .filter(|_| outcome == Outcome::LaunchUnavailable),
                     detail: error.to_string(),
                 },
             });
@@ -705,7 +715,9 @@ fn exit_receipt(
     logs: Option<&(Output, Output)>,
     enforcement: Option<crate::isolation::Enforcement>,
 ) -> Receipt {
-    let outcome = if execution.deadline_exceeded {
+    let outcome = if execution.hung {
+        Outcome::Hung
+    } else if execution.deadline_exceeded {
         Outcome::DeadlineExceeded
     } else if exit_code == 0 {
         Outcome::CommandSucceeded
@@ -718,6 +730,26 @@ fn exit_receipt(
         attempt.binding.case_report.as_ref().map(|report| {
             report.observe(logs.map(|(stdout, _)| stdout), execution.deadline_exceeded)
         });
+    let cause = (outcome == Outcome::CommandFailed).then(|| {
+        let text = logs
+            .map(|(stdout, stderr)| format!("{}\n{}", stdout.text(), stderr.text()))
+            .unwrap_or_default();
+        let produced_cases =
+            attempt
+                .binding
+                .report
+                .as_ref()
+                .zip(logs)
+                .is_some_and(|(report, (stdout, _))| {
+                    crate::reports::case_results(report.format, &stdout.text()).is_some()
+                });
+        crate::honest::classify(&crate::honest::Facts {
+            exit_code: Some(exit_code),
+            case_results: produced_cases,
+            output: &text,
+            ..Default::default()
+        })
+    });
     Receipt {
         attempt_id: attempt.id.clone(),
         subject: attempt.subject.clone(),
@@ -743,6 +775,7 @@ fn exit_receipt(
                 .filter(|_| attempt.isolation() == Some(crate::isolation::Isolation::Container))
                 .map(|resources| resources.limits()),
             enforcement,
+            cause: cause.flatten(),
         })),
     }
 }

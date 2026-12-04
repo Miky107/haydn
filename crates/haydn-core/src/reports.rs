@@ -60,6 +60,11 @@ pub struct Binding {
     /// (`check --fault`) goes stale when one of them changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
+    /// How to select cases with the verifier's own flag: the words appended
+    /// to its argv once per case, `{case}` replaced by the name. Without it
+    /// a rerun of failing cases reruns the whole verifier (ADR 0092).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub select: Vec<String>,
 }
 
 /// A parsed report.
@@ -103,6 +108,16 @@ pub fn failure_lines(format: Format, text: &str, bars: &Bars) -> Vec<String> {
             "the output does not parse as {}: {error}",
             format.as_str()
         )],
+    }
+}
+
+/// The case-level result a report text carries, when its format has cases
+/// and the text holds them. SARIF and LCOV carry none.
+pub fn case_results(format: Format, text: &str) -> Option<cases::Results> {
+    match parse(format, text).ok()? {
+        Report::Metrics(report) => report.results().cloned(),
+        Report::Junit(report) => Some(report.results().clone()),
+        Report::Sarif(_) | Report::Lcov(_) => None,
     }
 }
 

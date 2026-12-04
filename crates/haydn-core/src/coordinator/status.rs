@@ -1078,6 +1078,7 @@ impl Line<'_> {
                     subject: "SUBJECT_TREE".to_owned(),
                     input: None,
                     probe: false,
+                    selection: Vec::new(),
                 },
             )?,
         })

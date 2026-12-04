@@ -290,6 +290,19 @@ fn attempt_section(run: &Run, history: &History, attempt: &Attempt) -> Result<At
         limits: exit.and_then(|exit| exit.limits),
         enforcement: exit.and_then(|exit| exit.enforcement.clone()),
         outcome: receipt.outcome,
+        cause: receipt.cause().cloned(),
+        case_evidence: exit.map(|exit| {
+            let results = attempt
+                .binding
+                .report
+                .as_ref()
+                .zip(exit.stdout.as_ref())
+                .and_then(|(report, stdout)| {
+                    crate::reports::case_results(report.format, &stdout.text)
+                });
+            crate::honest::assess(results.as_ref(), None)
+        }),
+        selection: attempt.selection.clone(),
         exit_code: exit.map(|exit| exit.exit_code),
         exit_source: exit.map(|exit| exit.source.clone()),
         detail: match &receipt.evidence {

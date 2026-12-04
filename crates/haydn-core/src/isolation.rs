@@ -183,6 +183,14 @@ pub struct Resources {
     /// its receipt says the network was open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<bool>,
+    /// Seconds a run's output may stay still while its process tree idles
+    /// before Haydn kills it as hung (ADR 0092); 300 without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hang_seconds: Option<u32>,
+    /// The CPU, in thousandths of one CPU, under which a silent process
+    /// tree counts as idle; 100 (0.1 CPU) without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hang_milli_cpu: Option<u32>,
 }
 
 impl Resources {
@@ -197,6 +205,16 @@ impl Resources {
                 self.timeout_seconds,
                 max.timeout_seconds.unwrap_or(0),
                 "timeout_seconds",
+            ),
+            (
+                self.hang_seconds,
+                max.hang_seconds.unwrap_or(0),
+                "hang_seconds",
+            ),
+            (
+                self.hang_milli_cpu,
+                max.hang_milli_cpu.unwrap_or(0),
+                "hang_milli_cpu",
             ),
         ] {
             if let Some(value) = value
@@ -218,6 +236,8 @@ impl Resources {
             work_mib: self.work_mib,
             timeout_seconds: self.timeout_seconds,
             network: self.network.unwrap_or(false),
+            hang_seconds: self.hang_seconds,
+            hang_milli_cpu: self.hang_milli_cpu,
         }
     }
 }
@@ -238,6 +258,11 @@ pub struct Limits {
     /// The network was open to the run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub network: bool,
+    /// The hang rule's quiet window and idle threshold, when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hang_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hang_milli_cpu: Option<u32>,
 }
 
 impl Limits {
@@ -252,6 +277,8 @@ impl Limits {
         work_mib: None,
         timeout_seconds: None,
         network: false,
+        hang_seconds: None,
+        hang_milli_cpu: None,
     };
     /// The most any declaration can ask for.
     pub const MAX: Self = Self {
@@ -261,6 +288,8 @@ impl Limits {
         work_mib: Some(16384),
         timeout_seconds: Some(3600),
         network: true,
+        hang_seconds: Some(3600),
+        hang_milli_cpu: Some(1000),
     };
 
     pub fn describe(&self) -> String {
@@ -277,7 +306,22 @@ impl Limits {
         if self.network {
             text.push_str(", the network open");
         }
+        if let Some(seconds) = self.hang_seconds {
+            text.push_str(&format!(", hung after {seconds} quiet seconds"));
+        }
         text
+    }
+
+    /// The hang rule this run is held to.
+    pub fn hang_policy(&self) -> crate::honest::HangPolicy {
+        crate::honest::HangPolicy {
+            seconds: self
+                .hang_seconds
+                .unwrap_or(crate::honest::HangPolicy::SECONDS),
+            milli_cpu: self
+                .hang_milli_cpu
+                .unwrap_or(crate::honest::HangPolicy::MILLI_CPU),
+        }
     }
 }
 

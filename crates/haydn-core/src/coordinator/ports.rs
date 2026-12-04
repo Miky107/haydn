@@ -280,6 +280,12 @@ pub trait ExecutionBackend {
     /// Wait up to the backend deadline. `true` means the deadline passed before the command exited.
     fn wait_for_deadline(&self, execution_id: &str) -> Result<bool>;
     fn stop_after_timeout(&self, execution_id: &str) -> Result<()>;
+    /// Whether the wait ended because the process hung (its output stood
+    /// still while its process tree idled), not because time ran out.
+    /// Only meaningful after `wait_for_deadline` returned `true`.
+    fn hung(&self, _execution_id: &str) -> Result<bool> {
+        Ok(false)
+    }
     /// Ask the provider to stop a cancelled execution. `Ok` is its acknowledgment, not an exit.
     fn request_stop(&self, execution_id: &str) -> Result<()> {
         self.stop_after_timeout(execution_id)

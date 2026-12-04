@@ -410,6 +410,10 @@ struct Attempt {
     /// evidence about the change.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     probe: bool,
+    /// The cases or files this run was narrowed to, recorded as a fact: a
+    /// narrowed receipt never satisfies a criterion (ADR 0092).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    selection: Vec<String>,
 }
 
 impl Attempt {
@@ -445,6 +449,9 @@ struct Execution {
     execution_id: String,
     snapshot: PathBuf,
     deadline_exceeded: bool,
+    /// The runner killed the process as hung, not as out of time (ADR 0092).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hung: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     supervisor_pid: Option<u32>,
 }
@@ -1902,7 +1909,7 @@ fn reserve(
     context: RunContext<'_>,
     tx: &dyn Transaction,
     run: &mut Run,
-    selection: Input,
+    selection_input: Input,
 ) -> Result<Response> {
     if run
         .attempts
@@ -1914,7 +1921,7 @@ fn reserve(
             "settle the existing attempt before reserving another",
         ));
     }
-    let requested = match &selection {
+    let requested = match &selection_input {
         Input::Reserve { verifier, .. } => verifier,
         Input::Propose { binding, .. } => &binding.id,
         _ => unreachable!(),
@@ -1931,12 +1938,14 @@ fn reserve(
     }
     let repo = repository_for_run(context.repositories, run)?;
     let mut replay = None;
-    let (binding, subject, source, probe) = match selection {
+    let mut selection = Vec::new();
+    let (binding, subject, source, probe) = match selection_input {
         Input::Reserve {
             verifier,
             subject,
             input,
             probe,
+            selection: narrowed,
         } => {
             if let Some(digest) = &input
                 && !run
@@ -1965,7 +1974,24 @@ fn reserve(
                     "requested verifier is unavailable in the selected policy",
                 ));
             };
-            (binding.clone(), subject, ".haydn.toml".to_owned(), probe)
+            let mut binding = binding.clone();
+            if !narrowed.is_empty() {
+                let select = binding
+                    .report
+                    .as_ref()
+                    .map(|report| report.select.clone())
+                    .unwrap_or_default();
+                let Some(argv) = crate::honest::selected_argv(&binding.argv, &select, &narrowed)
+                else {
+                    return Ok(refuse(
+                        Disposition::Pending,
+                        "the verifier declares no way to select cases; add `select = [\"--only\", \"{case}\"]` (its own flag) to its `report` in .haydn.toml",
+                    ));
+                };
+                binding.argv = argv;
+                selection = narrowed;
+            }
+            (binding, subject, ".haydn.toml".to_owned(), probe)
         }
         Input::Propose {
             binding,
@@ -2073,6 +2099,7 @@ fn reserve(
         automatic: false,
         environment: None,
         probe,
+        selection,
     });
     record_run(tx, context.clock, run, "reserved")?;
     if standing::consume(run).is_some() {
