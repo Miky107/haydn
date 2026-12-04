@@ -4,6 +4,7 @@ mod assignments;
 mod attribution;
 mod automatic;
 mod chat_approval;
+mod context;
 mod continuation;
 mod control;
 mod criteria;

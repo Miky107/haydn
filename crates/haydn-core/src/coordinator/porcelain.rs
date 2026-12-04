@@ -48,62 +48,9 @@ fn find_run(
     named: Option<String>,
     reading: bool,
 ) -> Result<String> {
-    if let Some(run) = named {
-        return Ok(run);
-    }
-    let none = || "no run is open for this checkout and branch; open one with `start`";
-    if !context.store.exists() {
-        return Err(none().into());
-    }
-    let here = context
-        .repositories
-        .open(directory)?
-        .checkout()?
-        .ok_or("this directory is not a checkout")?;
-    let records = context.store.read()?;
-    let mut bound = Vec::new();
-    let mut finished: Option<(u64, String)> = None;
-    for run in hook::eligible_runs(records.as_ref())? {
-        let delivered = unmet::delivered(&run);
-        let worked = super::assignments::worked_in(&run, &here).is_some();
-        if !(session::binds(&run, &here) || worked) {
-            continue;
-        }
-        if !delivered {
-            bound.push(run.id);
-        } else {
-            let renewed = run.lease.map_or(0, |lease| lease.renewed_at_ms());
-            if finished
-                .as_ref()
-                .is_none_or(|(latest, _)| renewed >= *latest)
-            {
-                finished = Some((renewed, run.id));
-            }
-        }
-    }
-    // A checkout detached to let `integrate` move its branch still works
-    // the run it was bound to.
-    if bound.is_empty() && here.branch.is_none() {
-        for run in hook::eligible_runs(records.as_ref())? {
-            let same = run
-                .checkout
-                .as_ref()
-                .is_some_and(|bound| bound.path == here.path);
-            if same && !unmet::delivered(&run) {
-                bound.push(run.id);
-            }
-        }
-    }
-    match bound.as_slice() {
-        [run] => Ok(run.clone()),
-        // Reading a delivered run's outcome is still useful.
-        [] if reading => finished.map(|(_, run)| run).ok_or_else(|| none().into()),
-        [] => Err(none().into()),
-        several => Err(format!(
-            "several runs are bound to this branch; name one with --run: {}",
-            several.join(", ")
-        )
-        .into()),
+    match named {
+        Some(run) => Ok(run),
+        None => super::context::resolve(context, directory, reading),
     }
 }
 
