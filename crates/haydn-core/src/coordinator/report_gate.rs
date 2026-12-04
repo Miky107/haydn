@@ -1259,6 +1259,7 @@ pub(super) fn ratchet(
 
 /// Record what `verifier` did on `faulted`, the candidate `subject` with the
 /// patch of digest `patch_digest` applied.
+#[allow(clippy::too_many_arguments)]
 pub fn qualify_instrument(
     context: RunContext<'_>,
     run_id: &str,
