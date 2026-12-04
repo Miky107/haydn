@@ -163,7 +163,7 @@ fn integrate(
         repositories: &provider,
         ..world.context()
     };
-    super::super::integrate(context, refs, run, assignment, commit, request_id).unwrap()
+    super::super::integrate(context, refs, run, assignment, commit, request_id, None).unwrap()
 }
 
 fn blocker(response: &Response) -> serde_json::Value {

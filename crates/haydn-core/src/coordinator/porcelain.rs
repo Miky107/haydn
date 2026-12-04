@@ -62,10 +62,15 @@ fn find_run(
 
 /// Send one transition at the run's current revision.
 pub(super) fn submit_now(context: RunContext<'_>, run_id: &str, input: Input) -> Result<Response> {
-    let revision = {
-        let records = context.store.read()?;
-        let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
-        run.revision.to_string()
+    // `--if-revision` names the revision the caller saw; a different one
+    // writes nothing and answers `stale` (ADR 0097).
+    let revision = match context.if_revision {
+        Some(revision) => revision.to_owned(),
+        None => {
+            let records = context.store.read()?;
+            let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+            run.revision.to_string()
+        }
     };
     let request = Request::Submit {
         schema_version: 1,

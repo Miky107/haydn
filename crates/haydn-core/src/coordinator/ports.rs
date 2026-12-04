@@ -13,6 +13,8 @@ pub struct RunContext<'a> {
     pub repositories: &'a dyn RepositoryProvider,
     pub ids: &'a dyn Ids,
     pub clock: &'a dyn Clock,
+    /// `--if-revision`: the run revision the caller saw (ADR 0097).
+    pub if_revision: Option<&'a str>,
 }
 
 /// Source of fresh identifiers for runs, attempts, checkpoints, evaluations and deliveries.

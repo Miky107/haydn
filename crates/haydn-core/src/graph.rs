@@ -41,6 +41,10 @@ pub struct GraphPolicy {
     /// Default 1.5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequential_below: Option<f64>,
+    /// How long a fire or a slot lease lives without its owner's activity,
+    /// as `90s`, `30m` or `2h`. Default 30m (ADR 0097).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_ttl: Option<String>,
 }
 
 impl GraphPolicy {
@@ -51,6 +55,14 @@ impl GraphPolicy {
     pub fn max_concurrent(&self) -> usize {
         self.max_concurrent
             .map_or(DEFAULT_MAX_CONCURRENT, |limit| limit.clamp(1, 64) as usize)
+    }
+
+    /// The lease TTL in milliseconds.
+    pub fn lease_ttl_ms(&self) -> u64 {
+        self.lease_ttl
+            .as_deref()
+            .and_then(|text| crate::lease::parse_duration(text).ok())
+            .unwrap_or(crate::lease::DEFAULT_TTL_MS)
     }
 
     pub fn sequential_below(&self) -> f64 {
@@ -70,6 +82,10 @@ impl GraphPolicy {
             .is_some_and(|value| !value.is_finite() || !(1.0..=64.0).contains(&value))
         {
             return Err("[graph] sequential_below is a number from 1 to 64".to_owned());
+        }
+        if let Some(text) = &self.lease_ttl {
+            crate::lease::parse_duration(text)
+                .map_err(|why| format!("[graph] lease_ttl: {why}"))?;
         }
         Ok(())
     }
@@ -324,6 +340,10 @@ pub enum Progress {
         agent: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         family: Option<String>,
+        /// What the agent holds while it works (ADR 0097). Absent on a node
+        /// fired before leases existed, which then never expires.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lease: Option<crate::lease::Lease>,
     },
     /// Its required receipts were checked.
     Done {
@@ -1907,6 +1927,7 @@ mod tests {
             Progress::Fired {
                 agent: "x".to_owned(),
                 family: None,
+                lease: None,
             },
         );
         assert_eq!(state_of(&nodes, &seen, "b"), State::Dormant);
@@ -1943,6 +1964,7 @@ mod tests {
             Progress::Fired {
                 agent: "x".to_owned(),
                 family: None,
+                lease: None,
             },
         );
         seen.criteria
@@ -1962,6 +1984,7 @@ mod tests {
             Progress::Fired {
                 agent: "x".to_owned(),
                 family: None,
+                lease: None,
             },
         );
         let seen = Seen::default();
@@ -2163,6 +2186,7 @@ mod tests {
             Progress::Fired {
                 agent: "x".to_owned(),
                 family: None,
+                lease: None,
             },
         );
         let found = ready(&nodes, &Seen::default(), open());
@@ -2740,24 +2764,34 @@ mod tests {
         let tuned = GraphPolicy {
             max_concurrent: Some(5),
             sequential_below: Some(2.0),
+            lease_ttl: None,
         };
         assert_eq!((tuned.max_concurrent(), tuned.sequential_below()), (5, 2.0));
         for bad in [
             GraphPolicy {
                 max_concurrent: Some(0),
                 sequential_below: None,
+                lease_ttl: None,
             },
             GraphPolicy {
                 max_concurrent: Some(65),
                 sequential_below: None,
+                lease_ttl: None,
             },
             GraphPolicy {
                 max_concurrent: None,
                 sequential_below: Some(0.5),
+                lease_ttl: None,
             },
             GraphPolicy {
                 max_concurrent: None,
                 sequential_below: Some(f64::NAN),
+                lease_ttl: None,
+            },
+            GraphPolicy {
+                max_concurrent: None,
+                sequential_below: None,
+                lease_ttl: Some("soon".to_owned()),
             },
         ] {
             assert!(bad.check().is_err());

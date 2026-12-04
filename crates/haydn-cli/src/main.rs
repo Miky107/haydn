@@ -56,9 +56,19 @@ struct Cli {
     /// by default; a larger document is also kept as an artifact by digest.
     #[arg(long, global = true)]
     full: bool,
+    /// Write to the run only while it is at this revision. Another revision
+    /// writes nothing and exits with code 3, so a loser of a race is not a
+    /// failure (ADR 0097).
+    #[arg(long, global = true, value_name = "REVISION")]
+    if_revision: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
+
+/// The exit code of a write that lost a race.
+const EXIT_REVISION_CONFLICT: i32 = haydn_core::lease::EXIT_REVISION_CONFLICT;
+
+static IF_REVISION: OnceLock<Option<String>> = OnceLock::new();
 
 #[derive(Subcommand)]
 enum Command {
@@ -201,6 +211,10 @@ enum Command {
         commit: String,
         #[arg(long)]
         request_id: String,
+        /// The agent integrating. It holds the target's slot, which the run
+        /// requires once it has several integrators (`graph slot take`).
+        #[arg(long)]
+        agent: Option<String>,
     },
     /// Inspect an explicitly selected run and candidate from this repository.
     Handoff {
@@ -600,6 +614,9 @@ enum Command {
         /// it an agent summary, unverified, until a record or a commit confirms it.
         #[arg(long)]
         source: Option<String>,
+        /// The agent writing it; the entry renews the leases it holds.
+        #[arg(long)]
+        agent: Option<String>,
         #[arg(long)]
         store: Option<PathBuf>,
         /// The run; the open one bound to this checkout and branch when
@@ -1253,6 +1270,41 @@ enum PublishAction {
 }
 
 #[derive(Subcommand)]
+enum SlotAction {
+    /// Take the slot of a target branch with a lease. Another holder, live or
+    /// in grace, refuses; the same holder taking it again changes nothing.
+    Take {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        agent: String,
+        /// The lease TTL; the policy's `[graph] lease_ttl` when omitted.
+        #[arg(long)]
+        ttl: Option<String>,
+        target: String,
+    },
+    /// Release a slot. A named agent must hold it.
+    Release {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        agent: Option<String>,
+        target: String,
+    },
+    /// The slots held and the integrators the run recorded.
+    Show {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum GraphAction {
     /// Add a node: its kind, what it reads and writes, what it waits for and
     /// how big it is. The nodes it depends on are inferred from reads and
@@ -1332,7 +1384,10 @@ enum GraphAction {
         run: Option<String>,
         node: String,
     },
-    /// Bind an enabled node to the agent that launches it.
+    /// Bind an enabled node to the agent that launches it and grant it a
+    /// lease. The agent's activity renews the lease; a lease that stays
+    /// silent past its TTL and grace is orphaned and `reclaim` returns the
+    /// node. Firing again as the same agent changes nothing.
     Fire {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -1343,7 +1398,46 @@ enum GraphAction {
         /// The model family it runs on, when the node names one.
         #[arg(long)]
         family: Option<String>,
+        /// This node's lease TTL, such as `90s`, `30m` or `2h`; the policy's
+        /// `[graph] lease_ttl` (30m) when omitted.
+        #[arg(long)]
+        ttl: Option<String>,
+        /// The worktree the agent works in, kept for a later reclaim.
+        #[arg(long)]
+        worktree: Option<String>,
         node: String,
+    },
+    /// Renew a node's lease. Only its owner can.
+    Heartbeat {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        agent: String,
+        node: String,
+    },
+    /// Return an orphaned node (past its lease and grace) to enabled, or
+    /// every orphaned node and slot with `--all`. It names the previous
+    /// owner, its last event and its worktree, and deletes nothing.
+    Reclaim {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        /// Say what would be reclaimed and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Every orphaned node and slot.
+        #[arg(long, conflicts_with = "node")]
+        all: bool,
+        /// A node, or `slot:TARGET`.
+        node: Option<String>,
+    },
+    /// The integration slot of a target branch (ADR 0097).
+    Slot {
+        #[command(subcommand)]
+        action: SlotAction,
     },
     /// Finish a node once its receipts exist; it names the missing ones
     /// otherwise.
@@ -1355,6 +1449,9 @@ enum GraphAction {
         /// The commit an implement or fix node is done on.
         #[arg(long)]
         commit: Option<String>,
+        /// The agent finishing it; refused unless it owns the node.
+        #[arg(long)]
+        agent: Option<String>,
         node: String,
     },
     /// Record that a node could not do its work, then replan.
@@ -1363,6 +1460,9 @@ enum GraphAction {
         store: Option<PathBuf>,
         #[arg(long)]
         run: Option<String>,
+        /// The agent giving up; refused unless it owns the node.
+        #[arg(long)]
+        agent: Option<String>,
         node: String,
         reason: String,
     },
@@ -4191,6 +4291,7 @@ fn run_context(store: &SqliteRunStore) -> Result<RunContext<'_>> {
         repositories: &git::GitRepositories,
         ids: &system::RandomIds,
         clock: clock()?,
+        if_revision: IF_REVISION.get().and_then(|revision| revision.as_deref()),
     })
 }
 
@@ -4198,6 +4299,7 @@ fn main() {
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     concise::configure(&matches, cli.full);
+    let _ = IF_REVISION.set(cli.if_revision.clone());
     if let Err(error) = run(cli) {
         eprintln!("haydn: {error}");
         std::process::exit(1);
@@ -4453,15 +4555,17 @@ fn run(cli: Cli) -> Result<()> {
             assignment,
             commit,
             request_id,
+            agent,
         } => {
             let store = run_store(store)?;
-            emit(&coordinator::integrate(
+            emit_transition(&coordinator::integrate(
                 run_context(&store)?,
                 &git::GitRefs,
                 &run,
                 &assignment,
                 &commit,
                 &request_id,
+                agent.as_deref(),
             )?)
         }
         Command::Handoff {
@@ -5069,9 +5173,16 @@ fn run(cli: Cli) -> Result<()> {
                 | GraphAction::Plan { store, run }
                 | GraphAction::Packet { store, run, .. }
                 | GraphAction::Fire { store, run, .. }
+                | GraphAction::Heartbeat { store, run, .. }
+                | GraphAction::Reclaim { store, run, .. }
                 | GraphAction::Done { store, run, .. }
                 | GraphAction::Fail { store, run, .. }
                 | GraphAction::Retire { store, run, .. } => (store.clone(), run.clone()),
+                GraphAction::Slot { action } => match action {
+                    SlotAction::Take { store, run, .. }
+                    | SlotAction::Release { store, run, .. }
+                    | SlotAction::Show { store, run } => (store.clone(), run.clone()),
+                },
                 GraphAction::Rules => return Ok(()),
             };
             let records = run_store(store)?;
@@ -5098,7 +5209,7 @@ fn run(cli: Cli) -> Result<()> {
                             .into_iter()
                             .map(|id| haydn_core::graph::Output::Criterion { id }),
                     );
-                    emit(&coordinator::add_node(
+                    emit_transition(&coordinator::add_node(
                         context,
                         &run,
                         haydn_core::graph::Proposal {
@@ -5127,20 +5238,64 @@ fn run(cli: Cli) -> Result<()> {
                     node,
                     agent,
                     family,
+                    ttl,
+                    worktree,
                     ..
-                } => emit(&coordinator::fire_node(context, &run, node, agent, family)?),
-                GraphAction::Done { node, commit, .. } => emit(&coordinator::finish_node(
+                } => emit_transition(&coordinator::fire_node(
+                    context,
+                    &run,
+                    node,
+                    agent,
+                    family,
+                    coordinator::Lending { ttl, worktree },
+                )?),
+                GraphAction::Heartbeat { node, agent, .. } => {
+                    emit(&coordinator::heartbeat(context, &run, &node, &agent)?)
+                }
+                GraphAction::Reclaim {
+                    dry_run, all, node, ..
+                } => {
+                    if node.is_none() && !all {
+                        return Err("name a node, or sweep the run with --all".into());
+                    }
+                    if dry_run {
+                        emit(&coordinator::reclaim_plan(context, &run, node.as_deref())?)
+                    } else {
+                        emit_transition(&coordinator::reclaim_orphans(context, &run, node)?)
+                    }
+                }
+                GraphAction::Slot { action } => match action {
+                    SlotAction::Take {
+                        target, agent, ttl, ..
+                    } => {
+                        emit_transition(&coordinator::take_slot(context, &run, target, agent, ttl)?)
+                    }
+                    SlotAction::Release { target, agent, .. } => {
+                        emit_transition(&coordinator::release_slot(context, &run, target, agent)?)
+                    }
+                    SlotAction::Show { .. } => emit(&coordinator::show_slots(context, &run)?),
+                },
+                GraphAction::Done {
+                    node,
+                    commit,
+                    agent,
+                    ..
+                } => emit_transition(&coordinator::finish_node(
                     context,
                     &git::GitRefs,
                     &run,
                     node,
                     commit,
+                    agent,
                 )?),
-                GraphAction::Fail { node, reason, .. } => {
-                    emit(&coordinator::fail_node(context, &run, node, reason)?)
-                }
+                GraphAction::Fail {
+                    node,
+                    reason,
+                    agent,
+                    ..
+                } => emit_transition(&coordinator::fail_node(context, &run, node, reason, agent)?),
                 GraphAction::Retire { node, reason, .. } => {
-                    emit(&coordinator::retire_node(context, &run, node, reason)?)
+                    emit_transition(&coordinator::retire_node(context, &run, node, reason)?)
                 }
                 GraphAction::Rules => Ok(()),
             }
@@ -5219,6 +5374,7 @@ fn run(cli: Cli) -> Result<()> {
             hypothesis,
             quote_last_user_turn,
             source,
+            agent,
             store,
             run,
         } => {
@@ -5238,6 +5394,7 @@ fn run(cli: Cli) -> Result<()> {
                     hypothesis,
                     quote_last_user_turn,
                     source,
+                    agent,
                 },
                 &|directory| git::snapshot_working_tree(directory).ok(),
             )?)
@@ -6392,6 +6549,15 @@ fn transfer(action: TransferAction) -> Result<()> {
 /// Whether a `start` response opened a run.
 fn output_started(fields: &serde_json::Map<String, serde_json::Value>) -> bool {
     fields.get("disposition").and_then(|value| value.as_str()) == Some("accepted")
+}
+
+/// Print a transition's answer, then exit 3 when it lost a revision race.
+fn emit_transition(response: &coordinator::Response) -> Result<()> {
+    emit(response)?;
+    if response.is_stale() {
+        std::process::exit(EXIT_REVISION_CONFLICT);
+    }
+    Ok(())
 }
 
 /// Every visible command path, such as `evaluate prepare`.

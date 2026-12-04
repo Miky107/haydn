@@ -87,6 +87,12 @@ pub(super) enum Request {
         request_id: String,
         assignment_id: String,
         commit: String,
+        /// The agent integrating; it holds the target's slot (ADR 0097).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        /// The run revision the caller saw; a different one writes nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        if_revision: Option<String>,
     },
     /// Hold new admissions, launches, integrations and deliveries of the run (ADR 0042).
     /// Only the local operator releases the hold.
@@ -408,17 +414,44 @@ pub(super) enum Input {
         agent: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         family: Option<String>,
+        /// The lease's TTL in milliseconds; the policy's when absent (ADR 0097).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ttl_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<String>,
     },
-    /// Finish a node, once its receipts exist.
+    /// Finish a node, once its receipts exist. A named agent must own the node.
     GraphDone {
         node: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         commit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
-    /// A node could not do its work.
+    /// A node could not do its work. A named agent must own the node.
     GraphFail {
         node: String,
         reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+    },
+    /// Return an orphaned node or slot to the run, or every one of them.
+    GraphReclaim {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
+    /// Take the integration slot of a target branch.
+    SlotTake {
+        target: String,
+        agent: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ttl_ms: Option<u64>,
+    },
+    /// Release the slot of a target branch. A named agent must hold it.
+    SlotRelease {
+        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     /// Withdraw a node nothing waits for.
     GraphRetire {

@@ -126,8 +126,10 @@ pub use findings::{Evidence, FindingDisposition, FindingReport, dispose_finding}
 pub use generation::generated_evidence;
 use generation::regeneration_check;
 pub use graph::{
-    GraphView, NextReport, PlanReport, add_node, fail_node, finish_node, fire_node, next, packet,
-    plan, prescribe, retire_node, show as show_graph,
+    GraphView, Lending, NextReport, PlanReport, ReclaimPlan, SlotsReport, add_node, fail_node,
+    finish_node, fire_node, heartbeat, next, node_lease_state, packet, plan, prescribe,
+    reclaim_orphans, reclaim_plan, release_slot, retire_node, show as show_graph, show_slots,
+    take_slot,
 };
 pub use honest_gate::{
     Section as HonestSection, latest_results, quarantine_case, quarantined,
@@ -377,6 +379,12 @@ struct Run {
     /// The run's codelet graph, in creation order (ADR 0077).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     graph: Vec<crate::graph::Node>,
+    /// The integration slots held, one per target branch (ADR 0097).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    locks: Vec<crate::lease::Lock>,
+    /// The agents that fired an integrate node or took a slot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    integrators: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -1413,6 +1421,8 @@ fn submit(
                 handoff: discovery.handoff,
                 graph_policy: discovery.graph,
                 graph: Vec::new(),
+                locks: Vec::new(),
+                integrators: Vec::new(),
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {
@@ -1749,12 +1759,37 @@ fn submit(
                         node,
                         agent,
                         family,
-                    } => graph::fire(context, tx.as_ref(), &mut run, &node, &agent, family)?,
-                    Input::GraphDone { node, commit } => {
-                        graph::done(context, tx.as_ref(), &mut run, &node, commit)?
+                        ttl_ms,
+                        worktree,
+                    } => graph::fire(
+                        context,
+                        tx.as_ref(),
+                        &mut run,
+                        &node,
+                        &agent,
+                        family,
+                        graph::Grant { ttl_ms, worktree },
+                    )?,
+                    Input::GraphDone {
+                        node,
+                        commit,
+                        agent,
+                    } => graph::done(context, tx.as_ref(), &mut run, &node, commit, agent)?,
+                    Input::GraphFail {
+                        node,
+                        reason,
+                        agent,
+                    } => graph::fail(context, tx.as_ref(), &mut run, &node, reason, agent)?,
+                    Input::GraphReclaim { node } => {
+                        graph::reclaim(context, tx.as_ref(), &mut run, node.as_deref())?
                     }
-                    Input::GraphFail { node, reason } => {
-                        graph::fail(context, tx.as_ref(), &mut run, &node, reason)?
+                    Input::SlotTake {
+                        target,
+                        agent,
+                        ttl_ms,
+                    } => graph::slot_take(context, tx.as_ref(), &mut run, &target, &agent, ttl_ms)?,
+                    Input::SlotRelease { target, agent } => {
+                        graph::slot_release(context, tx.as_ref(), &mut run, &target, agent)?
                     }
                     Input::GraphRetire { node, reason } => {
                         graph::retire(context, tx.as_ref(), &mut run, &node, reason)?

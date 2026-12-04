@@ -5,7 +5,7 @@
 //! observations those rules take, and writes the result back under the
 //! run's writer boundary.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::criteria::Criterion;
 use super::opening::{Asked, opening, proved};
@@ -13,6 +13,7 @@ use super::ports::{Refs, SessionRecord};
 use super::*;
 use crate::detect::{EntryKind, Observation};
 use crate::graph::{self, Halt, Limits, Node, Outcome, Progress, State};
+use crate::lease::{self, Activity, Claim, Lease, Lock, Reading};
 
 /// What a refused graph transition names.
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -39,6 +40,36 @@ pub(super) struct GraphChange {
     /// Nodes the transition enabled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub newly_enabled: Vec<String>,
+    /// What a reclaim took back, and where the previous owner left its work.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovered: Vec<Recovery>,
+    /// The integration slot a transition took or released.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
+}
+
+/// What a reclaim records of the owner it took a node or slot from.
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+pub struct Recovery {
+    /// `node:ID` or `slot:TARGET`.
+    pub subject: String,
+    pub previous_owner: String,
+    pub lease: Reading,
+    /// What the owner last did in the run, and when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event: Option<LastEvent>,
+    /// The worktree it worked in. Reclaim deletes nothing: start from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    /// The commit HEAD names in that worktree, when it can be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_head: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+pub struct LastEvent {
+    pub at_ms: u64,
+    pub via: String,
 }
 
 /// Everything one answer reads from the run, taken once: the run, and the
@@ -46,13 +77,38 @@ pub(super) struct GraphChange {
 pub(super) struct Seen<'a> {
     run: &'a Run,
     journal: Vec<(String, graph::Entry)>,
+    /// When each lease's owner was active (ADR 0097).
+    activity: Activity,
+    /// The latest activity of each owner on each subject: when, how, where.
+    last: BTreeMap<(String, String), (u64, String, Option<String>)>,
 }
 
 impl<'a> Seen<'a> {
     pub(super) fn gather(records: &dyn Records, run: &'a Run) -> Result<Self> {
         let mut journal = Vec::new();
+        let mut activity = Activity::default();
+        let mut last = BTreeMap::new();
         for record in records.session_events(None, Some(&run.id), None)? {
             if record.run_id.as_deref() != Some(run.id.as_str()) {
+                continue;
+            }
+            if let Observation::Heartbeat {
+                subject,
+                owner,
+                via,
+            } = &record.event.observation
+            {
+                let at = record.event.at_ms;
+                activity.note(subject, owner, at);
+                let newer = last
+                    .get(&(subject.clone(), owner.clone()))
+                    .is_none_or(|(before, ..): &(u64, String, Option<String>)| at >= *before);
+                if newer {
+                    last.insert(
+                        (subject.clone(), owner.clone()),
+                        (at, via.clone(), record.event.repo.clone()),
+                    );
+                }
                 continue;
             }
             if let Observation::Journal {
@@ -75,7 +131,12 @@ impl<'a> Seen<'a> {
                 ));
             }
         }
-        Ok(Self { run, journal })
+        Ok(Self {
+            run,
+            journal,
+            activity,
+            last,
+        })
     }
 
     fn criterion_named(&self, id: &str) -> Option<&Criterion> {
@@ -225,6 +286,8 @@ fn changed(
         state,
         decided_revision: run.revision.to_string(),
         newly_enabled: after.difference(before).cloned().collect(),
+        recovered: Vec::new(),
+        slot: None,
     })
     .into()
 }
@@ -401,6 +464,7 @@ pub(super) fn fire(
     node: &str,
     agent: &str,
     family: Option<String>,
+    grant: Grant,
 ) -> Result<Response> {
     let at = match node_at(run, node) {
         Ok(at) => at,
@@ -413,12 +477,20 @@ pub(super) fn fire(
     }
     match &run.graph[at].progress {
         Progress::Open => {}
-        Progress::Fired { agent, .. } => {
-            return Ok(refused(
+        Progress::Fired {
+            agent: holder,
+            lease,
+            ..
+        } => {
+            let seen = Seen::gather(tx, run)?;
+            return Ok(refire(
+                context,
                 run,
+                &seen,
                 node,
-                format!("node {node} is already fired, by {agent}"),
-                Vec::new(),
+                holder,
+                lease.as_ref(),
+                agent,
             ));
         }
         other => {
@@ -477,10 +549,22 @@ pub(super) fn fire(
     }
     let before = enabled(run, &seen);
     drop(seen);
+    let ttl_ms = grant
+        .ttl_ms
+        .unwrap_or_else(|| run.graph_policy.lease_ttl_ms());
     run.graph[at].progress = Progress::Fired {
         agent: agent.to_owned(),
         family,
+        lease: Some(Lease::new(
+            agent,
+            context.clock.now_ms(),
+            ttl_ms,
+            grant.worktree,
+        )),
     };
+    if run.graph[at].kind == graph::Kind::Integrate {
+        note_integrator(run, agent);
+    }
     // The journal says which agent took the node.
     let (kind, title) = (run.graph[at].kind, run.graph[at].title.clone());
     let note = format!(
@@ -526,6 +610,7 @@ pub(super) fn done(
     run: &mut Run,
     node: &str,
     commit: Option<String>,
+    agent: Option<String>,
 ) -> Result<Response> {
     let at = match node_at(run, node) {
         Ok(at) => at,
@@ -533,7 +618,11 @@ pub(super) fn done(
     };
     let seen = Seen::gather(tx, run)?;
     match &run.graph[at].progress {
-        Progress::Fired { .. } => {}
+        Progress::Fired { lease, .. } => {
+            if let Some(held) = fenced(run, node, "done", lease.as_ref(), agent.as_deref()) {
+                return Ok(held);
+            }
+        }
         Progress::Open => {
             let missing = unsatisfied(run, &seen, at);
             if !missing.is_empty() {
@@ -609,6 +698,7 @@ pub(super) fn fail(
     run: &mut Run,
     node: &str,
     reason: String,
+    agent: Option<String>,
 ) -> Result<Response> {
     let at = match node_at(run, node) {
         Ok(at) => at,
@@ -616,6 +706,11 @@ pub(super) fn fail(
     };
     if !text(&reason, 500) {
         return Ok(reject("a failure reason is 1 to 500 printable characters"));
+    }
+    if let Progress::Fired { lease, .. } = &run.graph[at].progress
+        && let Some(held) = fenced(run, node, "failure", lease.as_ref(), agent.as_deref())
+    {
+        return Ok(held);
     }
     if !matches!(
         run.graph[at].progress,
@@ -697,6 +792,447 @@ pub(super) fn retire(
         &before,
         &after,
     ))
+}
+
+// ---------------------------------------------------------------------
+// Leases (ADR 0097)
+
+/// What a fire asks of its lease.
+#[derive(Default)]
+pub(super) struct Grant {
+    pub ttl_ms: Option<u64>,
+    pub worktree: Option<String>,
+}
+
+pub(super) fn note_integrator(run: &mut Run, agent: &str) {
+    if !run.integrators.iter().any(|known| known == agent) {
+        run.integrators.push(agent.to_owned());
+    }
+}
+
+fn node_subject(node: &str) -> String {
+    format!("node:{node}")
+}
+
+fn slot_subject(target: &str) -> String {
+    format!("slot:{target}")
+}
+
+/// The slot's say on an integration into `target` by `agent`. The holder
+/// integrates. With no holder, a run of one integrator takes the slot for the
+/// duration of the integration; a run of several asks the agent to take it
+/// first. Another agent's lease blocks, whatever its standing.
+pub(super) fn slot_gate(
+    context: RunContext<'_>,
+    tx: &dyn Transaction,
+    run: &Run,
+    target: &str,
+    agent: Option<&str>,
+) -> Result<Option<super::assignments::Blocker>> {
+    use super::assignments::Blocker;
+    if let Some(lock) = run.locks.iter().find(|lock| lock.target == target) {
+        if agent.is_some_and(|agent| lock.lease.owned_by(agent)) {
+            return Ok(None);
+        }
+        let seen = Seen::gather(tx, run)?;
+        let reading =
+            seen.activity
+                .read(&slot_subject(target), &lock.lease, context.clock.now_ms());
+        return Ok(Some(Blocker::SlotHeld {
+            target: target.to_owned(),
+            owner: reading.owner,
+            state: reading.label,
+        }));
+    }
+    let others = run
+        .integrators
+        .iter()
+        .filter(|known| Some(known.as_str()) != agent)
+        .count();
+    Ok((others > 0).then(|| Blocker::SlotRequired {
+        target: target.to_owned(),
+    }))
+}
+
+/// Fire on a node that is fired already: the same owner changes nothing, and
+/// no other agent steals it, live, in grace or orphaned.
+fn refire(
+    context: RunContext<'_>,
+    run: &Run,
+    seen: &Seen<'_>,
+    node: &str,
+    holder: &str,
+    lease: Option<&Lease>,
+    agent: &str,
+) -> Response {
+    let Some(lease) = lease else {
+        return if holder == agent {
+            refuse(
+                Disposition::Unchanged,
+                format!("node {node} is already fired by {agent}"),
+            )
+        } else {
+            refused(
+                run,
+                node,
+                format!("node {node} is already fired, by {holder}"),
+                Vec::new(),
+            )
+        };
+    };
+    let reading = seen
+        .activity
+        .read(&node_subject(node), lease, context.clock.now_ms());
+    match lease::claim(&reading, agent) {
+        Claim::NoOp => refuse(
+            Disposition::Unchanged,
+            format!("node {node} is already fired by {agent}; its lease is unchanged"),
+        ),
+        Claim::Held(reading) => refused(
+            run,
+            node,
+            format!(
+                "node {node} is already fired, by {holder}: {} (expires at {}); only an orphaned node can be reclaimed",
+                reading.label, reading.expires_at_ms
+            ),
+            Vec::new(),
+        ),
+        Claim::Orphaned(reading) => refused(
+            run,
+            node,
+            format!(
+                "node {node} is already fired, by {holder}: {}; take it with `graph reclaim {node}`, then fire it",
+                reading.label
+            ),
+            Vec::new(),
+        ),
+    }
+}
+
+/// The anti-steal fence: `done` or a failure by an agent that does not hold
+/// the node is refused.
+fn fenced(
+    run: &Run,
+    node: &str,
+    what: &str,
+    lease: Option<&Lease>,
+    agent: Option<&str>,
+) -> Option<Response> {
+    let lease = lease?;
+    lease::fence(lease, agent).err().map(|fenced| {
+        refused(
+            run,
+            node,
+            format!(
+                "node {node} is held by {}, so {what} by {} is refused",
+                fenced.owner, fenced.agent
+            ),
+            Vec::new(),
+        )
+    })
+}
+
+fn last_event(
+    seen: &Seen<'_>,
+    subject: &str,
+    lease: &Lease,
+) -> Option<(LastEvent, Option<String>)> {
+    seen.last
+        .get(&(subject.to_owned(), lease.owner.clone()))
+        .map(|(at_ms, via, repo)| {
+            (
+                LastEvent {
+                    at_ms: *at_ms,
+                    via: via.clone(),
+                },
+                repo.clone(),
+            )
+        })
+}
+
+/// What reclaiming `lease` takes back: the previous owner, its last event,
+/// its worktree and that worktree's HEAD. Reads only.
+fn recovery(
+    context: RunContext<'_>,
+    seen: &Seen<'_>,
+    subject: &str,
+    lease: &Lease,
+    reading: Reading,
+) -> Recovery {
+    let last = last_event(seen, subject, lease);
+    let worktree = lease
+        .worktree
+        .clone()
+        .or_else(|| last.as_ref().and_then(|(_, repo)| repo.clone()));
+    let worktree_head = worktree.as_deref().and_then(|path| {
+        context
+            .repositories
+            .open(std::path::Path::new(path))
+            .ok()?
+            .head()
+            .ok()?
+    });
+    Recovery {
+        subject: subject.to_owned(),
+        previous_owner: lease.owner.clone(),
+        lease: reading,
+        last_event: last.map(|(event, _)| event),
+        worktree,
+        worktree_head,
+    }
+}
+
+/// Every lease the run holds that is orphaned, with what a reclaim would
+/// record.
+fn orphans(context: RunContext<'_>, run: &Run, seen: &Seen<'_>) -> Vec<Recovery> {
+    let now = context.clock.now_ms();
+    let mut found = Vec::new();
+    for node in &run.graph {
+        if let Progress::Fired {
+            lease: Some(lease), ..
+        } = &node.progress
+        {
+            let subject = node_subject(&node.id);
+            let reading = seen.activity.read(&subject, lease, now);
+            if lease::reclaimable(&reading) {
+                found.push(recovery(context, seen, &subject, lease, reading));
+            }
+        }
+    }
+    for lock in &run.locks {
+        let subject = slot_subject(&lock.target);
+        let reading = seen.activity.read(&subject, &lock.lease, now);
+        if lease::reclaimable(&reading) {
+            found.push(recovery(context, seen, &subject, &lock.lease, reading));
+        }
+    }
+    found
+}
+
+fn describe(recovery: &Recovery) -> String {
+    let last = recovery.last_event.as_ref().map_or_else(
+        || "no event since the grant".to_owned(),
+        |event| format!("{} at {}", event.via, event.at_ms),
+    );
+    format!(
+        "reclaimed {} from {} ({}); last event: {last}; worktree: {} (HEAD {})",
+        recovery.subject,
+        recovery.previous_owner,
+        recovery.lease.label,
+        recovery.worktree.as_deref().unwrap_or("unknown"),
+        recovery.worktree_head.as_deref().unwrap_or("unknown"),
+    )
+}
+
+/// Return an orphaned node (or slot, as `slot:TARGET`) to the run, or every
+/// orphaned one. A lease that is live or in grace is refused. Nothing the
+/// previous owner left on disk is touched.
+pub(super) fn reclaim(
+    context: RunContext<'_>,
+    tx: &dyn Transaction,
+    run: &mut Run,
+    subject: Option<&str>,
+) -> Result<Response> {
+    let seen = Seen::gather(tx, run)?;
+    let all = orphans(context, run, &seen);
+    let now = context.clock.now_ms();
+    let chosen: Vec<Recovery> = match subject {
+        None => all,
+        Some(name) => {
+            let wanted = if name.starts_with("slot:") || name.starts_with("node:") {
+                name.to_owned()
+            } else {
+                node_subject(name)
+            };
+            if let Some(found) = all.into_iter().find(|found| found.subject == wanted) {
+                vec![found]
+            } else {
+                let bare = wanted.split_once(':').map_or("", |(_, rest)| rest);
+                let reason = if let Some(lock) = run
+                    .locks
+                    .iter()
+                    .find(|lock| slot_subject(&lock.target) == wanted)
+                {
+                    let reading = seen.activity.read(&wanted, &lock.lease, now);
+                    format!(
+                        "{wanted} is held by {}: {}; it is reclaimable after {}",
+                        lock.lease.owner, reading.label, reading.reclaimable_after_ms
+                    )
+                } else {
+                    match run
+                        .graph
+                        .iter()
+                        .find(|node| node.id == bare)
+                        .map(|n| &n.progress)
+                    {
+                        Some(Progress::Fired {
+                            lease: Some(lease), ..
+                        }) => {
+                            let reading = seen.activity.read(&wanted, lease, now);
+                            format!(
+                                "{wanted} is held by {}: {}; it is reclaimable after {}",
+                                lease.owner, reading.label, reading.reclaimable_after_ms
+                            )
+                        }
+                        Some(Progress::Fired { agent, .. }) => format!(
+                            "{wanted} was fired by {agent} before leases existed, so it never expires"
+                        ),
+                        Some(_) => format!("{wanted} is not fired: nothing to reclaim"),
+                        None => format!("no node or slot {wanted}"),
+                    }
+                };
+                return Ok(refused(run, bare, reason, Vec::new()));
+            }
+        }
+    };
+    if chosen.is_empty() {
+        return Ok(refuse(
+            Disposition::Unchanged,
+            "no node or slot is orphaned: nothing to reclaim",
+        ));
+    }
+    let before = enabled(run, &seen);
+    drop(seen);
+    let mut nodes = Vec::new();
+    for found in &chosen {
+        match found.subject.split_once(':') {
+            Some(("node", id)) => {
+                if let Some(at) = graph::index_of(&run.graph, id) {
+                    run.graph[at].progress = Progress::Open;
+                    nodes.push(id.to_owned());
+                }
+            }
+            Some(("slot", target)) => run.locks.retain(|lock| lock.target != target),
+            _ => {}
+        }
+        let owner = &found.previous_owner;
+        tx.save_session_event(&SessionRecord {
+            key: format!(
+                "journal:note:{}:reclaimed:{}:{owner}:{now}",
+                run.id, found.subject
+            ),
+            session: String::new(),
+            run_id: Some(run.id.clone()),
+            event: crate::detect::Event {
+                observation: Observation::Journal {
+                    entry: EntryKind::Note,
+                    text: describe(found).chars().take(500).collect(),
+                    because: None,
+                    instead: None,
+                    tag: Some(format!("reclaimed:{}", found.subject.replace("node:", ""))),
+                    attached: crate::detect::Attached::default(),
+                    hypothesis: None,
+                    source: None,
+                },
+                repo: None,
+                tree: None,
+                at_ms: now,
+            },
+        })?;
+    }
+    record_run(tx, context.clock, run, "graph_lease_reclaimed")?;
+    let seen = Seen::gather(tx, run)?;
+    let after = enabled(run, &seen);
+    let mut response = changed(run, nodes, Some(State::Enabled), &before, &after);
+    if let Disposition::GraphChanged(change) = &mut response.disposition {
+        change.recovered = chosen;
+    }
+    Ok(response)
+}
+
+/// Take the integration slot of `target`. The same holder asking again
+/// changes nothing; another agent's lease, live or in grace, refuses; an
+/// orphaned one waits for `reclaim`.
+pub(super) fn slot_take(
+    context: RunContext<'_>,
+    tx: &dyn Transaction,
+    run: &mut Run,
+    target: &str,
+    agent: &str,
+    ttl_ms: Option<u64>,
+) -> Result<Response> {
+    if !text(agent, 128) || !text(target, 256) {
+        return Ok(reject(
+            "an agent and a target are 1 to 256 printable characters",
+        ));
+    }
+    let now = context.clock.now_ms();
+    if let Some(lock) = run.locks.iter().find(|lock| lock.target == target) {
+        let seen = Seen::gather(tx, run)?;
+        let reading = seen.activity.read(&slot_subject(target), &lock.lease, now);
+        let owner = lock.lease.owner.clone();
+        return Ok(match lease::claim(&reading, agent) {
+            Claim::NoOp => refuse(
+                Disposition::Unchanged,
+                format!("{agent} holds the slot of {target} already"),
+            ),
+            Claim::Held(reading) => refused(
+                run,
+                target,
+                format!(
+                    "the slot of {target} is held by {owner}: {} (expires at {})",
+                    reading.label, reading.expires_at_ms
+                ),
+                Vec::new(),
+            ),
+            Claim::Orphaned(reading) => refused(
+                run,
+                target,
+                format!(
+                    "the slot of {target} is held by {owner}: {}; take it with `graph reclaim slot:{target}`, then take it",
+                    reading.label
+                ),
+                Vec::new(),
+            ),
+        });
+    }
+    let ttl = ttl_ms.unwrap_or_else(|| run.graph_policy.lease_ttl_ms());
+    run.locks.push(Lock {
+        target: target.to_owned(),
+        lease: Lease::new(agent, now, ttl, None),
+    });
+    note_integrator(run, agent);
+    record_run(tx, context.clock, run, "graph_slot_taken")?;
+    let mut response = changed(run, Vec::new(), None, &BTreeSet::new(), &BTreeSet::new());
+    if let Disposition::GraphChanged(change) = &mut response.disposition {
+        change.slot = Some(target.to_owned());
+    }
+    Ok(response)
+}
+
+/// Release the slot of `target`. A named agent that does not hold it is
+/// refused.
+pub(super) fn slot_release(
+    context: RunContext<'_>,
+    tx: &dyn Transaction,
+    run: &mut Run,
+    target: &str,
+    agent: Option<String>,
+) -> Result<Response> {
+    let Some(lock) = run.locks.iter().find(|lock| lock.target == target) else {
+        return Ok(refuse(
+            Disposition::Unchanged,
+            format!("the slot of {target} is not held"),
+        ));
+    };
+    if let Err(fenced) = lease::fence(&lock.lease, agent.as_deref()) {
+        return Ok(refused(
+            run,
+            target,
+            format!(
+                "the slot of {target} is held by {}, so a release by {} is refused",
+                fenced.owner, fenced.agent
+            ),
+            Vec::new(),
+        ));
+    }
+    run.locks.retain(|lock| lock.target != target);
+    record_run(tx, context.clock, run, "graph_slot_released")?;
+    let mut response = changed(run, Vec::new(), None, &BTreeSet::new(), &BTreeSet::new());
+    if let Disposition::GraphChanged(change) = &mut response.disposition {
+        change.slot = Some(target.to_owned());
+    }
+    Ok(response)
 }
 
 // ---------------------------------------------------------------------
@@ -825,6 +1361,16 @@ pub struct NodeView {
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// The lease of a fired node, read at the clock now (ADR 0097).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease: Option<Reading>,
+}
+
+/// One integration slot and its lease.
+#[derive(Serialize)]
+pub struct SlotView {
+    pub target: String,
+    pub lease: Reading,
 }
 
 #[derive(Serialize)]
@@ -832,6 +1378,49 @@ pub struct GraphView {
     pub run_id: String,
     pub revision: String,
     pub nodes: Vec<NodeView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<SlotView>,
+}
+
+/// A lease that is no longer live.
+#[derive(Serialize)]
+pub struct Lapsed {
+    /// `node:ID` or `slot:TARGET`.
+    pub subject: String,
+    pub owner: String,
+    pub standing: lease::Standing,
+    /// `lease expired, in grace` or `orphaned: reclaimable`.
+    pub label: String,
+    pub reclaimable_after_ms: u64,
+}
+
+fn lapsed(context: RunContext<'_>, run: &Run, seen: &Seen<'_>) -> Vec<Lapsed> {
+    let now = context.clock.now_ms();
+    let mut found = Vec::new();
+    let mut push = |subject: String, lease: &Lease| {
+        let reading = seen.activity.read(&subject, lease, now);
+        if reading.standing != lease::Standing::Live {
+            found.push(Lapsed {
+                subject,
+                owner: reading.owner.clone(),
+                standing: reading.standing,
+                label: reading.label,
+                reclaimable_after_ms: reading.reclaimable_after_ms,
+            });
+        }
+    };
+    for node in &run.graph {
+        if let Progress::Fired {
+            lease: Some(lease), ..
+        } = &node.progress
+        {
+            push(node_subject(&node.id), lease);
+        }
+    }
+    for lock in &run.locks {
+        push(slot_subject(&lock.target), &lock.lease);
+    }
+    found
 }
 
 fn load(context: RunContext<'_>, run_id: &str) -> Result<Run> {
@@ -844,12 +1433,19 @@ pub fn show(context: RunContext<'_>, run_id: &str) -> Result<GraphView> {
     let records = context.store.read()?;
     let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
     let seen = Seen::gather(records.as_ref(), &run)?;
+    let now = context.clock.now_ms();
     let counts = graph::counters(&run.graph, &seen);
     let nodes = run
         .graph
         .iter()
         .enumerate()
         .map(|(at, node)| {
+            let lease = match &node.progress {
+                Progress::Fired {
+                    lease: Some(lease), ..
+                } => Some(seen.activity.read(&node_subject(&node.id), lease, now)),
+                _ => None,
+            };
             let (agent, commit, reason) = match &node.progress {
                 Progress::Fired { agent, .. } => (Some(agent.clone()), None, None),
                 Progress::Done { commit } => (None, commit.clone(), None),
@@ -874,13 +1470,25 @@ pub fn show(context: RunContext<'_>, run_id: &str) -> Result<GraphView> {
                 commit,
                 reason,
                 origin: node.origin.clone(),
+                lease,
             }
+        })
+        .collect();
+    let slots = run
+        .locks
+        .iter()
+        .map(|lock| SlotView {
+            target: lock.target.clone(),
+            lease: seen
+                .activity
+                .read(&slot_subject(&lock.target), &lock.lease, now),
         })
         .collect();
     Ok(GraphView {
         run_id: run.id.clone(),
         revision: run.revision.to_string(),
         nodes,
+        slots,
     })
 }
 
@@ -908,6 +1516,10 @@ pub struct NextReport {
     pub held: Vec<graph::Waiting>,
     pub fired: usize,
     pub limit: usize,
+    /// Leases that are no longer live: in grace, or orphaned and reclaimable
+    /// with `graph reclaim` (ADR 0097).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub leases: Vec<Lapsed>,
     /// Nodes that wait for a failed or retired one nothing replaced.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub stuck: std::collections::BTreeMap<String, BTreeSet<String>>,
@@ -943,6 +1555,7 @@ pub fn next(context: RunContext<'_>, run_id: &str) -> Result<NextReport> {
         held: found.held,
         fired: found.fired,
         limit: found.limit,
+        leases: lapsed(context, &run, &seen),
         stuck: graph::blocked_by_failure(&run.graph),
     })
 }
@@ -996,13 +1609,26 @@ pub fn add_node(
     super::porcelain::submit_now(context, run_id, Input::GraphAdd { node: proposal })
 }
 
+/// What the owner of a fired node says about its lease.
+#[derive(Default)]
+pub struct Lending {
+    pub ttl: Option<String>,
+    pub worktree: Option<String>,
+}
+
 pub fn fire_node(
     context: RunContext<'_>,
     run_id: &str,
     node: String,
     agent: String,
     family: Option<String>,
+    lending: Lending,
 ) -> Result<Response> {
+    let ttl_ms = lending
+        .ttl
+        .as_deref()
+        .map(lease::parse_duration)
+        .transpose()?;
     super::porcelain::submit_now(
         context,
         run_id,
@@ -1010,6 +1636,8 @@ pub fn fire_node(
             node,
             agent,
             family,
+            ttl_ms,
+            worktree: lending.worktree,
         },
     )
 }
@@ -1022,6 +1650,7 @@ pub fn finish_node(
     run_id: &str,
     node: String,
     commit: Option<String>,
+    agent: Option<String>,
 ) -> Result<Response> {
     let commit = match commit {
         Some(name) => {
@@ -1033,7 +1662,15 @@ pub fn finish_node(
         }
         None => None,
     };
-    super::porcelain::submit_now(context, run_id, Input::GraphDone { node, commit })
+    super::porcelain::submit_now(
+        context,
+        run_id,
+        Input::GraphDone {
+            node,
+            commit,
+            agent,
+        },
+    )
 }
 
 pub fn fail_node(
@@ -1041,8 +1678,17 @@ pub fn fail_node(
     run_id: &str,
     node: String,
     reason: String,
+    agent: Option<String>,
 ) -> Result<Response> {
-    super::porcelain::submit_now(context, run_id, Input::GraphFail { node, reason })
+    super::porcelain::submit_now(
+        context,
+        run_id,
+        Input::GraphFail {
+            node,
+            reason,
+            agent,
+        },
+    )
 }
 
 pub fn retire_node(
@@ -1052,6 +1698,246 @@ pub fn retire_node(
     reason: String,
 ) -> Result<Response> {
     super::porcelain::submit_now(context, run_id, Input::GraphRetire { node, reason })
+}
+
+/// Reclaim one orphaned node or slot (`slot:TARGET`), or every one.
+pub fn reclaim_orphans(
+    context: RunContext<'_>,
+    run_id: &str,
+    subject: Option<String>,
+) -> Result<Response> {
+    super::porcelain::submit_now(context, run_id, Input::GraphReclaim { node: subject })
+}
+
+/// What `graph reclaim --dry-run` reports; it changes nothing.
+#[derive(Serialize)]
+pub struct ReclaimPlan {
+    pub run_id: String,
+    pub revision: String,
+    pub dry_run: bool,
+    pub would_reclaim: Vec<Recovery>,
+    /// Leases that are not orphaned yet, and so are refused.
+    pub not_reclaimable: Vec<Lapsed>,
+}
+
+pub fn reclaim_plan(
+    context: RunContext<'_>,
+    run_id: &str,
+    subject: Option<&str>,
+) -> Result<ReclaimPlan> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    let seen = Seen::gather(records.as_ref(), &run)?;
+    let wanted = subject.map(|name| {
+        if name.contains(':') {
+            name.to_owned()
+        } else {
+            node_subject(name)
+        }
+    });
+    let matches = |found: &str| wanted.as_deref().is_none_or(|wanted| wanted == found);
+    let would_reclaim = orphans(context, &run, &seen)
+        .into_iter()
+        .filter(|found| matches(&found.subject))
+        .collect();
+    let not_reclaimable = lapsed(context, &run, &seen)
+        .into_iter()
+        .filter(|found| matches(&found.subject) && found.standing != lease::Standing::Orphaned)
+        .collect();
+    Ok(ReclaimPlan {
+        run_id: run.id.clone(),
+        revision: run.revision.to_string(),
+        dry_run: true,
+        would_reclaim,
+        not_reclaimable,
+    })
+}
+
+pub fn take_slot(
+    context: RunContext<'_>,
+    run_id: &str,
+    target: String,
+    agent: String,
+    ttl: Option<String>,
+) -> Result<Response> {
+    let ttl_ms = ttl.as_deref().map(lease::parse_duration).transpose()?;
+    super::porcelain::submit_now(
+        context,
+        run_id,
+        Input::SlotTake {
+            target,
+            agent,
+            ttl_ms,
+        },
+    )
+}
+
+pub fn release_slot(
+    context: RunContext<'_>,
+    run_id: &str,
+    target: String,
+    agent: Option<String>,
+) -> Result<Response> {
+    super::porcelain::submit_now(context, run_id, Input::SlotRelease { target, agent })
+}
+
+/// Every slot the run holds and the integrators it has recorded.
+#[derive(Serialize)]
+pub struct SlotsReport {
+    pub run_id: String,
+    pub revision: String,
+    pub slots: Vec<SlotView>,
+    pub integrators: Vec<String>,
+}
+
+pub fn show_slots(context: RunContext<'_>, run_id: &str) -> Result<SlotsReport> {
+    let view = show(context, run_id)?;
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    Ok(SlotsReport {
+        run_id: view.run_id,
+        revision: view.revision,
+        slots: view.slots,
+        integrators: run.integrators,
+    })
+}
+
+/// The lease of a fired node, read at the clock now; `None` when the node is
+/// not fired or was fired before leases existed. The one reading `recall` and
+/// `continue` display.
+pub fn node_lease_state(
+    context: RunContext<'_>,
+    run_id: &str,
+    node: &str,
+) -> Result<Option<Reading>> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    let seen = Seen::gather(records.as_ref(), &run)?;
+    Ok(run
+        .graph
+        .iter()
+        .find(|found| found.id == node)
+        .and_then(|found| match &found.progress {
+            Progress::Fired {
+                lease: Some(lease), ..
+            } => Some(
+                seen.activity
+                    .read(&node_subject(&found.id), lease, context.clock.now_ms()),
+            ),
+            _ => None,
+        }))
+}
+
+/// `graph heartbeat NODE --agent ID`: the owner renews its lease. Another
+/// agent's heartbeat is refused. It records an activity event, not a new run
+/// revision.
+pub fn heartbeat(
+    context: RunContext<'_>,
+    run_id: &str,
+    node: &str,
+    agent: &str,
+) -> Result<Reading> {
+    let tx = context.store.begin()?;
+    let run = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
+    let lease = match run
+        .graph
+        .iter()
+        .find(|found| found.id == node)
+        .map(|found| &found.progress)
+    {
+        Some(Progress::Fired {
+            lease: Some(lease), ..
+        }) => lease.clone(),
+        Some(Progress::Fired { .. }) => {
+            return Err(format!("node {node} was fired before leases existed").into());
+        }
+        Some(_) => return Err(format!("node {node} is not fired").into()),
+        None => return Err(format!("no node {node}").into()),
+    };
+    if !lease.owned_by(agent) {
+        return Err(format!(
+            "node {node} is held by {}: {agent} cannot renew it",
+            lease.owner
+        )
+        .into());
+    }
+    let now = context.clock.now_ms();
+    file_heartbeat(
+        tx.as_ref(),
+        &run.id,
+        &node_subject(node),
+        agent,
+        "heartbeat",
+        None,
+        now,
+    )?;
+    let seen = Seen::gather(tx.as_ref(), &run)?;
+    let reading = seen.activity.read(&node_subject(node), &lease, now);
+    tx.commit()?;
+    Ok(reading)
+}
+
+fn file_heartbeat(
+    tx: &dyn Transaction,
+    run: &str,
+    subject: &str,
+    owner: &str,
+    via: &str,
+    repo: Option<&str>,
+    now: u64,
+) -> Result<()> {
+    tx.save_session_event(&SessionRecord {
+        key: format!("lease:{subject}:{owner}:{}", now / HEARTBEAT_WINDOW_MS),
+        session: String::new(),
+        run_id: Some(run.to_owned()),
+        event: crate::detect::Event {
+            observation: Observation::Heartbeat {
+                subject: subject.to_owned(),
+                owner: owner.to_owned(),
+                via: via.to_owned(),
+            },
+            repo: repo.map(str::to_owned),
+            tree: None,
+            at_ms: now,
+        },
+    })?;
+    Ok(())
+}
+
+/// Events within this window of a recorded renewal record none: a lease is
+/// renewed to the window's resolution, never past what the events show.
+const HEARTBEAT_WINDOW_MS: u64 = 1_000;
+
+/// A hook event attributed to `agent` renews every lease the agent holds in
+/// the run: its fired nodes and its slots. Another agent's lease is never
+/// touched. Returns how many it renewed.
+pub(super) fn renew_for(
+    tx: &dyn Transaction,
+    run: &Run,
+    agent: &str,
+    via: &str,
+    repo: Option<&str>,
+    now: u64,
+) -> Result<usize> {
+    let mut subjects = Vec::new();
+    for node in &run.graph {
+        if let Progress::Fired {
+            lease: Some(lease), ..
+        } = &node.progress
+            && lease.owned_by(agent)
+        {
+            subjects.push(node_subject(&node.id));
+        }
+    }
+    for lock in &run.locks {
+        if lock.lease.owned_by(agent) {
+            subjects.push(slot_subject(&lock.target));
+        }
+    }
+    for subject in &subjects {
+        file_heartbeat(tx, &run.id, subject, agent, via, repo, now)?;
+    }
+    Ok(subjects.len())
 }
 
 /// The nodes a hook may name: enabled, unfired, and allowed by resources.

@@ -550,6 +550,12 @@ pub(super) struct PendingAttempt {
 }
 
 impl Response {
+    /// The transition named a revision the run is no longer at, so it wrote
+    /// nothing (`--if-revision`; ADR 0097).
+    pub fn is_stale(&self) -> bool {
+        matches!(self.disposition, Disposition::Stale(_))
+    }
+
     /// The run a recorded response decided on, if it names one.
     /// An attempt is reserved and waits for its next step.
     pub fn is_reserved(&self) -> bool {

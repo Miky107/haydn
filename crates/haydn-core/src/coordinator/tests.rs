@@ -735,6 +735,7 @@ impl World {
             repositories: &self.repositories,
             ids: &self.ids,
             clock: &self.clock,
+            if_revision: None,
         }
     }
 

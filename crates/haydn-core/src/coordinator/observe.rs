@@ -347,7 +347,12 @@ pub(super) fn observe(
         tree: tree.as_deref(),
         at_ms: now,
     };
+    let via = observation.kind();
     filing.file(key, observation)?;
+    // The owner's activity renews the leases it holds (ADR 0097).
+    if let (Some(agent), Some(run)) = (observer.agent, run) {
+        super::graph::renew_for(tx.as_ref(), run, agent, via, repo, now)?;
+    }
     tx.prune_session_events(now.saturating_sub(RETENTION_MS))?;
 
     let events = session_events(tx.as_ref(), &session, run.map(|run| run.id.as_str()), repo)?;
@@ -563,6 +568,8 @@ pub struct LogEntry {
     /// Where a finding came from; a finding needs one (ADR 0080). A
     /// transcript source is `transcript:SESSION_ID`.
     pub source: Option<String>,
+    /// The agent writing it: its entry renews the leases it holds (ADR 0097).
+    pub agent: Option<String>,
 }
 
 /// Where an entry was filed.
@@ -770,6 +777,7 @@ pub fn record_log(
             )
         }
     };
+    let renewing = repo.clone();
     tx.save_session_event(&SessionRecord {
         key,
         session: String::new(),
@@ -800,6 +808,16 @@ pub fn record_log(
                 "counterexample_decided",
             )?;
         }
+    }
+    if let (Some(agent), Some(held)) = (entry.agent.as_deref(), loaded.as_ref()) {
+        super::graph::renew_for(
+            tx.as_ref(),
+            held,
+            agent,
+            "journal",
+            renewing.as_deref(),
+            now,
+        )?;
     }
     tx.commit()?;
     Ok(Logged {

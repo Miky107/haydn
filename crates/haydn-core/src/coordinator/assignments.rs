@@ -403,6 +403,15 @@ pub(super) enum Blocker {
     OutsideWrites { paths: Vec<String> },
     /// The assignment is an arena arm and the arena has not chosen it.
     ArenaUndecided { experiment_id: String },
+    /// Another agent holds the integration slot of the target (ADR 0097).
+    SlotHeld {
+        target: String,
+        owner: String,
+        /// `live`, `lease expired, in grace` or `orphaned: reclaimable`.
+        state: String,
+    },
+    /// The run has several integrators, so this one takes the slot first.
+    SlotRequired { target: String },
     /// The commit's tree has yet to meet the acceptance criteria: open
     /// findings, a pending task decision, or a required verifier or review.
     CriteriaUnmet {
@@ -422,6 +431,7 @@ pub fn integrate(
     assignment_id: &str,
     commit: &str,
     request_id: &str,
+    agent: Option<&str>,
 ) -> Result<Response> {
     validate_id(request_id)?;
     validate_id(assignment_id)?;
@@ -431,13 +441,33 @@ pub fn integrate(
         request_id: request_id.to_owned(),
         assignment_id: assignment_id.to_owned(),
         commit: commit.to_owned(),
+        agent: agent.map(str::to_owned),
+        if_revision: context.if_revision.map(str::to_owned),
     })?;
     let tx = context.store.begin()?;
     if let Some(result) = replay(tx.as_ref(), request_id, &payload)? {
         return Ok(result);
     }
     let mut run = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
-    let result = guarded(context, refs, tx.as_ref(), &mut run, assignment_id, commit)?;
+    if context
+        .if_revision
+        .is_some_and(|seen| seen != run.revision.to_string())
+    {
+        // Nothing is written, not even the request, so a retry may name the new revision.
+        return Ok(refuse(
+            Disposition::Stale,
+            "the run is no longer at the revision named by --if-revision",
+        ));
+    }
+    let result = guarded(
+        context,
+        refs,
+        tx.as_ref(),
+        &mut run,
+        assignment_id,
+        commit,
+        agent,
+    )?;
     record_request(tx.as_ref(), request_id, &payload, &result)?;
     tx.commit()?;
     Ok(result)
@@ -460,6 +490,7 @@ fn guarded(
     run: &mut Run,
     assignment_id: &str,
     commit: &str,
+    agent: Option<&str>,
 ) -> Result<Response> {
     let Some(index) = run
         .assignments
@@ -507,6 +538,10 @@ fn guarded(
         let blocker = Blocker::ArenaUndecided {
             experiment_id: arm.experiment_id.clone(),
         };
+        return Ok(blocked(run, assignment_id, blocker));
+    }
+    if let Some(blocker) = super::graph::slot_gate(context, tx, run, &assignment.target_ref, agent)?
+    {
         return Ok(blocked(run, assignment_id, blocker));
     }
     let conflicting = active_conflicts(run, &assignment);
@@ -579,6 +614,9 @@ fn guarded(
         previous: previous.clone(),
         attempts: u32::try_from(run.attempts.len()).unwrap_or(u32::MAX),
     };
+    if let Some(agent) = agent {
+        super::graph::note_integrator(run, agent);
+    }
     record_run(tx, context.clock, run, "assignment_integrated")?;
     Ok(Disposition::Integrated(Integration {
         run_id: run.id.clone(),
