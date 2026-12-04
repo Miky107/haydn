@@ -100,6 +100,7 @@ fn a_decision_naming_the_survivor_resolves_it_as_equivalent() {
                 attached: crate::detect::Attached::default(),
                 tag: None,
                 hypothesis: None,
+                source: None,
             },
             repo: None,
             tree: None,

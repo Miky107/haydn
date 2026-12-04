@@ -100,6 +100,8 @@ impl Report {
             Self::Sarif(report) => report.failures(),
             Self::Junit(report) => report.failures(),
             Self::Lcov(_) => Vec::new(),
+            // Pairs gate only against a base, never alone.
+            Self::Duplicates(_) => Vec::new(),
         }
     }
 }

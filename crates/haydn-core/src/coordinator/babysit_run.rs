@@ -684,6 +684,7 @@ pub fn claim_attempt(
                 verifier: verifier.clone(),
                 case: None,
                 require: None,
+                examples: None,
             },
             false,
             false,

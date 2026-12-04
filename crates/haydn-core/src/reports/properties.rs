@@ -60,6 +60,9 @@ pub fn statuses(
         Format::Sarif => sarif(text)?,
         Format::Metrics => metrics_of(text)?,
         Format::Lcov => return Err("an LCOV report names no property".into()),
+        Format::Duplicates => {
+            return Err("a duplicates report carries no properties".into());
+        }
     };
     Ok(declared
         .iter()
