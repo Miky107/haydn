@@ -63,6 +63,11 @@ fn concise_for() -> Option<&'static Invocation> {
         })
 }
 
+/// Whether the invocation named the global `--full`.
+pub fn full() -> bool {
+    INVOCATION.get().is_some_and(|invocation| invocation.full)
+}
+
 /// Whether this invocation prints a concise result, so that a caller can
 /// skip work only a summary uses.
 pub fn summarizing() -> bool {

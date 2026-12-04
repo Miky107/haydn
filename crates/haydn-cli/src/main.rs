@@ -394,9 +394,6 @@ enum Command {
         /// Another project's key, only when the user asked for it.
         #[arg(long)]
         project: Option<String>,
-        /// Add each thread's evidence, and the matching notes.
-        #[arg(long)]
-        full: bool,
     },
     /// Evaluate a commit, the index, the working tree or a patch against a run's
     /// evidence and policy without running verifiers or touching the checkout.
@@ -4234,7 +4231,6 @@ fn run(cli: Cli) -> Result<()> {
             topic,
             since,
             project,
-            full,
         } => {
             let records = run_store(store.clone())?;
             let context = run_context(&records)?;
@@ -4248,7 +4244,8 @@ fn run(cli: Cli) -> Result<()> {
                     topic,
                     since,
                     project,
-                    full,
+                    // The global `--full`: the whole document, each thread's evidence too.
+                    full: concise::full(),
                 },
                 coordinator::RecallInputs {
                     notes: &project_notes,
