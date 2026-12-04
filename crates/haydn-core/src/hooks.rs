@@ -269,6 +269,17 @@ impl HookInput {
     }
 }
 
+/// Whether the payload `raw` of a tool call about to run is a send the
+/// egress edge looks at; a hook that fails on it holds it (ADR 0101).
+pub fn send_held(point: HookPoint, raw: &[u8]) -> Option<()> {
+    if point != HookPoint::PreToolUse {
+        return None;
+    }
+    let input: HookInput = serde_json::from_slice(raw).ok()?;
+    let event = input.event(point)?;
+    crate::coordinator::is_send(&event).then_some(())
+}
+
 /// The files a patch envelope adds, updates, deletes, or moves to.
 fn patch_paths(patch: &str) -> Vec<PathBuf> {
     const MARKERS: [&str; 4] = [

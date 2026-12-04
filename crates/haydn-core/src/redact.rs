@@ -462,7 +462,11 @@ fn specific(bytes: &[u8], i: usize) -> Option<Found> {
     }
     if starts(bytes, i, b"-----BEGIN ") {
         let line = run(bytes, i, |byte| byte != b'\n');
-        if bytes[i..line].ends_with(b"PRIVATE KEY-----") {
+        let header = &bytes[i..line];
+        // Text after the header on its line does not hide the key.
+        if find(header, 0, b"PRIVATE KEY-----").is_some()
+            || find(header, 0, b"PRIVATE KEY BLOCK-----").is_some()
+        {
             let end = find(bytes, line, b"-----END ")
                 .map(|at| run(bytes, at, |byte| byte != b'\n'))
                 .unwrap_or(bytes.len());

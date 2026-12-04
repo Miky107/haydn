@@ -118,10 +118,23 @@ pub fn emit_with(output: &impl Serialize, extra: Option<Value>) -> Result<()> {
     {
         bytes = serde_json::to_vec(&summary)?;
     }
+    let bytes = served(bytes)?;
     let mut stdout = io::stdout().lock();
     stdout.write_all(&bytes)?;
     writeln!(stdout)?;
     Ok(())
+}
+
+/// What Haydn prints never holds a secret (ADR 0101): a JSON output with
+/// one is read back, redacted in every string and written again.
+fn served(bytes: Vec<u8>) -> Result<Vec<u8>> {
+    let text = String::from_utf8_lossy(&bytes);
+    if haydn_core::redact::secrets(&text).is_empty() && !text.contains("PRIVATE KEY") {
+        return Ok(bytes);
+    }
+    let mut value: Value = serde_json::from_slice(&bytes)?;
+    haydn_core::redact::scrub_value(&mut value);
+    Ok(serde_json::to_vec(&value)?)
 }
 
 fn summarize(

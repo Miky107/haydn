@@ -615,6 +615,21 @@ impl FileLedger {
         Self(directory)
     }
 
+    /// The directory, made private like the store's own.
+    fn directory(&self) -> Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&self.0)?;
+        }
+        #[cfg(not(unix))]
+        fs::create_dir_all(&self.0)?;
+        Ok(())
+    }
+
     fn path(&self, index: u32) -> PathBuf {
         self.0.join(format!("ledger-{index:06}.jsonl"))
     }
@@ -663,7 +678,7 @@ impl LedgerStore for FileLedger {
     }
 
     fn append(&self, index: u32, prev: &str, line: &str) -> Result<()> {
-        fs::create_dir_all(&self.0)?;
+        self.directory()?;
         let path = self.path(index);
         let mut text = String::new();
         let mut file = match private().append(true).create_new(true).open(&path) {
@@ -690,7 +705,7 @@ impl LedgerStore for FileLedger {
     }
 
     fn lock(&self) -> Result<Box<dyn std::any::Any>> {
-        fs::create_dir_all(&self.0)?;
+        self.directory()?;
         let file = private()
             .create(true)
             .append(true)

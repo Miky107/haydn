@@ -14,6 +14,7 @@ mod control;
 mod criteria;
 mod delivery;
 mod egress;
+pub use egress::is_send;
 mod evaluation;
 mod execution;
 mod experiments;

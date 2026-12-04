@@ -885,7 +885,8 @@ impl Transaction for Session {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 record.session,
-                record.key,
+                // The key is made of the entry's words, so it is redacted too.
+                haydn_core::redact::redact(&record.key).0,
                 record.run_id,
                 record.event.repo,
                 record.event.observation.kind(),
@@ -900,7 +901,7 @@ impl Transaction for Session {
     fn replace_session_event(&self, record: &SessionRecord) -> Result<()> {
         self.0.execute(
             "DELETE FROM session_events WHERE session=?1 AND key=?2",
-            params![record.session, record.key],
+            params![record.session, haydn_core::redact::redact(&record.key).0],
         )?;
         self.save_session_event(record)?;
         Ok(())

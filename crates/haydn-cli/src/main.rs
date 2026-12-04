@@ -5494,9 +5494,20 @@ fn run(cli: Cli) -> Result<()> {
             reads,
         } => {
             // A hook that fails must not stop the host: allow, and say why.
-            hook(event, store, ask, skills, answers, reads).or_else(|error| {
-                eprintln!("haydn hook: {error}; allowing");
-                match haydn_core::hooks::reply(event, coordinator::HookVerdict::Allow) {
+            // A send the edge looks at is held instead: no receipt, no send.
+            let raw = read_input()?;
+            hook(event, store, ask, skills, answers, reads, &raw).or_else(|error| {
+                let held = haydn_core::hooks::send_held(event, &raw).map(|_| {
+                    format!(
+                        "haydn egress: Haydn could not check this send ({error}), so it is held. Fix what the error names, or ask the operator."
+                    )
+                });
+                eprintln!("haydn hook: {error}; {}", if held.is_some() { "holding" } else { "allowing" });
+                let verdict = match held {
+                    Some(reason) => coordinator::HookVerdict::Block(reason),
+                    None => coordinator::HookVerdict::Allow,
+                };
+                match haydn_core::hooks::reply(event, verdict) {
                     Some(output) => emit(&output),
                     None => Ok(()),
                 }
@@ -7781,8 +7792,9 @@ fn hook(
     skills: bool,
     answers: bool,
     reads: bool,
+    raw: &[u8],
 ) -> Result<()> {
-    let mut input: haydn_core::hooks::HookInput = serde_json::from_slice(&read_input()?)?;
+    let mut input: haydn_core::hooks::HookInput = serde_json::from_slice(raw)?;
     let cwd = match &input.cwd {
         Some(cwd) => cwd.clone(),
         None => std::env::current_dir()?,

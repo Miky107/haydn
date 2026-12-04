@@ -240,6 +240,40 @@ fn body_files(words: &[&str]) -> Vec<String> {
     files
 }
 
+/// The run bound to `cwd`, when the store says; a store that cannot say
+/// leaves the entry without one rather than the send unreceipted.
+fn bound_run(store: &dyn RunStore, cwd: &Path) -> Option<String> {
+    if !store.exists() {
+        return None;
+    }
+    let records = store.read().ok()?;
+    super::hook::active_run(records.as_ref(), cwd)
+        .ok()
+        .flatten()
+        .map(|run| run.id)
+}
+
+fn known_approvals(store: &dyn RunStore) -> Result<Vec<chat_approval::ChatApproval>> {
+    if store.exists() {
+        store.read()?.chat_approvals()
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+/// Whether `event` is a send the edge looks at, so a hook that failed
+/// before it could decide holds it instead of allowing it.
+pub fn is_send(event: &HookEvent) -> bool {
+    match event {
+        HookEvent::Shell { command } => {
+            let defaults = crate::egress::MODEL_CLIS.map(str::to_owned);
+            !sends(command, &defaults).is_empty()
+        }
+        HookEvent::Observe(Observed::Delegate { prompt, .. }) => prompt.is_some(),
+        _ => false,
+    }
+}
+
 /// The tables of one source of rules.
 type Source = (crate::egress::EgressPolicy, redact::RedactPolicy);
 
@@ -394,11 +428,7 @@ fn send_all(
         let (sha256, bytes) = content.digest();
         let now = observer.clock.now_ms();
         let record = |released: Option<Release>| -> Result<()> {
-            let run = if store.exists() {
-                super::hook::active_run(store.read()?.as_ref(), cwd)?.map(|run| run.id)
-            } else {
-                None
-            };
+            let run = bound_run(store, cwd);
             ledger::append(
                 edge.ledger(),
                 now,
@@ -438,16 +468,16 @@ fn send_all(
             findings.len(),
             listed.join("; "),
         );
-        let known = if store.exists() {
-            store.read()?.chat_approvals()?
-        } else {
-            Vec::new()
+        let known = match known_approvals(store) {
+            Ok(known) => known,
+            Err(error) => {
+                return Ok(Some(HookVerdict::Block(format!(
+                    "haydn egress: this {sink} to {destination} would send {}, and Haydn cannot read its approvals ({error}), so it is held. Remove the secret, or ask the operator.",
+                    listed.join("; ")
+                ))));
+            }
         };
-        let run = if store.exists() {
-            super::hook::active_run(store.read()?.as_ref(), cwd)?.map(|run| run.id)
-        } else {
-            None
-        };
+        let run = bound_run(store, cwd);
         let operator = ChatOperator::new(
             known,
             cwd.display().to_string(),
@@ -457,7 +487,12 @@ fn send_all(
         );
         let answer = operator.confirm(&presentation, "egress");
         let changes = operator.changes();
-        chat_approval::settle(store, observer.clock, &changes)?;
+        if let Err(error) = chat_approval::settle(store, observer.clock, &changes) {
+            return Ok(Some(HookVerdict::Block(format!(
+                "haydn egress: this {sink} to {destination} would send {}, and Haydn cannot record the approval request ({error}), so it is held. Remove the secret, or ask the operator.",
+                listed.join("; ")
+            ))));
+        }
         match answer {
             Ok(true) => {
                 let approval = changes
