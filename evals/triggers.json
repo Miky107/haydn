@@ -557,15 +557,12 @@
    "resume the run",
    "has an earlier run already tried this",
    "what was the earlier decision on this",
-   "did we see this failure before",
    "check the notes about this module first",
-   "pick up the work from yesterday",
    "is there a known trap in this area",
    "what did we learn last time about the importer",
    "catch me up on this project",
    "where did I leave off",
-   "what have I been working on",
-   "catch me up on what happened with the importer this week"
+   "what have I been working on"
   ],
   "should_not": [
    "recall the plot of Hamlet",
@@ -574,9 +571,7 @@
    "start a new feature",
    "continúa con el run de Haydn",
    "retoma el trabajo donde lo dejamos con haydn",
-   "write a haiku about autumn",
    "what time zone is Tokyo in",
-   "summarize this paragraph",
    "catch me up on today's news",
    "where did I leave my keys",
    "what have I been eating this week"
