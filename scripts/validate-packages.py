@@ -70,6 +70,10 @@ SKILL_REFERENCE = re.compile(r"\bhaydn:([a-z0-9]+(?:-[a-z0-9]+)*)")
 REFERENCE_STYLE = {"claude": "plugin", "cursor": "plugin", "codex": "plugin", "omp": "uri",
                    "opencode": "prefix", "agents": "prefix"}
 ENTRY_SKILL = "haydn"
+# The tree a skill's size is compared with; no Git or no such ref skips the delta.
+BASELINE_REF = "origin/main"
+REFERENCE_LINK = re.compile(r"\]\((references/[^\s)]*)\)")
+REFERENCE_FILE = re.compile(r"references/[A-Za-z0-9_-]+\.md")
 # What a host should load at once, with a method skill's playbooks included.
 PACKAGED_LINES = 500
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -94,7 +98,10 @@ def require(condition, message):
 
 
 def frontmatter(path):
-    text = path.read_text()
+    return frontmatter_text(path.read_text(), path)
+
+
+def frontmatter_text(text, path="SKILL.md"):
     require(text.startswith("---\n"), f"{path}: missing frontmatter")
     header, body = text[4:].split("\n---\n", 1)
     fields = {}
@@ -204,17 +211,95 @@ def skill_manifest():
         if entry["type"] == "playbook":
             require(skills.get(entry.get("router"), {}).get("type") == "router",
                     f"skills.toml: playbook {name} must name its router")
-    return data["budget"], skills
+    return data["budget"], skills, frozenset(data.get("references", {}).get("nested", ()))
 
 
-def check_skills(budget, skills):
-    """The skill set against the manifest: frontmatter flags, description and
-    body budgets, the listing budget, and that every skill a document names
-    exists and every leaf is reachable from a router."""
+def baseline(path):
+    """`path` as `origin/main` has it: its text, "" when main lacks it, or
+    None when there is no Git or no such ref (the size table then skips its
+    delta)."""
+    def git(*args):
+        try:
+            return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+        except OSError:
+            return None
+    if not (probe := git("rev-parse", "--verify", "--quiet", f"{BASELINE_REF}^{{commit}}")) or probe.returncode:
+        return None
+    shown = git("show", f"{BASELINE_REF}:{path}")
+    return shown.stdout if shown and shown.returncode == 0 else ""
+
+
+def size_table(rows):
+    """The words, description characters and growth against main of each
+    skill, as lines to print. A warning, never a failure."""
+    compared = any(row["words_before"] is not None for row in rows)
+    head = ["skill", "type", "words", "desc"] + (["Δwords", "Δdesc", ""] if compared else [])
+    lines = [head]
+    for row in rows:
+        line = [row["name"], row["type"], str(row["words"]), str(row["desc"])]
+        if compared:
+            before = row["words_before"]
+            if before is None:
+                line += ["", "", ""]
+            else:
+                grew = row["words"] - before
+                line += [f"{grew:+d}", f"{row['desc'] - row['desc_before']:+d}",
+                         f"grew +{grew}" if grew > 0 else ""]
+        lines.append(line)
+    total = ["total", "", str(sum(r["words"] for r in rows)), str(sum(r["desc"] for r in rows))]
+    if compared:
+        words = sum(r["words"] - r["words_before"] for r in rows if r["words_before"] is not None)
+        desc = sum(r["desc"] - r["desc_before"] for r in rows if r["words_before"] is not None)
+        grown = sum(1 for r in rows if r["words_before"] is not None and r["words"] > r["words_before"])
+        total += [f"{words:+d}", f"{desc:+d}", f"{grown} grew" if grown else ""]
+    lines.append(total)
+    widths = [max(len(line[i]) for line in lines) for i in range(len(head))]
+    out = [" ".join(cell.ljust(w) if i < 2 else cell.rjust(w) for i, (cell, w) in enumerate(zip(line, widths))).rstrip()
+           for line in lines]
+    if not compared:
+        out.append(f"(no delta: {BASELINE_REF} is not available here)")
+    return out
+
+
+def check_references(name, kind, body, allowed=frozenset()):
+    """A leaf links `references/NAME.md` one level deep: each such link
+    resolves, and a reference links to no further reference. A router is the
+    index of its references and is not held to the second rule. A reference
+    named in `allowed` (skills.toml `[references] nested`) is a known debt;
+    returns the names of those that still nest."""
+    nested = set()
+    skill = SOURCE / f"skills/{name}"
+    for target in REFERENCE_LINK.findall(body):
+        stem = target.split("#")[0]
+        require(REFERENCE_FILE.fullmatch(stem) and (skill / stem).is_file(),
+                f"{skill}/SKILL.md: `{target}` must be references/NAME.md and exist")
+    if kind == "router":
+        return nested
+    for reference in sorted(skill.glob("references/*")):
+        if not reference.is_file():
+            continue
+        text = reference.read_text()
+        for target in re.findall(r"\]\(([^\s)#]+)", text):
+            if "://" in target:
+                continue
+            resolved = os.path.normpath(os.path.join(reference.parent, target))
+            sibling = os.path.dirname(resolved) == os.path.normpath(reference.parent) or "references" in Path(target).parts
+            if sibling and os.path.basename(resolved) != reference.name:
+                require(reference.name in allowed,
+                        f"{reference}: links `{target}`; a reference links to no further reference")
+                nested.add(reference.name)
+    return nested
+
+
+def check_skills(budget, skills, allowed=frozenset()):
+    """The skill set against the manifest: frontmatter flags, the listing
+    budget, that references stay one level deep, and that every skill a
+    document names exists and every leaf is reachable from a router. Body
+    and description sizes are returned for the size table, never enforced."""
     shipped = sorted(path.name for path in (SOURCE / "skills").iterdir() if path.is_dir())
     require(shipped == sorted(skills),
             f"plugin/skills and skills.toml differ: {sorted(set(shipped) ^ set(skills))}")
-    listing, bodies = 0, {}
+    listing, bodies, rows, nested = 0, {}, [], set()
     for name, entry in skills.items():
         kind = entry["type"]
         path = SOURCE / f"skills/{name}/SKILL.md"
@@ -226,22 +311,25 @@ def check_skills(budget, skills):
         require(set(fields) == expected, f"{path}: frontmatter must be exactly {sorted(expected)}")
         if hidden:
             require(fields["user-invocable"] == "false", f"{path}: a {kind} skill is `user-invocable: false`")
-        limit = budget["router_description" if kind == "router" else "leaf_description"]
-        require(len(fields["description"]) <= limit,
-                f"{path}: description has {len(fields['description'])} characters; a {kind} gets {limit}")
-        words = len(body.split())
-        limit = budget["router_words" if kind == "router" else "leaf_words"]
-        require(words <= limit, f"{path}: body has {words} words; a {kind} gets {limit}")
+        nested |= check_references(name, kind, body, allowed)
+        before = baseline(f"plugin/skills/{name}/SKILL.md")
+        old = frontmatter_text(before) if before else None
+        rows.append({"name": name, "type": kind, "words": len(body.split()), "desc": len(fields["description"]),
+                     "words_before": None if before is None else len(old[1].split()) if old else 0,
+                     "desc_before": None if before is None else len(old[0]["description"]) if old else 0})
         listing += len(fields["name"]) + len(fields["description"])
         bodies[name] = body
     require(listing <= budget["listing"],
-            f"the skill listing has {listing} characters of names and descriptions; the budget is {budget['listing']}")
+            f"the skill listing has {listing} characters of names and descriptions; the host truncates past {budget['listing']}")
 
     documents = [SOURCE / "AGENTS.md", *sorted((SOURCE / "agents").glob("*.md")),
                  *sorted((SOURCE / "references").glob("*.md")), *sorted((SOURCE / "skills").glob("*/SKILL.md"))]
     for document in documents:
         for named in SKILL_REFERENCE.findall(document.read_text()):
             require(named in skills, f"{document}: names `haydn:{named}`, which is not a skill")
+
+    require(allowed <= nested, f"skills.toml [references] nested lists {sorted(allowed - nested)}, "
+            "which no longer link another reference; remove them")
 
     routed = set()
     for name, entry in skills.items():
@@ -256,7 +344,7 @@ def check_skills(budget, skills):
     for stem in sorted(p.stem for p in (SOURCE / "agents").glob("*.md")):
         first = frontmatter(SOURCE / f"agents/{stem}.md")[1].splitlines()[0]
         require("`haydn:worker`" in first, f"agents/{stem}.md must first load the `haydn:worker` skill")
-    return listing
+    return listing, rows
 
 
 def role_bodies():
@@ -346,7 +434,7 @@ def check_source(binary):
             "coordinator.md instruction_files differ from the wrapper's INSTRUCTION_FILES")
 
     tree = cli_tree(binary) if binary else None
-    budget, skills = skill_manifest()
+    budget, skills, nested = skill_manifest()
     for skill in sorted((SOURCE / "skills").iterdir()):
         entry = skill / "SKILL.md"
         require(entry.is_file(), f"{skill}: missing SKILL.md")
@@ -380,7 +468,7 @@ def check_source(binary):
     require("`haydn version --json`" in fallback, "plugin/AGENTS.md must point at `haydn version --json`")
 
     roles = role_bodies()
-    listing = check_skills(budget, skills)
+    listing, rows = check_skills(budget, skills, nested)
     for stem in role_bodies():
         stem = stem.removeprefix("haydn-")
         name = "reviewer.md" if stem == "reviewer" else f"role-{stem}.md"
@@ -388,7 +476,7 @@ def check_source(binary):
         require(carried and all(path.resolve() == (SOURCE / f"agents/{stem}.md").resolve() for path in carried),
                 f"a skill must carry the shared {stem} role as references/{name}")
     check_role_hosts()
-    return version, roles, listing
+    return version, roles, listing, rows
 
 
 def check_packages(dist, version, roles):
@@ -547,7 +635,9 @@ def main():
     args = parser.parse_args()
     binary = args.binary if Path(args.binary).is_file() else None
     check_core()
-    version, roles, listing = check_source(binary)
+    version, roles, listing, rows = check_source(binary)
+    print("\n".join(size_table(rows)))
+    print(f"listing {listing} of {skill_manifest()[0]['listing']} characters")
     found = check_packages(Path(args.dist), version, roles)
     if args.marketplace:
         check_marketplace(Path(args.marketplace), version, roles)

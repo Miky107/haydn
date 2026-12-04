@@ -8,16 +8,33 @@
 #            does not show it (`user-invocable: false`).
 # internal   loaded by the roles only (`user-invocable: false`).
 #
-# scripts/validate-packages.py enforces the budgets below and that every
-# skill directory, and every `haydn:NAME` a document names, is listed here.
+# scripts/validate-packages.py enforces the listing below, that references
+# stay one level deep, and that every skill directory, and every `haydn:NAME`
+# a document names, is listed here. It prints every skill's size on each run,
+# and what grew against origin/main, as a warning: size is pressure, not a wall
+# (ADR 0090).
+#
+# Writing a skill:
+# - every sentence must change what the agent does; cut the rest;
+# - one name per concept, everywhere;
+# - procedure lives in leaves; a router only routes;
+# - detail goes in one level of references/, linked from the leaf and linking no further;
+# - the trigger evals decide: a cut that loses a trigger is wrong.
 
 [budget]
-# The sum of name and description over every skill: what the host lists.
+# The sum of name and description over every skill: what the host lists. Past
+# it the host drops descriptions and skills stop triggering. The host's cap is
+# 1% of the context window (skillListingBudgetFraction), about 8000 characters
+# at 200k tokens, and 1536 characters per entry (skillListingMaxDescChars).
 listing = 8000
-router_description = 400
-leaf_description = 160
-router_words = 600
-leaf_words = 400
+
+[references]
+# References that still link another reference. A debt, not a licence: the list
+# only shrinks, and the validator fails on a name that no longer nests.
+nested = [
+  "app-checks.md", "cases-design.md", "cli.md", "deliver.md",
+  "playbook.md", "review-assignment.md", "run.md", "verify.md",
+]
 
 [skills]
 haydn                            = { type = "router" }
