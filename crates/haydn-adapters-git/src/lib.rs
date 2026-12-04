@@ -433,6 +433,22 @@ impl RepositoryView for Repository {
         Ok(())
     }
 
+    fn commit(&self, reference: &str) -> Result<String> {
+        if reference.is_empty() || reference.len() > 512 || reference.chars().any(char::is_control)
+        {
+            return Err("invalid Git reference".into());
+        }
+        let revision = format!("{reference}^{{commit}}");
+        let output = git(
+            &self.root,
+            &["rev-parse", "--verify", "--end-of-options", &revision],
+            4096,
+        )?;
+        let commit = String::from_utf8(output)?.trim().to_owned();
+        validate_object(&commit)?;
+        Ok(commit)
+    }
+
     fn branches(&self, default: &str) -> Result<Vec<haydn_core::repository::BranchInfo>> {
         history::branches(&self.root, default)
     }
