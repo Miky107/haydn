@@ -1170,7 +1170,7 @@ esac
         let answer: ThreadAnswer = serde_json::from_str(
             r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
               {"isResolved":false,"path":"a","line":1,
-               "comments":{"nodes":[{"author":{"login":"copilot","__typename":"Bot"},"body":"x"}]}},
+               "comments":{"nodes":[{"author":{"login":"linter","__typename":"Bot"},"body":"x"}]}},
               {"isResolved":false,"path":"b","line":2,
                "comments":{"nodes":[{"author":{"login":"ci[bot]"},"body":"y"}]}},
               {"isResolved":false,"path":"c","line":3,
