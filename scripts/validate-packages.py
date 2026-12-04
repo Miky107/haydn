@@ -58,12 +58,18 @@ INFRASTRUCTURE = re.compile(
 CORE_ALLOWED_HAYDN = {"haydn-analysis": set(), "haydn-core": {"haydn-analysis"}}
 CORE_DENIED_CRATES = {"rusqlite", "tempfile", "sha1", "clap"}
 CORE_DENIED_FEATURES = {"uuid": {"v4", "fast-rng"}}
-SKILL_FIELDS = {"name", "description"}
-# A skill exists only for a trigger of its own that works alone: operating the
-# tool, planning, building and reviewing. Everything else is a reference or a
-# team extension, so the set stays small enough to maintain and to route.
-SKILLS = ("haydn", "plan", "build", "review")
-SKILL_WORDS = 600
+ROLE_FIELDS = {"name", "description"}
+# plugin/skills.toml lists every skill and its type (ADR 0067). Principles and
+# the worker skill are for the model only; no skill may refuse the model,
+# because a host's Skill tool cannot then load it.
+MANIFEST = SOURCE / "skills.toml"
+SKILL_TYPES = {"router", "playbook", "technique", "principle", "internal"}
+HIDDEN_TYPES = {"principle", "internal"}
+SKILL_REFERENCE = re.compile(r"\bhaydn:([a-z0-9]+(?:-[a-z0-9]+)*)")
+# How each host package names a skill (scripts/package.py renders it).
+REFERENCE_STYLE = {"claude": "plugin", "cursor": "plugin", "codex": "plugin", "omp": "uri",
+                   "opencode": "prefix", "agents": "prefix"}
+ENTRY_SKILL = "haydn"
 # What a host should load at once, with a method skill's playbooks included.
 PACKAGED_LINES = 500
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -179,6 +185,80 @@ def check_commands(path, text, tree):
             require(flag in allowed, f"{path}: `haydn {' '.join(chain)}` has no --{flag}")
 
 
+def render_references(text, style):
+    """`text` with each `haydn:NAME` in the form a host package uses."""
+    def name(match):
+        skill = match.group(1)
+        if style == "prefix":
+            return skill if skill == ENTRY_SKILL else f"haydn-{skill}"
+        return f"skill://{skill}" if style == "uri" else match.group(0)
+    return SKILL_REFERENCE.sub(name, text)
+
+
+def skill_manifest():
+    data = tomllib.loads(MANIFEST.read_text())
+    skills = data["skills"]
+    for name, entry in skills.items():
+        require(entry.get("type") in SKILL_TYPES, f"skills.toml: {name} has no type among {sorted(SKILL_TYPES)}")
+        require(set(entry) <= {"type", "router"}, f"skills.toml: {name} has unknown keys {sorted(entry)}")
+        if entry["type"] == "playbook":
+            require(skills.get(entry.get("router"), {}).get("type") == "router",
+                    f"skills.toml: playbook {name} must name its router")
+    return data["budget"], skills
+
+
+def check_skills(budget, skills):
+    """The skill set against the manifest: frontmatter flags, description and
+    body budgets, the listing budget, and that every skill a document names
+    exists and every leaf is reachable from a router."""
+    shipped = sorted(path.name for path in (SOURCE / "skills").iterdir() if path.is_dir())
+    require(shipped == sorted(skills),
+            f"plugin/skills and skills.toml differ: {sorted(set(shipped) ^ set(skills))}")
+    listing, bodies = 0, {}
+    for name, entry in skills.items():
+        kind = entry["type"]
+        path = SOURCE / f"skills/{name}/SKILL.md"
+        fields, body = frontmatter(path)
+        require("disable-model-invocation" not in fields,
+                f"{path}: disable-model-invocation keeps the Skill tool from loading it")
+        hidden = kind in HIDDEN_TYPES
+        expected = {"name", "description"} | ({"user-invocable"} if hidden else set())
+        require(set(fields) == expected, f"{path}: frontmatter must be exactly {sorted(expected)}")
+        if hidden:
+            require(fields["user-invocable"] == "false", f"{path}: a {kind} skill is `user-invocable: false`")
+        limit = budget["router_description" if kind == "router" else "leaf_description"]
+        require(len(fields["description"]) <= limit,
+                f"{path}: description has {len(fields['description'])} characters; a {kind} gets {limit}")
+        words = len(body.split())
+        limit = budget["router_words" if kind == "router" else "leaf_words"]
+        require(words <= limit, f"{path}: body has {words} words; a {kind} gets {limit}")
+        listing += len(fields["name"]) + len(fields["description"])
+        bodies[name] = body
+    require(listing <= budget["listing"],
+            f"the skill listing has {listing} characters of names and descriptions; the budget is {budget['listing']}")
+
+    documents = [SOURCE / "AGENTS.md", *sorted((SOURCE / "agents").glob("*.md")),
+                 *sorted((SOURCE / "references").glob("*.md")), *sorted((SOURCE / "skills").glob("*/SKILL.md"))]
+    for document in documents:
+        for named in SKILL_REFERENCE.findall(document.read_text()):
+            require(named in skills, f"{document}: names `haydn:{named}`, which is not a skill")
+
+    routed = set()
+    for name, entry in skills.items():
+        if entry["type"] == "router":
+            routed |= set(SKILL_REFERENCE.findall(bodies[name]))
+        if entry["type"] == "playbook":
+            require(name in SKILL_REFERENCE.findall(bodies[entry["router"]]),
+                    f"router {entry['router']} does not route to its playbook {name}")
+    for name, entry in skills.items():
+        if entry["type"] in {"technique", "principle"}:
+            require(name in routed, f"no router names `haydn:{name}`")
+    for stem in sorted(p.stem for p in (SOURCE / "agents").glob("*.md")):
+        first = frontmatter(SOURCE / f"agents/{stem}.md")[1].splitlines()[0]
+        require("`haydn:worker`" in first, f"agents/{stem}.md must first load the `haydn:worker` skill")
+    return listing
+
+
 def role_bodies():
     """Each shared role's name and body, checking its frontmatter."""
     shared = json.loads((SOURCE / "agents/roles.hosts.json").read_text())
@@ -187,7 +267,7 @@ def role_bodies():
     roles = {}
     for stem in files:
         fields, body = frontmatter(SOURCE / f"agents/{stem}.md")
-        require(set(fields) == SKILL_FIELDS, f"{stem}.md frontmatter must be exactly name and description")
+        require(set(fields) == ROLE_FIELDS, f"{stem}.md frontmatter must be exactly name and description")
         require(fields["name"] == f"haydn-{stem}", f"{stem}.md must be named haydn-{stem}")
         roles[fields["name"]] = body
     return roles
@@ -266,19 +346,21 @@ def check_source(binary):
             "coordinator.md instruction_files differ from the wrapper's INSTRUCTION_FILES")
 
     tree = cli_tree(binary) if binary else None
+    budget, skills = skill_manifest()
     for skill in sorted((SOURCE / "skills").iterdir()):
         entry = skill / "SKILL.md"
         require(entry.is_file(), f"{skill}: missing SKILL.md")
         fields, body = frontmatter(entry)
-        require(set(fields) == SKILL_FIELDS, f"{entry}: frontmatter must be exactly {sorted(SKILL_FIELDS)}")
         require(fields["name"] == skill.name and NAME.match(skill.name), f"{entry}: name must match its directory")
         require(len(fields["description"]) <= 1024, f"{entry}: description is too long")
         require(len(body.splitlines()) <= 500, f"{entry}: body exceeds 500 lines")
-        wrapper_link = skill / "scripts/haydn"
-        require(wrapper_link.resolve() == (SOURCE / "scripts/haydn").resolve(), f"{skill}: scripts/haydn is not the shared wrapper")
-        installer = skill / "scripts/install.sh"
-        require(installer.resolve() == (SOURCE / "scripts/install.sh").resolve(),
-                f"{skill}: scripts/install.sh is not the shared installer")
+        # A skill that calls the tool carries the shared wrapper beside it.
+        if "scripts/haydn" in body or (skill / "scripts").exists():
+            wrapper_link = skill / "scripts/haydn"
+            require(wrapper_link.resolve() == (SOURCE / "scripts/haydn").resolve(), f"{skill}: scripts/haydn is not the shared wrapper")
+            installer = skill / "scripts/install.sh"
+            require(installer.resolve() == (SOURCE / "scripts/install.sh").resolve(),
+                    f"{skill}: scripts/install.sh is not the shared installer")
         for path in [entry, *skill.glob("references/*.md")]:
             text = path.read_text()
             require("${CLAUDE_PLUGIN_ROOT}" not in text and "bin/haydn" not in text,
@@ -298,12 +380,7 @@ def check_source(binary):
     require("`haydn version --json`" in fallback, "plugin/AGENTS.md must point at `haydn version --json`")
 
     roles = role_bodies()
-    shipped = sorted(path.name for path in (SOURCE / "skills").iterdir())
-    require(shipped == sorted(SKILLS),
-            f"the plugin ships exactly {sorted(SKILLS)}; add a playbook reference or a team extension, not a skill")
-    for skill in shipped:
-        words = len((SOURCE / f"skills/{skill}/SKILL.md").read_text().split())
-        require(words <= SKILL_WORDS, f"{skill}: SKILL.md has {words} words; keep it under {SKILL_WORDS} and move detail to references")
+    listing = check_skills(budget, skills)
     for stem in role_bodies():
         stem = stem.removeprefix("haydn-")
         name = "reviewer.md" if stem == "reviewer" else f"role-{stem}.md"
@@ -311,7 +388,7 @@ def check_source(binary):
         require(carried and all(path.resolve() == (SOURCE / f"agents/{stem}.md").resolve() for path in carried),
                 f"a skill must carry the shared {stem} role as references/{name}")
     check_role_hosts()
-    return version, roles
+    return version, roles, listing
 
 
 def check_packages(dist, version, roles):
@@ -338,16 +415,16 @@ def check_package(host, package, version, roles, identities):
         require(not path.is_symlink(), f"{host}: package contains a symlink: {path}")
     skills = sorted(p for p in (package / "skills").iterdir() if p.is_dir())
     require(len(skills) == len(list((SOURCE / "skills").iterdir())), f"{host}: skill count differs")
+    check_package_references(host, package, {skill.name for skill in skills})
     for skill in skills:
         fields, _ = frontmatter(skill / "SKILL.md")
         require(fields["name"] == skill.name, f"{host}: {skill.name} name differs from its directory")
         body = (skill / "SKILL.md").read_text()
         lines = len(body.splitlines())
         require(lines <= PACKAGED_LINES, f"{host}: {skill.name}/SKILL.md has {lines} lines; keep it under {PACKAGED_LINES}")
-        # Each playbook a method skill routes to is readable from its body.
-        for playbook in re.findall(r"references/(playbook-[a-z]+)\.md\)", (SOURCE / "skills" / skill.name.removeprefix("haydn-") / "SKILL.md").read_text()):
-            title = (SOURCE / "references" / f"{playbook}.md").read_text().splitlines()[0]
-            require(f"#{title}" in body.splitlines(), f"{host}: {skill.name}/SKILL.md lacks {playbook}")
+        if not (skill / "scripts").exists():
+            require("scripts/haydn" not in body, f"{host}: {skill.name} calls scripts/haydn but lacks it")
+            continue
         for script in ("haydn", "install.sh"):
             path = skill / "scripts" / script
             require(os.access(path, os.X_OK), f"{host}: {skill.name}/scripts/{script} is not executable")
@@ -362,9 +439,10 @@ def check_package(host, package, version, roles, identities):
         observed = subprocess.run([wrapper, "--version"], capture_output=True, text=True,
                                   env={k: v for k, v in os.environ.items() if k != "HAYDN_BIN"}).stdout.strip()
         require(observed == f"haydn {version}", f"{host}: {skill.name} wrapper runs {observed!r}")
-    carried = [path for path in (package / "skills").glob("*review/references/reviewer.md")]
-    require(len(carried) == 1 and frontmatter(carried[0])[1] == roles["haydn-reviewer"],
-            f"{host}: the review skill lacks the reviewer role")
+    style = REFERENCE_STYLE[host]
+    carried = list((package / "skills").glob("*/references/reviewer.md"))
+    require(carried and all(frontmatter(path)[1] == render_references(roles["haydn-reviewer"], style)
+                            for path in carried), f"{host}: no skill carries the shared reviewer role")
     if host in HOOK_FILES:
         check_hooks(host, package, package / HOOK_FILES[host])
     if host == "agents":
@@ -375,7 +453,28 @@ def check_package(host, package, version, roles, identities):
         for path in found:
             text = (tomllib.loads(path.read_text())["developer_instructions"] if path.suffix == ".toml"
                     else frontmatter(path)[1])
-            require(text.strip() == body.strip(), f"{host}: {name} differs from the shared role")
+            require(text.strip() == render_references(body, style).strip(),
+                    f"{host}: {name} differs from the shared role")
+
+
+def check_package_references(host, package, installed):
+    """Every skill a packaged skill or role names, in the host's form, is one
+    the package installs."""
+    style = REFERENCE_STYLE[host]
+    documents = [*package.glob("skills/**/*.md"), *package.rglob("agents/*.md"), *package.rglob("agents/*.toml")]
+    for document in documents:
+        text = document.read_text()
+        named = set(SKILL_REFERENCE.findall(text))
+        if style == "uri":
+            require(not named, f"{host}: {document} names a skill as haydn:NAME, not skill://NAME")
+            named = set(re.findall(r"skill://([a-z0-9-]+)", text))
+        elif style == "prefix":
+            require(not named, f"{host}: {document} names a skill as haydn:NAME, not by its directory")
+            named = {match for match in re.findall(r"`(haydn-[a-z0-9-]+)`", text)
+                     if not match.startswith(("haydn-investigator", "haydn-designer", "haydn-implementer",
+                                              "haydn-adversary", "haydn-evaluator", "haydn-reviewer"))}
+        missing = sorted(name for name in named if name not in installed)
+        require(not missing, f"{host}: {document.relative_to(package)} names skills the package lacks: {missing}")
 
 
 def check_hooks(host, package, path):
@@ -447,12 +546,13 @@ def main():
     args = parser.parse_args()
     binary = args.binary if Path(args.binary).is_file() else None
     check_core()
-    version, roles = check_source(binary)
+    version, roles, listing = check_source(binary)
     found = check_packages(Path(args.dist), version, roles)
     if args.marketplace:
         check_marketplace(Path(args.marketplace), version, roles)
         found.append("marketplace")
-    print(f"Verified the core boundary, the plugin source, and {len(found)} package(s): {', '.join(found) or 'none'}.")
+    print(f"Verified the core boundary, the plugin source ({listing} characters of skill listing), "
+          f"and {len(found)} package(s): {', '.join(found) or 'none'}.")
 
 
 if __name__ == "__main__":

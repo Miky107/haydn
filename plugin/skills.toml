@@ -1,0 +1,68 @@
+# Every skill the plugin ships, and its type (ADR 0067).
+#
+# router     a thin entry point: non-negotiable triggers, the playbook table,
+#            the principle index, the report contract and the subagent rule.
+# playbook   a method a router loads for one kind of request.
+# technique  a method the model or the user loads on its own trigger.
+# principle  one engineering principle; the model loads it, the user's menu
+#            does not show it (`user-invocable: false`).
+# internal   loaded by the roles only (`user-invocable: false`).
+#
+# scripts/validate-packages.py enforces the budgets below and that every
+# skill directory, and every `haydn:NAME` a document names, is listed here.
+
+[budget]
+# The sum of name and description over every skill: what the host lists.
+listing = 8000
+router_description = 400
+leaf_description = 160
+router_words = 600
+leaf_words = 400
+
+[skills]
+haydn                            = { type = "router" }
+plan                             = { type = "router" }
+build                            = { type = "router" }
+review                           = { type = "router" }
+bugfix                           = { type = "playbook", router = "build" }
+feature                          = { type = "playbook", router = "build" }
+refactor                         = { type = "playbook", router = "build" }
+investigate                      = { type = "playbook", router = "plan" }
+research                         = { type = "playbook", router = "plan" }
+shape                            = { type = "playbook", router = "plan" }
+ticket                           = { type = "playbook", router = "plan" }
+review-change                    = { type = "playbook", router = "review" }
+security                         = { type = "playbook", router = "review" }
+performance                      = { type = "playbook", router = "review" }
+how                              = { type = "technique" }
+why                              = { type = "technique" }
+impact                           = { type = "technique" }
+design                           = { type = "technique" }
+interrogate                      = { type = "technique" }
+evaluate                         = { type = "technique" }
+red-green                        = { type = "technique" }
+measure                          = { type = "technique" }
+prevent                          = { type = "technique" }
+recall                           = { type = "technique" }
+parallel                         = { type = "technique" }
+ship                             = { type = "technique" }
+environment                      = { type = "technique" }
+principle-explain-the-number     = { type = "principle" }
+principle-fix-at-the-boundary    = { type = "principle" }
+principle-migrate-then-delete    = { type = "principle" }
+principle-name-the-data          = { type = "principle" }
+principle-never-weaken-checks    = { type = "principle" }
+principle-new-fact-per-attempt   = { type = "principle" }
+principle-one-owner              = { type = "principle" }
+principle-pattern-needs-scenario = { type = "principle" }
+principle-preserve-consumers     = { type = "principle" }
+principle-readable-call-site     = { type = "principle" }
+principle-real-artifact          = { type = "principle" }
+principle-research-first         = { type = "principle" }
+principle-smallest-change        = { type = "principle" }
+principle-state-assumptions      = { type = "principle" }
+principle-subtract-first         = { type = "principle" }
+principle-test-can-fail          = { type = "principle" }
+principle-unknown-is-a-result    = { type = "principle" }
+principle-values-then-effects    = { type = "principle" }
+worker                           = { type = "internal" }

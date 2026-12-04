@@ -6,8 +6,9 @@
 
 HOST is one of: claude, codex, cursor, opencode, omp, agents, marketplace.
 Every host gets the same skills, references, wrapper, and executables; only the
-manifest, the location of the reviewer role, and (for flat skill directories)
-the skill names differ. Nothing here is copied by hand per host: the host table
+manifest, the location of the roles, and the way a skill names another skill
+differ: `haydn:NAME` where the host namespaces plugin skills, `haydn-NAME` where
+it installs them into one flat directory, and `skill://NAME` in Oh My Pi. Nothing here is copied by hand per host: the host table
 below is the whole difference.
 
 Without --binaries the script builds the executables with
@@ -47,6 +48,9 @@ CATEGORY = {"claude": "development", "cursor": "development", "codex": "Develope
 # extra: files from plugin/ copied to another path in the package.
 # prefix: rename every skill except the entry skill to haydn-NAME, for hosts
 #         that install skills into one flat, shared directory.
+# references: how a skill or role names another skill (see SKILL_REFERENCE);
+#         "plugin" keeps `haydn:NAME`, "prefix" writes the renamed directory,
+#         "uri" writes `skill://NAME`.
 HOSTS = {
     "claude": {
         "output": "claude/haydn",
@@ -72,12 +76,14 @@ HOSTS = {
         "content": ".",
         "manifests": ["plugin.json", ".claude-plugin/plugin.json"],
         "extra": {"hosts/omp/index.ts": "index.ts", "hosts/omp/package.json": "package.json"},
+        "references": "uri",
     },
     "opencode": {
         "output": "opencode/.opencode",
         "content": ".",
         "manifests": [],
         "prefix": True,
+        "references": "prefix",
         "extra": {"hosts/opencode/haydn.ts": "plugins/haydn.ts"},
     },
     "agents": {
@@ -85,6 +91,7 @@ HOSTS = {
         "content": ".",
         "manifests": [],
         "prefix": True,
+        "references": "prefix",
         "role": None,
     },
 }
@@ -92,6 +99,23 @@ HOSTS = {
 
 def skill_name(name, prefix):
     return name if not prefix or name == ENTRY_SKILL else f"haydn-{name}"
+
+
+# The plugin source names a skill as `haydn:NAME`, the form hosts that namespace
+# plugin skills use. validate-packages.py checks that each NAME exists.
+SKILL_REFERENCE = re.compile(r"\bhaydn:([a-z0-9]+(?:-[a-z0-9]+)*)")
+
+
+def render_references(text, style):
+    """`text` with each skill reference in the form the host resolves."""
+    def name(match):
+        skill = match.group(1)
+        if style == "prefix":
+            return skill_name(skill, True)
+        if style == "uri":
+            return f"skill://{skill}"
+        return match.group(0)
+    return SKILL_REFERENCE.sub(name, text)
 
 
 def split_frontmatter(text):
@@ -112,7 +136,7 @@ def yaml_value(value, indent=0):
     return json.dumps(value)
 
 
-def render_roles(host):
+def render_roles(host, style="plugin"):
     """Every role file a host package carries, as (path, text) pairs."""
     shared = json.loads((SOURCE / "agents/roles.hosts.json").read_text())
     layout = shared["hosts"].get(host)
@@ -121,6 +145,7 @@ def render_roles(host):
     roles = []
     for role, access in sorted(shared["access"].items()):
         fields, body = split_frontmatter((SOURCE / f"agents/{role}.md").read_text())
+        body = render_references(body, style)
         spec = layout[access]
         path = layout["file"].format(name=fields["name"])
         if "toml" in spec:
@@ -137,69 +162,20 @@ def render_roles(host):
     return roles
 
 
-# A host delivers a skill's body without reading a file, but a permission rule
-# can keep the agent from reading the files beside it. So each method skill
-# carries its method in its body; the files stay for reading on their own.
-INCLUDED = {
-    "build": ["playbook-bugfix", "playbook-feature", "playbook-refactor", "playbook-prevent",
-              "playbook-orchestrate",
-              "playbook-ship",
-              "cases-change", "principles", "environment", "app-checks"],
-    "plan": ["playbook-investigate", "playbook-research", "playbook-shape", "playbook-ticket",
-             "cases-design", "principles"],
-    "review": ["playbook-review", "playbook-security", "playbook-performance", "cases-review",
-               "principles", "app-checks"],
-}
-LINK = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
-
-
-def heading(text):
-    return text.splitlines()[0].removeprefix("# ").strip()
-
-
-def anchor(title):
-    return "#" + re.sub(r"[^a-z0-9 -]", "", title.lower()).replace(" ", "-")
-
-
-def include(skill, body, references):
-    """`body` with the skill's references appended and links pointing at them."""
-    names = INCLUDED.get(skill, [])
-    if not names:
-        return body
-    texts = {f"{name}.md": (references / f"{name}.md").read_text() for name in names}
-
-    def relink(match, base):
-        label, target = match.groups()
-        if "://" in target or target.startswith("#"):
-            return match.group(0)
-        path, _, part = target.removeprefix("references/").partition("#")
-        if path in texts:
-            return f"[{label}]({'#' + part if part else anchor(heading(texts[path]))})"
-        suffix = f"#{part}" if part else ""
-        return f"[{label}]({base}{path}{suffix})"
-
-    sections = []
-    for text in texts.values():
-        text = LINK.sub(lambda match: relink(match, "references/"), text)
-        # One level down, so every reference is a section of the skill.
-        sections.append(re.sub(r"^(#+) ", r"#\1 ", text, flags=re.M).strip())
-    body = LINK.sub(lambda match: relink(match, "references/"), body)
-    return body.rstrip() + "\n\n" + "\n\n".join(sections) + "\n"
-
-
-def copy_skill(source, destination, name):
-    """Copy one skill, following symlinks so the package is self-contained."""
+def copy_skill(source, destination, name, style):
+    """Copy one skill, following symlinks so the package is self-contained, and
+    name the skill and every skill it mentions as the host expects."""
     shutil.copytree(source, destination, symlinks=False)
+    for document in destination.rglob("*.md"):
+        document.write_text(render_references(document.read_text(), style))
     entry = destination / "SKILL.md"
     text = entry.read_text()
-    fields, body = split_frontmatter(text)
-    head = text[:text.index("---", 3) + 3]
-    text = f"{head}\n\n{include(source.name, body, destination / 'references')}"
+    fields, _ = split_frontmatter(text)
     if fields["name"] != name:
-        text = text.replace(f"name: {fields['name']}\n", f"name: {name}\n", 1)
-    entry.write_text(text)
+        entry.write_text(text.replace(f"name: {fields['name']}\n", f"name: {name}\n", 1))
     for script in ("haydn", "install.sh"):
-        (destination / "scripts" / script).chmod(0o755)
+        if (destination / "scripts" / script).exists():
+            (destination / "scripts" / script).chmod(0o755)
 
 
 def install_binaries(libexec, binaries, cargo_options):
@@ -303,10 +279,11 @@ def package(host, output, binaries, cargo_options, bundle=True, checksums=None):
     content = destination / spec["content"]
     content.mkdir(parents=True)
     prefix = spec.get("prefix", False)
+    style = spec.get("references", "plugin")
 
     for skill in sorted(p for p in (SOURCE / "skills").iterdir() if (p / "SKILL.md").is_file()):
         name = skill_name(skill.name, prefix)
-        copy_skill(skill, content / "skills" / name, name)
+        copy_skill(skill, content / "skills" / name, name, style)
 
     for manifest in spec["manifests"]:
         target = destination / manifest
@@ -326,7 +303,7 @@ def package(host, output, binaries, cargo_options, bundle=True, checksums=None):
         shutil.copy2(SOURCE / "README.md", destination / "README.md")
 
     role_host = spec.get("role", host)
-    for path, text in render_roles(role_host) if role_host else []:
+    for path, text in render_roles(role_host, style) if role_host else []:
         (content / path).parent.mkdir(parents=True, exist_ok=True)
         (content / path).write_text(text)
 
