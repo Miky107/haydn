@@ -41,6 +41,9 @@ pub(super) struct RoundState {
     /// Findings this round stopped the loop for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) escalated: Vec<String>,
+    /// The host does not report delegated prompts, so the brief was not seen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) brief_unverified: bool,
     pub(super) recorded_ms: u64,
 }
 
@@ -184,17 +187,51 @@ pub(super) fn brief(
     })
 }
 
-/// Whether a delegation of a reviewer after `since_ms` carried the hash.
-pub(super) fn carries(events: &[SessionRecord], hash: &str, since_ms: u64) -> bool {
-    events.iter().any(|held| {
-        held.event.at_ms >= since_ms
-            && matches!(
-                &held.event.observation,
-                Seen::Agent { subagent_type: Some(role), packet_hashes, .. }
-                    if crate::independence::reviews(role)
-                        && packet_hashes.iter().any(|seen| seen == hash)
-            )
-    })
+/// What the launches of a reviewer after the release say about its brief.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Brief {
+    /// A launch carried the packet's hash.
+    Carried,
+    /// Launches reported their prompt and none carried it.
+    Altered,
+    /// Launches, but the host does not report prompts: the brief cannot be seen.
+    Unreported,
+}
+
+/// The label the operator asked for, word for word. The core keeps one word
+/// of it (ADR 0051 lists it among the AI terms) out of its own source.
+pub(super) const UNVERIFIED_BRIEF: &str = concat!(
+    "brief unverified: host does not report sub",
+    "agent prompts"
+);
+
+pub(super) fn brief_sent(events: &[SessionRecord], hash: &str, since_ms: u64) -> Brief {
+    let mut reported = false;
+    let mut launched = false;
+    for held in events.iter().filter(|held| held.event.at_ms >= since_ms) {
+        let Seen::Agent {
+            subagent_type: Some(role),
+            packet_hashes,
+            prompt_reported,
+            ..
+        } = &held.event.observation
+        else {
+            continue;
+        };
+        if !crate::independence::reviews(role) {
+            continue;
+        }
+        launched = true;
+        if packet_hashes.iter().any(|seen| seen == hash) {
+            return Brief::Carried;
+        }
+        reported |= prompt_reported;
+    }
+    if launched && !reported {
+        Brief::Unreported
+    } else {
+        Brief::Altered
+    }
 }
 
 /// The models whose edits fell in `(from_ms, to_ms]`, in first-seen order.
@@ -433,6 +470,7 @@ pub(super) fn admit(
     events: &[SessionRecord],
     identity: Option<&ReviewIdentity>,
     role_digest: &dyn Fn(&str) -> Option<String>,
+    brief_unverified: bool,
 ) -> Result<(RoundState, ProtocolSummary)> {
     let assigned = &run.evaluations[index];
     let before = reviews(run, index);
@@ -495,6 +533,7 @@ pub(super) fn admit(
         models: fixed_with,
         reviewer,
         escalated: Vec::new(),
+        brief_unverified,
         recorded_ms,
     };
     let current = Round {
@@ -546,6 +585,9 @@ pub(super) fn admit(
             )
         })
         .collect();
+    if brief_unverified {
+        reports.push(UNVERIFIED_BRIEF.to_owned());
+    }
     let mut by_round = models(run, index);
     by_round.insert(round, state.models.clone());
     reports.extend(protocol::same_model(round, &by_round));
@@ -706,7 +748,7 @@ pub fn qualify_reviewer(
 }
 
 /// What to do about a protocol requirement that holds delivery.
-pub(in crate::coordinator) fn hint(requirement: &str, reason: &str) -> String {
+pub(in crate::coordinator) fn hint(run: &Run, requirement: &str, reason: &str) -> String {
     let id = requirement.split_once(':').map_or("", |(_, id)| id);
     match reason {
         "finding_dropped" => format!(
@@ -719,7 +761,107 @@ pub(in crate::coordinator) fn hint(requirement: &str, reason: &str) -> String {
             "resolve {id}: `haydn log --kind decision \"{id} verified by CHECK\"` after a passing check, `\"{id} out of scope\"` with a reason, or ask the operator to accept it"
         ),
         "reviewer_unqualified" => "the reviewer missed the seeded defect, so its empty review is not approval; get findings from a qualified reviewer".to_owned(),
-        "reviewer_never_qualified" => "this reviewer role, model and role files were never qualified: `haydn evaluate qualify-prepare`, run the reviewer on it, then `haydn evaluate qualify-record`".to_owned(),
+        "reviewer_never_qualified" => qualify_command(run),
         _ => String::new(),
+    }
+}
+
+/// A cannot-verify item of the run's latest candidate awaits a resolution,
+/// which the user may give by answering a question that names it.
+pub(in crate::coordinator) fn cannot_verify_open(records: &dyn Records, run: &Run) -> Result<bool> {
+    let reviewed = reviews(run, run.evaluations.len());
+    let Some(latest) = reviewed.last() else {
+        return Ok(false);
+    };
+    Ok(blockers(records, run, &latest.evaluation.subject)?
+        .iter()
+        .any(|(requirement, _)| requirement.starts_with("cannot_verify:")))
+}
+
+/// Who reviewed last, as a qualification is keyed.
+fn latest_reviewer(run: &Run) -> Option<QualificationKey> {
+    reviews(run, run.evaluations.len())
+        .iter()
+        .rev()
+        .find_map(|reviewed| reviewed.state.and_then(|state| state.reviewer.clone()))
+}
+
+/// The reviewer whose never-qualified standing holds delivery of the
+/// latest reviewed candidate.
+pub(in crate::coordinator) fn never_qualified(
+    records: &dyn Records,
+    run: &Run,
+) -> Result<Option<QualificationKey>> {
+    let reviewed = reviews(run, run.evaluations.len());
+    let Some(latest) = reviewed.last() else {
+        return Ok(None);
+    };
+    let held = blockers(records, run, &latest.evaluation.subject)?
+        .iter()
+        .any(|(_, reason)| *reason == "reviewer_never_qualified");
+    Ok(held.then(|| latest_reviewer(run)).flatten())
+}
+
+/// The exact commands that qualify the reviewer of the latest review.
+pub(in crate::coordinator) fn qualify_command(run: &Run) -> String {
+    let (role, model) = latest_reviewer(run)
+        .map_or(("haydn-reviewer".to_owned(), "MODEL".to_owned()), |key| {
+            (key.role, key.model)
+        });
+    format!(
+        "this reviewer ({role} on {model}) was never qualified, so its empty review is not approval; run `haydn evaluate qualify-prepare --fixture removed-check`, launch the reviewer on that packet, then `haydn evaluate qualify-record --run {} --request-id NEW_UUID --role haydn:{role} --model {model} --fixture removed-check --draft FILE`",
+        run.id
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detect::Event;
+
+    fn launch(at_ms: u64, role: &str, hashes: &[&str], prompt_reported: bool) -> SessionRecord {
+        SessionRecord {
+            key: format!("agent:{at_ms}"),
+            session: "s".to_owned(),
+            run_id: None,
+            event: Event {
+                observation: Seen::Agent {
+                    subagent_type: Some(role.to_owned()),
+                    model: Some("opus".to_owned()),
+                    call: None,
+                    packet_hashes: hashes.iter().map(|hash| (*hash).to_owned()).collect(),
+                    prompt_reported,
+                },
+                repo: None,
+                tree: None,
+                at_ms,
+            },
+        }
+    }
+
+    #[test]
+    fn a_brief_is_carried_altered_or_unseen_by_what_the_host_reports() {
+        let hash = "sha256:aa";
+        let reviewer = "haydn:haydn-reviewer";
+        // The hash arrived with the launch.
+        let carried = [launch(5, reviewer, &[hash], true)];
+        assert!(matches!(brief_sent(&carried, hash, 1), Brief::Carried));
+        // A prompt was reported and lacks it.
+        let altered = [launch(5, reviewer, &[], true)];
+        assert!(matches!(brief_sent(&altered, hash, 1), Brief::Altered));
+        // The host reports no prompt at all: unseen, not altered.
+        let unseen = [launch(5, reviewer, &[], false)];
+        assert!(matches!(brief_sent(&unseen, hash, 1), Brief::Unreported));
+        // One launch with a prompt and one without: a prompt was seen and lacks it.
+        let mixed = [
+            launch(5, reviewer, &[], false),
+            launch(6, reviewer, &[], true),
+        ];
+        assert!(matches!(brief_sent(&mixed, hash, 1), Brief::Altered));
+        // A launch before the release or of another role says nothing.
+        let before = [launch(0, reviewer, &[hash], true)];
+        assert!(matches!(brief_sent(&before, hash, 1), Brief::Altered));
+        let other = [launch(5, "haydn:haydn-implementer", &[hash], true)];
+        assert!(matches!(brief_sent(&other, hash, 1), Brief::Altered));
     }
 }

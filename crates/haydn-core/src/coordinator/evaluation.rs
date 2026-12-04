@@ -13,7 +13,10 @@ use crate::{
 
 mod rounds;
 pub use rounds::{Escalation, Marked, ProtocolSummary, qualify_reviewer, seeded_assignment};
-pub(super) use rounds::{blockers as protocol_blockers, hint as protocol_hint};
+pub(super) use rounds::{
+    blockers as protocol_blockers, cannot_verify_open, hint as protocol_hint,
+    never_qualified as unqualified_reviewer,
+};
 
 use super::ports::{Operator, RunContext};
 use super::request::Request;
@@ -292,10 +295,13 @@ pub fn record_review(
     }
     let review = packet.validate(submission.review.get().as_bytes())?;
     let events = conn.run_events(run_id)?;
-    let brief_sent = assigned
+    let brief = assigned
         .packet_hash
         .as_deref()
-        .is_none_or(|hash| rounds::carries(&events, hash, assigned.prepared_ms.unwrap_or(0)));
+        .map_or(rounds::Brief::Carried, |hash| {
+            rounds::brief_sent(&events, hash, assigned.prepared_ms.unwrap_or(0))
+        });
+    let brief_sent = brief != rounds::Brief::Altered;
     let identity = {
         let identity = independence::identify(
             events
@@ -350,6 +356,7 @@ pub fn record_review(
         &events,
         identity.as_deref(),
         role_digest,
+        brief == rounds::Brief::Unreported,
     )?;
     drop(conn);
     let tx = context.store.begin()?;
@@ -570,16 +577,25 @@ pub(super) fn independence_text(run: &Run, subject: Option<&str>) -> Option<Stri
     let Some(Observation::Reviewed {
         independence,
         identity,
+        protocol,
         ..
     }) = &evaluation.observation
     else {
         return None;
     };
+    let label = if protocol
+        .as_ref()
+        .is_some_and(|state| state.brief_unverified)
+    {
+        format!(" ({})", rounds::UNVERIFIED_BRIEF)
+    } else {
+        String::new()
+    };
     let attested = matches!(independence, Independence::OperatorAttested { .. });
     let described = identity
         .as_ref()
         .map(|identity| independence::describe(identity, run_kind(run)));
-    Some(match (attested, described) {
+    let text: String = match (attested, described) {
         (true, _) => {
             "Independent review: the operator attested that the review was independent.".to_owned()
         }
@@ -593,7 +609,8 @@ pub(super) fn independence_text(run: &Run, subject: Option<&str>) -> Option<Stri
         (false, None) => {
             "BLOCKED: independent review. No events say who reviewed or who implemented, so only the operator's attestation can show it was independent.".to_owned()
         }
-    })
+    };
+    Some(format!("{text}{label}"))
 }
 
 /// A finding of an observed review, named `<evaluation id>.<n>`.

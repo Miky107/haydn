@@ -428,8 +428,8 @@ class DetectorTests(unittest.TestCase):
         self.delegate(subagent_type="Explore", description="look", prompt="SECRET-PROMPT")
         self.delegate(description="no type", prompt="SECRET-PROMPT")
         details = [json.loads(row[5]) for row in self.rows("agent")]
-        self.assertEqual(details, [{"kind": "agent", "subagent_type": "Explore", "call": "call-1"},
-                                   {"kind": "agent", "call": "call-2"}])
+        self.assertEqual(details, [{"kind": "agent", "subagent_type": "Explore", "call": "call-1", "prompt_reported": True},
+                                   {"kind": "agent", "call": "call-2", "prompt_reported": True}])
         self.assertNotIn("SECRET-PROMPT", json.dumps(self.rows()))
 
     def test_a_stop_is_recorded_with_the_tree_and_never_the_reply(self):
@@ -1179,7 +1179,7 @@ class DetectorTests(unittest.TestCase):
         self.delegate(subagent_type="haydn-evaluator", model="opus", description="d", prompt="SECRET-PROMPT")
         [agent] = self.rows("agent")
         self.assertEqual(json.loads(agent[5]), {"kind": "agent", "subagent_type": "haydn-evaluator",
-                                               "model": "opus", "call": f"call-{self.calls}"})
+                                               "model": "opus", "call": f"call-{self.calls}", "prompt_reported": True})
         self.assertNotIn("SECRET-PROMPT", json.dumps(self.rows()))
 
 
