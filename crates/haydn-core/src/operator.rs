@@ -322,6 +322,11 @@ pub struct Project {
     pub facts: Option<Facts>,
     pub lessons: Vec<Candidate>,
     pub instruments: Vec<QualifiedInstrument>,
+    /// What the project's own history says of the notes it served, by note
+    /// id: `true` when later commits reinforced one and none contradicted
+    /// it, `false` when one was contradicted. A note served with no verdict
+    /// either way is absent: neutral is not negative.
+    pub outcomes: BTreeMap<String, bool>,
 }
 
 /// What one pass did.
@@ -510,7 +515,9 @@ pub fn sync(memory: &mut Memory, projects: &[Project], budget: usize) -> Report 
     for (id, sources) in lessons {
         let keys = countable_keys(sources.iter().map(|(project, _)| *project));
         memory.count(Item::Lesson, &id, &keys);
-        if memory.settled(Item::Lesson, &id) || keys.len() < 2 {
+        if memory.settled(Item::Lesson, &id)
+            || !crate::memory::promotion_ready(keys.len(), reinforced(&sources))
+        {
             continue;
         }
         let text = &sources[0].1.text;
@@ -567,6 +574,27 @@ pub fn sync(memory: &mut Memory, projects: &[Project], budget: usize) -> Report 
         ));
     }
     report
+}
+
+/// In how many projects a lesson was reinforced, when any project's history
+/// says anything of it; `None` otherwise, and recurrence decides.
+fn reinforced(sources: &[(&Project, &Candidate)]) -> Option<usize> {
+    let verdicts: Vec<Option<bool>> = sources
+        .iter()
+        .filter(|(project, _)| project.countable)
+        .map(|(project, candidate)| {
+            project
+                .outcomes
+                .get(&crate::memory::note_id(&candidate.text, &[]))
+                .copied()
+        })
+        .collect();
+    verdicts.iter().any(Option::is_some).then(|| {
+        verdicts
+            .iter()
+            .filter(|verdict| **verdict == Some(true))
+            .count()
+    })
 }
 
 /// Promote one qualified instrument that two or more projects hold: the
@@ -692,6 +720,7 @@ mod tests {
                 })
                 .collect(),
             instruments: Vec::new(),
+            outcomes: BTreeMap::new(),
         }
     }
 
@@ -910,6 +939,33 @@ mod tests {
             },
             ..QualifiedInstrument::default()
         }
+    }
+
+    #[test]
+    fn reinforcement_decides_a_lesson_when_history_has_a_verdict_and_recurrence_when_not() {
+        let text = "Read the failing test first.";
+        let id = crate::memory::note_id(text, &[]);
+        let mut one = project("k1", Some(plain()), &[text]);
+        let mut two = project("k2", Some(facts("beta", &[], &[])), &[text]);
+        // No verdict anywhere: two projects are enough.
+        let mut memory = Memory::default();
+        assert_eq!(
+            sync(&mut memory, &[one.clone(), two.clone()], usize::MAX)
+                .promoted
+                .len(),
+            1
+        );
+        // One project's history reinforced it and the other's contradicted it:
+        // recurrence alone no longer promotes.
+        one.outcomes.insert(id.clone(), true);
+        two.outcomes.insert(id.clone(), false);
+        let mut memory = Memory::default();
+        let report = sync(&mut memory, &[one.clone(), two.clone()], usize::MAX);
+        assert_eq!((report.promoted.len(), memory.lessons.len()), (0, 0));
+        // Reinforced in both, it crosses.
+        two.outcomes.insert(id, true);
+        let report = sync(&mut memory, &[one, two], usize::MAX);
+        assert_eq!(report.promoted.len(), 1);
     }
 
     #[test]

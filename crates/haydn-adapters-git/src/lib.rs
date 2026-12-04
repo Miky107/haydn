@@ -28,6 +28,7 @@ use haydn_core::{
 pub mod gates;
 mod history;
 pub mod home;
+pub mod memory;
 pub mod operator;
 mod playbook_home;
 mod working;

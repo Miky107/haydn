@@ -2,7 +2,7 @@
 //! projects' homes, which the operator can sync between devices with Git.
 //! Haydn commits there and never pushes (ADR 0071).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -116,10 +116,43 @@ fn observe() -> Result<Vec<Project>> {
             facts: facts(Path::new(&local.root), &local.name),
             lessons,
             instruments,
+            outcomes: outcomes(Path::new(&local.root)),
         });
     }
     projects.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(projects)
+}
+
+/// What the project's own history says of the notes it served: reinforced
+/// and never contradicted, or contradicted. A project that cannot be read, or
+/// served nothing that history judged, says nothing.
+fn outcomes(root: &Path) -> BTreeMap<String, bool> {
+    let Ok(repository) = Repository::open(root) else {
+        return BTreeMap::new();
+    };
+    // Nothing was served, so there is nothing to judge.
+    if !super::memory::directory(&repository).is_ok_and(|state| state.join("served.jsonl").exists())
+    {
+        return BTreeMap::new();
+    }
+    let Ok(clock) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+        return BTreeMap::new();
+    };
+    let now_ms = u64::try_from(clock.as_millis()).unwrap_or(0);
+    let Ok(report) = super::memory::outcomes(&repository, now_ms) else {
+        return BTreeMap::new();
+    };
+    report
+        .notes
+        .iter()
+        .filter(|row| row.reinforced > 0 || row.contradicted > 0)
+        .map(|row| {
+            (
+                row.note.clone(),
+                row.reinforced > 0 && row.contradicted == 0,
+            )
+        })
+        .collect()
 }
 
 /// What the repository at `root` contains, or `None` when it cannot be read
