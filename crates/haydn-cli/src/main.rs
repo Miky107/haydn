@@ -374,6 +374,30 @@ enum Command {
         #[command(flatten)]
         runner: RunnerOptions,
     },
+    /// Catch up on a project from the store and Git: each thread of work
+    /// with its status computed from run state, publish records and Git, the
+    /// problems that recur, the user's rulings in their own words, what was
+    /// searched, and the next move. `continue` resumes this context; this
+    /// reads the whole project, by default its last 7 days.
+    Recall {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Only threads, journal entries, notes and criteria that mention
+        /// every word, or touch a path that a word names.
+        #[arg(long)]
+        topic: Option<String>,
+        /// How far back to look: a number and h, d or w. Defaults to 7d.
+        #[arg(long)]
+        since: Option<String>,
+        /// Another project's key, only when the user asked for it.
+        #[arg(long)]
+        project: Option<String>,
+        /// Add each thread's evidence, and the matching notes.
+        #[arg(long)]
+        full: bool,
+    },
     /// Evaluate a commit, the index, the working tree or a patch against a run's
     /// evidence and policy without running verifiers or touching the checkout.
     #[command(group(clap::ArgGroup::new("candidate").required(true)))]
@@ -554,8 +578,10 @@ enum Command {
         #[arg(long)]
         quote_last_user_turn: bool,
         /// Where a finding came from, required for `--kind finding`: a pull
-        /// request (owner/repo#N), a commit, a URL or `path:line`. A commit
-        /// and a file line must exist in this repository.
+        /// request (owner/repo#N), a commit, a URL or `path:line`; a commit
+        /// and a file line must exist in this repository. What an agent took
+        /// from a host transcript is `transcript:SESSION_ID`, and recall calls
+        /// it an agent summary, unverified, until a record or a commit confirms it.
         #[arg(long)]
         source: Option<String>,
         #[arg(long)]
@@ -3606,6 +3632,13 @@ fn on_path(name: &str) -> Result<PathBuf> {
         .ok_or_else(|| format!("{name} is not on your PATH").into())
 }
 
+/// The notes of the project's home, shared and private, unfiltered.
+fn project_notes(path: &Path) -> Result<Vec<notes::Entry>> {
+    let view = git::Repository::open(path)?;
+    let text = view.home()?.read(haydn_core::home::NOTES_FILE)?;
+    Ok(notes::notes(&view, notes::CHECKOUT, None, None, text.as_deref())?.notes)
+}
+
 fn run_store(path: Option<PathBuf>) -> Result<SqliteRunStore> {
     Ok(SqliteRunStore::new(path.map_or_else(default_path, Ok)?))
 }
@@ -4187,10 +4220,53 @@ fn run(cli: Cli) -> Result<()> {
             let tree = git::snapshot_working_tree(&here).ok();
             let resume =
                 coordinator::resume_point(run_context(&records)?, &here, &run, tree.as_deref())?;
+            // The thread's status is the one `recall` lists, from one function.
+            let thread = coordinator::thread_status(run_context(&records)?, &run).ok();
             emit(&coordinator::ContinueOutput {
                 report: advanced.report,
                 resume,
+                thread,
             })
+        }
+        Command::Recall {
+            store,
+            repo,
+            topic,
+            since,
+            project,
+            full,
+        } => {
+            let records = run_store(store.clone())?;
+            let context = run_context(&records)?;
+            let here = repo.canonicalize()?;
+            let recalled = coordinator::recall(
+                context,
+                &LocalRunnerOptions::default(),
+                store.as_deref(),
+                &here,
+                &coordinator::RecallOptions {
+                    topic,
+                    since,
+                    project,
+                    full,
+                },
+                coordinator::RecallInputs {
+                    notes: &project_notes,
+                },
+            )?;
+            // The agent looked at the whole record: say so, for the detector
+            // that watches for "there is no record". Never a failure of recall.
+            let root = git::GitRepositories
+                .open(&here)
+                .ok()
+                .map(|view| view.root().to_string_lossy().into_owned());
+            let bound = coordinator::current_run(context, &here, None).ok();
+            if let Err(error) =
+                coordinator::record_recall(context, bound.as_deref(), root.as_deref())
+            {
+                eprintln!("haydn recall: could not record it: {error}");
+            }
+            emit(&recalled)
         }
         Command::Start {
             store,

@@ -110,6 +110,9 @@ pub struct ContinueOutput {
     #[serde(flatten)]
     pub report: super::continuation::ContinueReport,
     pub resume: Resume,
+    /// The status of the thread the run is, as `recall` lists it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<super::ThreadStatus>,
 }
 
 fn bound_by(why: &Why) -> (&'static str, Option<String>) {

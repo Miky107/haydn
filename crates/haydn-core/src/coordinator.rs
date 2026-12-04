@@ -38,6 +38,7 @@ pub mod ports;
 mod preview;
 mod properties;
 mod publish;
+mod recall;
 mod receipt;
 mod report_gate;
 mod request;
@@ -137,7 +138,8 @@ pub use lever_gate::{
 pub use limits::BudgetReport;
 use limits::{Assessment, Boundary, RunLimits};
 pub use observe::{
-    LogEntry, Logged, Observed, Observer, answers_reported, record_log, record_report,
+    LogEntry, Logged, Observed, Observer, answers_reported, record_log, record_recall,
+    record_report,
 };
 pub use performance::{
     ExecutedSet, LimiterRecorded, MeasuredAttempt, MeasurementRecorded, MeasuringPlan,
@@ -157,6 +159,9 @@ pub use porcelain::{
 };
 pub use preview::{PreviewReport, preview};
 pub use publish::{PublishDecision, admit_publication, revoke_publication};
+pub use recall::{
+    Inputs as RecallInputs, Options as RecallOptions, Recall, ThreadStatus, recall, thread_status,
+};
 pub use receipt::Outcome;
 use receipt::Receipt;
 pub use report_gate::{

@@ -23,7 +23,7 @@ pub const CAPSULE: usize = 5;
 
 /// Where a thread stands. Exactly one holds, and the order of the variants
 /// is the order the rules are tried in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Tag {
     /// A later commit on the default branch undid the change.
