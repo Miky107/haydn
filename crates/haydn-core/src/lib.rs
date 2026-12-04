@@ -39,6 +39,7 @@ pub mod outbound;
 pub mod output;
 pub mod performance;
 pub mod playbook;
+pub mod protocol;
 pub mod recall;
 pub mod receipts;
 pub mod redact;
