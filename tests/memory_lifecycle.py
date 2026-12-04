@@ -322,6 +322,14 @@ class MemoryTests(unittest.TestCase):
         self.run_cli("notes", "accept", waiting["note"][:10])
         self.assertEqual(len(self.notes()["notes"]), 2)
 
+    def test_a_correction_said_again_is_another_note_so_the_mistake_shows_as_recurring(self):
+        first = self.add("Use the project logger.", "src/a.py", kind="correction")
+        again = self.add("use the project LOGGER", "src/a.py", kind="correction")
+        self.assertTrue(again["recorded"])
+        self.assertNotEqual(first["note"], again["note"])
+        self.assertEqual(again["repeats"], [first["note"]])
+        self.assertEqual(len(self.notes()["notes"]), 2)
+
     # -- measure which memory helped
 
     def test_a_served_note_whose_locus_is_later_touched_is_reinforced(self):

@@ -206,13 +206,24 @@ pub fn add(
         .into());
     }
     let content = memory::note_id(&note.text, &note.locus);
-    let id = note.id.clone().unwrap_or_else(|| content.clone());
+    // A correction said again is the mistake recurring (ADR 0080), so it is
+    // another note, not the same one recorded twice.
+    let again = note.kind == Kind::Correction;
+    let mut id = note.id.clone().unwrap_or_else(|| content.clone());
+    if again && note.id.is_none() {
+        let base = id.clone();
+        let mut occurrence = 1;
+        while file.note.iter().any(|own| own.id == id) {
+            occurrence += 1;
+            id = format!("{base}-{occurrence}");
+        }
+    }
     let related = related(&file, &note.locus);
     let chars = counted(&file);
     if let Some(own) = file
         .note
         .iter()
-        .find(|own| own.id == id || memory::note_id(&own.text, &own.locus) == content)
+        .find(|own| own.id == id || (!again && memory::note_id(&own.text, &own.locus) == content))
     {
         if memory::note_id(&own.text, &own.locus) != content {
             return Err(format!("a note named {id} exists; correct it in {label}").into());
