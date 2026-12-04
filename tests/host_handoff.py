@@ -27,8 +27,6 @@ from urllib.request import Request, urlopen
 
 import conformance
 from conformance import Fixture, docker_argv, opening, request, review_endpoint
-from dependencies import CLIENT_FILES, CLIENT_POLICY, GRAPH_POLICY, GRAPH_SCRIPT, graph, rule
-from repository_metrics import METRIC_BASE, METRIC_CANDIDATE, METRIC_SCRIPT, metric_proposal
 
 
 DIST = (Path(__file__).resolve().parent.parent / "dist").resolve()
@@ -138,17 +136,9 @@ def handoff_argv(fixture, wrapper, run, subject):
 def inspection_argv(fixture, wrapper, run, subjects, baseline):
     for subject in subjects:
         yield handoff_argv(fixture, wrapper, run, subject)
-    for operation in ("structural", "complexity"):
-        arguments = [str(wrapper), operation, "--repo", str(fixture.repo),
-                     "--base", baseline, "--candidate", subjects[0]]
-        if operation == "complexity":
-            arguments.extend(["--run", run, "--store", str(fixture.store)])
-        yield arguments
     discover = [str(wrapper), "discover", "--repo", str(fixture.repo), "--policy-ref", baseline,
                 "--intent", "complexity"]
     yield discover + (INSTRUCTION_FLAGS if Path(wrapper) == conformance.BINARY else [])
-    yield [str(wrapper), "dependencies", "--repo", str(fixture.repo), "--base", baseline,
-           "--candidate", subjects[0], "--run", run, "--store", str(fixture.store)]
 
 
 def codex_inspections(fixture, run, subjects, baseline):
@@ -182,9 +172,8 @@ def codex_inspections(fixture, run, subjects, baseline):
         wrapper = Path(skill["path"]).parent / "scripts/haydn"
         reports = []
         for number, argv in enumerate(inspection_argv(fixture, wrapper, run, subjects, baseline), 4):
-            timeout_ms = 45000 if argv[1] in ("complexity", "dependencies") else 15000
             result = rpc("command/exec", {"command": argv,
-                         "cwd": str(fixture.repo), "sandboxPolicy": {"type": "readOnly"}, "timeoutMs": timeout_ms}, number)
+                         "cwd": str(fixture.repo), "sandboxPolicy": {"type": "readOnly"}, "timeoutMs": 15000}, number)
             assert result["exitCode"] == 0, (argv[1], result)
             reports.append(json.loads(result["stdout"]))
         return reports
@@ -272,7 +261,6 @@ def main():
             "AGENTS.md": "Run the named export check on both fixtures before delivery.\n",
             "CONTRIBUTING.md": (
                 "# Complexity\nUse the local workflow meter used by CI.\n"
-                "\n# Architecture\nThe production domain must avoid the database.\n"
             ),
             ".haydn.toml": (
                 f'schema_version = 1\n[delivery]\ntarget_ref = "{target}"\n'
@@ -284,27 +272,13 @@ def main():
                 '[verifications.case_report.case_inputs]\n'
                 'populated = ["src/populated.csv"]\nempty = ["src/empty.csv", "src/empty-order"]\n'
                 '[verifications.case_report.case_configurations]\nempty = ["production"]\n'
-                + GRAPH_POLICY + CLIENT_POLICY + rule("production-reach", "production")
             ),
             "src/populated.csv": "total,id\n7,1\n",
             "src/empty.csv": "id,total\n",
             "src/empty-order": "total,id\n",
-            "src/export.ts": "function exportRows(ready: boolean) { if (ready) { flush(); } }\n",
-            "src/export.go": "package exports\nfunc exportRows(ready bool) { if ready { flush() } }\n",
-            "src/Exporter.java": "class Exporter { void run(boolean ready) { if (ready) flush(); } }\n",
-            "src/score.workflow": METRIC_BASE,
             ".github/workflows/checks.yml": (
                 "jobs:\n  verify:\n    steps:\n      - name: Check complexity\n        run: /bin/sh score.sh\n"
             ),
-            "score.sh": METRIC_SCRIPT,
-            "score.conf": "repository-default\n",
-            "graph.sh": GRAPH_SCRIPT,
-            "src/graph.txt": graph("production", [
-                ("domain", "bridge"), ("empty-export", "domain"), ("client-export", "domain"),
-            ], extra_vertices=(("empty-export", "src/empty.csv"), ("client-export", "clients/load.sh"))),
-            **{f"src/{name}.cfg": f"{name}\n"
-               for name in ("domain", "bridge", "alternate", "db", "consumer", "orderer")},
-            **CLIENT_FILES,
             "verify.sh": (
                 "set -eu\nprintf 'TAP version 13\\n1..2\\n'\nfailed=0\n"
                 "if test \"$(head -n 1 src/populated.csv)\" = id,total; then printf 'ok 1 - populated\\n'; "
@@ -317,13 +291,6 @@ def main():
         fixture.git("update-ref", target, baseline)
         candidate = fixture.tree({
             "src/populated.csv": "id,total\n1,7\n",
-            "src/export.ts": "function exportRows(ready: boolean) { flush(); }\n",
-            "src/export.go": "package exports\nfunc exportRows(ready bool) { flush() }\n",
-            "src/Exporter.java": "class Exporter { void run(boolean ready) { flush(); } }\n",
-            "src/score.workflow": METRIC_CANDIDATE,
-            "src/graph.txt": graph("production", [("domain", "bridge"), ("bridge", "db")],
-                                   extra_vertices=(("empty-export", "src/empty.csv"),
-                                                   ("client-export", "clients/load.sh"))),
         })
         changed = fixture.tree({"src/empty-order": "id,total\n"})
         opened = opening(baseline)
@@ -343,16 +310,8 @@ def main():
             assert reply["disposition"] == "launch_claimed"
             return attempt
 
-        baseline_export = verify(baseline)
+        verify(baseline)
         assert inspect()["attempts"][-1]["receipt"]["case_report"]["cases"][0]["disposition"] == "failed"
-        discovery = json.loads(fixture.cli("discover", "--policy-ref", baseline, "--intent", "complexity", *INSTRUCTION_FLAGS).stdout)
-        source, = discovery["command_discovery"]["candidates"]
-        proposal = metric_proposal(source)
-        baseline_score = verify(baseline, proposal)
-        candidate_score = verify(candidate, proposal)
-        graph_binding = {"kind": "reserve", "verifier": "graph"}
-        baseline_graph = verify(baseline, graph_binding)
-        candidate_graph = verify(candidate, graph_binding)
         started = datetime.now(timezone.utc)
         attempt = verify(candidate)
         armed = fixture.request(request("submit", run_id=run, expected_revision=inspect()["revision"],
@@ -362,65 +321,13 @@ def main():
         subjects = [candidate, changed]
         commands = list(inspection_argv(fixture, conformance.BINARY, run, subjects, baseline))
         direct = [json.loads(fixture.cli(*argv[1:]).stdout) for argv in commands]
-        syntax = direct[2]["structural"]
-        assert syntax["baseline"] == baseline and syntax["candidate"] == candidate
-        reports = {item["path"]: item for item in syntax["files"]}
-        assert reports["src/populated.csv"]["before"] == "grammar_unavailable"
-        export = reports["src/export.ts"]
-        assert export["dialect"] == "typescript"
-        moved = next(fact for fact in export["facts"] if fact["kind"] == "call_context_changed")
-        assert moved["before"]["context"][0]["kind"] == "if_statement" and moved["after"]["context"] == []
-        java = reports["src/Exporter.java"]
-        assert java["dialect"] == "java" and java["after"] == "parsed"
-        assert {fact["kind"] for fact in java["facts"]} == {"call_context_changed", "function_syntax_changed"}
-        complexity = direct[3]["complexity"]
-        assert complexity["method"] is None
-        metrics = {item["path"]: item for item in complexity["files"]}
-        assert metrics["src/populated.csv"]["status"] == "unsupported_dialect"
-        assert metrics["src/Exporter.java"]["metric_provider"]["method"] == "tree-sitter-function-local-v1"
-        java_unit, = metrics["src/Exporter.java"]["units"]
-        assert java_unit["delta"] == {"cyclomatic": -1, "cognitive": -1}
-        unit, = metrics["src/export.ts"]["units"]
-        assert unit["symbol"] == ["exportRows"] and unit["delta"] == {"cyclomatic": -1, "cognitive": -1}
-        assert metrics["src/export.ts"]["metric_provider"]["method"] == "rca-function-local-v1"
-        assert metrics["src/export.go"]["metric_provider"]["method"] == "go-function-recursion-in-file-v1"
-        go, = metrics["src/export.go"]["units"]
-        assert go["symbol"] == ["exportRows"] and go["delta"] == {"cyclomatic": -1, "cognitive": -1}
-        assert go["before"]["contributions"][0]["construct"] == "if"
-        score = metrics["src/score.workflow"]
-        assert score["metric_provider"]["method"] == "workflow-branches-v1"
-        assert (score["source"], score["proposal_source"]) == ("proposal_receipts", ".github/workflows/checks.yml")
-        assert (score["before_attempt_id"], score["after_attempt_id"]) == (baseline_score, candidate_score)
-        assert score["units"][0]["delta"] == {"cyclomatic": -1, "cognitive": -1}
-        assert claude_review_read(fixture, scratch, commands[3], f"Compare complexity for {baseline} and {candidate}.") == direct[3]
-        command, = direct[4]["command_discovery"]["candidates"]
+        command, = direct[2]["command_discovery"]["candidates"]
         assert (command["path"], command["line"], command["command"]) == (
             ".github/workflows/checks.yml", 5, "/bin/sh score.sh",
         )
-        assert claude_review_read(fixture, scratch, commands[4], f"Discover complexity commands in {baseline}.") == direct[4]
-        dependency, = direct[5]["reports"]
-        finding, = dependency["comparison"]["rules"]
-        assert (dependency["before_attempt_id"], dependency["after_attempt_id"]) == (baseline_graph, candidate_graph)
-        assert finding["disposition"] == "introduced"
-        assert [edge["to"] for edge in finding["after"]["path"]] == ["bridge", "db"]
-        configured, = dependency["comparison"]["graphs"]
-        removed = next(item for item in configured["impact"]["consumers"] if item["vertex"] == "empty-export")
-        assert removed["after"] is None and removed["before"]["via"]["to"] == "domain"
-        check, = removed["case_selection"]["candidates"]
-        assert (check["profile_match"], check["case"]) == ("declared_match", "empty")
-        assert check["matched_sources"] == {"before": ["src/empty.csv"], "after": []}
-        assert check["execution"] == {
-            "before": {"attempt_id": baseline_export, "status": "passed"},
-            "after": {"attempt_id": attempt, "status": "passed"},
-        }
-        external = next(item for item in configured["impact"]["consumers"] if item["vertex"] == "client-export")
-        scoped_check, = external["case_selection"]["candidates"]
-        assert scoped_check["criterion"] == "clients/CONTRIBUTING.md#format"
-        assert scoped_check["run_binding"] == "outside_scope"
-        assert scoped_check["execution"]["after"] == {"attempt_id": None, "status": "scope_review_required"}
-        assert claude_review_read(fixture, scratch, commands[5], "Review production dependency changes.") == direct[5]
+        assert claude_review_read(fixture, scratch, commands[2], f"Discover complexity commands in {baseline}.") == direct[2]
         assert fixture.request(request("inspect", run_id=run)) == before
-        print("Claude Code: native review skill returned the exact comparisons and command discovery", flush=True)
+        print("Claude Code: native review skill returned the exact command discovery", flush=True)
         assert direct[0]["verification"]["checks"][0]["attempt_id"] == attempt
         assert direct[0]["verification"]["checks"][0]["disposition"] == "configured_cases_reported_pass"
         assert direct[1]["verification"]["checks"][0]["disposition"] == "receipt_missing"
@@ -436,7 +343,7 @@ def main():
                             "--repo", unrelated_repo, "--subject", candidate)
         assert json.loads(wrong.stdout)["disposition"] == "conflict"
         revised = fixture.confirm(fixture.scope_revision_argv(
-            run, before["revision"], ["src", "clients"], "Include the affected CSV consumer",
+            run, before["revision"], ["src", "docs"], "Cover the documented export",
         ), "revise")
         assert revised["disposition"] == "scope_revised", revised
         current = fixture.request(request("inspect", run_id=run))
@@ -446,12 +353,6 @@ def main():
         direct = [json.loads(fixture.cli(*argv[1:]).stdout) for argv in commands]
         assert direct[0]["scope_revision"] == revised["scope_revision"]
         assert direct[0]["verification"]["checks"][0]["attempt_id"] == attempt
-        graph_after, = direct[5]["reports"][0]["comparison"]["graphs"]
-        external = next(item for item in graph_after["impact"]["consumers"] if item["vertex"] == "client-export")
-        scoped_check, = external["case_selection"]["candidates"]
-        assert scoped_check["run_binding"] == "bound"
-        assert scoped_check["execution"]["after"] == {"attempt_id": None, "status": "current_receipt_required"}
-        assert claude_review_read(fixture, scratch, commands[5], "Review dependencies after the scope revision.") == direct[5]
         failures = []
         for name, programs, adapter in (
             ("OpenCode", ("opencode",), lambda: opencode_inspections(fixture, run, subjects, baseline, scratch)),
@@ -466,7 +367,7 @@ def main():
                 observed = adapter()
                 assert [reachable(report) for report in observed] == [reachable(report) for report in direct], name
                 assert fixture.request(request("inspect", run_id=run)) == before
-                print(f"{name}: exact handoff, changed-fixture control, syntax, complexity, discovery and dependencies passed", flush=True)
+                print(f"{name}: exact handoff, changed-fixture control and discovery passed", flush=True)
             except Exception:
                 failures.append(name)
                 print(f"{name}: host verification failed", flush=True)

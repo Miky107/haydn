@@ -50,7 +50,7 @@ jobs:
         run: |
           git config --global user.name ci
           git config --global user.email ci@example.invalid
-          for suite in conformance discovery structural complexity dependencies \
-            scope_revisions definitions repository_metrics continuity hooks process_runner facts install usage_report; do
+          for suite in conformance discovery scope_revisions continuity hooks process_runner facts \
+            install usage_report; do
             python3 "tests/$suite.py"
           done

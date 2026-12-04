@@ -13,7 +13,29 @@ import uuid
 from datetime import datetime, timezone
 
 from conformance import Fixture, docker_argv, opening, request
-from dependencies import CLIENT_FILES, CLIENT_POLICY
+
+# A verifier bound to a client outside the run's first scope.
+CLIENT_POLICY = (
+    '[[verifications]]\nid = "client-export"\nstage = "verify"\n'
+    'path_prefixes = ["clients"]\nargv = ["/bin/sh", "clients/check.sh"]\n'
+    'criterion = "clients/CONTRIBUTING.md#format"\n'
+    '[verifications.case_report]\nformat = "tap13"\nverifier_inputs = ["clients/check.sh"]\n'
+    'required_cases = ["legacy header"]\n'
+    '[verifications.case_report.case_inputs]\n"legacy header" = ["clients/load.sh", "producer/header"]\n'
+    '[verifications.case_report.case_configurations]\n"legacy header" = ["production"]\n'
+)
+
+CLIENT_FILES = {
+    "clients/CONTRIBUTING.md": "# Format\nThe client requires the id,total header.\n",
+    "clients/load.sh": 'IFS= read -r header\ntest "$header" = id,total\n',
+    "clients/check.sh": (
+        "set -eu\nprintf 'TAP version 13\\n1..1\\n'\n"
+        "if /bin/sh clients/load.sh < producer/header; then\n"
+        "    printf 'ok 1 - legacy header\\n'\n"
+        "else\n    printf 'not ok 1 - legacy header\\n'\n    exit 1\nfi\n"
+    ),
+    "producer/header": "id,total\n",
+}
 
 
 class ScopeRevisionTests(unittest.TestCase):

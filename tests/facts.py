@@ -1,5 +1,5 @@
-"""Facts a reviewer starts from: changes to what verifies a candidate, and
-repository notes with their freshness.
+"""Facts a reviewer starts from: repository notes with their freshness, and a
+ticket checked against a tree.
 """
 
 import json
@@ -31,22 +31,6 @@ class FactTests(unittest.TestCase):
     def report(self, *argv):
         return json.loads(self.fixture.cli(*argv).stdout)
 
-    def test_removed_tests_and_pipeline_changes_are_listed_and_source_is_not(self):
-        (self.fixture.repo / "tests/cart_test.py").unlink()
-        self.fixture.git("rm", "-q", "--cached", "tests/cart_test.py")
-        candidate = self.fixture.tree({
-            "src/cart.py": "total = 2\n",
-            ".github/workflows/ci.yml": "on: pull_request\n",
-            ".haydn/Dockerfile": "FROM scratch\n",
-        })
-        report = self.report("integrity", "--base", self.base, "--candidate", candidate)
-        leads = {lead["path"]: lead["concern"] for lead in report["leads"]}
-        self.assertEqual(leads, {
-            "tests/cart_test.py": "test_removed",
-            ".github/workflows/ci.yml": "pipeline",
-            ".haydn/Dockerfile": "environment",
-        })
-
     def test_a_note_says_whether_its_files_changed_since(self):
         self.assertEqual(self.report("notes", "--ref", self.base)["notes"], [])
         noted = self.fixture.tree({".haydn/notes.toml": (
@@ -61,8 +45,7 @@ class FactTests(unittest.TestCase):
         self.assertEqual((note["freshness"], note["changed"], report["omitted"]), ("changed", ["src"], 1))
         self.assertEqual(self.report("notes", "--ref", changed, "--query", "plain functions")["notes"][0]["id"], "style")
 
-
-    def test_an_added_note_is_anchored_and_trace_finds_it(self):
+    def test_an_added_note_is_anchored(self):
         git = self.fixture.git
         notes = Path(self.fixture.repo) / ".haydn/notes.toml"
         def commit(tree, message, *parent):
@@ -81,11 +64,6 @@ class FactTests(unittest.TestCase):
         commit(noted, "docs: note refunds", "-p", "HEAD")
         report = self.report("notes", "--ref", "HEAD")
         self.assertEqual([note["freshness"] for note in report["notes"]], ["unchanged", "unchanged"])
-        traced = json.loads(self.fixture.cli("trace", "--path", "src/cart.py").stdout)
-        self.assertEqual([c["changes"] for c in traced["commits"] if c.get("changes")], [[12]])
-        self.assertEqual([note["id"] for note in traced["notes"]], ["why", "again"])
-        self.assertEqual(traced["citations"][0]["path"], "README.md")
-
 
     def test_a_shared_note_is_read_where_it_was_written_before_any_commit(self):
         git = self.fixture.git
@@ -115,7 +93,6 @@ class FactTests(unittest.TestCase):
         self.assertEqual(([note["id"] for note in report["notes"]], report["shared_from"]),
                          (["sum"], "tree"))
 
-
     def test_a_private_note_is_read_at_once_in_every_worktree_and_stays_out_of_the_checkout(self):
         git = self.fixture.git
         git("update-ref", "refs/heads/main", git("commit-tree", self.base, "-m", "base"))
@@ -141,8 +118,6 @@ class FactTests(unittest.TestCase):
             "notes", "add", "--repo", str(linked), "--shared", "--id", "again",
             "--kind", "correction", "--path", "src/cart.py", "Refunds again.").stdout)
         self.assertEqual(again["earlier_corrections"], ["why"])
-        traced = json.loads(self.fixture.cli("trace", "--path", "src/cart.py").stdout)
-        self.assertEqual([note["id"] for note in traced["notes"]], ["why"])
 
     def test_a_shared_note_in_an_ignoring_repository_warns_nothing(self):
         git = self.fixture.git
@@ -152,30 +127,6 @@ class FactTests(unittest.TestCase):
                                  "Totals skip nothing.")
         self.assertEqual(added.stderr, "")
         self.assertEqual([note["id"] for note in self.report("notes")["notes"]], ["why"])
-
-
-    def test_environment_facts_read_what_the_repository_declares(self):
-        tree = self.fixture.tree({
-            ".github/workflows/ci.yml": (
-                "jobs:\n  test:\n    container: node:24-bookworm\n    services:\n"
-                "      db:\n        image: postgres:17\n    steps:\n"
-                "      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.12'\n"),
-            ".nvmrc": "24\n",
-            "go.mod": "module x\n\ngo 1.27\n",
-            "compose.yaml": "services:\n  cache:\n    image: redis:8\n",
-        })
-        facts = self.report("environment", "facts", "--ref", tree)
-        self.assertEqual([f["name"] for f in facts["images"]], ["node:24-bookworm"])
-        self.assertEqual(sorted(f["name"] for f in facts["services"]), ["postgres:17", "redis:8"])
-        tools = {(f["name"], f["version"]) for f in facts["tools"]}
-        self.assertTrue({("node", "24"), ("go", "1.27"), ("python", "3.12")} <= tools, tools)
-
-    def test_mentions_name_the_documents_a_change_touches(self):
-        candidate = self.fixture.tree({"src/cart.py": "total = 2\n", "README.md": "Totals live in `src/cart.py`.\n"})
-        report = self.report("mentions", "--base", self.base, "--candidate", candidate)
-        [mention] = report["mentions"]
-        self.assertEqual((mention["changed"], mention["document"], mention["document_changed"]),
-                         ("src/cart.py", "README.md", True))
 
     def test_a_ticket_is_checked_against_the_tree(self):
         ticket = ("## Outcome\nTotals.\n## Current behavior\nSee `src/cart.py:1`.\n## Scope\nsrc\n"

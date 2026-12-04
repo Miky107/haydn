@@ -100,10 +100,8 @@ class Generated(unittest.TestCase):
                 self.assertEqual(rejected["verifications"], [])
                 self.assertIn(message, rejected["diagnostics"][0])
 
-    def test_review_classifies_hand_edits_and_source_changes(self):
-        hand = self.report(
-            "review", "--base", self.baseline, "--candidate", self.hand_edit, schema="review-output",
-        )["generated"]
+    def test_generated_classifies_hand_edits_and_source_changes(self):
+        hand = self.generated(self.hand_edit)
         self.assertEqual(hand["changes"], [{
             "path": "client/generated/columns.py", "status": "M",
             "declaration": "client", "role": "generated_output",
@@ -122,10 +120,8 @@ class Generated(unittest.TestCase):
         self.assertEqual(source["findings"], [{
             "declaration": "client", "kind": "regeneration_required", "paths": ["api/columns.csv"],
         }])
-        review = json.loads(self.fixture.cli(
-            "review", "--base", self.baseline, "--candidate", self.unrelated,
-        ).stdout)
-        self.assertEqual(review["generated"], {"changes": [], "findings": []})
+        unrelated = self.generated(self.unrelated)
+        self.assertEqual((unrelated["changes"], unrelated["findings"]), ([], []))
 
     def test_regions_separate_maintained_edits_from_generated_ones(self):
         policy = POLICY + '[generated.regions]\nbegin = "BEGIN GENERATED"\nend = "END GENERATED"\n'

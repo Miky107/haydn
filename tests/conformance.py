@@ -947,22 +947,9 @@ exit "$failed"
                     "discover", "--repo", ".", "--policy-ref", baseline,
                     "--instruction-file", "CONTRIBUTING.md",
                 ),
-                "review": report("review", "--repo", ".", *trees),
-                "read-source": report(
-                    "read-source", "--repo", ".", "--tree", candidate, "--path", "src/export",
-                ),
                 "validate-review": report(
                     "validate-review", "--repo", ".", *trees, payload=json.dumps(draft),
                 ),
-                "dependencies": report(
-                    "dependencies", "--repo", ".", *trees, "--store", fixture.store,
-                    "--run", fixture.request(opening(baseline))["run_id"],
-                ),
-                "structural": report("structural", "--repo", ".", *trees),
-                "packages": report("packages", "--repo", ".", *trees),
-                "complexity": report("complexity", "--repo", ".", *trees),
-                "surface": report("surface", "--repo", ".", *trees),
-                "similar": report("similar", "--repo", ".", *trees, "--min-size", "1"),
                 "text check": json.loads(fixture.cli(
                     "text", "check", "-", "--policy-ref", baseline, payload="Fixes the export.\n",
                 ).stdout),
@@ -1130,7 +1117,6 @@ exit "$failed"
                 ("transfer", "import", "--store", other, "--from", bundle), "transfer",
             )
             published = json.loads(fixture.cli("version", "--json").stdout)["outputs"]
-            # definitions needs a language server; tests/definitions.py checks it.
             self.assertLessEqual(set(outputs), {entry["command"] for entry in published})
             for entry in (entry for entry in published if entry["command"] in outputs):
                 schema = json.loads(fixture.cli("schema", entry["name"]).stdout)
