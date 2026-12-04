@@ -32,7 +32,7 @@ DIRECTORY = Path(__file__).parent / "guard_corpus"
 CORPUS = DIRECTORY / "corpus.jsonl"
 BASELINE = DIRECTORY / "baseline.json"
 NOTICE = DIRECTORY / "NOTICE"
-CORPUS_SHA256 = "cfcae169d68d60084cc4778397df769a99eade01c36c1b6ec32bb65629af5737"
+CORPUS_SHA256 = "de4c70dd10050a51cb0278223067606f4ae930d4060a44862c05f5aaf68c9770"
 
 TREES = ("clean", "dirty", "untracked", "unpushed", "main", "stashed")
 VERDICTS = ("allow", "ask", "deny")

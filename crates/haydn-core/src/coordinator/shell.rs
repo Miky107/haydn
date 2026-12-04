@@ -476,12 +476,8 @@ fn removal_paths(command: &[String]) -> Option<Vec<String>> {
             .any(|argument| argument.eq_ignore_ascii_case(flag))
     };
     let paths = match program(command).to_ascii_lowercase().as_str() {
-        "rm" if short(arguments, 'r')
-            || short(arguments, 'R')
-            || long(arguments, "--recursive") =>
-        {
-            after_double_dash(arguments).unwrap_or_else(|| operands(arguments))
-        }
+        // Any `rm`: outside a checkout nothing recovers what it removes.
+        "rm" => after_double_dash(arguments).unwrap_or_else(|| operands(arguments)),
         // cmd's `rmdir /s` and `rd /s`: switches are one letter after a slash.
         "rmdir" | "rd" if has("/s") => arguments
             .iter()
@@ -913,6 +909,12 @@ mod tests {
         assert!(discards("rsync -a src/ dst/").is_empty());
         assert!(discards("rsync -a --delete --dry-run src/ dst/").is_empty());
         assert!(discards("rmdir build").is_empty());
+        assert_eq!(
+            one("rm -f ~/f"),
+            Intent::Remove {
+                paths: paths(&["~/f"])
+            }
+        );
         assert!(discards("Remove-Item out").is_empty());
         assert_eq!(
             literal_variables("R=build; export D=\"~/x\" && E=$(mktemp -d) F=$G"),
@@ -938,7 +940,6 @@ mod tests {
             "git restore --staged .",
             "git stash list",
             "git stash push -u",
-            "rm file",
             "git commit -m 'git reset --hard'",
             "echo rm -rf x",
         ] {

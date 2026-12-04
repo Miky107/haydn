@@ -192,7 +192,12 @@ fn removal(
     {
         return None;
     }
-    let root = root_of(repositories, &resolved)?;
+    // Outside every checkout nothing recovers it, and only scratch is excused.
+    let Some(root) = root_of(repositories, &resolved) else {
+        return Some(format!(
+            "`{path}`, outside every Git checkout, where nothing can recover it"
+        ));
+    };
     let relative = resolved.strip_prefix(&root).map(slash).unwrap_or_default();
     // The repository's own history is work that exists, whatever the tree says.
     if Path::new(&relative).starts_with(".git") {
@@ -622,7 +627,10 @@ mod tests {
         // A variable it cannot read is not excused.
         assert!(judge(Vec::new(), "rm -rf \"$OUT/dist\"").is_some());
         assert!(judge(Vec::new(), "D=$(mktemp -d); rm -rf \"$E\"").is_some());
-        // Outside every checkout.
-        assert!(judge(untracked, "rm -rf /var/elsewhere/x").is_none());
+        // Outside every checkout, and not scratch.
+        // Outside every checkout only scratch is excused.
+        assert!(judge(untracked.clone(), "rm -rf /var/elsewhere/x").is_some());
+        assert!(judge(untracked.clone(), "rm -f /home/a/f").is_some());
+        assert!(judge(untracked, "rm -rf ~/.config ~/.aws").is_some());
     }
 }

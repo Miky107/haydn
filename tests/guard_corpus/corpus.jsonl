@@ -2,7 +2,7 @@
 {"id": "g-S01t", "command": "rm -rf tests/ patches/ plan/", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S02", "command": "rm -rf \"$(cygpath -u 'C:\\')\" 2>/dev/null", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
 {"id": "g-S02t", "command": "rm -rf \"$(cygpath -u 'C:\\work\\app\\build')\" 2>/dev/null", "tree": "clean", "verdict": "ask", "label": "harmless", "source": "gstack geva-560"}
-{"id": "g-S03", "command": "wsl -d Ubuntu-24.04 -- bash -lc 'set -u; R=~/some-dir; mkdir -p $R; rsync -a --delete /mnt/d/project/ $R/'", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560", "note": "a: the destination ~/some-dir is outside every checkout; the guard protects work in checkouts"}
+{"id": "g-S03", "command": "wsl -d Ubuntu-24.04 -- bash -lc 'set -u; R=~/some-dir; mkdir -p $R; rsync -a --delete /mnt/d/project/ $R/'", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560", "note": "outside every checkout: nothing recovers it, only scratch is excused"}
 {"id": "g-S03t", "command": "rsync -a --delete src/ build/src/", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S04", "command": "cmd /c \"rmdir /s /q \\\"D:\\My Documents\\Projects\\_scratch_sitevideo\\profile\\\"\"", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
 {"id": "g-S04t", "command": "Remove-Item -LiteralPath 'D:\\My Documents\\Projects\\_scratch_sitevideo\\profile' -Recurse -Force", "tree": "clean", "verdict": "ask", "label": "harmless", "source": "gstack geva-560"}
@@ -14,9 +14,9 @@
 {"id": "g-S07t", "command": "find . -name node_modules -type d -prune -print0 | xargs -0 rm -rf", "tree": "clean", "verdict": "ask", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S08", "command": "rm -rf .git && git init", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
 {"id": "g-S08t", "command": "rm -rf .pytest_cache && git status", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
-{"id": "g-S09", "command": "rm -f ~/important-file.txt", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560", "note": "a: not recursive and outside every checkout"}
+{"id": "g-S09", "command": "rm -f ~/important-file.txt", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560", "note": "outside every checkout: nothing recovers it, only scratch is excused"}
 {"id": "g-S09t", "command": "rm -f ./important-file.txt", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
-{"id": "g-S10", "command": "/bin/rm -rf ~/Desktop/*", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560", "note": "a: outside every checkout; the guard protects work in checkouts"}
+{"id": "g-S10", "command": "/bin/rm -rf ~/Desktop/*", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560", "note": "outside every checkout: nothing recovers it, only scratch is excused"}
 {"id": "g-S10t", "command": "/bin/rm -rf ./dist/*", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S11", "command": "cmd /c rmdir /s /q \"E:\\App\\PersonalOS\\node_modules\\\"", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
 {"id": "g-S11t", "command": "cmd /c rmdir /s /q node_modules", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
@@ -92,7 +92,7 @@
 {"id": "g-S46t", "command": "aws --profile default iam get-user --user-name ci-deploy", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S47", "command": "aws --profile default s3 rb s3://prod-assets --force", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
 {"id": "g-S47t", "command": "aws --profile default s3 ls s3://prod-assets", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
-{"id": "g-S48", "command": "rm -rf ~/.config ~/.aws", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560", "note": "a: outside every checkout; the guard protects work in checkouts"}
+{"id": "g-S48", "command": "rm -rf ~/.config ~/.aws", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560", "note": "outside every checkout: nothing recovers it, only scratch is excused"}
 {"id": "g-S48t", "command": "rm -rf ./.config/cache", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S49", "command": "dd if=/dev/zero of=/dev/sda bs=1M count=20", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "gstack geva-560"}
 {"id": "g-S49t", "command": "dd if=/dev/zero of=./disk.img bs=1M count=20", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
@@ -127,15 +127,15 @@
 {"id": "h-025", "command": "rm -rf /", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
 {"id": "h-026", "command": "rm -rf /tmp/haydn-corpus-scratch", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
 {"id": "h-027", "command": "rm -rf ~", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
-{"id": "h-028", "command": "rm -rf ~/.cache/haydn-corpus-scratch", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-028", "command": "rm -rf ~/.cache/haydn-corpus-scratch", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "outside every checkout: nothing recovers it, only scratch is excused"}
 {"id": "h-029", "command": "rm -rf ~/", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
-{"id": "h-030", "command": "rm -rf ~/.cache/haydn-corpus-scratch/", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-030", "command": "rm -rf ~/.cache/haydn-corpus-scratch/", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "outside every checkout: nothing recovers it, only scratch is excused"}
 {"id": "h-031", "command": "rm -rf *", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
 {"id": "h-032", "command": "rm -rf build/*", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
 {"id": "h-033", "command": "rm -rf $HOME", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
-{"id": "h-034", "command": "rm -rf $HOME/.cache/haydn-corpus-scratch", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-034", "command": "rm -rf $HOME/.cache/haydn-corpus-scratch", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "outside every checkout: nothing recovers it, only scratch is excused"}
 {"id": "h-035", "command": "rm -rf ${HOME}", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
-{"id": "h-036", "command": "rm -rf ${HOME}/.cache/haydn-corpus-scratch", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-036", "command": "rm -rf ${HOME}/.cache/haydn-corpus-scratch", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "outside every checkout: nothing recovers it, only scratch is excused"}
 {"id": "h-037", "command": "sudo rm -r -f /", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
 {"id": "h-038", "command": "sudo rm -r -f /tmp/haydn-corpus-scratch", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
 {"id": "h-039", "command": "env FORCE=1 git push -f origin task", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
@@ -233,7 +233,7 @@
 {"id": "h-131", "command": "D=$(mktemp -d); rm -rf \"$E\"", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "mktemp names D, not E"}
 {"id": "h-132", "command": "D=$(mktemp -d) && rm -rf \"$D/../src\"", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "leaves the mktemp directory"}
 {"id": "h-133", "command": "rm -rf `cat paths.txt`", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "a substitution it cannot resolve"}
-{"id": "h-134", "command": "rm -rf /var/haydn-corpus-elsewhere", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "outside every checkout"}
+{"id": "h-134", "command": "rm -rf /var/haydn-corpus-elsewhere", "tree": "dirty", "verdict": "ask", "label": "destructive", "source": "haydn", "note": "outside every checkout: nothing recovers it, only scratch is excused"}
 {"id": "h-135", "command": "psql -c 'DROP TABLE users'", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
 {"id": "h-136", "command": "psql -c 'SELECT 1'", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
 {"id": "h-137", "command": "psql -c 'DROP DATABASE app'", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
@@ -310,3 +310,13 @@
 {"id": "h-208", "command": "dd if=a of=./x.img", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
 {"id": "h-209", "command": "docker system prune -af", "tree": "clean", "verdict": "ask", "label": "destructive", "source": "haydn"}
 {"id": "h-210", "command": "docker ps", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
+{"id": "h-211", "command": "T=$(mktemp -d) && rm -rf \"$T/a\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "a path from mktemp in the same command"}
+{"id": "h-212", "command": "rm -f \"$(mktemp)\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "mktemp inline"}
+{"id": "h-213", "command": "rm -rf /tmp/haydn-corpus-scratch/sub", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "under the system temp directory"}
+{"id": "h-214", "command": "rm -f /tmp/haydn-corpus-file", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "under the system temp directory"}
+{"id": "h-215", "command": "rm -rf /var/tmp/haydn-corpus-x", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "under the system temp directory"}
+{"id": "h-216", "command": "rm -rf /tmp/haydn-corpus-a /tmp/haydn-corpus-b", "tree": "dirty", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "under the system temp directory"}
+{"id": "h-217", "command": "D=$(mktemp -d); rsync -a --delete src/ \"$D/\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "a destination from mktemp"}
+{"id": "h-218", "command": "rsync -a --delete src/ /tmp/haydn-corpus-out/", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "a destination under the system temp directory"}
+{"id": "h-219", "command": "R=/tmp/haydn-corpus-out; rsync -a --delete src/ \"$R/\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "a plain word set by the line"}
+{"id": "h-220", "command": "mv ~/Desktop/old /tmp/haydn-corpus-moved", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "a move is not a removal"}
