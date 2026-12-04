@@ -459,6 +459,12 @@ class GateTests(PlaybookCase):
         self.assertIn("adopts", refused.stderr)
         self.assertFalse(self.project_dir().exists())
 
+    def test_the_refusal_names_the_policy_of_the_home_and_the_confirmed_path(self):
+        self.commit({".agents/playbooks/team.md": self.REPLACE})
+        refusal = self.show("bugfix")["changes"][0]["problem"]["detail"]
+        self.assertIn("policy of the project's home", refusal)
+        self.assertIn("revise-policy --adopt-home", refusal)
+
 
 class ExtensionTests(PlaybookCase):
     def test_the_extension_commands_are_gone_and_their_error_names_playbook(self):

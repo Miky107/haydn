@@ -1011,7 +1011,9 @@ pub fn compose_in(
                             detail: format!(
                                 "the step is what a {} delivery gate rests on; a change may add \
                                  steps but only the operator adopts replacing it, by listing {} \
-                                 under [playbooks] adopted in the project's policy",
+                                 under [playbooks] adopted in the policy of the project's home \
+                                 (`haydn home`), which `haydn revise-policy --adopt-home` \
+                                 records once the operator confirms it in the chat or at the terminal",
                                 kind.map_or("work-kind", WorkKind::as_str),
                                 record.change_digest.as_deref().unwrap_or_default()
                             ),

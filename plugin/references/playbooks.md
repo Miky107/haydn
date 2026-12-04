@@ -42,7 +42,7 @@ Each source applies on top of the previous one.
 
 ## Gates stay
 
-A change may add steps. A `Replace`, or a removal, of a step a delivery gate of the run's kind rests on (`Reproduce it`, `Add the regression test` and `Verify` of `bugfix`; `Fix the criteria`, `Open the run and record every criterion` and `Red, then green` of `feature`; `Pin behavior` and `Verify and evaluate` of `refactor`; `Let Haydn measure` of `performance`) is refused. The refusal prints a `change_digest`. Only the operator adopts it, by listing the digest under `[playbooks] adopted = [...]` in the root policy and moving the run to that policy with `revise-policy`.
+A change may add steps. A `Replace`, or a removal, of a step a delivery gate of the run's kind rests on (`Reproduce it`, `Add the regression test` and `Verify` of `bugfix`; `Fix the criteria`, `Open the run and record every criterion` and `Red, then green` of `feature`; `Pin behavior` and `Verify and evaluate` of `refactor`; `Let Haydn measure` of `performance`) is refused. The refusal prints a `change_digest`. Only the operator adopts it, by listing the digest under `[playbooks] adopted = [...]` in the `policy.toml` of the project's home (`haydn home`) and moving the run to that policy with `revise-policy --adopt-home`; the operator confirms it in the chat when the host reports replies, or at the terminal.
 
 ## Proposing from a recurring correction
 
