@@ -871,6 +871,25 @@ pub fn project_working_tree(directory: &Path) -> Result<String> {
     Ok(String::from_utf8(tree)?.trim().to_owned())
 }
 
+/// The paths holding unresolved conflicts in the checkout at `directory`:
+/// a merge, a rebase or a cherry-pick that stopped for the user.
+pub fn unmerged_paths(directory: &Path) -> Result<Vec<String>> {
+    let root = git(directory, &["rev-parse", "--show-toplevel"], 4096)?;
+    let root = PathBuf::from(String::from_utf8(root)?.trim_end_matches('\n'));
+    let listed = git(
+        &root,
+        &["diff", "--name-only", "--diff-filter=U", "-z"],
+        64 * 1024,
+    )?;
+    let mut paths: Vec<String> = listed
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect();
+    paths.dedup();
+    Ok(paths)
+}
+
 /// Whether the repository at `directory` ignores `path`, by its own ignore
 /// files and the user's, as `git add -A` would. A tracked path is not
 /// ignored.
