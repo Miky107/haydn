@@ -440,11 +440,32 @@ impl RepositoryView for Repository {
         &self,
         query: &haydn_core::repository::LineageQuery<'_>,
     ) -> Result<haydn_core::repository::Lineage> {
-        history::lineage(&self.root, query)
+        // The query names snapshots; a commit has its project's tree.
+        let verified = query
+            .verified
+            .iter()
+            .map(|tree| self.project_tree(tree).unwrap_or_else(|_| tree.clone()))
+            .collect::<Vec<_>>();
+        let base = query
+            .base_tree
+            .map(|tree| self.project_tree(tree).unwrap_or_else(|_| tree.to_owned()));
+        history::lineage(
+            &self.root,
+            &haydn_core::repository::LineageQuery {
+                verified: &verified,
+                base_tree: base.as_deref(),
+                ..query.clone()
+            },
+        )
     }
 
     fn working_state(&self) -> Result<haydn_core::repository::WorkingState> {
-        history::working_state(&self.root)
+        let mut state = history::working_state(&self.root)?;
+        // Both sides are snapshots, as the trees of a run are.
+        if state.head_tree.is_some() {
+            state.head_tree = self.tree("HEAD").ok();
+        }
+        Ok(state)
     }
 
     fn head(&self) -> Result<Option<String>> {

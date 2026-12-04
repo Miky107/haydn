@@ -284,6 +284,44 @@ impl Repository {
         Ok(self.compose(tree, &files, commit)? == tree)
     }
 
+    /// The project's own part of `tree`: a snapshot without the home's files
+    /// and its marker. A tree that is no snapshot is its project's already. It
+    /// is the tree a commit has, for comparing a snapshot with history.
+    pub(super) fn project_tree(&self, tree: &str) -> Result<String> {
+        let marker = format!("{tree}:{}", home::MARKER);
+        let Some(pin) = git_unless(&self.root, &["cat-file", "blob", &marker], 4096, Some(128))?
+        else {
+            return Ok(tree.to_owned());
+        };
+        let pin = String::from_utf8(pin)?.trim().to_owned();
+        let mut paths = vec![home::MARKER.to_owned()];
+        if validate_object(&pin).is_ok()
+            && let Ok(files) = self.home()?.committed_files(&pin)
+        {
+            paths.extend(files.iter().filter_map(|file| home::placement(&file.path)));
+        }
+        let scratch = tempfile::tempdir()?;
+        let index = scratch.path().join("index");
+        let environment = [("GIT_INDEX_FILE", index.as_os_str())];
+        git_with(&self.root, &["read-tree", tree], &environment, None, 4096)?;
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path.as_bytes());
+            input.push(0);
+        }
+        git_with(
+            &self.root,
+            &["update-index", "--force-remove", "-z", "--stdin"],
+            &environment,
+            Some(input),
+            4096,
+        )?;
+        let written = git_with(&self.root, &["write-tree"], &environment, None, 4096)?;
+        let written = String::from_utf8(written)?.trim().to_owned();
+        validate_object(&written)?;
+        Ok(written)
+    }
+
     /// `tree`'s snapshot with the home part a reference names. A tree that is
     /// already a snapshot stays as it is.
     pub(super) fn snapshot(&self, tree: &str, home_part: Option<&str>) -> Result<String> {
