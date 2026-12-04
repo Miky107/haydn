@@ -125,7 +125,7 @@ pub fn classify(policy: &LatencyPolicy, verifier: &str, durations_ms: &[u64]) ->
 
 /// The verifiers a red-green step or an automatic check may run: the fast
 /// ones, or all of them when none is fast, in the order given.
-pub fn quick<'a>(classified: &'a [Classified]) -> Vec<&'a str> {
+pub fn quick(classified: &[Classified]) -> Vec<&str> {
     let fast: Vec<&str> = classified
         .iter()
         .filter(|found| found.tier == Tier::Fast)
