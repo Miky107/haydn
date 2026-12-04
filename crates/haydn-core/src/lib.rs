@@ -19,6 +19,7 @@ pub mod environment;
 pub mod evidence;
 pub mod gates;
 pub mod generated;
+pub mod graph;
 pub mod hooks;
 pub mod independence;
 pub mod isolation;
