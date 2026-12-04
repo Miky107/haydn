@@ -126,6 +126,11 @@ enum Command {
         #[command(subcommand)]
         action: EvaluationAction,
     },
+    /// Break a candidate with adversaries; Haydn reruns each break they claim.
+    Interrogate {
+        #[command(subcommand)]
+        action: InterrogateAction,
+    },
     /// Confirm and record delivery of an inspected local candidate.
     Deliver {
         #[arg(long)]
@@ -1580,6 +1585,116 @@ enum EvaluationAction {
     },
 }
 
+#[derive(Args)]
+struct InterrogationScope {
+    #[arg(long)]
+    store: Option<PathBuf>,
+    /// Defaults to the run bound to this checkout and branch.
+    #[arg(long)]
+    run: Option<String>,
+}
+
+#[derive(Args)]
+struct ReturnAttestation {
+    /// Opaque identifier of the session that wrote the return. The operator
+    /// confirms the attestation at the terminal.
+    #[arg(long, requires = "reviewer_evidence")]
+    reviewer_session: Option<String>,
+    /// Opaque evidence locator for that session, recorded as given.
+    #[arg(long, requires = "reviewer_session")]
+    reviewer_evidence: Option<String>,
+    /// Opaque label recorded with the attestation and never interpreted.
+    #[arg(long, requires = "reviewer_session")]
+    reviewer_ref: Option<String>,
+}
+
+impl ReturnAttestation {
+    fn attestation(self) -> Option<coordinator::ReviewerAttestation> {
+        self.reviewer_session
+            .zip(self.reviewer_evidence)
+            .map(|(session, evidence)| coordinator::ReviewerAttestation {
+                session,
+                evidence,
+                reference: self.reviewer_ref,
+            })
+    }
+}
+
+#[derive(Subcommand)]
+enum InterrogateAction {
+    /// Start an interrogation of the working copy or a tree, and print the
+    /// packet each adversary reads: the request, the run's criteria, the
+    /// documents they cite and the candidate. Nothing else.
+    Prepare {
+        #[command(flatten)]
+        scope: InterrogationScope,
+        /// The candidate tree; the working copy as it stands when omitted.
+        #[arg(long)]
+        subject: Option<String>,
+        /// How many adversaries, 1 to 4.
+        #[arg(long)]
+        adversaries: Option<u32>,
+        /// A file with the user's request or ticket, when the run records
+        /// no task. Pass the words as the user wrote them.
+        #[arg(long)]
+        request: Option<PathBuf>,
+        /// Repeat the same id to recover a lost response.
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Record an adversary's return from stdin, then rerun each break it claims.
+    Record {
+        #[command(flatten)]
+        scope: InterrogationScope,
+        #[command(flatten)]
+        attestation: ReturnAttestation,
+    },
+    /// Rerun the claimed breaks that have not been rerun yet.
+    Reproduce {
+        #[command(flatten)]
+        scope: InterrogationScope,
+        /// Defaults to the latest interrogation.
+        #[arg(long)]
+        interrogation: Option<String>,
+    },
+    /// Print the judge's packet: the same context, and each reproduced break
+    /// with the receipt of its rerun.
+    Judge {
+        #[command(flatten)]
+        scope: InterrogationScope,
+        #[arg(long)]
+        interrogation: Option<String>,
+    },
+    /// Record the judge's verdicts from stdin. Each break that breaks the
+    /// intent becomes a finding and a criterion that stays red until its
+    /// repro passes.
+    Verdict {
+        #[command(flatten)]
+        scope: InterrogationScope,
+        #[command(flatten)]
+        attestation: ReturnAttestation,
+    },
+    /// Run each open break's repro on the working copy or a tree, with the
+    /// repro files in place, and record the result its criterion reads.
+    Verify {
+        #[command(flatten)]
+        scope: InterrogationScope,
+        /// The candidate tree; the working copy as it stands when omitted.
+        #[arg(long)]
+        subject: Option<String>,
+    },
+    /// Report an interrogation, and with `--subject` whether that tree may be
+    /// integrated on its strength.
+    Status {
+        #[command(flatten)]
+        scope: InterrogationScope,
+        #[arg(long)]
+        interrogation: Option<String>,
+        #[arg(long)]
+        subject: Option<String>,
+    },
+}
+
 /// The local execution adapters, wired once per invocation.
 struct LocalExecution {
     backend: Backend,
@@ -2111,6 +2226,274 @@ struct Qualification {
     reason: Option<String>,
     patch_digest: String,
     faulted_tree: String,
+}
+
+/// The tree a repro runs on: the interrogated candidate with the repro
+/// patch applied, its files then put on `onto` when that is another tree.
+fn repro_tree(checkout: &Path, original: &str, onto: &str, patch: Option<&str>) -> Result<String> {
+    let Some(patch) = patch else {
+        return Ok(onto.to_owned());
+    };
+    let patched = git::patched_tree(checkout, original, patch.as_bytes())?;
+    if onto == original {
+        return Ok(patched);
+    }
+    let view = git::GitRepositories.open(checkout)?;
+    let files: Vec<String> = view
+        .changes(original, &patched)?
+        .into_iter()
+        .filter(|change| change.status != "D")
+        .map(|change| change.path)
+        .collect();
+    let paths: Vec<&str> = files.iter().map(String::as_str).collect();
+    let mut tree = onto.to_owned();
+    for (path, text) in view.text_sources(&patched, &paths)? {
+        let text = text.ok_or_else(|| format!("the repro file {path} is not text"))?;
+        tree = git::variant_tree(checkout, &tree, &path, text.as_bytes())?;
+    }
+    Ok(tree)
+}
+
+/// How one rerun ended.
+enum Rerun {
+    Settled(coordinator::Observed),
+    /// The rerun could not be made on this candidate.
+    Unusable(String),
+    /// The rerun is waiting for a runner or has not finished.
+    Waiting(String),
+}
+
+/// Run one repro on `onto` (the interrogated tree when omitted) through the
+/// runner `check` uses, as a probe, and settle what it showed.
+fn rerun(
+    records: &SqliteRunStore,
+    store: Option<&Path>,
+    run: &str,
+    item: &coordinator::PlanItem,
+    onto: Option<&str>,
+) -> Result<Rerun> {
+    let context = run_context(records)?;
+    let here = std::env::current_dir()?;
+    let checkout = coordinator::working_checkout(context, run, &here)?;
+    let target = onto.unwrap_or(&item.original);
+    let tree = match repro_tree(&checkout, &item.original, target, item.patch.as_deref()) {
+        Ok(tree) => tree,
+        Err(error) => return Ok(Rerun::Unusable(error.to_string())),
+    };
+    let choice = coordinator::CheckChoice::Documented {
+        verifier: item.verifier.clone(),
+        argv: item.argv.clone(),
+        network: false,
+        source: item.source.clone(),
+    };
+    let checked = check_once(records, store, run, choice, &tree, true)?;
+    if let Some(refused) = &checked.refused {
+        let reason = serde_json::to_value(refused)?
+            .get("reason")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("the rerun was refused")
+            .to_owned();
+        return Ok(Rerun::Unusable(format!("the rerun was refused: {reason}")));
+    }
+    let state = checked
+        .attempt
+        .get("state")
+        .and_then(serde_json::Value::as_str);
+    let attempt = checked
+        .attempt
+        .get("attempt_id")
+        .and_then(serde_json::Value::as_str);
+    let (Some("finished"), Some(attempt)) = (state, attempt) else {
+        return Ok(Rerun::Waiting(checked.no_runner.unwrap_or_else(|| {
+            "the rerun has not finished; run `haydn continue`, then this command again".to_owned()
+        })));
+    };
+    Ok(Rerun::Settled(coordinator::settle_reproduction(
+        context,
+        run,
+        &item.finding_id,
+        attempt,
+        onto,
+    )?))
+}
+
+fn interrogate(action: InterrogateAction) -> Result<coordinator::Interrogated> {
+    let scope = |scope: InterrogationScope| -> Result<(SqliteRunStore, Option<PathBuf>, String)> {
+        let records = run_store(scope.store.clone())?;
+        let run =
+            coordinator::latest_run(run_context(&records)?, &std::env::current_dir()?, scope.run)?;
+        Ok((records, scope.store, run))
+    };
+    let snapshot = |records: &SqliteRunStore,
+                    run: &str,
+                    subject: Option<String>|
+     -> Result<String> {
+        let checkout =
+            coordinator::working_checkout(run_context(records)?, run, &std::env::current_dir()?)?;
+        let tree = match subject {
+            Some(subject) => subject,
+            None => git::snapshot_working_tree(&checkout)?,
+        };
+        git::GitRepositories.open(&checkout)?.tree(&tree)
+    };
+    match action {
+        InterrogateAction::Prepare {
+            scope: selected,
+            subject,
+            adversaries,
+            request,
+            request_id,
+        } => {
+            let (records, _, run) = scope(selected)?;
+            let tree = snapshot(&records, &run, subject)?;
+            let request = request
+                .map(|path| -> Result<String> {
+                    Ok(String::from_utf8(read_bounded(std::fs::File::open(
+                        path,
+                    )?)?)?)
+                })
+                .transpose()?;
+            Ok(coordinator::prepare_interrogation(
+                run_context(&records)?,
+                &run,
+                &tree,
+                adversaries,
+                request,
+                &request_id.unwrap_or_else(|| system::RandomIds.new_id()),
+            )?)
+        }
+        InterrogateAction::Record {
+            scope: selected,
+            attestation,
+        } => {
+            let (records, store, run) = scope(selected)?;
+            let bytes = read_input()?;
+            haydn_core::strict_json::validate(&bytes)?;
+            let submission: coordinator::Submission = serde_json::from_slice(&bytes)?;
+            let recorded = coordinator::record_submission(
+                run_context(&records)?,
+                &TerminalOperator,
+                &run,
+                submission,
+                attestation.attestation(),
+            )?;
+            let id = recorded.interrogation_id().to_owned();
+            reproduce(&records, store.as_deref(), &run, &id)
+        }
+        InterrogateAction::Reproduce {
+            scope: selected,
+            interrogation,
+        } => {
+            let (records, store, run) = scope(selected)?;
+            let id = match interrogation {
+                Some(id) => id,
+                None => {
+                    coordinator::interrogation_status(run_context(&records)?, &run, None, None)?
+                        .interrogation_id()
+                        .to_owned()
+                }
+            };
+            reproduce(&records, store.as_deref(), &run, &id)
+        }
+        InterrogateAction::Judge {
+            scope: selected,
+            interrogation,
+        } => {
+            let (records, _, run) = scope(selected)?;
+            let context = run_context(&records)?;
+            let id = match interrogation {
+                Some(id) => id,
+                None => coordinator::interrogation_status(context, &run, None, None)?
+                    .interrogation_id()
+                    .to_owned(),
+            };
+            Ok(coordinator::judge_packet(context, &run, &id)?)
+        }
+        InterrogateAction::Verdict {
+            scope: selected,
+            attestation,
+        } => {
+            let (records, _, run) = scope(selected)?;
+            let bytes = read_input()?;
+            haydn_core::strict_json::validate(&bytes)?;
+            let judgment: coordinator::Judgment = serde_json::from_slice(&bytes)?;
+            Ok(coordinator::record_verdicts(
+                run_context(&records)?,
+                &TerminalOperator,
+                &run,
+                judgment,
+                attestation.attestation(),
+            )?)
+        }
+        InterrogateAction::Verify {
+            scope: selected,
+            subject,
+        } => {
+            let (records, store, run) = scope(selected)?;
+            let tree = snapshot(&records, &run, subject)?;
+            let context = run_context(&records)?;
+            let (mut seen, mut waiting) = (Vec::new(), None);
+            for item in coordinator::verification_plan(context, &run)? {
+                match rerun(&records, store.as_deref(), &run, &item, Some(&tree))? {
+                    Rerun::Settled(observed) => seen.push(observed),
+                    Rerun::Unusable(reason) | Rerun::Waiting(reason) => {
+                        waiting = Some(format!("{}: {reason}", item.finding_id));
+                        break;
+                    }
+                }
+            }
+            Ok(
+                coordinator::interrogation_status(context, &run, None, Some(&tree))?
+                    .with_reruns(seen, waiting),
+            )
+        }
+        InterrogateAction::Status {
+            scope: selected,
+            interrogation,
+            subject,
+        } => {
+            let (records, _, run) = scope(selected)?;
+            Ok(coordinator::interrogation_status(
+                run_context(&records)?,
+                &run,
+                interrogation.as_deref(),
+                subject.as_deref(),
+            )?)
+        }
+    }
+}
+
+/// Rerun every claim of an interrogation that has not been rerun, on the
+/// tree the adversaries attacked; drop what cannot be rerun, with why.
+fn reproduce(
+    records: &SqliteRunStore,
+    store: Option<&Path>,
+    run: &str,
+    interrogation: &str,
+) -> Result<coordinator::Interrogated> {
+    let context = run_context(records)?;
+    let (mut seen, mut waiting) = (Vec::new(), None);
+    for item in coordinator::reproduction_plan(context, run, interrogation)? {
+        match rerun(records, store, run, &item, None)? {
+            Rerun::Settled(observed) => seen.push(observed),
+            Rerun::Unusable(reason) => {
+                seen.push(coordinator::drop_claim(
+                    context,
+                    run,
+                    &item.finding_id,
+                    reason,
+                )?);
+            }
+            Rerun::Waiting(reason) => {
+                waiting = Some(reason);
+                break;
+            }
+        }
+    }
+    Ok(
+        coordinator::interrogation_status(context, run, Some(interrogation), None)?
+            .with_reruns(seen, waiting),
+    )
 }
 
 /// The longest `check` waits for a result before leaving it to `continue`.
@@ -3134,6 +3517,7 @@ fn run(cli: Cli) -> Result<()> {
                 })?)
             }
         },
+        Command::Interrogate { action } => emit(&interrogate(action)?),
         Command::Deliver {
             store,
             run,

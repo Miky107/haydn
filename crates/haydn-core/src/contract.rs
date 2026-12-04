@@ -29,7 +29,7 @@ pub const SCHEMAS: [(&str, &str); 4] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 71] = [
+pub const OUTPUTS: [(&str, &str); 77] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("validate-review-output", "validate-review"),
@@ -58,6 +58,13 @@ pub const OUTPUTS: [(&str, &str); 71] = [
     ("dispose-finding-defer-output", "dispose-finding defer"),
     ("evaluate-prepare-output", "evaluate prepare"),
     ("evaluate-record-output", "evaluate record"),
+    ("interrogate-prepare-output", "interrogate prepare"),
+    ("interrogate-record-output", "interrogate record"),
+    ("interrogate-reproduce-output", "interrogate reproduce"),
+    ("interrogate-judge-output", "interrogate judge"),
+    ("interrogate-verdict-output", "interrogate verdict"),
+    ("interrogate-verify-output", "interrogate verify"),
+    ("interrogate-status-output", "interrogate status"),
     ("pause-output", "pause"),
     ("cancel-output", "cancel"),
     ("checkpoint-continue-output", "checkpoint continue"),
@@ -143,6 +150,13 @@ pub fn schema(name: &str) -> Result<Schema> {
         "dispose-finding-defer-output" => output::<coordinator::Response>(),
         "evaluate-prepare-output" => output::<coordinator::Response>(),
         "evaluate-record-output" => output::<coordinator::Response>(),
+        "interrogate-prepare-output" => output::<coordinator::Interrogated>(),
+        "interrogate-record-output" => output::<coordinator::Interrogated>(),
+        "interrogate-reproduce-output" => output::<coordinator::Interrogated>(),
+        "interrogate-judge-output" => output::<coordinator::Interrogated>(),
+        "interrogate-verdict-output" => output::<coordinator::Interrogated>(),
+        "interrogate-verify-output" => output::<coordinator::Interrogated>(),
+        "interrogate-status-output" => output::<coordinator::Interrogated>(),
         "checkpoint-continue-output" => output::<coordinator::Response>(),
         "checkpoint-withdraw-output" => output::<coordinator::Response>(),
         "checkpoint-step-output" => output::<coordinator::Response>(),
