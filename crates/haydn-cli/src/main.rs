@@ -5030,6 +5030,19 @@ fn run_context(store: &SqliteRunStore) -> Result<RunContext<'_>> {
     })
 }
 
+/// The project's policy at `directory`, from Haydn's home (ADR 0071): the
+/// working file, so a proposal there counts. Nothing is created and a
+/// directory outside a project has none.
+fn project_policy(directory: &Path) -> Option<String> {
+    git::Repository::open(directory)
+        .ok()?
+        .home()
+        .ok()?
+        .read("policy.toml")
+        .ok()
+        .flatten()
+}
+
 fn main() {
     // What Haydn redacts includes the values of its own secret-named variables.
     // And the `[redact]` patterns the operator and the checkout add, which
@@ -5037,8 +5050,10 @@ fn main() {
     let mut patterns = config::load_default()
         .map(|config| config.redact.patterns)
         .unwrap_or_default();
-    if let Ok(cwd) = std::env::current_dir() {
-        patterns.extend(haydn_adapters_system::egress::project_patterns(&cwd));
+    if let Ok(cwd) = std::env::current_dir()
+        && let Some(policy) = project_policy(&cwd)
+    {
+        patterns.extend(haydn_adapters_system::egress::project_patterns(&policy));
     }
     haydn_core::redact::install(
         haydn_core::redact::Rules::from_environment(std::env::vars()).with_patterns(patterns),
@@ -7845,6 +7860,7 @@ fn hook(
     let edge = haydn_adapters_system::egress::SystemEdge::new(
         records.path().with_file_name("egress"),
         (operator.egress, operator.redact),
+        Box::new(project_policy),
     );
     let working_tree = |directory: &Path| git::snapshot_working_tree(directory).ok();
     let observer = coordinator::Observer {

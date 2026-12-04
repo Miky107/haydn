@@ -13,9 +13,7 @@ use std::time::{Duration, Instant};
 use haydn_core::Result;
 use haydn_core::egress::ledger::{Anchor, LedgerStore, Segment};
 use haydn_core::egress::scan::{Content, FileAdds, Seeds, Unit};
-use haydn_core::egress::{
-    Basis, Edge, EgressPolicy, Outcome, PushPlan, PushSpec, PushedRef, Raw, Scanner,
-};
+use haydn_core::egress::{Basis, Edge, EgressPolicy, Outcome, PushPlan, PushSpec, Raw, Scanner};
 use haydn_core::redact::RedactPolicy;
 
 /// Command-line tools of other model providers whose prompts are always
@@ -29,21 +27,10 @@ pub fn model_clis() -> Vec<String> {
         .collect()
 }
 
-/// The root policy of the checkout that holds `cwd`, from its work tree.
-pub fn project_policy(cwd: &Path) -> Option<String> {
-    let root = cwd
-        .ancestors()
-        .find(|directory| directory.join(".git").exists())?;
-    fs::read_to_string(root.join(".haydn.toml")).ok()
-}
-
-/// The `[redact]` patterns the store layer applies besides the operator's:
-/// the checkout's, read from its work tree. A pattern only ever adds, so a
-/// work-tree edit can redact more and never less.
-pub fn project_patterns(cwd: &Path) -> Vec<haydn_core::redact::Pattern> {
-    project_policy(cwd)
-        .map(|text| haydn_core::egress::tables(&text).1.patterns)
-        .unwrap_or_default()
+/// The `[redact]` patterns of a project policy's text. A pattern only ever
+/// adds, so whatever the text holds can redact more and never less.
+pub fn project_patterns(policy: &str) -> Vec<haydn_core::redact::Pattern> {
+    haydn_core::egress::tables(policy).1.patterns
 }
 
 /// A push larger than this is not scanned, so it is not sent.
@@ -51,18 +38,30 @@ const LIMIT: usize = 64 * 1024 * 1024;
 /// How long a scanner may run before it counts as unqualified.
 const SCANNER_SECONDS: u64 = 20;
 
+/// Reads the project's policy text at a directory.
+pub type ProjectPolicy = Box<dyn Fn(&Path) -> Option<String>>;
+
 /// Reads the machine for the hook's egress decisions.
 pub struct SystemEdge {
     ledger: FileLedger,
     operator: (EgressPolicy, RedactPolicy),
+    /// The project's policy text at a directory, from Haydn's home, which
+    /// the Git adapter knows how to find.
+    project: ProjectPolicy,
 }
 
 impl SystemEdge {
-    /// `ledger` is the directory the ledger's segments live in.
-    pub fn new(ledger: PathBuf, operator: (EgressPolicy, RedactPolicy)) -> Self {
+    /// `ledger` is the directory the ledger's segments live in; `project`
+    /// reads the project's policy at a directory.
+    pub fn new(
+        ledger: PathBuf,
+        operator: (EgressPolicy, RedactPolicy),
+        project: ProjectPolicy,
+    ) -> Self {
         Self {
             ledger: FileLedger(ledger),
             operator,
+            project,
         }
     }
 
@@ -111,7 +110,7 @@ impl Edge for SystemEdge {
     }
 
     fn project(&self, cwd: &Path) -> Option<String> {
-        project_policy(cwd)
+        (self.project)(cwd)
     }
 
     fn plan_push(&self, cwd: &Path, spec: &PushSpec) -> Result<Option<PushPlan>> {
@@ -150,7 +149,7 @@ impl Edge for SystemEdge {
         let mut changed = Vec::new();
         let mut destinations = Vec::new();
         let mut first: Option<Basis> = None;
-        let mut refs: Vec<PushedRef> = Vec::new();
+        let mut refs: Vec<String> = Vec::new();
         let mut size = 0usize;
         for (tip, destination) in targets {
             let tracking = named
@@ -199,8 +198,7 @@ impl Edge for SystemEdge {
             }
             destinations.push(format!("{remote}/{destination}"));
             first.get_or_insert(basis);
-            let policy = git_ok(&root, &["show", &format!("{tip}:.haydn.toml")]);
-            refs.push(PushedRef { tip, policy });
+            refs.push(tip);
         }
         let Some(basis) = first else {
             return Ok(None);

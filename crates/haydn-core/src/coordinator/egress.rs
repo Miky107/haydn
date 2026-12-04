@@ -276,9 +276,6 @@ pub fn is_send(event: &HookEvent, model_clis: &[String]) -> bool {
     }
 }
 
-/// The tables of one source of rules.
-type Source = (crate::egress::EgressPolicy, redact::RedactPolicy);
-
 /// The decision for `event`: `Some` denies; `None` lets it go on, after
 /// the send was scanned and recorded.
 pub(crate) fn gate(
@@ -296,14 +293,13 @@ pub(crate) fn gate(
             .map(|text| tables(&text))
             .unwrap_or_default(),
     );
-    // A work-tree policy can add model tools, patterns and markers; a
-    // scanner runs only from what the pushed commit holds.
-    let mut local = project.clone();
-    local.0.scanners.clear();
+    // The project's policy is in Haydn's home, which no repository sets
+    // (ADR 0071): what it declares, scanners included, adds to the
+    // operator's.
     let defaults = edge.model_clis();
     let base = Rules::merged(
         &defaults,
-        [(&operator.0, &operator.1), (&local.0, &local.1)],
+        [(&operator.0, &operator.1), (&project.0, &project.1)],
     );
     let found: Vec<(Send, String)> = match event {
         HookEvent::Shell { command } => sends(command, &base.model_clis)
@@ -337,17 +333,11 @@ pub(crate) fn gate(
         }
         _ => return Ok(None),
     };
-    let sources = Sources {
-        operator: &operator,
-        project: &project,
-        base: &base,
-    };
+    let sources = Sources { base: &base };
     send_all(store, observer, edge, cwd, &sources, found)
 }
 
 struct Sources<'a> {
-    operator: &'a Source,
-    project: &'a Source,
     base: &'a Rules,
 }
 
@@ -373,22 +363,7 @@ fn send_all(
                         ))));
                     }
                 };
-                // Every pushed commit's own policy adds, so a policy on the
-                // second branch counts as much as the first's.
-                let committed: Vec<_> = plan
-                    .refs
-                    .iter()
-                    .map(|pushed| pushed.policy.as_deref().map(tables).unwrap_or_default())
-                    .collect();
-                let rules = Rules::merged(
-                    &edge.model_clis(),
-                    [
-                        (&sources.operator.0, &sources.operator.1),
-                        (&sources.project.0, &sources.project.1),
-                    ]
-                    .into_iter()
-                    .chain(committed.iter().map(|(egress, redact)| (egress, redact))),
-                );
+                let rules = sources.base.clone();
                 (
                     plan.destination.clone(),
                     plan.content.clone(),
@@ -430,9 +405,9 @@ fn send_all(
                 // only if it was qualified on each run.
                 let mut qualified = true;
                 let mut note = String::new();
-                for pushed in &plan.refs {
+                for tip in &plan.refs {
                     let seeds = Seeds::from_entropy(&edge.entropy());
-                    match edge.scan(scanner, plan, &pushed.tip, &seeds) {
+                    match edge.scan(scanner, plan, tip, &seeds) {
                         Ok(outcome) if outcome.qualified => {
                             findings.extend(scan::scanner_findings(&scanner.name, &outcome, plan));
                         }

@@ -162,14 +162,6 @@ pub enum Basis {
     Snapshot { reason: String },
 }
 
-/// One ref a push updates, and what its commit holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PushedRef {
-    pub tip: String,
-    /// `.haydn.toml` as this commit holds it.
-    pub policy: Option<String>,
-}
-
 /// What one push would send, as the edge read it. A push can update several
 /// refs; the content and the scanners cover every one of them.
 #[derive(Clone, Debug)]
@@ -178,8 +170,8 @@ pub struct PushPlan {
     pub root: std::path::PathBuf,
     /// The remotes' branches it updates, `origin/main, origin/topic`.
     pub destination: String,
-    /// Every ref with commits to send, in the order pushed.
-    pub refs: Vec<PushedRef>,
+    /// The commit of every ref with something to send, in the order pushed.
+    pub refs: Vec<String>,
     /// How the first ref's content was bounded.
     pub basis: Basis,
     pub content: Content,
@@ -214,7 +206,7 @@ pub trait Edge {
     fn environment(&self) -> Vec<(String, String)>;
     /// The operator's `[egress]` and `[redact]`, which no repository sets.
     fn operator(&self) -> (EgressPolicy, RedactPolicy);
-    /// The root policy of the checkout at `cwd`, as HEAD holds it.
+    /// The project's policy at `cwd`, from Haydn's home (ADR 0071).
     fn project(&self, cwd: &Path) -> Option<String>;
     /// What the push would send, or `None` when it sends nothing or `cwd`
     /// holds no repository.

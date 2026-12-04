@@ -59,7 +59,8 @@ class Scene:
         self.store = self.root / "state" / "runs.sqlite3"
         self.config = self.root / "config"
         (self.config / "haydn").mkdir(parents=True)
-        self.env = {**IDENTITY, "XDG_CONFIG_HOME": str(self.config)}
+        self.env = {**IDENTITY, "XDG_CONFIG_HOME": str(self.config),
+                    "XDG_DATA_HOME": str(self.root / "data")}
         subprocess.run([GIT, "init", "-q", "--bare", "-b", "main", self.remote], check=True, env=self.env)
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
@@ -143,7 +144,9 @@ class Scene:
         return found
 
     def policy(self, text):
-        return self.commit({".haydn.toml": "schema_version = 1\n" + text}, "policy")
+        """The project's policy, written where Haydn keeps it: its home (ADR 0071)."""
+        home = Path(self.cli("home").stdout.strip())
+        (home / "policy.toml").write_text("schema_version = 1\n" + text, encoding="utf-8")
 
     def shallow(self):
         """A shallow clone of the remote, with its own checkout."""
@@ -345,7 +348,7 @@ class EdgeTests(unittest.TestCase):
             verdict, reason = s.shell("git push origin main")
             self.assertEqual(verdict, "deny", (text, reason))
             self.assertIn("github_token at y.txt:1", reason)
-            found = json.loads(s.cli("discover", "--repo", ".", "--policy-ref", "HEAD").stdout)
+            found = json.loads(s.cli("discover", "--repo", ".", "--policy-ref", "HEAD::home=working").stdout)
             self.assertTrue(found["diagnostics"], text)
         # The built-in scan is not weakened by a pattern that names its prefix.
         s.git("reset", "-q", "--hard", "origin/main")
@@ -634,7 +637,7 @@ class ProjectPatternStoreTests(unittest.TestCase):
         s = Scene(self)
         secret = "acme_tok-" + "0123456789abcdefXYZ"
         s.policy('[[redact.patterns]]\nname = "acme"\nprefix = "acme_tok-"\n')
-        s.cli("log", f"found {secret} in logs", "--kind", "finding", "--store", s.store)
+        s.cli("log", f"found {secret} in logs", "--kind", "finding", "--source", "README.md:1", "--store", s.store)
         s.cli("notes", "add", "--id", "p1", "--kind", "trap", "--path", "README.md", f"uses {secret}")
         stored = s.everything_stored()
         for place in ("config",):
@@ -646,7 +649,7 @@ class ProjectPatternStoreTests(unittest.TestCase):
         # The operator's own [redact] applies in any checkout.
         other = "corp_pat-" + "0123456789abcdefXYZ"
         s.operator('[[redact.patterns]]\nname = "corp"\nprefix = "corp_pat-"\n')
-        s.cli("log", f"found {other}", "--kind", "finding", "--store", s.store)
+        s.cli("log", f"found {other}", "--kind", "finding", "--source", "README.md:1", "--store", s.store)
         self.assertNotIn(other, s.everything_stored())
 
 
@@ -665,14 +668,15 @@ class CanaryTests(unittest.TestCase):
             return result
 
         # Journal entries, decisions and notes, with no run.
-        keep(s.cli("log", f"found {canary} in logs", "--kind", "finding", "--store", s.store))
+        keep(s.cli("log", f"found {canary} in logs", "--kind", "finding", "--source", "README.md:1", "--store", s.store))
         keep(s.cli("log", f"chose {canary}", "--kind", "decision", "--because", f"because {canary}",
                    "--instead", f"instead of {canary}", "--store", s.store))
         keep(s.cli("notes", "add", "--id", "private-one", "--kind", "trap", "--path", "README.md",
                    f"the token {canary} broke it"))
-        keep(s.cli("notes", "add", "--shared", "--id", "shared-one", "--kind", "trap", "--path", "README.md",
-                   f"the token {canary} broke it"))
-        shared = (s.repo / ".haydn" / "notes.toml").read_text()
+        # Notes live in Haydn's home (ADR 0071), under the data directory.
+        shared = "".join(path.read_text(errors="replace")
+                         for path in (s.root / "data").rglob("notes.toml"))
+        self.assertIn("[redacted:github_token]", shared)
         # Session events a host reports, served back by the hook.
         for name in (canary, "haydn:build"):
             keep(subprocess.run(
@@ -692,7 +696,7 @@ class CanaryTests(unittest.TestCase):
         outputs.append(reason)
         outputs.append(s.cli("egress", "list", "--store", s.store).stdout)
         stored = s.everything_stored()
-        for place in ("state-home", "config"):
+        for place in ("state-home", "config", "data"):
             for path in (s.root / place).rglob("*"):
                 if path.is_file():
                     stored += path.read_bytes().decode("utf-8", "replace")

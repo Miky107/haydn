@@ -3452,7 +3452,7 @@ mod egress_gate {
     use crate::egress::ledger::{LedgerStore, Segment};
     use crate::egress::scan::{Content, FileAdds, Seeds, Unit};
     use crate::egress::{
-        Basis, Edge, EgressPolicy, Outcome, PushPlan, PushSpec, PushedRef, Raw, Scanner, ledger,
+        Basis, Edge, EgressPolicy, Outcome, PushPlan, PushSpec, Raw, Scanner, ledger,
     };
     use crate::redact::RedactPolicy;
 
@@ -3540,10 +3540,7 @@ mod egress_gate {
                     self.tips.clone()
                 }
                 .into_iter()
-                .map(|tip| PushedRef {
-                    tip: tip.into(),
-                    policy: None,
-                })
+                .map(str::to_owned)
                 .collect(),
                 basis: Basis::Range { base: "b".into() },
                 content: self.content.borrow().clone(),

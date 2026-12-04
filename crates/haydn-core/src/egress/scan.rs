@@ -440,10 +440,7 @@ mod tests {
         let plan = |basis| PushPlan {
             root: "/r".into(),
             destination: "origin/main".into(),
-            refs: vec![crate::egress::PushedRef {
-                tip: "t".into(),
-                policy: None,
-            }],
+            refs: vec!["t".into()],
             basis,
             content: Content::default(),
             changed: vec!["a.rs".into()],
