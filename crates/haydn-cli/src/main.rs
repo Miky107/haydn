@@ -6246,16 +6246,6 @@ fn read_patch(reader: impl Read) -> Result<Vec<u8>> {
 }
 
 /// A file to keep, up to the artifact limit.
-/// What `continue` prints: its report, and the resume point of a pause the
-/// user asked for, when there is one.
-#[derive(Serialize)]
-struct ContinueView<'a> {
-    #[serde(flatten)]
-    report: &'a coordinator::ContinueReport,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    savepoint: Option<coordinator::Savepoint>,
-}
-
 fn read_bounded_file(path: &Path) -> Result<Vec<u8>> {
     let limit = haydn_core::artifacts::LIMIT;
     let mut input = Vec::new();

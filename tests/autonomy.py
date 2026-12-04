@@ -357,7 +357,7 @@ class SavepointTests(AutonomyCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("uncommitted changes", refused.stderr)
         self.assertIn("wip:", refused.stderr)
-        self.assertNotIn("savepoint", self.continued())
+        self.assertNotIn("savepoint", self.continued()["resume"])
         # The agent makes the commit; then it goes through.
         self.fixture.git("commit", "-qam", "wip: halfway through the change")
         self.assertTrue(self.savepoint()["verified"])
@@ -379,13 +379,13 @@ class SavepointTests(AutonomyCase):
         stored = Path(f"{self.fixture.store}.artifacts") / "sha256" / digest[7:9] / digest[7:]
         self.assertEqual(stored.read_bytes(), notes.read_bytes())
         # `continue` reads the same point from the store alone.
-        resumed = self.continued()["savepoint"]
+        resumed = self.continued()["resume"]["savepoint"]
         self.assertEqual((resumed["commit"], resumed["kept"], resumed["next"]),
                          (point["commit"], point["kept"], point["next"]))
         # A file that cannot be read keeps nothing and records nothing new.
         missing = self.savepoint("--keep", str(self.folder / "absent.txt"), check=False)
         self.assertNotEqual(missing.returncode, 0)
-        self.assertEqual(self.continued()["savepoint"]["at"], resumed["at"])
+        self.assertEqual(self.continued()["resume"]["savepoint"]["at"], resumed["at"])
 
     def test_it_never_pushes_and_never_opens_a_pull_request(self):
         self.open_scoped()
@@ -415,7 +415,7 @@ class SavepointTests(AutonomyCase):
         self.says(words)
         report = self.savepoint("--quote-last-user-turn")
         self.assertEqual(report["savepoint"]["words"], words)
-        self.assertEqual(self.continued()["savepoint"]["words"], words)
+        self.assertEqual(self.continued()["resume"]["savepoint"]["words"], words)
         # The pause ends the unattended mode: the next stop is not held.
         self.says("thanks")
         self.assertIsNone(self.passed(self.stop()))

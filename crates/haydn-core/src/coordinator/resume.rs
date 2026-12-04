@@ -65,6 +65,9 @@ pub struct RulingLine {
     /// The question it answered, when the host reported one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asked: Option<String>,
+    /// `unattended` or `attended`, when the ruling set the run's mode (ADR 0089).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
 }
 
 /// A receipt on the working tree as it stands, so the check need not run
@@ -96,6 +99,10 @@ pub struct Resume {
     /// The framing of long work, when the plan calls for one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub framing: Option<String>,
+    /// The latest pause the user asked for, with where the run goes next
+    /// (ADR 0089).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub savepoint: Option<super::Savepoint>,
     /// Runs of this worktree on another branch that this one does not
     /// continue; their binding is the operator's to settle.
     pub unbound_here: Vec<ContextLine>,
@@ -157,6 +164,7 @@ pub fn resume_point(
             source: ruling.source.as_str(),
             text: ruling.text,
             asked: ruling.asked,
+            tag: ruling.tag,
         })
         .collect::<Vec<_>>();
     Ok(Resume {
@@ -174,6 +182,7 @@ pub fn resume_point(
         rulings: rulings.into_iter().rev().collect(),
         current_receipts: current_receipts(&run, tree),
         framing: framing(&run),
+        savepoint: super::savepoint_of(records.as_ref(), run_id)?,
         unbound_here: held.mismatched,
         other_contexts: held.others,
     })
