@@ -1070,6 +1070,7 @@ pub(in crate::coordinator) fn open(
         distinguishing_observation: "Each arm's receipts against the recorded criteria and reports, then an independent judge's scores".to_owned(),
         constraints: Vec::new(),
         conditions: vec!["every arm is verified on its own tree against the same recorded criteria and the same base".to_owned()],
+        key: None,
         arms: spec
             .arms
             .iter()
@@ -1323,6 +1324,7 @@ pub(in crate::coordinator) fn report_arm(
                 }
             ),
             conditions: protocol_conditions,
+            key: None,
             writes: Vec::new(),
             effects: Vec::new(),
             evidence: vec![format!("tree {tree}")],

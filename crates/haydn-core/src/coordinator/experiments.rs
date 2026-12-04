@@ -46,6 +46,10 @@ pub struct ExperimentProtocol {
     pub constraints: Vec<String>,
     /// The material conditions every alternative is observed under.
     pub conditions: Vec<String>,
+    /// The key every observation's numbers must carry; an observation under
+    /// another key is not comparable (ADR 0102).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<crate::comparability::Key>,
     pub arms: Vec<ExperimentArm>,
     pub effects: ExperimentEffects,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -105,6 +109,10 @@ pub struct ExperimentObservation {
     pub observed: String,
     /// The material conditions the attempt ran under.
     pub conditions: Vec<String>,
+    /// What the attempt's numbers were measured under, when the protocol
+    /// declares a key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<crate::comparability::Key>,
     /// Paths the attempt wrote.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writes: Vec<String>,
@@ -251,6 +259,9 @@ pub struct ExperimentAttempt {
     /// Whether the attempt ran under its arm's conditions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparable: Option<bool>,
+    /// Why the attempt's key does not match the protocol's, as a label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_comparable: Option<String>,
     /// `running_work` deadlines that expired before the observation was recorded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stopped_by: Vec<String>,
@@ -572,6 +583,7 @@ fn admit(
         recorded_at_ms: None,
         observation: None,
         comparable: None,
+        not_comparable: None,
         stopped_by: Vec::new(),
         clock_unresolved: false,
         outside_grant: Vec::new(),

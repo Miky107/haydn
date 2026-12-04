@@ -386,8 +386,13 @@ fn evaluate(
             ),
         },
         Some(base) => {
-            let compared = report_text(base)
-                .map_err(|reason| format!("the base receipt is unusable: {reason}"))
+            let mismatch = key_mismatch(repository, base, attempt).err();
+            let compared = mismatch
+                .map_or(Ok(()), Err)
+                .and_then(|()| {
+                    report_text(base)
+                        .map_err(|reason| format!("the base receipt is unusable: {reason}"))
+                })
                 .and_then(|base_text| {
                     let candidate_text = report_text(attempt)
                         .map_err(|reason| format!("the candidate receipt is unusable: {reason}"))?;
@@ -422,6 +427,41 @@ fn evaluate(
         }
     };
     Ok((result, base.map(|base| base.id.clone()), format))
+}
+
+/// The key a report attempt's numbers were measured under (ADR 0102): the
+/// time it was allowed, the environment it ran in and its instrument.
+pub(super) fn key_of(
+    repository: &dyn RepositoryView,
+    attempt: &Attempt,
+) -> Result<crate::comparability::Key> {
+    Ok(crate::comparability::Key {
+        budget: Some(format!(
+            "timeout={}s",
+            attempt
+                .declared_resources()
+                .and_then(|resources| resources.timeout_seconds)
+                .unwrap_or(60)
+        )),
+        environment: Some(environment_identity(attempt)),
+        evaluator: Some(verifier_identity(
+            repository,
+            &attempt.binding,
+            &attempt.subject,
+        )?),
+        model: None,
+    })
+}
+
+/// Why two attempts' numbers cannot be compared, when their keys differ.
+fn key_mismatch(
+    repository: &dyn RepositoryView,
+    base: &Attempt,
+    candidate: &Attempt,
+) -> std::result::Result<(), String> {
+    let keys = key_of(repository, base).and_then(|base| Ok((base, key_of(repository, candidate)?)));
+    let (base, candidate) = keys.map_err(|error| format!("the keys are unavailable: {error}"))?;
+    base.compare(&candidate).map_err(|error| error.label())
 }
 
 /// What the instrument was: its command, report format and the content of

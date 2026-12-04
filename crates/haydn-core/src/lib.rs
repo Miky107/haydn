@@ -15,6 +15,7 @@ pub mod checkpoint;
 pub mod coldread;
 pub mod commands;
 pub mod concise;
+pub mod comparability;
 pub mod contract;
 pub mod coordinator;
 pub mod coupling;

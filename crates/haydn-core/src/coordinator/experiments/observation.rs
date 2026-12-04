@@ -49,6 +49,9 @@ pub struct AttemptRecord {
     /// Comparable, inside the grant, and not stopped by a deadline.
     pub qualifying: bool,
     pub comparable: bool,
+    /// `not comparable: KEY FIELDS differ`, when the key is why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_comparable: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stopped_by: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -113,10 +116,12 @@ pub(super) fn record(
     };
     let outside = outside_grant(&experiment.protocol.effects, &observation.writes);
     let arm = experiment.attempts[slot].arm.clone();
-    let comparable = same_conditions(
-        experiment.expected_conditions(&arm),
-        &observation.conditions,
-    );
+    let not_comparable = key_mismatch(experiment.protocol.key.as_ref(), observation.key.as_ref());
+    let comparable = not_comparable.is_none()
+        && same_conditions(
+            experiment.expected_conditions(&arm),
+            &observation.conditions,
+        );
     experiment
         .effects
         .extend(observation.effects.iter().map(|effect| ExperimentEffect {
@@ -131,6 +136,7 @@ pub(super) fn record(
     attempt.recorded_at_ms = Some(now);
     attempt.observation = Some(observation);
     attempt.comparable = Some(comparable);
+    attempt.not_comparable = not_comparable.clone();
     attempt.stopped_by = stopped_by.clone();
     attempt.clock_unresolved = clock_unresolved;
     attempt.outside_grant = outside.clone();
@@ -162,6 +168,7 @@ pub(super) fn record(
             decided_revision: run.revision.to_string(),
             qualifying,
             comparable,
+            not_comparable,
             stopped_by,
             outside_grant: outside,
             stop,
@@ -300,6 +307,20 @@ impl ExperimentAttempt {
             .as_ref()
             .map(|observation| observation.outcome)
     }
+}
+
+/// The label for an observation whose key is not the protocol's, if it
+/// declares one. An observation without a key never matches a declared one.
+fn key_mismatch(
+    expected: Option<&crate::comparability::Key>,
+    observed: Option<&crate::comparability::Key>,
+) -> Option<String> {
+    let expected = expected?;
+    let none = crate::comparability::Key::default();
+    expected
+        .compare(observed.unwrap_or(&none))
+        .err()
+        .map(|error| error.label())
 }
 
 fn same_conditions(expected: &[String], observed: &[String]) -> bool {
