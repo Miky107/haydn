@@ -127,6 +127,35 @@ class UnattendedModeTests(AutonomyCase):
         self.assertEqual(turns, (1,))
 
 
+class GuardTests(AutonomyCase):
+    """The guard's questions have no one to answer in an unattended run
+    (ADR 0095): they are refusals that say what to do instead."""
+
+    def shell(self, command):
+        reply = self.hook("pre-tool-use", "PreToolUse", tool_name="Bash", tool_input={"command": command})
+        decision = reply["hookSpecificOutput"]
+        return decision["permissionDecision"], decision["permissionDecisionReason"]
+
+    def test_a_command_that_asks_is_denied_with_its_alternative_when_nobody_is_there(self):
+        self.open_scoped()
+        self.criterion("C1")
+        (Path(self.repo) / "src").mkdir(exist_ok=True)
+        (Path(self.repo) / "src" / "lib.rs").write_text("fn changed() {}\n")
+        command = "git checkout -- src/lib.rs"
+        _, said = self.shell(command)
+        self.assertIn("The user confirms it", said)
+        self.assertNotIn("unattended", said)
+        self.go_away()
+        unattended, refused = self.shell(command)
+        self.assertEqual(unattended, "deny", refused)
+        self.assertIn("Nothing is waiting for the user", refused)
+        self.assertIn("git stash push", refused)
+        # The user is back: it asks again.
+        self.says("I am back.")
+        self.ruling("attended")
+        self.assertIn("The user confirms it", self.shell(command)[1])
+
+
 class StopTests(AutonomyCase):
     def test_a_stop_is_held_once_with_the_next_action_and_not_twice_in_a_turn(self):
         self.open_scoped()
