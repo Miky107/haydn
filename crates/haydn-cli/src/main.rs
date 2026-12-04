@@ -13,7 +13,7 @@ use haydn_adapters_sqlite::{self as sqlite, SqliteRunStore, default_path};
 use haydn_adapters_system::{
     approvals,
     artifacts::FsArtifactStore,
-    catalogs, config, github, grouping,
+    config, github, grouping,
     host::{ProcessBackend, ProcessRunnerOptions},
     load, probes,
     signing::{AllowedSigners, FakeSigner, SshSigner},
@@ -24,7 +24,6 @@ use haydn_adapters_system::{
     trials,
 };
 use haydn_core::automation::{Automation, Mode};
-use haydn_core::catalog::{self, report};
 use haydn_core::coordinator::{
     ports::{
         Clock, ExecutionBackend, Executor, Ids as _, Operator, ProviderApprovals, RunContext,
@@ -440,10 +439,11 @@ enum Command {
         #[command(subcommand)]
         action: StoreAction,
     },
-    /// Read the presets a catalog offers.
+    /// Removed: there are no presets or catalogs.
+    #[command(hide = true)]
     Catalog {
-        #[command(subcommand)]
-        action: CatalogAction,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        arguments: Vec<String>,
     },
     /// Compose the bundled playbooks with the operator's, the project's and
     /// the repository's own, and record the ones a run applies.
@@ -823,41 +823,6 @@ enum StoreAction {
         /// New file for the snapshot; read it later with `--store`.
         #[arg(long)]
         to: PathBuf,
-    },
-}
-
-#[derive(Args)]
-struct CatalogSource {
-    /// A catalog in a local directory; the built-in catalog by default.
-    #[arg(long, conflicts_with = "git")]
-    dir: Option<PathBuf>,
-    /// A catalog in a Git repository, read at `--ref`.
-    #[arg(long, requires = "reference")]
-    git: Option<String>,
-    /// A commit, which pins the catalog, or a branch or tag to resolve.
-    #[arg(long = "ref", id = "reference", requires = "git")]
-    reference: Option<String>,
-    /// Where fetched catalogs are kept.
-    #[arg(long)]
-    cache: Option<PathBuf>,
-}
-
-#[derive(Subcommand)]
-enum CatalogAction {
-    /// Report the catalog's presets with their digests.
-    List {
-        #[command(flatten)]
-        source: CatalogSource,
-    },
-    /// Report one preset of the catalog.
-    Show {
-        name: String,
-        #[arg(long)]
-        version: Option<String>,
-        #[arg(long)]
-        digest: Option<String>,
-        #[command(flatten)]
-        source: CatalogSource,
     },
 }
 
@@ -3440,25 +3405,6 @@ fn run_store(path: Option<PathBuf>) -> Result<SqliteRunStore> {
     Ok(SqliteRunStore::new(path.map_or_else(default_path, Ok)?))
 }
 
-fn open_catalog(source: CatalogSource) -> Result<catalog::Catalog> {
-    match (source.dir, source.git, source.reference) {
-        (Some(dir), None, None) => {
-            let (path, snapshot) = catalogs::directory(&dir)?;
-            let path = path.display().to_string();
-            catalog::Catalog::open(catalog::Origin::Directory { path }, snapshot)
-        }
-        (None, Some(url), Some(reference)) => {
-            let cache = match source.cache {
-                Some(cache) => cache,
-                None => default_path()?.with_file_name("catalogs"),
-            };
-            catalog::fetch(&git::catalogs::GitCatalogs::new(cache), &url, &reference)
-        }
-        (None, None, None) => catalog::Catalog::builtin(),
-        _ => Err("name a catalog with --dir, or with --git and --ref".into()),
-    }
-}
-
 /// Pins the core clock to a reading in Unix epoch milliseconds, for reproducible test runs.
 const TEST_CLOCK: &str = "HAYDN_TEST_CLOCK";
 
@@ -4726,20 +4672,16 @@ fn run(cli: Cli) -> Result<()> {
                 emit(&sqlite::backup(run_store(store)?.path(), &to)?)
             }
         },
-        Command::Catalog { action } => match action {
-            CatalogAction::List { source } => emit(&report::list(&open_catalog(source)?)),
-            CatalogAction::Show {
-                name,
-                version,
-                digest,
-                source,
-            } => emit(&report::show(
-                &open_catalog(source)?,
-                &name,
-                version.as_deref(),
-                digest.as_deref(),
-            )?),
-        },
+        Command::Catalog { arguments } => Err(format!(
+            "`haydn catalog{}` is gone: haydn ships no presets or catalogs. \
+             Build the project's environment and verifiers and declare them \
+             in its Haydn policy (`.haydn.toml`)",
+            arguments
+                .first()
+                .map(|word| format!(" {word}"))
+                .unwrap_or_default()
+        )
+        .into()),
         Command::Playbook { action } => match action {
             PlaybookAction::List { kind, at } => {
                 let sources = playbook::read(&at.repo, &at.policy_ref)?;

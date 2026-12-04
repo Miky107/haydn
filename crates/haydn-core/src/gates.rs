@@ -1,12 +1,11 @@
 //! Gate enforcement modes and host hook policy, from the `[gates]` and
-//! `[hooks]` tables of `.haydn.toml` and the pinned preset's gates.
+//! `[hooks]` tables of `.haydn.toml`.
 //!
-//! Each requirement class that holds delivery runs in one of the catalog's
-//! three modes: `error` holds (the default), `warning` reports the unmet
-//! requirement without holding, and `off` drops it. A verifier can carry
-//! its own mode: the root policy's `[[gates.verifiers]]` entry, else the
-//! preset's gate for it, else its class's mode. The root policy sets the
-//! modes; a nested policy only tightens them for its scope. Integrity
+//! Each requirement class that holds delivery runs in one of three modes:
+//! `error` holds (the default), `warning` reports the unmet requirement
+//! without holding, and `off` drops it. A verifier can carry its own mode:
+//! the root policy's `[[gates.verifiers]]` entry, else its class's mode.
+//! The root policy sets the modes; a nested policy only tightens them for its scope. Integrity
 //! requirements (the delivery policy, target, policy tree and task
 //! revision) are not gates and always hold.
 
@@ -182,22 +181,6 @@ impl GateModes {
             GateClass::ExternalApprovals => &mut self.external_approvals,
             GateClass::Worktree => &mut self.worktree,
             GateClass::Criteria => &mut self.criteria,
-        }
-    }
-
-    /// Add the preset's gates beneath the root's: a verifier the root
-    /// names keeps the root's mode. Only verifiers the preset still
-    /// supplies take its gate.
-    pub fn beneath(&mut self, preset: &[Gate], supplied: &[String]) {
-        for gate in preset {
-            if supplied.contains(&gate.verifier)
-                && !self
-                    .verifiers
-                    .iter()
-                    .any(|own| own.verifier == gate.verifier)
-            {
-                self.verifiers.push(gate.clone());
-            }
         }
     }
 
@@ -644,15 +627,14 @@ mod tests {
 
     #[test]
     fn a_verifier_mode_applies_to_its_receipts_only() {
-        let mut modes = GateModes {
+        let modes = GateModes {
             verification: Some(GateMode::Warning),
+            verifiers: vec![Gate {
+                verifier: "fmt".into(),
+                mode: GateMode::Off,
+            }],
             ..GateModes::default()
         };
-        let preset = [Gate {
-            verifier: "fmt".into(),
-            mode: GateMode::Off,
-        }];
-        modes.beneath(&preset, &["fmt".into()]);
         assert_eq!(
             modes.requirement(GateClass::Verification, "fmt"),
             GateMode::Off

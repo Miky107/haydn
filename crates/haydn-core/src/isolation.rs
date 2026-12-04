@@ -155,7 +155,7 @@ pub fn shortfall(required: Isolation, observed: Option<Isolation>) -> Option<Iso
 }
 
 /// `[verifications.resources]`: limits a verifier needs beyond
-/// [`Limits::DEFAULT`]. A preset or the root policy declares them, the
+/// [`Limits::DEFAULT`]. The root policy declares them, the
 /// operator approves them, and the receipt records them. A container
 /// applies them all; a host process applies the ones its platform can.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]

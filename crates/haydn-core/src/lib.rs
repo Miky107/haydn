@@ -8,7 +8,6 @@
 pub mod artifacts;
 pub mod automation;
 pub mod cases;
-pub mod catalog;
 pub mod checkpoint;
 pub mod commands;
 pub mod concise;

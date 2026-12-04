@@ -25,7 +25,6 @@ use haydn_core::{
     worktree::Checkout,
 };
 
-pub mod catalogs;
 pub mod home;
 pub mod operator;
 mod playbook_home;

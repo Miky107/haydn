@@ -7,7 +7,6 @@
 use schemars::{JsonSchema, Schema, generate::SchemaSettings};
 use serde::Serialize;
 
-use crate::catalog::report;
 use crate::{Result, coordinator, generated, receipts, repository, review};
 
 /// Raised when a command, its JSON input, or its JSON output changes
@@ -29,7 +28,7 @@ pub const SCHEMAS: [(&str, &str); 4] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 80] = [
+pub const OUTPUTS: [(&str, &str); 78] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("validate-review-output", "validate-review"),
@@ -94,8 +93,6 @@ pub const OUTPUTS: [(&str, &str); 80] = [
     ("performance-run-output", "performance run"),
     ("generated-output", "generated"),
     ("preview-output", "preview"),
-    ("catalog-list-output", "catalog list"),
-    ("catalog-show-output", "catalog show"),
     ("playbook-list-output", "playbook list"),
     ("playbook-show-output", "playbook show"),
     ("playbook-check-output", "playbook check"),
@@ -209,8 +206,6 @@ pub fn schema(name: &str) -> Result<Schema> {
         "performance-limiter-output" => output::<coordinator::LimiterRecorded>(),
         "performance-run-output" => output::<coordinator::PerformanceRun>(),
         "preview-output" => output::<coordinator::PreviewReport>(),
-        "catalog-list-output" => output::<report::CatalogList>(),
-        "catalog-show-output" => output::<report::CatalogShow>(),
         "playbook-list-output" => output::<crate::playbook::ListReport>(),
         "playbook-show-output" => output::<crate::playbook::ShowReport>(),
         "playbook-check-output" => output::<crate::playbook::CheckReport>(),
