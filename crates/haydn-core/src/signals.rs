@@ -282,9 +282,9 @@ pub fn unexplained(crossings: &[SizeCrossing], decisions: &[Decision]) -> Vec<Si
     crossings
         .iter()
         .filter(|crossing| {
-            !decisions
-                .iter()
-                .any(|decision| decision.because.trim().len() > 0 && decision.names(&crossing.path))
+            !decisions.iter().any(|decision| {
+                !decision.because.trim().is_empty() && decision.names(&crossing.path)
+            })
         })
         .cloned()
         .collect()
