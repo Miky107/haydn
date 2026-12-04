@@ -540,16 +540,33 @@ fn header<'a>(lines: &[&'a str]) -> Option<(Vec<&'a str>, usize)> {
 /// The steps of the bundled playbook `stem`, or `None` when this version
 /// bundles none.
 pub fn bundled_steps(stem: &str) -> Option<Vec<String>> {
-    let (_, text) = BUNDLED.iter().find(|(name, _)| *name == stem)?;
-    let (body, _) = body_lines(text);
-    Some(steps_of(
-        &body.iter().map(String::as_str).collect::<Vec<_>>(),
-    ))
+    SHIPPED.steps(stem)
+}
+
+/// The bundled playbooks as a value, so a test can read a release that
+/// rewrote a step. The shipped bundle is `SHIPPED`.
+#[derive(Clone, Copy)]
+pub struct Bundle<'a>(pub &'a [(&'a str, &'a str)]);
+
+pub const SHIPPED: Bundle<'static> = Bundle(BUNDLED);
+
+impl Bundle<'_> {
+    pub fn steps(&self, stem: &str) -> Option<Vec<String>> {
+        let (_, text) = self.0.iter().find(|(name, _)| *name == stem)?;
+        let (body, _) = body_lines(text);
+        Some(steps_of(
+            &body.iter().map(String::as_str).collect::<Vec<_>>(),
+        ))
+    }
+
+    pub fn stems(&self) -> Vec<&str> {
+        self.0.iter().map(|(stem, _)| *stem).collect()
+    }
 }
 
 /// The stems of the bundled playbooks.
 pub fn stems() -> Vec<&'static str> {
-    BUNDLED.iter().map(|(stem, _)| *stem).collect()
+    SHIPPED.stems()
 }
 
 /// A change line: the verb and, when the quoted words follow, the anchor and
@@ -793,11 +810,16 @@ pub enum Anchored {
 
 /// Resolve every change of a parsed playbook against the stems it extends.
 pub fn resolve(parsed: &Parsed) -> Vec<(Change, Anchored)> {
+    resolve_in(SHIPPED, parsed)
+}
+
+/// `resolve` against another bundle.
+pub fn resolve_in(bundle: Bundle<'_>, parsed: &Parsed) -> Vec<(Change, Anchored)> {
     let bases: Vec<(String, Vec<String>)> = parsed
         .extends
         .iter()
         .filter(|stem| !stem.contains(['/', '\\']))
-        .filter_map(|stem| bundled_steps(stem).map(|steps| (stem.clone(), steps)))
+        .filter_map(|stem| bundle.steps(stem).map(|steps| (stem.clone(), steps)))
         .collect();
     parsed
         .changes
@@ -915,7 +937,18 @@ pub fn compose(
     documents: &[Document],
     adopted: &[String],
 ) -> Option<Composition> {
-    let steps = bundled_steps(stem)?;
+    compose_in(SHIPPED, stem, kind, documents, adopted)
+}
+
+/// `compose` against another bundle.
+pub fn compose_in(
+    bundle: Bundle<'_>,
+    stem: &str,
+    kind: Option<WorkKind>,
+    documents: &[Document],
+    adopted: &[String],
+) -> Option<Composition> {
+    let steps = bundle.steps(stem)?;
     let kind = kind.or_else(|| stem_kind(stem));
     let mut slots: Vec<Slot> = steps
         .iter()
@@ -946,7 +979,7 @@ pub fn compose(
             digest: document.digest(),
             when: parsed.when.clone(),
         });
-        for (change, anchored) in resolve(&parsed) {
+        for (change, anchored) in resolve_in(bundle, &parsed) {
             let mut record = Applied {
                 layer: document.layer,
                 file: document.file.clone(),
@@ -1113,12 +1146,22 @@ pub struct Check {
 }
 
 pub fn check(documents: &[Document], kind: Option<WorkKind>, adopted: &[String]) -> Check {
+    check_in(SHIPPED, documents, kind, adopted)
+}
+
+/// `check` against another bundle.
+pub fn check_in(
+    bundle: Bundle<'_>,
+    documents: &[Document],
+    kind: Option<WorkKind>,
+    adopted: &[String],
+) -> Check {
     let mut playbooks = Vec::new();
     for document in ordered(documents) {
         let parsed = parse(&document.text);
         let mut problems = parsed.problems.clone();
         for stem in &parsed.extends {
-            if stem.contains(['/', '\\']) || bundled_steps(stem).is_none() {
+            if stem.contains(['/', '\\']) || bundle.steps(stem).is_none() {
                 problems.push(Problem {
                     kind: ProblemKind::UnknownStem,
                     line: None,
@@ -1126,7 +1169,7 @@ pub fn check(documents: &[Document], kind: Option<WorkKind>, adopted: &[String])
                 });
             }
         }
-        for (_, anchored) in resolve(&parsed) {
+        for (_, anchored) in resolve_in(bundle, &parsed) {
             if let Anchored::Unanchored(problem) = anchored {
                 problems.push(problem);
             }
@@ -1138,7 +1181,8 @@ pub fn check(documents: &[Document], kind: Option<WorkKind>, adopted: &[String])
             if !judged.insert(stem.clone()) {
                 continue;
             }
-            if let Some(composition) = compose(stem, kind, std::slice::from_ref(document), adopted)
+            if let Some(composition) =
+                compose_in(bundle, stem, kind, std::slice::from_ref(document), adopted)
             {
                 for change in composition.changes {
                     let reported = match change.problem {
@@ -1164,7 +1208,7 @@ pub fn check(documents: &[Document], kind: Option<WorkKind>, adopted: &[String])
     }
     Check {
         ok: playbooks.iter().all(|checked| checked.problems.is_empty()),
-        stems: stems().into_iter().map(str::to_owned).collect(),
+        stems: bundle.stems().into_iter().map(str::to_owned).collect(),
         playbooks,
     }
 }

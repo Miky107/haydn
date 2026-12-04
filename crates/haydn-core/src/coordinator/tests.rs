@@ -5,6 +5,7 @@ mod assignments;
 mod graph;
 mod hypotheses;
 mod integration;
+mod playbooks;
 mod replay;
 mod resume;
 mod retention;

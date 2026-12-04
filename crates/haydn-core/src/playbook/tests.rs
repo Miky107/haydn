@@ -606,16 +606,31 @@ fn the_digest_follows_the_text() {
 }
 
 #[test]
-fn a_changed_bundled_step_leaves_the_old_anchor_unanchored() {
-    // The anchor is words of the step as it reads now; once a release rewrites
-    // the step, the same words match nothing.
+fn check_fails_after_a_bundled_step_changes() {
+    // The same playbook against the bundle as shipped, then against a bundle
+    // whose release rewrote the step the change anchors on.
     let text = playbook(
         "bugfix",
-        &["- **After** \"the step as it read in an older release\" add one"],
+        &["- **After** \"Name the first wrong place\" Print the owner."],
     );
-    let report = check(&[document(Layer::Project, "a.md", &text)], None, &[]);
-    assert!(!report.ok);
-    assert_eq!(report.playbooks[0].problems[0].kind, ProblemKind::NotFound);
+    let documents = [document(Layer::Project, "a.md", &text)];
+    assert!(check(&documents, None, &[]).ok);
+
+    let (_, shipped) = BUNDLED.iter().find(|(stem, _)| *stem == "bugfix").unwrap();
+    let rewritten = shipped.replace("Name the first wrong place", "Locate the origin");
+    assert_ne!(&rewritten, shipped);
+    let other = [("bugfix", rewritten.as_str())];
+    let after = check_in(Bundle(&other), &documents, None, &[]);
+    assert!(!after.ok);
+    let problem = &after.playbooks[0].problems[0];
+    assert_eq!(problem.kind, ProblemKind::NotFound);
+    assert_eq!(problem.line, Some(8));
+    let composed = compose_in(Bundle(&other), "bugfix", None, &documents, &[]).unwrap();
+    assert_eq!(composed.changes[0].status, Status::Unanchored);
+    assert!(!texts(&composed).contains(&"Print the owner."));
+    // A bundle without the stem is reported too.
+    let gone = check_in(Bundle(&[]), &documents, None, &[]);
+    assert_eq!(gone.playbooks[0].problems[0].kind, ProblemKind::UnknownStem);
 }
 
 #[test]
