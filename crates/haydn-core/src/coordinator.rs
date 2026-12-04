@@ -141,7 +141,7 @@ pub use honest_gate::{
     Section as HonestSection, case_gate_effects, latest_results, quarantine_case, quarantined,
     section as honest_section,
 };
-pub use hook::{HookEvent, HookVerdict, hook, unreadable_hooks};
+pub use hook::{HookEvent, HookVerdict, bound_request, hook, unreadable_hooks};
 pub use interrogation::{
     Claim, Interrogated, Judgment, PlanItem, Replay, Stage, Submission, drop_claim,
     interrogation_status, judge_packet, prepare_interrogation, record_submission, record_verdicts,
@@ -216,7 +216,7 @@ pub use standing::{Revocation, revoke_standing};
 pub use status::{NextAction, StatusReport, status};
 use task::{Decision, TaskRevision};
 pub use task::{decide, revise_task};
-pub use trail::{TrailFormat, render as render_trail, trail};
+pub use trail::{TrailFormat, render as render_trail, timestamp, trail};
 
 use crate::gates::{GateClass, GateModes, HookPolicy};
 

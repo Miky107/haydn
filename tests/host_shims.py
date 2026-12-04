@@ -32,6 +32,7 @@ esac
 DENY = "outside the scope"
 HOLD = "verification test is missing"
 ADVICE = "Hand the run off now."
+NOTES = "Notes about src/a.rs: retries double."
 DETECT = "Open a run."
 
 
@@ -90,6 +91,14 @@ class OmpShimTests(unittest.TestCase):
         self.assertEqual([(p["tool_name"], p["tool_input"]["file_path"]) for p in payloads(seen["calls"])],
                          [("Edit", "src/a.rs"), ("Write", "src/b.rs")])
         self.assertEqual(seen["results"], [None] * 6)
+
+    def test_the_notes_about_a_file_about_to_be_edited_ride_the_next_turn_once(self):
+        seen = self.seen["edit notes"]
+        self.assertEqual(seen["results"], [None, None])
+        self.assertEqual(events(seen["calls"]), ["pre-tool-use"])
+        self.assertEqual(seen["sent"], [{
+            "message": {"customType": "haydn-detect", "content": NOTES, "display": True},
+            "options": {"deliverAs": "nextTurn"}}])
 
     def test_a_subagent_tool_call_is_guarded(self):
         self.assertEqual(events(self.seen["subagent tool call"]["calls"]), ["pre-tool-use"])
@@ -203,6 +212,17 @@ class OpencodeShimTests(unittest.TestCase):
         self.assertEqual([(p["tool_name"], p["tool_input"]["file_path"]) for p in payloads(seen["calls"])],
                          [("Edit", "src/a.rs"), ("Write", "src/b.rs")])
         self.assertEqual(seen["results"], ["allowed"] * 3)
+
+    def test_the_notes_about_a_file_about_to_be_edited_are_said_once_and_the_edit_goes_on(self):
+        seen = self.seen["edit notes"]
+        self.assertEqual(seen["results"], ["allowed", "allowed"])
+        self.assertEqual(events(seen["calls"]), ["pre-tool-use"])
+        self.assertEqual(seen["said"], [{"sessionID": "ses_t1", "text": NOTES, "metadata": {"source": "haydn"}}])
+
+    def test_the_first_generation_says_the_notes_about_a_file_before_its_edit(self):
+        seen = self.seen["v1 edit notes"]
+        self.assertEqual(seen["results"], ["allowed", "allowed"])
+        self.assertEqual(seen["said"], [{"id": "ses_v7", "noReply": True, "text": NOTES}])
 
     def test_finished_edits_and_skill_loads_are_recorded_and_a_delegation_is_judged(self):
         seen = self.seen["finished edits, skills and delegations"]

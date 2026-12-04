@@ -34,6 +34,7 @@ pub mod lease;
 pub mod lessons;
 pub mod levers;
 pub mod limits;
+pub mod memory;
 pub mod mutation;
 pub mod notes;
 pub mod operator;

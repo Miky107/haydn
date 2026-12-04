@@ -340,6 +340,9 @@ pub struct RunSearch {
     schema_version: u32,
     query: String,
     runs: Vec<RunMatch>,
+    /// What was searched and what the result left out; an empty result is
+    /// no evidence, not absence.
+    coverage: crate::memory::Coverage,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -369,6 +372,9 @@ pub fn search_runs(
         return Err("give words to search for".into());
     }
     let mut runs = Vec::new();
+    let mut read = 0;
+    let mut truncated = false;
+    let mut cut_ids = Vec::new();
     if store.exists() {
         let records = store.read()?;
         for (id, state) in records.runs()? {
@@ -377,6 +383,7 @@ pub fn search_runs(
             if repository.is_some_and(|wanted| wanted != run.repository) {
                 continue;
             }
+            read += 1;
             let mut lines: Vec<String> = Vec::new();
             for revision in &run.task_revisions {
                 lines.push(format!("task: {}", revision.outcome_text()));
@@ -425,16 +432,20 @@ pub fn search_runs(
                     }
                 }
             }
-            let matches: Vec<String> = lines
+            let mut matches: Vec<String> = lines
                 .into_iter()
                 .filter(|line| {
                     let lower = line.to_lowercase();
                     words.iter().all(|word| lower.contains(word.as_str()))
                 })
-                .take(MATCH_LIMIT)
                 .collect();
             if matches.is_empty() {
                 continue;
+            }
+            if matches.len() > MATCH_LIMIT {
+                matches.truncate(MATCH_LIMIT);
+                truncated = true;
+                cut_ids.push(id.clone());
             }
             let ownership = Ownership::from_records(&records.transfers(&id)?);
             runs.push(RunMatch {
@@ -446,9 +457,21 @@ pub fn search_runs(
             });
         }
     }
+    let mut coverage = crate::memory::Coverage::new(vec![if store.exists() {
+        match repository {
+            Some(repository) => format!("{read} runs of {}", repository.display()),
+            None => format!("{read} runs in the store"),
+        }
+    } else {
+        "no run store".to_owned()
+    }]);
+    coverage.truncated = truncated;
+    coverage.omitted_ids = cut_ids;
+    let coverage = coverage.conclude(runs.len());
     Ok(RunSearch {
         schema_version: VERSION,
         query: query.to_owned(),
         runs,
+        coverage,
     })
 }

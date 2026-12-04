@@ -14,7 +14,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|apply_patch|Skill|AskUserQuestion|Read",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|apply_patch|Skill|AskUserQuestion|Read",
         "hooks": [
           {
             "type": "command",

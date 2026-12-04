@@ -38,7 +38,8 @@ pub enum HookEvent {
     Shell { command: String },
     /// A session starts or resumes; `compacted` when the host has just
     /// compacted its context.
-    SessionStart { compacted: bool },
+    /// `brief_cap` is the most whole entries the brief holds.
+    SessionStart { compacted: bool, brief_cap: usize },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -114,7 +115,14 @@ pub fn hook(
             },
             observer,
         ),
-        (HookEvent::SessionStart { compacted }, verdict) => {
+        (
+            HookEvent::SessionStart {
+                brief_cap,
+                compacted,
+                ..
+            },
+            verdict,
+        ) => {
             if observer.answers {
                 observe::announce_answers(store, repositories, clock, cwd, observer.session)?;
             }
@@ -161,9 +169,11 @@ pub fn hook(
             Ok(match (verdict, reminders.is_empty()) {
                 (verdict, true) => verdict,
                 (HookVerdict::Advise(said), false) => {
-                    HookVerdict::Advise(format!("{said}\n{}", reminders.join("\n")))
+                    let mut all = vec![said];
+                    all.extend(reminders);
+                    HookVerdict::Advise(brief(&all, *brief_cap))
                 }
-                (_, false) => HookVerdict::Advise(reminders.join("\n")),
+                (_, false) => HookVerdict::Advise(brief(&reminders, *brief_cap)),
             })
         }
         (_, verdict) => Ok(verdict),
@@ -180,7 +190,11 @@ fn enforce(
     event: &HookEvent,
 ) -> Result<HookVerdict> {
     let clock = observer.clock;
-    if let HookEvent::SessionStart { compacted } = event {
+    if let HookEvent::SessionStart {
+        compacted,
+        brief_cap,
+    } = event
+    {
         return session_start(
             store,
             repositories,
@@ -188,7 +202,7 @@ fn enforce(
             clock,
             store_path,
             cwd,
-            *compacted,
+            (*compacted, *brief_cap),
         );
     }
     if let HookEvent::Edit { paths } = event
@@ -478,7 +492,7 @@ fn session_start(
     clock: &dyn Clock,
     store_path: Option<&Path>,
     cwd: &Path,
-    compacted: bool,
+    (compacted, brief_cap): (bool, usize),
 ) -> Result<HookVerdict> {
     let mut messages = Vec::new();
     if !store.exists() {
@@ -529,8 +543,14 @@ fn session_start(
     Ok(if messages.is_empty() {
         HookVerdict::Allow
     } else {
-        HookVerdict::Advise(messages.join("\n"))
+        HookVerdict::Advise(brief(&messages, brief_cap))
     })
+}
+
+/// A session's brief, at most `cap` whole entries (ADR 0096): the rest are
+/// counted and named by the command that shows them.
+fn brief(entries: &[String], cap: usize) -> String {
+    crate::memory::elide(entries, cap, "haydn status").text
 }
 
 /// Deny an edit or a commit made outside the checkout and branch an
@@ -674,4 +694,28 @@ fn active_run(records: &dyn Records, cwd: &Path) -> Result<Option<Run>> {
         }
     }
     Ok(best)
+}
+
+/// The run a hook in `cwd` belongs to and the digest of the request it was
+/// opened for: a hash, never the request itself. `None` without a store or
+/// a run, and never an error, because memory must not break the agent.
+pub fn bound_request(store: &dyn RunStore, cwd: &Path) -> Option<(String, Option<String>)> {
+    if !store.exists() {
+        return None;
+    }
+    let records = store.read().ok()?;
+    let run = active_run(records.as_ref(), cwd).ok()??;
+    // The request is what the first task revision recorded, else what a
+    // oneliner said it changes; a run with neither has no request to hash.
+    let digest = run
+        .task_revisions
+        .first()
+        .map(|first| {
+            first
+                .initial_outcome()
+                .unwrap_or_else(|| first.outcome_text())
+        })
+        .or(run.description.as_deref())
+        .map(crate::memory::task_digest);
+    Some((run.id, digest))
 }

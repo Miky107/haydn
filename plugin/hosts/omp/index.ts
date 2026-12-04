@@ -135,10 +135,15 @@ export default function (pi: ExtensionAPI) {
     const name = tools[event.toolName];
     if (!name) return;
     const id = event.toolCallId && `tool:${ctx.agent?.id}:${event.toolCallId}`;
-    const verdict = once(id, () => decide("pre-tool-use", {
-      cwd: ctx.cwd, hook_event_name: "PreToolUse", session_id: sessionOf(ctx), tool_name: name,
-      tool_input: { file_path: input.path ?? input.file_path, command: input.command },
-    }));
+    const verdict = once(id, () => {
+      const verdict = decide("pre-tool-use", {
+        cwd: ctx.cwd, hook_event_name: "PreToolUse", session_id: sessionOf(ctx), tool_name: name,
+        tool_input: { file_path: input.path ?? input.file_path, command: input.command },
+      });
+      // What memory knows about the file about to be edited rides on the next turn.
+      if (!verdict?.block) tell(verdict?.context);
+      return verdict;
+    });
     return verdict?.block ? { block: true, reason: verdict.block } : undefined;
   });
 

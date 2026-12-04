@@ -17,6 +17,7 @@ const REPLIES = {
   hold: { decision: "block", reason: "verification test is missing" },
   advise: { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "Hand the run off now." } },
   detect: { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "Open a run." } },
+  notes: { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: "Notes about src/a.rs: retries double." } },
   proceed: { continue: true },
 };
 // What the stub prints for each hook event: a reply above, raw text or nothing.
@@ -86,6 +87,11 @@ async function omp() {
       ...(await fire("tool_call", call("read", "c4", { path: "src/c.rs" }), agent("main", "s1"))),
     ];
     return { results, calls: asked() };
+  });
+  await scenario("edit notes", async () => {
+    answer("pre-tool-use", "notes");
+    const results = await fire("tool_call", call("edit", "n1", { path: "src/a.rs" }), agent("main", "s1"));
+    return { results, calls: asked(), sent: sent() };
   });
   await scenario("subagent tool call", async () => {
     answer("pre-tool-use", "deny");
@@ -240,6 +246,14 @@ async function opencode() {
     ];
     return { results, calls: asked() };
   });
+  await scenario("edit notes", async () => {
+    answer("pre-tool-use", "notes");
+    const results = [
+      await attempt({ sessionID: "ses_t1", tool: "edit", id: "n1", input: { filePath: "src/a.rs" } }),
+      await attempt({ sessionID: "ses_t1", tool: "edit", id: "n1", input: { filePath: "src/a.rs" } }),
+    ];
+    return { results, calls: asked(), said: said() };
+  });
   await scenario("child tool call", async () => {
     answer("pre-tool-use", "deny");
     const child = open("ses_t2", "ses_t1");
@@ -358,6 +372,11 @@ async function opencode() {
     answer("pre-tool-use", "deny");
     const call = { sessionID: open("ses_v1"), tool: "bash", callID: "v1" };
     return { results: [await guard(call, { command: "git push" }), await guard(call, { command: "git push" })], calls: asked() };
+  });
+  await scenario("v1 edit notes", async () => {
+    answer("pre-tool-use", "notes");
+    const call = { sessionID: open("ses_v7"), tool: "edit", callID: "vn1" };
+    return { results: [await guard(call, { filePath: "src/a.rs" }), await guard(call, { filePath: "src/a.rs" })], calls: asked(), said: spoke() };
   });
   await scenario("v1 finished edits and skills", async () => {
     answer("post-tool-use", "detect");

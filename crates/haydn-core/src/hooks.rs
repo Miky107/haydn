@@ -80,8 +80,8 @@ pub struct HookInput {
     /// The model the session runs, when the host says.
     #[serde(default)]
     pub model: Option<String>,
-    /// The host's file of this session's transcript, read only by the
-    /// delegation lint to tell a pasted history from a brief.
+    /// The host's file of this session's transcript, bound to the run, and
+    /// read by the delegation lint to tell a pasted history from a brief.
     #[serde(default)]
     pub transcript_path: Option<PathBuf>,
     /// What a tool returned; read only for the user's answers to a question.
@@ -135,6 +135,35 @@ impl CommandLine {
 }
 
 impl HookInput {
+    /// The shell command a tool call runs, when it is one.
+    pub fn command_text(&self) -> Option<String> {
+        self.tool_input
+            .as_ref()?
+            .command
+            .as_ref()
+            .map(CommandLine::text)
+    }
+
+    /// What a tool returned, as text: a string, or its output streams.
+    pub fn response_text(&self) -> Option<String> {
+        let response = self.tool_response.as_ref()?;
+        match response {
+            serde_json::Value::String(text) => Some(text.clone()),
+            other => Some(
+                ["stdout", "stderr", "output", "content"]
+                    .iter()
+                    .filter_map(|key| other.get(*key))
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .map_or_else(|| value.to_string(), str::to_owned)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+        }
+    }
+
     /// The event this payload reports at `point`, or `None` for a tool
     /// call no policy looks at. Relative paths are joined to `cwd`.
     pub fn event(&self, point: HookPoint) -> Option<HookEvent> {
@@ -150,6 +179,7 @@ impl HookInput {
             HookPoint::SessionStart => {
                 return Some(HookEvent::SessionStart {
                     compacted: self.source.as_deref() == Some("compact"),
+                    brief_cap: crate::memory::Policy::default().brief_cap,
                 });
             }
             HookPoint::UserPromptSubmit => {

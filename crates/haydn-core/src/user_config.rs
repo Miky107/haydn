@@ -23,6 +23,9 @@ pub struct UserConfig {
     /// The `[automation]` table: `manual` brings back a confirmation.
     #[serde(default)]
     pub automation: crate::automation::Automation,
+    /// The `[memory]` table: budgets, lifetime and caps for notes (ADR 0096).
+    #[serde(default)]
+    pub memory: crate::memory::Policy,
 }
 
 /// The `[runner]` table: the verification runner the operator uses, so

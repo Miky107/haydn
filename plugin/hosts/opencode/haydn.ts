@@ -86,10 +86,13 @@ function behaviour(host: Host) {
       const name = tools[tool];
       if (!name) return undefined;
       const { directory } = await host.session(sessionID);
-      return once(id && `tool:${id}`, () => decide("pre-tool-use", {
+      const { verdict, fresh } = once(id && `tool:${id}`, () => decide("pre-tool-use", {
         cwd: directory, hook_event_name: "PreToolUse", session_id: sessionID, tool_name: name,
         tool_input: { file_path: args.filePath ?? args.path, command: args.command ?? args.patchText },
-      })).verdict?.block;
+      }));
+      // What memory knows about the file about to be edited goes in front of the model.
+      if (!verdict?.block && fresh && verdict?.context) await host.say(sessionID, verdict.context, false);
+      return verdict?.block;
     },
     // A finished edit or a loaded skill is recorded, and a detector may speak.
     async record(sessionID: string, tool: string, id: string | undefined, args: Record<string, any>) {

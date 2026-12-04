@@ -37,6 +37,7 @@ use serde::Serialize;
 mod authority;
 mod gates;
 mod reflect;
+mod memory;
 use authority::authorized;
 
 use haydn_core::environment;
@@ -124,6 +125,15 @@ enum Command {
         /// Keep notes about this file or directory.
         #[arg(long)]
         path: Option<String>,
+        /// List every note but candidates, with the reason each is set aside.
+        #[arg(long, conflicts_with = "candidates")]
+        all: bool,
+        /// List the candidates waiting for `notes accept`.
+        #[arg(long)]
+        candidates: bool,
+        /// The most notes listed; the rest are named in `coverage`.
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
     },
     /// Reflect on a run: list what it suggests learning, keep the agent's
     /// verdicts, and write each accepted proposal to Haydn's home once the
@@ -1793,30 +1803,89 @@ enum NotesAction {
     Add {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
+        /// A name for the note; its content's digest when absent, so recording it twice is one note.
         #[arg(long)]
-        id: String,
+        id: Option<String>,
         #[arg(long, value_enum)]
         kind: NoteKind,
-        /// A file or directory the note is about.
-        #[arg(long)]
+        /// A file or directory the note is about (its locus). Name one for every note about code.
+        #[arg(long = "locus", alias = "path")]
         path: Vec<String>,
         /// A file glob where a lesson applies, such as `Cargo.toml` or `*.py`;
         /// without one it applies everywhere.
         #[arg(long)]
         applies_when: Vec<String>,
+        /// A verifier whose failure the note is about; shown after it fails.
+        #[arg(long)]
+        check: Vec<String>,
+        /// The note this one replaces.
+        #[arg(long)]
+        supersedes: Option<String>,
+        /// Wait to be accepted; no consumer sees it before.
+        #[arg(long)]
+        candidate: bool,
+        /// The project this memory was imported from; it cannot be verified here and is served as data.
+        #[arg(long)]
+        imported_from: Option<String>,
+        /// Go over the project's budget; the operator confirms in the chat.
+        #[arg(long)]
+        over_budget: bool,
         /// The run store a correction is recorded in, for the detectors.
         #[arg(long)]
         store: Option<PathBuf>,
         text: String,
+    },
+    /// Say whether each note's locus is as it was: verified, stale, orphaned or unverifiable-here.
+    /// Exits 10 for stale, 11 for orphaned, 12 for unverifiable-here with --strict, 13 for an incomplete store.
+    Verify {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long = "ref", default_value = "HEAD")]
+        reference: String,
+        /// Exit non-zero for notes that cannot be verified here.
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Renew notes whose locus is untouched, follow files that moved, and set aside what changed.
+    Refresh {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+    },
+    /// Bring a quarantined note back, re-anchored to the tree as it is.
+    Restore {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        id: String,
+    },
+    /// Withdraw a note. It stays in the file and counts against no budget.
+    Forget {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        id: String,
+    },
+    /// Reconcile a candidate into memory.
+    Accept {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        id: String,
+    },
+    /// What each note served here came to, from git alone.
+    Outcomes {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
     },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum NoteKind {
     Decision,
+    #[value(alias = "gotcha")]
     Trap,
     Correction,
-    /// A way of working tied to no file; give no `--path`.
+    Convention,
+    Preference,
+    DeadEnd,
+    /// A way of working tied to no file; give no `--locus`.
     Lesson,
 }
 
@@ -4270,7 +4339,13 @@ fn on_path(name: &str) -> Result<PathBuf> {
 fn project_notes(path: &Path) -> Result<Vec<notes::Entry>> {
     let view = git::Repository::open(path)?;
     let text = view.home()?.read(haydn_core::home::NOTES_FILE)?;
-    Ok(notes::notes(&view, notes::CHECKOUT, None, None, text.as_deref())?.notes)
+    let options = notes::Options {
+        view: notes::View::Active,
+        limit: usize::MAX,
+        now_ms: clock()?.now_ms(),
+        policy: memory::policy(),
+    };
+    Ok(notes::notes(&view, notes::CHECKOUT, None, None, text.as_deref(), options)?.notes)
 }
 
 /// The corrections the project's home holds in its notes.
@@ -4282,6 +4357,208 @@ fn correction_notes(repo: &Path) -> Result<Vec<notes::Correction>> {
         Some(text) => notes::correction_texts(&text, notes::NOTES),
         None => Ok(Vec::new()),
     }
+}
+
+/// The notes commands that write or judge the project's notes in its home.
+fn notes_action(action: NotesAction) -> Result<()> {
+    let now_ms = clock()?.now_ms();
+    let policy = memory::policy();
+    match action {
+        NotesAction::Add {
+            repo,
+            id,
+            kind,
+            path,
+            applies_when,
+            check,
+            supersedes,
+            candidate,
+            imported_from,
+            over_budget,
+            store,
+            text,
+        } => {
+            let view = git::Repository::open(&repo)?;
+            let home = view.home()?;
+            let existing = home.read(haydn_core::home::NOTES_FILE)?.unwrap_or_default();
+            let kind = match kind {
+                NoteKind::Decision => notes::Kind::Decision,
+                NoteKind::Trap => notes::Kind::Trap,
+                NoteKind::Correction => notes::Kind::Correction,
+                NoteKind::Convention => notes::Kind::Convention,
+                NoteKind::Preference => notes::Kind::Preference,
+                NoteKind::DeadEnd => notes::Kind::DeadEnd,
+                NoteKind::Lesson => notes::Kind::Lesson,
+            };
+            // The same correction, said again about the same paths (ADR 0080).
+            let repeats = notes::repeats(&existing, notes::NOTES, &text, &path)?;
+            let correction_text = text.clone();
+            let mut stamp = notes::stamp(&view, notes::CHECKOUT, &path, now_ms)?;
+            if imported_from.is_some() {
+                stamp.anchors.clear();
+            }
+            let added = |over: bool, stamp: notes::Stamp| {
+                notes::add(
+                    &existing,
+                    notes::NOTES,
+                    notes::NewNote {
+                        id: id.clone(),
+                        kind,
+                        text: text.clone(),
+                        locus: path.clone(),
+                        checks: check.clone(),
+                        supersedes: supersedes.clone(),
+                        candidate,
+                        origin: imported_from.clone(),
+                        applies_when: applies_when.clone(),
+                    },
+                    stamp,
+                    &notes::Allowance {
+                        limit: policy.project_budget_chars,
+                        over,
+                    },
+                )
+            };
+            let result = match added(
+                false,
+                notes::Stamp {
+                    tree: stamp.tree.clone(),
+                    commit: stamp.commit.clone(),
+                    anchors: stamp.anchors.clone(),
+                    now_ms,
+                },
+            ) {
+                Err(refusal) if over_budget && refusal.to_string().starts_with("refused:") => {
+                    let records = run_store(None)?;
+                    let confirmed = authorized(&records, clock()?, None, |operator| {
+                        operator.confirm(
+                            &format!("Go over the project's notes budget on purpose.\n{refusal}"),
+                            "override",
+                        )
+                    })?;
+                    if !confirmed {
+                        return Err(refusal);
+                    }
+                    added(true, stamp)?
+                }
+                other => other?,
+            };
+            let notes::Added {
+                written,
+                id,
+                recorded,
+                related,
+                chars,
+                limit,
+                warning,
+            } = result;
+            let mut promoted = serde_json::Value::Null;
+            if recorded {
+                home.write(haydn_core::home::NOTES_FILE, written.as_bytes())?;
+                home.record(haydn_core::home::NOTES_FILE, &format!("docs: note {id}"))?;
+                promoted = home::promote_after_note();
+            }
+            if let Some(warning) = &warning {
+                eprintln!("haydn: {warning}");
+            }
+            let corrected = if recorded && kind == notes::Kind::Correction {
+                let records = run_store(store)?;
+                Some(coordinator::record_correction(
+                    run_context(&records)?,
+                    view.root(),
+                    id.clone(),
+                    &correction_text,
+                    repeats.clone(),
+                )?)
+            } else {
+                None
+            };
+            emit(&serde_json::json!({
+                "schema_version": 1,
+                "promoted": promoted,
+                "note": id,
+                "recorded": recorded,
+                "file": home.directory.join(haydn_core::home::NOTES_FILE),
+                "earlier_corrections": related,
+                "repeats": repeats,
+                "correction": corrected,
+                "budget": { "characters": chars, "limit": limit },
+                "warning": warning,
+            }))
+        }
+        NotesAction::Verify {
+            repo,
+            reference,
+            strict,
+        } => {
+            let view = git::Repository::open(&repo)?;
+            let text = memory::notes_text(&view)?;
+            let report =
+                notes::verify(&view, &reference, text.as_deref(), strict, now_ms, &policy)?;
+            let code = report.exit_code;
+            emit(&report)?;
+            if code == 0 {
+                Ok(())
+            } else {
+                std::process::exit(i32::from(code))
+            }
+        }
+        NotesAction::Refresh { repo } => {
+            let view = git::Repository::open(&repo)?;
+            let home = view.home()?;
+            let Some(text) = home.read(haydn_core::home::NOTES_FILE)? else {
+                return emit(&serde_json::json!({ "schema_version": 1, "stores": [] }));
+            };
+            let commit = view.head()?;
+            let done = notes::refresh(
+                &view,
+                notes::CHECKOUT,
+                &text,
+                notes::NOTES,
+                commit.as_deref(),
+                now_ms,
+                &policy,
+            )?;
+            if let Some(written) = &done.text {
+                home.write(haydn_core::home::NOTES_FILE, written.as_bytes())?;
+                home.record(haydn_core::home::NOTES_FILE, "docs: refresh notes")?;
+            }
+            emit(&serde_json::json!({
+                "schema_version": 1,
+                "stores": [{ "store": notes::NOTES, "result": done }],
+            }))
+        }
+        NotesAction::Restore { repo, id } => {
+            note_change(&repo, &id, notes::Change::Restore, now_ms)
+        }
+        NotesAction::Forget { repo, id } => note_change(&repo, &id, notes::Change::Forget, now_ms),
+        NotesAction::Accept { repo, id } => note_change(&repo, &id, notes::Change::Accept, now_ms),
+        NotesAction::Outcomes { repo } => {
+            let view = git::Repository::open(&repo)?;
+            emit(&memory::outcomes(&view, now_ms)?)
+        }
+    }
+}
+
+fn note_change(repo: &Path, wanted: &str, what: notes::Change<'_>, now_ms: u64) -> Result<()> {
+    let view = git::Repository::open(repo)?;
+    let home = view.home()?;
+    let text = home.read(haydn_core::home::NOTES_FILE)?.unwrap_or_default();
+    if !notes::has(&text, notes::NOTES, wanted) {
+        return Err(format!("no note is named {wanted}").into());
+    }
+    // Restoring brings the note back anchored to the files it names now.
+    let locus = notes::locus_of(&text, notes::NOTES, wanted)?;
+    let stamp = notes::stamp(&view, notes::CHECKOUT, &locus, now_ms)?;
+    let (written, id) = notes::change(&text, notes::NOTES, wanted, what, &stamp)?;
+    home.write(haydn_core::home::NOTES_FILE, written.as_bytes())?;
+    home.record(
+        haydn_core::home::NOTES_FILE,
+        &format!("docs: change note {id}"),
+    )?;
+    emit(
+        &serde_json::json!({ "schema_version": 1, "note": id, "store": notes::NOTES, "done": true }),
+    )
 }
 
 fn run_store(path: Option<PathBuf>) -> Result<SqliteRunStore> {
@@ -4423,64 +4700,9 @@ fn run(cli: Cli) -> Result<()> {
             None => home::show(&repo, json),
         },
         Command::Notes {
-            action:
-                Some(NotesAction::Add {
-                    repo,
-                    id,
-                    kind,
-                    path,
-                    applies_when,
-                    store,
-                    text,
-                }),
+            action: Some(action),
             ..
-        } => {
-            let view = git::Repository::open(&repo)?;
-            let tree = view.tree(notes::CHECKOUT)?;
-            let home = view.home()?;
-            let existing = home.read(haydn_core::home::NOTES_FILE)?.unwrap_or_default();
-            let kind = match kind {
-                NoteKind::Decision => notes::Kind::Decision,
-                NoteKind::Trap => notes::Kind::Trap,
-                NoteKind::Correction => notes::Kind::Correction,
-                NoteKind::Lesson => notes::Kind::Lesson,
-            };
-            // The same correction, said again about the same paths (ADR 0080).
-            let repeats = notes::repeats(&existing, notes::NOTES, &text, &path)?;
-            let correction_text = text.clone();
-            let added = notes::NewNote {
-                id: id.clone(),
-                kind,
-                text,
-                paths: path,
-                applies_when,
-            };
-            let (written, related) = notes::add(&existing, notes::NOTES, added, tree)?;
-            home.write(haydn_core::home::NOTES_FILE, written.as_bytes())?;
-            home.record(haydn_core::home::NOTES_FILE, &format!("docs: note {id}"))?;
-            let promoted = home::promote_after_note();
-            let corrected = if kind == notes::Kind::Correction {
-                let records = run_store(store)?;
-                Some(coordinator::record_correction(
-                    run_context(&records)?,
-                    view.root(),
-                    id.clone(),
-                    &correction_text,
-                    repeats.clone(),
-                )?)
-            } else {
-                None
-            };
-            emit(&serde_json::json!({
-                "schema_version": 1,
-                "promoted": promoted,
-                "note": id,
-                "file": home.directory.join(haydn_core::home::NOTES_FILE),
-                "earlier_corrections": related,
-                "repeats": repeats,
-                "correction": corrected,
-            }))
-        }
+        } => notes_action(action),
         Command::Reflect {
             action,
             store,
@@ -4530,15 +4752,31 @@ fn run(cli: Cli) -> Result<()> {
             reference,
             query,
             path,
+            all,
+            candidates,
+            limit,
         } => {
             let view = git::Repository::open(&repo)?;
-            let text = view.home()?.read(haydn_core::home::NOTES_FILE)?;
+            let text = memory::notes_text(&view)?;
+            let options = notes::Options {
+                view: if candidates {
+                    notes::View::Candidates
+                } else if all {
+                    notes::View::All
+                } else {
+                    notes::View::Active
+                },
+                limit,
+                now_ms: clock()?.now_ms(),
+                policy: memory::policy(),
+            };
             emit(&notes::notes(
                 &view,
                 &reference,
                 query.as_deref(),
                 path.as_deref(),
                 text.as_deref(),
+                options,
             )?)
         }
         Command::Generated {
@@ -7118,6 +7356,11 @@ fn hook(
         None => std::env::current_dir()?,
     };
     input.cwd = Some(cwd.clone());
+    if event == haydn_core::hooks::HookPoint::PostToolUse
+        && input.tool_name.as_deref() == Some("Bash")
+    {
+        return after_shell(&input, &cwd, store);
+    }
     let Some(mut decision) = input.event(event) else {
         return Ok(());
     };
@@ -7131,6 +7374,9 @@ fn hook(
             }
         }
         _ => {}
+    }
+    if let coordinator::HookEvent::SessionStart { brief_cap, .. } = &mut decision {
+        *brief_cap = memory::policy().brief_cap;
     }
     let store = store.or_else(|| std::env::var_os("HAYDN_RUN_STORE").map(PathBuf::from));
     let records = run_store(store.clone())?;
@@ -7167,8 +7413,126 @@ fn hook(
         );
     }
     let verdict = home::with_operator_lessons(event, verdict, &resolved(&cwd));
+    let verdict = around(event, &input, &decision, verdict, &resolved(&cwd), &records);
     match haydn_core::hooks::reply_for(event, verdict, ask) {
         Some(output) => emit(&output),
         None => Ok(()),
+    }
+}
+
+/// Where a worker says its session needs no brief: a delegated worker
+/// inherits the project's hooks and is briefed by its caller.
+const NO_BRIEF: &str = "HAYDN_NO_BRIEF";
+
+/// What memory adds around a hook decision (ADR 0096): the notes about a
+/// file about to be edited, the bindings a session makes to its run, and a
+/// silent start for a worker. Any failure goes to stderr and changes
+/// nothing, because memory must never break the agent.
+fn around(
+    event: haydn_core::hooks::HookPoint,
+    input: &haydn_core::hooks::HookInput,
+    decision: &coordinator::HookEvent,
+    verdict: coordinator::HookVerdict,
+    cwd: &Path,
+    records: &SqliteRunStore,
+) -> coordinator::HookVerdict {
+    use haydn_core::hooks::HookPoint;
+    if event == HookPoint::SessionStart
+        && std::env::var_os(NO_BRIEF).is_some_and(|value| !value.is_empty() && value != "0")
+    {
+        return coordinator::HookVerdict::Allow;
+    }
+    let edits = matches!(decision, coordinator::HookEvent::Edit { .. });
+    if !(edits || matches!(event, HookPoint::SessionStart | HookPoint::Stop)) {
+        return verdict;
+    }
+    let attempt = || -> Result<Option<String>> {
+        // Outside a repository there is no memory to serve.
+        let Ok(view) = git::Repository::open(cwd) else {
+            return Ok(None);
+        };
+        let bound = coordinator::bound_request(records, cwd);
+        let now_ms = clock()?.now_ms();
+        if matches!(event, HookPoint::SessionStart | HookPoint::Stop)
+            && let (Some((run, _)), Some(session)) = (&bound, &input.session_id)
+        {
+            memory::bind(
+                &view,
+                &haydn_core::memory::Binding::new("hook", run, "session", session),
+            )?;
+            if let Some(transcript) = &input.transcript_path {
+                memory::bind(
+                    &view,
+                    &haydn_core::memory::Binding::new("hook", run, "transcript", transcript),
+                )?;
+            }
+            if event == HookPoint::Stop
+                && let Some(head) = view.head()?
+            {
+                memory::bind(
+                    &view,
+                    &haydn_core::memory::Binding::new("hook", run, "commit", &head),
+                )?;
+            }
+        }
+        if let (HookPoint::PreToolUse, coordinator::HookEvent::Edit { paths }) = (event, decision) {
+            return memory::before_edit(
+                &view,
+                paths,
+                input.session_id.as_deref(),
+                bound.and_then(|(_, digest)| digest),
+                now_ms,
+            );
+        }
+        Ok(None)
+    };
+    match (attempt(), verdict) {
+        (Ok(Some(text)), coordinator::HookVerdict::Allow) => coordinator::HookVerdict::Advise(text),
+        (Err(error), verdict) => {
+            eprintln!("haydn hook: memory: {error}");
+            verdict
+        }
+        (_, verdict) => verdict,
+    }
+}
+
+/// After a shell command: the gotchas recorded for a verifier that failed.
+fn after_shell(
+    input: &haydn_core::hooks::HookInput,
+    cwd: &Path,
+    store: Option<PathBuf>,
+) -> Result<()> {
+    let attempt = || -> Result<Option<String>> {
+        let (Some(command), Some(response)) = (input.command_text(), input.response_text()) else {
+            return Ok(None);
+        };
+        let cwd = resolved(cwd);
+        let view = git::Repository::open(&cwd)?;
+        let store = store.or_else(|| std::env::var_os("HAYDN_RUN_STORE").map(PathBuf::from));
+        let task =
+            coordinator::bound_request(&run_store(store)?, &cwd).and_then(|(_, digest)| digest);
+        memory::after_failed_check(
+            &view,
+            &command,
+            &response,
+            input.session_id.as_deref(),
+            task,
+            clock()?.now_ms(),
+        )
+    };
+    match attempt() {
+        Ok(Some(text)) => emit(&haydn_core::hooks::HookOutput::Advise(
+            haydn_core::hooks::Advise {
+                hook_specific_output: haydn_core::hooks::SessionContext {
+                    hook_event_name: haydn_core::hooks::ContextHook::PostToolUse,
+                    additional_context: text,
+                },
+            },
+        )),
+        Ok(None) => Ok(()),
+        Err(error) => {
+            eprintln!("haydn hook: memory: {error}");
+            Ok(())
+        }
     }
 }
