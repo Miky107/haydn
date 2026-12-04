@@ -17,6 +17,9 @@ use super::external::TargetKind;
 use super::findings::FindingDisposition;
 use super::restrictions::{FactEvaluation, ProposalInput};
 
+// A request is decoded once and consumed; boxing its input would only add
+// an allocation to the single path that reads it.
+#[allow(clippy::large_enum_variant)]
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {

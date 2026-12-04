@@ -3,13 +3,15 @@
 //! [`OciCli`] owns the hardened container invocation shared by verifier attempts and
 //! analysis sessions. [`OciBackend`] implements the core [`ExecutionBackend`] port on top of it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 
@@ -19,10 +21,18 @@ use haydn_core::coordinator::ports::{
     Container as Named, ContainerRuntime, ExecutionBackend, Observation, RunnerOptions,
 };
 use haydn_core::environment::Recipe;
+use haydn_core::honest::{HangPolicy, HangWatch};
 use haydn_core::isolation::{ContainerProbe, Isolation, Limits};
 
 /// Records a declared time limit on the container that runs under it.
 const DEADLINE_LABEL: &str = "org.haydn.deadline";
+/// Record the hang rule a container runs under (ADR 0092).
+const HANG_SECONDS_LABEL: &str = "org.haydn.hang_seconds";
+const HANG_CPU_LABEL: &str = "org.haydn.hang_milli_cpu";
+/// How often the hang rule samples a container, and how long a hung one gets
+/// to end after TERM before it is killed.
+const SAMPLE: Duration = Duration::from_secs(5);
+const GRACE: Duration = Duration::from_secs(5);
 /// The longest a runner image may take to build.
 const BUILD_LIMIT: Duration = Duration::from_secs(900);
 
@@ -225,6 +235,12 @@ impl OciCli {
         if let Some(seconds) = limits.timeout_seconds {
             command.arg(format!("--label={DEADLINE_LABEL}={seconds}"));
         }
+        if let Some(seconds) = limits.hang_seconds {
+            command.arg(format!("--label={HANG_SECONDS_LABEL}={seconds}"));
+        }
+        if let Some(cpu) = limits.hang_milli_cpu {
+            command.arg(format!("--label={HANG_CPU_LABEL}={cpu}"));
+        }
         command.args(limit_flags(limits)).args(covers).args([
             "--name",
             &name,
@@ -267,11 +283,68 @@ fn mount_source<'a>(path: &'a Path, what: &str) -> Result<&'a str> {
 #[derive(Debug)]
 pub struct OciBackend {
     cli: OciCli,
+    /// Containers whose wait ended because they hung.
+    hung: Mutex<BTreeSet<String>>,
 }
 
 impl OciBackend {
     pub fn new(cli: OciCli) -> Self {
-        Self { cli }
+        Self {
+            cli,
+            hung: Mutex::new(BTreeSet::new()),
+        }
+    }
+
+    fn label(&self, id: &str, name: &str) -> Result<Option<u32>> {
+        let labelled = self.cli.control(&[
+            "container",
+            "inspect",
+            "--format",
+            &format!("{{{{index .Config.Labels \"{name}\"}}}}"),
+            id,
+        ])?;
+        check(&labelled, "inspect")?;
+        Ok(labelled.stdout.text().trim().parse().ok())
+    }
+
+    /// A number that changes whenever the container's recent output does.
+    fn output_mark(&self, id: &str) -> u64 {
+        let logs = self
+            .cli
+            .control(&["container", "logs", "--tail", "200", id])
+            .ok();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        if let Some(logs) = logs {
+            logs.stdout.bytes.hash(&mut hasher);
+            logs.stderr.bytes.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// The share of one CPU the container used lately, in thousandths.
+    fn cpu_milli(&self, id: &str) -> u64 {
+        let stats = self
+            .cli
+            .control(&[
+                "container",
+                "stats",
+                "--no-stream",
+                "--format",
+                "{{.CPUPerc}}",
+                id,
+            ])
+            .ok();
+        stats
+            .and_then(|stats| {
+                stats
+                    .stdout
+                    .text()
+                    .trim()
+                    .trim_end_matches('%')
+                    .parse::<f64>()
+                    .ok()
+            })
+            .map_or(0, |percent| (percent * 10.0) as u64)
     }
 
     pub fn cli(&self) -> &OciCli {
@@ -333,17 +406,69 @@ impl ExecutionBackend for OciBackend {
             .trim()
             .parse()
             .unwrap_or(Limits::TIMEOUT_SECONDS);
-        let mut command = self.cli.command();
-        command.args(["container", "wait", id]);
-        let waited = capture(command, Duration::from_secs(seconds.into()), 4096, 8192)?;
-        if waited.timed_out {
-            return Ok(true);
+        let policy = HangPolicy {
+            seconds: self
+                .label(id, HANG_SECONDS_LABEL)?
+                .unwrap_or(HangPolicy::SECONDS),
+            milli_cpu: self
+                .label(id, HANG_CPU_LABEL)?
+                .unwrap_or(HangPolicy::MILLI_CPU),
+        };
+        let mut watch = HangWatch::new(policy);
+        let started = Instant::now();
+        let deadline = Duration::from_secs(seconds.into());
+        let (mut sampled, mut cpu_ms) = (started, 0_u64);
+        loop {
+            let left = deadline.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Ok(true);
+            }
+            let mut command = self.cli.command();
+            command.args(["container", "wait", id]);
+            let waited = capture(command, left.min(SAMPLE), 4096, 8192)?;
+            if !waited.timed_out {
+                check(&waited, "wait")?;
+                return Ok(false);
+            }
+            // The container is still running: apply the hang rule. CPU is
+            // integrated from the recent share over the time since the last look.
+            let now = Instant::now();
+            cpu_ms += self.cpu_milli(id) * u64::try_from((now - sampled).as_millis())? / 1000;
+            sampled = now;
+            let at = u64::try_from(started.elapsed().as_millis())?;
+            if watch.sample(at, self.output_mark(id), cpu_ms) {
+                self.hung
+                    .lock()
+                    .map_err(|_| "hang record poisoned")?
+                    .insert(id.to_owned());
+                return Ok(true);
+            }
         }
-        check(&waited, "wait")?;
-        Ok(false)
+    }
+
+    fn hung(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .hung
+            .lock()
+            .map_err(|_| "hang record poisoned")?
+            .contains(id))
     }
 
     fn stop_after_timeout(&self, id: &str) -> Result<()> {
+        if self.hung(id)? {
+            // A hung process gets to clean up before it is killed.
+            check(
+                &self
+                    .cli
+                    .control(&["container", "kill", "--signal", "TERM", id])?,
+                "kill",
+            )?;
+            let mut command = self.cli.command();
+            command.args(["container", "wait", id]);
+            if !capture(command, GRACE, 4096, 8192)?.timed_out {
+                return Ok(());
+            }
+        }
         check(&self.cli.control(&["container", "kill", id])?, "kill")
     }
 

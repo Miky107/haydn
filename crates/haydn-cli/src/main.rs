@@ -2970,6 +2970,9 @@ fn reproduce(
     )
 }
 
+/// How often a running check prints a heartbeat line to stderr.
+const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The longest `check` waits for a result before leaving it to `continue`.
 const CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(3_700);
 
@@ -3274,7 +3277,17 @@ fn check_once(
         });
     }
     let started = std::time::Instant::now();
+    let mut beat = started;
     let progress = loop {
+        // A long check says it is alive: one line on stderr every 60 s
+        // while it runs (ADR 0092), so a silent verifier is told from a hung one.
+        if beat.elapsed() >= HEARTBEAT {
+            beat = std::time::Instant::now();
+            eprintln!(
+                "haydn: check {run} still running ({} s)",
+                started.elapsed().as_secs()
+            );
+        }
         let runner = RunnerOptions {
             docker_bin: None,
             docker_socket: None,
