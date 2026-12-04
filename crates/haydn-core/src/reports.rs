@@ -15,6 +15,7 @@ use crate::Result;
 pub mod junit;
 pub mod lines;
 pub mod metrics;
+pub mod properties;
 pub mod sarif;
 mod xml;
 
