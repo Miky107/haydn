@@ -913,6 +913,12 @@ fn validate_delivery(repository: &dyn RepositoryView, delivery: &DeliveryPolicy)
             "external_checks requires at least one check with a name and a producer".into(),
         );
     }
+    if delivery
+        .babysit_rounds
+        .is_some_and(|rounds| !(1..=20).contains(&rounds))
+    {
+        return Err("babysit_rounds takes a number from 1 to 20".into());
+    }
     Ok(())
 }
 
@@ -999,6 +1005,10 @@ pub struct DeliveryPolicy {
     /// `manual` has the operator confirm every delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmation: Option<crate::automation::Mode>,
+    /// Fix, push and recheck rounds a babysit makes before it stops and
+    /// reports (ADR 0085); 3 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub babysit_rounds: Option<u32>,
 }
 
 /// `[delivery.external_checks]`: the checks the provider must report passed

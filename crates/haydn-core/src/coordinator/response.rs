@@ -168,6 +168,11 @@ pub(super) enum Disposition {
         decided_revision: String,
         draft: Box<ExternalDraft>,
     },
+    /// A rerun allowed or a claim reproduced while babysitting was recorded.
+    BabysitRecorded {
+        run_id: String,
+        decided_revision: String,
+    },
     /// The provider's review state, recorded against the tree of its head.
     ApprovalsObserved {
         run_id: String,
@@ -550,6 +555,7 @@ impl Response {
             | ExternalApproved { run_id, .. }
             | ExternalPublished { run_id, .. }
             | ApprovalsObserved { run_id, .. }
+            | BabysitRecorded { run_id, .. }
             | RestrictionProposed { run_id, .. }
             | CheckpointHeld { run_id, .. }
             | TransitionHeld { run_id, .. }

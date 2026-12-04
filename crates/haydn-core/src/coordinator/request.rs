@@ -411,6 +411,14 @@ pub(super) enum Input {
         target: TargetKind,
         target_ref: String,
         body: String,
+        /// The review thread the draft answers, with the evidence it cites.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<super::babysit::ReplyRecord>,
+    },
+    /// A rerun the agent was allowed or a review claim it tried to
+    /// reproduce, recorded by `haydn change rerun` and `change claim`.
+    RecordBabysit {
+        record: super::babysit::BabysitRecord,
     },
     /// The operator's approval of the draft whose body has this digest.
     ApproveExternal {

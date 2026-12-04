@@ -173,6 +173,10 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
             );
         }
     }
+    if let Some(reason) = super::babysit_run::stop(run) {
+        // The round cap is a report to the user; only they decide how to go on.
+        push(GateClass::ExternalApprovals, "babysit", reason, false);
+    }
     if let Some(required) = &policy.external_checks {
         let reason = match subject {
             Some(subject) => approvals::checks_shortfall(required, run, subject),

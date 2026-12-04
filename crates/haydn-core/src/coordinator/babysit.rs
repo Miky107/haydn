@@ -210,6 +210,14 @@ pub struct Claim {
     pub criterion: Option<String>,
 }
 
+/// One thing `change rerun` or `change claim` records.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BabysitRecord {
+    Rerun(Rerun),
+    Claim(Claim),
+}
+
 /// What the run records about a babysit, beside the observed reviews.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 pub struct Babysit {
@@ -235,7 +243,7 @@ fn fixable(origin: CheckOrigin) -> bool {
 }
 
 /// Whether the review shows a failure the change may have caused.
-fn red(review: &ProviderReview) -> bool {
+pub(super) fn red(review: &ProviderReview) -> bool {
     attribute_checks(review)
         .iter()
         .any(|check| fixable(check.attribution))
@@ -433,6 +441,11 @@ pub struct Facts<'a> {
     pub claims: &'a [Claim],
     /// Files the change moves or deletes, read from the repository.
     pub drift_risk: Vec<String>,
+}
+
+/// Whether the provider reports a conflict or a head behind its base.
+pub fn conflicted(review: &ProviderReview) -> bool {
+    conflict(review).is_some()
 }
 
 fn conflict(review: &ProviderReview) -> Option<&'static str> {

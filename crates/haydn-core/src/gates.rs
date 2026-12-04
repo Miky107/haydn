@@ -441,6 +441,9 @@ pub fn hint(reason: &str) -> &'static str {
             "A required check failed on this head; compare it with the base, fix what the change caused, push and observe again."
         }
         "external_check_pending" => "A required check is still running; observe again later.",
+        "babysit_round_cap" => {
+            "The fix rounds of the pull request are spent and a check still fails; report what is failing to the user, who decides how to go on."
+        }
         "assignment_active" => {
             "A slice of this run is still being worked; integrate it or retire it before delivery."
         }
@@ -567,6 +570,7 @@ mod tests {
             "external_check_missing",
             "external_check_failed",
             "external_check_pending",
+            "babysit_round_cap",
             "operator_decision_pending",
             "assignment_active",
             "approved_policy_unavailable",

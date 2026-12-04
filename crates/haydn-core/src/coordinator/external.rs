@@ -30,6 +30,10 @@ pub(super) struct ExternalDraft {
     pub(super) approved_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) publication: Option<Publication>,
+    /// The review thread this draft answers and the evidence it cites; the
+    /// evidence was checked before the draft was accepted (ADR 0085).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) reply: Option<super::babysit::ReplyRecord>,
 }
 
 /// Where the agent published an approved draft.
@@ -102,6 +106,7 @@ pub(super) fn draft(
     target: TargetKind,
     target_ref: String,
     body: String,
+    reply: Option<super::babysit::ReplyRecord>,
 ) -> Result<Response> {
     if !printable(&target_ref, 500, false) {
         return Ok(reject(
@@ -121,6 +126,7 @@ pub(super) fn draft(
         body,
         approved_ms: None,
         publication: None,
+        reply,
     };
     run.external_drafts.push(draft.clone());
     record_run(tx, context.clock, run, "external_drafted")?;
@@ -285,6 +291,23 @@ pub fn draft_external(
     target_ref: String,
     body: String,
 ) -> Result<Response> {
+    draft_with(
+        context, run_id, revision, request_id, target, target_ref, body, None,
+    )
+}
+
+/// A draft that answers a review thread; its evidence was checked first.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draft_with(
+    context: RunContext<'_>,
+    run_id: String,
+    revision: String,
+    request_id: String,
+    target: TargetKind,
+    target_ref: String,
+    body: String,
+    reply: Option<super::babysit::ReplyRecord>,
+) -> Result<Response> {
     let request = Request::Submit {
         schema_version: 1,
         run_id: Some(run_id),
@@ -294,6 +317,7 @@ pub fn draft_external(
             target,
             target_ref,
             body,
+            reply,
         },
     };
     dispatch(context, request, None, false)

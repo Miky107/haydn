@@ -110,6 +110,17 @@ pub trait ChangeGrouper {
 pub trait Operator {
     fn require_available(&self) -> Result<()>;
     fn confirm(&self, presentation: &str, word: &str) -> Result<bool>;
+
+    /// Show `count` numbered items in one presentation and return the
+    /// zero-based positions the operator approves. The default approves all
+    /// or none, as one confirmation does.
+    fn choose(&self, presentation: &str, count: usize) -> Result<Vec<usize>> {
+        Ok(if self.confirm(presentation, "approve")? {
+            (0..count).collect()
+        } else {
+            Vec::new()
+        })
+    }
 }
 
 pub trait RunStore {

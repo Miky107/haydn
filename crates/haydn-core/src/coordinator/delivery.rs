@@ -176,7 +176,7 @@ pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
         "scope" => Some(GateClass::Scope),
         "worktree" => Some(GateClass::Worktree),
         "independent_review" => Some(GateClass::Review),
-        "external_approvals" | "external_checks" => Some(GateClass::ExternalApprovals),
+        "external_approvals" | "external_checks" | "babysit" => Some(GateClass::ExternalApprovals),
         "delivery_policy" | "target" | "policy" | "task_revision" => None,
         // A recorded decision settles a design hold, not a mode.
         _ if requirement.starts_with("design:") => None,
@@ -432,6 +432,7 @@ pub(super) fn unmet_criteria(
         external_approvals: None,
         external_checks: None,
         confirmation: None,
+        babysit_rounds: None,
     });
     acceptance(repository, run, &policy, &mut evidence)?;
     evidence.apply_gates(run);
@@ -549,6 +550,9 @@ fn acceptance(
         && let Some(reason) = approvals::checks_shortfall(required, run, &evidence.subject)
     {
         evidence.block("external_checks", reason);
+    }
+    if let Some(reason) = super::babysit_run::stop(run) {
+        evidence.block("babysit", reason);
     }
     Ok(())
 }

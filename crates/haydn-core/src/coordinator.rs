@@ -4,6 +4,7 @@ mod assignments;
 mod attribution;
 mod automatic;
 mod babysit;
+mod babysit_run;
 mod chat_approval;
 mod context;
 mod continuation;
@@ -91,6 +92,10 @@ pub use assignments::integrate;
 pub use attribution::{Attribution, CaseHistory, attribute, case_history};
 pub use automatic::{
     AttemptEnvironment, PendingApproval, approve_automatically, awaiting_approval,
+};
+pub use babysit::{Mode as BabysitMode, ReplyKind, ReplyRecord};
+pub use babysit_run::{
+    ClaimJudgment, NextReport, RerunReport, approve_group, claim_attempt, draft_reply, next, rerun,
 };
 pub use chat_approval::{
     ChatApproval, ChatOperator, ChatState, LIFETIME_MS as APPROVAL_LIFETIME_MS, Reply, answer,
@@ -325,6 +330,9 @@ struct Run {
     /// Provider review states, oldest first; the latest one counts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     provider_approvals: Vec<approvals::ApprovalRecord>,
+    /// Reruns allowed and review claims reproduced while babysitting (ADR 0085).
+    #[serde(default, skip_serializing_if = "babysit::Babysit::is_empty")]
+    babysit: babysit::Babysit,
     /// The operator's admission to publish the run's branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     publication: Option<publish::PublishAdmission>,
@@ -433,6 +441,7 @@ struct Execution {
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[derive(Debug)]
 enum AttemptState {
     Reserved,
     Approved,
@@ -1197,6 +1206,11 @@ fn submit(
             "approving an outward write requires local operator confirmation",
         ));
     }
+    if matches!(input, Input::RecordBabysit { .. }) && !operator_confirmed {
+        return Ok(reject(
+            "reruns and claims are recorded only by `haydn change rerun` and `haydn change claim`",
+        ));
+    }
     if matches!(input, Input::ObserveApprovals { .. }) && !operator_confirmed {
         return Ok(reject(
             "provider approvals come only from the provider, through `haydn external approvals`",
@@ -1353,6 +1367,7 @@ fn submit(
                 hooks: discovery.hooks,
                 external_drafts: Vec::new(),
                 provider_approvals: Vec::new(),
+                babysit: babysit::Babysit::default(),
                 publication: None,
                 standing_approvals: Vec::new(),
                 criteria: Vec::new(),
@@ -1435,6 +1450,8 @@ fn submit(
                     &body_digest,
                     url,
                 )?
+            } else if let Input::RecordBabysit { record } = input {
+                babysit_run::record(context, tx.as_ref(), &mut run, record)?
             } else if let Input::ObserveApprovals { review } = input {
                 // The provider's head, not the run revision, binds the review.
                 approvals::record(context, tx.as_ref(), &mut run, review)?
@@ -1553,6 +1570,7 @@ fn submit(
                     | Input::ReportUsage { .. }
                     | Input::ApproveExternal { .. }
                     | Input::RecordPublished { .. }
+                    | Input::RecordBabysit { .. }
                     | Input::ObserveApprovals { .. } => {
                         unreachable!()
                     }
@@ -1713,7 +1731,16 @@ fn submit(
                         target,
                         target_ref,
                         body,
-                    } => external::draft(context, tx.as_ref(), &mut run, target, target_ref, body)?,
+                        reply,
+                    } => external::draft(
+                        context,
+                        tx.as_ref(),
+                        &mut run,
+                        target,
+                        target_ref,
+                        body,
+                        reply,
+                    )?,
                 }
             }
         }
