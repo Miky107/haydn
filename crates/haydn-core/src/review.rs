@@ -171,9 +171,10 @@ impl Packet {
         }
         if !scope.is_empty()
             && changes.iter().any(|change| {
-                !scope
-                    .iter()
-                    .any(|scope| std::path::Path::new(&change.path).starts_with(scope))
+                !crate::home::is_legacy(&change.path)
+                    && !scope
+                        .iter()
+                        .any(|scope| std::path::Path::new(&change.path).starts_with(scope))
             })
         {
             return Err("candidate changes paths outside the run scope".into());

@@ -79,7 +79,7 @@ impl Repository {
         })
     }
 
-    fn common_dir(&self) -> Result<PathBuf> {
+    pub(super) fn common_dir(&self) -> Result<PathBuf> {
         let common = git(&self.root, &["rev-parse", "--git-common-dir"], 64 * 1024)?;
         let common = String::from_utf8(common)?;
         Ok(fs::canonicalize(
@@ -164,8 +164,9 @@ impl Repository {
     }
 
     /// The tree `tree` carries in a snapshot: its own files, none of the
-    /// legacy ones, and the home's files where the snapshot places them.
-    pub(super) fn compose(&self, tree: &str, files: &[HomeFile]) -> Result<String> {
+    /// legacy ones, the home's files where the snapshot places them, and the
+    /// commit of the home they came from (`none` without one) as the pin.
+    fn compose(&self, tree: &str, files: &[HomeFile], commit: Option<&str>) -> Result<String> {
         let names = git(
             &self.root,
             &["ls-tree", "-rz", "--name-only", "--full-tree", tree],
@@ -175,13 +176,6 @@ impl Repository {
             .split(|byte| *byte == 0)
             .filter(|name| std::str::from_utf8(name).is_ok_and(home::is_legacy))
             .collect();
-        let placed: Vec<(String, &HomeFile)> = files
-            .iter()
-            .filter_map(|file| Some((home::placement(&file.path)?, file)))
-            .collect();
-        if legacy.is_empty() && placed.is_empty() {
-            return Ok(tree.to_owned());
-        }
         let scratch = tempfile::tempdir()?;
         let index = scratch.path().join("index");
         let environment = [("GIT_INDEX_FILE", index.as_os_str())];
@@ -200,6 +194,15 @@ impl Repository {
                 4096,
             )?;
         }
+        let marker = HomeFile {
+            path: String::new(),
+            bytes: format!("{}\n", commit.unwrap_or("none")).into_bytes(),
+            executable: false,
+        };
+        let placed = files
+            .iter()
+            .filter_map(|file| Some((home::placement(&file.path)?, file)))
+            .chain([(home::MARKER.to_owned(), &marker)]);
         let mut input = Vec::new();
         for (path, file) in placed {
             let blob = git_with(
@@ -228,18 +231,48 @@ impl Repository {
         Ok(written)
     }
 
-    /// `tree`'s snapshot with the home part a reference names.
+    /// Whether `tree` is a snapshot Haydn composed: the same tree comes back
+    /// from its own project files and the home commit its marker names. A
+    /// repository's own files cannot forge one.
+    fn composed(&self, home: &Home, tree: &str) -> Result<bool> {
+        let marker = format!("{tree}:{}", home::MARKER);
+        let Some(pin) = git_unless(&self.root, &["cat-file", "blob", &marker], 4096, Some(128))?
+        else {
+            return Ok(false);
+        };
+        let pin = String::from_utf8(pin)?.trim().to_owned();
+        let files = match pin.as_str() {
+            "none" => Vec::new(),
+            commit if validate_object(commit).is_ok() => match home.committed_files(commit) {
+                Ok(files) => files,
+                Err(_) => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
+        let commit = (pin != "none").then_some(pin.as_str());
+        Ok(self.compose(tree, &files, commit)? == tree)
+    }
+
+    /// `tree`'s snapshot with the home part a reference names. A tree that is
+    /// already a snapshot stays as it is.
     pub(super) fn snapshot(&self, tree: &str, home_part: Option<&str>) -> Result<String> {
         self.snapshot_in(&self.home()?, tree, home_part)
     }
 
     fn snapshot_in(&self, home: &Home, tree: &str, home_part: Option<&str>) -> Result<String> {
-        let files = match home_part {
-            Some(WORKING) => home.working_files()?,
-            Some(commit) => home.committed_files(commit)?,
-            None => home.committed_files("HEAD")?,
+        if home_part.is_none() && self.composed(home, tree)? {
+            return Ok(tree.to_owned());
+        }
+        let commit = match home_part {
+            Some(WORKING) => home.working_commit()?,
+            Some(commit) => Some(commit.to_owned()),
+            None => home.policy_commit()?,
         };
-        self.compose(tree, &files)
+        let files = match &commit {
+            Some(commit) => home.committed_files(commit)?,
+            None => Vec::new(),
+        };
+        self.compose(tree, &files, commit.as_deref())
     }
 }
 
@@ -287,6 +320,24 @@ impl Home {
             return Ok(None);
         }
         head_commit(&self.directory)
+    }
+
+    /// The commit that last changed a file the snapshot carries: the policy a
+    /// snapshot pins. Notes and the ratchet are recorded in the home too, and
+    /// moving the pin for each would invalidate every receipt.
+    pub fn policy_commit(&self) -> Result<Option<String>> {
+        if self.head()?.is_none() {
+            return Ok(None);
+        }
+        let mut arguments = vec!["rev-list", "-1", "HEAD", "--", "."];
+        let excluded: Vec<String> = home::STATE_FILES
+            .iter()
+            .map(|name| format!(":(exclude){name}"))
+            .collect();
+        arguments.extend(excluded.iter().map(String::as_str));
+        let output = git(&self.directory, &arguments, 4096)?;
+        let commit = String::from_utf8(output)?.trim().to_owned();
+        Ok((!commit.is_empty()).then_some(commit))
     }
 
     /// The files of `commit` of the home. A home that does not exist, or has
@@ -360,11 +411,8 @@ impl Home {
         Ok(files)
     }
 
-    /// Record the working policy files as one commit: the adoption of what
-    /// they now say. Files the snapshot does not carry, such as notes, are
-    /// left as they are. Returns the commit, or `None` when nothing differs.
-    pub fn adopt(&self, message: &str) -> Result<Option<String>> {
-        self.ensure()?;
+    /// The paths the snapshot carries, in the working files or the last commit.
+    fn placed_paths(&self) -> Result<Vec<String>> {
         let mut paths: Vec<String> = self
             .working_files()?
             .into_iter()
@@ -374,7 +422,36 @@ impl Home {
             .collect();
         paths.sort();
         paths.dedup();
-        commit_paths(&self.directory, &paths, message)
+        Ok(paths)
+    }
+
+    /// A commit of the working policy files, for a snapshot to pin: the last
+    /// commit when they match it, else a commit no ref names. Nothing is
+    /// recorded as adopted. A home that does not exist has none.
+    pub fn working_commit(&self) -> Result<Option<String>> {
+        if !self.exists() {
+            return Ok(None);
+        }
+        let head = self.head()?;
+        let tree = stage(&self.directory, &self.placed_paths()?, head.as_deref())?;
+        match &head {
+            Some(head) if tree_of(&self.directory, head)? == tree => self.policy_commit(),
+            _ => Ok(Some(commit_tree(
+                &self.directory,
+                &tree,
+                head.as_deref(),
+                "proposal: the policy files as they are",
+                false,
+            )?)),
+        }
+    }
+
+    /// Record the working policy files as one commit: the adoption of what
+    /// they now say. Files the snapshot does not carry, such as notes, are
+    /// left as they are. Returns the commit, or `None` when nothing differs.
+    pub fn adopt(&self, message: &str) -> Result<Option<String>> {
+        self.ensure()?;
+        commit_paths(&self.directory, &self.placed_paths()?, message)
     }
 
     /// Record one working file, such as the notes, as its own commit.
@@ -469,23 +546,16 @@ fn head_commit(directory: &Path) -> Result<Option<String>> {
     .transpose()?)
 }
 
-/// Commit exactly `paths` of the working files of the Git repository at
-/// `directory` onto its HEAD, with Haydn's own identity and no signature:
-/// the repository is Haydn's, and the commit is its record. A path that
-/// is gone is a removal. Returns the commit, or `None` when the commit
-/// would change nothing.
-pub fn commit_paths(directory: &Path, paths: &[String], message: &str) -> Result<Option<String>> {
-    let parent = head_commit(directory)?;
+/// The tree that `parent`'s tree becomes when exactly `paths` of the working
+/// files of the repository at `directory` replace their entries; a path that
+/// is gone is a removal. The objects are written to the repository and its
+/// index and refs stay as they are.
+fn stage(directory: &Path, paths: &[String], parent: Option<&str>) -> Result<String> {
     let scratch = tempfile::tempdir()?;
     let index = scratch.path().join("index");
-    let mut environment: Vec<(&str, &OsStr)> = vec![("GIT_INDEX_FILE", index.as_os_str())];
-    environment.extend(
-        IDENTITY
-            .iter()
-            .map(|(name, value)| (*name, OsStr::new(*value))),
-    );
-    if parent.is_some() {
-        git_with(directory, &["read-tree", "HEAD"], &environment, None, 4096)?;
+    let environment: Vec<(&str, &OsStr)> = vec![("GIT_INDEX_FILE", index.as_os_str())];
+    if let Some(parent) = parent {
+        git_with(directory, &["read-tree", parent], &environment, None, 4096)?;
     }
     for path in paths {
         haydn_core::repository::validate_path(path)?;
@@ -530,28 +600,70 @@ pub fn commit_paths(directory: &Path, paths: &[String], message: &str) -> Result
     let tree = git_with(directory, &["write-tree"], &environment, None, 4096)?;
     let tree = String::from_utf8(tree)?.trim().to_owned();
     validate_object(&tree)?;
-    if let Some(parent) = &parent {
-        let before = git(
-            directory,
-            &["rev-parse", &format!("{parent}^{{tree}}")],
-            4096,
-        )?;
-        if String::from_utf8(before)?.trim() == tree {
-            return Ok(None);
-        }
+    Ok(tree)
+}
+
+fn tree_of(directory: &Path, commit: &str) -> Result<String> {
+    let tree = git(
+        directory,
+        &["rev-parse", &format!("{commit}^{{tree}}")],
+        4096,
+    )?;
+    Ok(String::from_utf8(tree)?.trim().to_owned())
+}
+
+/// A commit of `tree` on `parent`, with Haydn's own identity and no
+/// signature: the repository is Haydn's, and the commit is its record. No
+/// ref moves.
+fn commit_tree(
+    directory: &Path,
+    tree: &str,
+    parent: Option<&str>,
+    message: &str,
+    dated: bool,
+) -> Result<String> {
+    let mut environment: Vec<(&str, &OsStr)> = IDENTITY
+        .iter()
+        .map(|(name, value)| (*name, OsStr::new(*value)))
+        .collect();
+    if !dated {
+        // The same files on the same parent are the same commit.
+        environment.extend([
+            ("GIT_AUTHOR_DATE", OsStr::new("@0 +0000")),
+            ("GIT_COMMITTER_DATE", OsStr::new("@0 +0000")),
+        ]);
     }
-    let mut arguments = vec!["commit-tree", tree.as_str(), "-m", message];
-    if let Some(parent) = &parent {
-        arguments.extend(["-p", parent.as_str()]);
+    let mut arguments = vec!["commit-tree", tree, "-m", message];
+    if let Some(parent) = parent {
+        arguments.extend(["-p", parent]);
     }
-    let commit = git_with(directory, &arguments, &environment[1..], None, 4096)?;
+    let commit = git_with(directory, &arguments, &environment, None, 4096)?;
     let commit = String::from_utf8(commit)?.trim().to_owned();
     validate_object(&commit)?;
+    Ok(commit)
+}
+
+/// Commit exactly `paths` of the working files of the Git repository at
+/// `directory` onto its HEAD. Returns the commit, or `None` when the commit
+/// would change nothing.
+pub fn commit_paths(directory: &Path, paths: &[String], message: &str) -> Result<Option<String>> {
+    let parent = head_commit(directory)?;
+    let tree = stage(directory, paths, parent.as_deref())?;
+    if let Some(parent) = &parent
+        && tree_of(directory, parent)? == tree
+    {
+        return Ok(None);
+    }
+    let commit = commit_tree(directory, &tree, parent.as_deref(), message, true)?;
+    let environment: Vec<(&str, &OsStr)> = IDENTITY
+        .iter()
+        .map(|(name, value)| (*name, OsStr::new(*value)))
+        .collect();
     let mut update = vec!["update-ref", "-m", "haydn: record", "HEAD", commit.as_str()];
     if let Some(parent) = &parent {
         update.push(parent.as_str());
     }
-    git_with(directory, &update, &environment[1..], None, 4096)?;
+    git_with(directory, &update, &environment, None, 4096)?;
     // Plumbing left the repository's own index behind; match it to HEAD so
     // `git status` in the home shows only what the operator has not recorded.
     git(directory, &["read-tree", "HEAD"], 4096)?;
@@ -606,6 +718,11 @@ mod tests {
             .collect()
     }
 
+    fn raw(repository: &Repository) -> String {
+        let tree = git(&repository.root, &["rev-parse", "HEAD^{tree}"], 4096).unwrap();
+        String::from_utf8(tree).unwrap().trim().to_owned()
+    }
+
     #[test]
     fn a_snapshot_drops_what_the_repository_carries_and_places_the_home() {
         let scratch = tempfile::tempdir().unwrap();
@@ -615,30 +732,70 @@ mod tests {
             repository.legacy_files().unwrap(),
             [".haydn.toml", ".haydn/Containerfile", "web/.haydn.toml"]
         );
-        let tree = repository.tree("HEAD").unwrap();
-        assert_eq!(names(&repository, &tree), ["src/lib.rs"]);
+        let tree = raw(&repository);
+        let bare = repository.snapshot_in(&home, &tree, None).unwrap();
+        assert_eq!(names(&repository, &bare), [".haydn/home", "src/lib.rs"]);
         home.write("policy.toml", b"schema_version = 1\n").unwrap();
         home.write("Containerfile", b"FROM home\n").unwrap();
         home.write("scopes/web/policy.toml", b"schema_version = 1\n")
             .unwrap();
         home.write("notes.toml", b"").unwrap();
-        let working = repository
-            .snapshot_in(&home, &tree, Some(WORKING))
-            .map(|tree| names(&repository, &tree))
-            .unwrap();
+        let working = repository.snapshot_in(&home, &tree, Some(WORKING)).unwrap();
         assert_eq!(
-            working,
+            names(&repository, &working),
             [
                 ".haydn.toml",
                 ".haydn/Containerfile",
+                ".haydn/home",
                 "src/lib.rs",
                 "web/.haydn.toml"
             ]
         );
-        let recorded = home.committed_files("HEAD").unwrap();
+        assert_eq!(
+            repository.snapshot_in(&home, &tree, None).unwrap(),
+            bare,
+            "nothing is adopted until it is recorded"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_is_its_own_pin_and_cannot_be_forged() {
+        let scratch = tempfile::tempdir().unwrap();
+        let repository = project(scratch.path());
+        let home = home_at(&repository, scratch.path());
+        home.write("policy.toml", b"schema_version = 1\n").unwrap();
+        let working = repository
+            .snapshot_in(&home, &raw(&repository), Some(WORKING))
+            .unwrap();
+        // Feeding a snapshot back returns it, so ids survive a round trip.
+        assert_eq!(
+            repository.snapshot_in(&home, &working, None).unwrap(),
+            working
+        );
+        // A repository that carries the marker and a policy of its own gets
+        // neither: the policy is the home's.
+        let forged = repository
+            .compose(&working, &[], Some(&"a".repeat(40)))
+            .unwrap();
+        assert_ne!(
+            repository.snapshot_in(&home, &forged, None).unwrap(),
+            forged
+        );
+        let planted = {
+            write(&repository.root, ".haydn/home", "none\n");
+            commit_paths(
+                &repository.root,
+                &[".haydn/home".to_owned(), ".haydn.toml".to_owned()],
+                "plant",
+            )
+            .unwrap();
+            raw(&repository)
+        };
+        let seen = repository.snapshot_in(&home, &planted, None).unwrap();
         assert!(
-            recorded.iter().all(|file| file.path == ".gitignore"),
-            "nothing is recorded until it is adopted: {recorded:?}"
+            names(&repository, &seen)
+                .iter()
+                .all(|name| name != ".haydn.toml")
         );
     }
 
@@ -647,15 +804,17 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let repository = project(scratch.path());
         let home = home_at(&repository, scratch.path());
-        let project_tree = git(&repository.root, &["rev-parse", "HEAD^{tree}"], 4096)
-            .map(|bytes| String::from_utf8(bytes).unwrap().trim().to_owned())
-            .unwrap();
+        let project_tree = raw(&repository);
         let tree_at =
             |part: Option<&str>| repository.snapshot_in(&home, &project_tree, part).unwrap();
         home.write("policy.toml", b"schema_version = 1\n").unwrap();
         home.write("notes.toml", b"[[note]]\n").unwrap();
         let adopted = home.adopt("feat: adopt").unwrap().expect("a commit");
         assert_eq!(home.head().unwrap().as_deref(), Some(adopted.as_str()));
+        assert_eq!(
+            home.policy_commit().unwrap().as_deref(),
+            Some(adopted.as_str())
+        );
         let files = home.committed_files("HEAD").unwrap();
         let paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
         assert!(paths.contains(&"policy.toml") && !paths.contains(&"notes.toml"));
@@ -669,6 +828,7 @@ mod tests {
         assert_ne!(tree_at(Some(WORKING)), pinned);
         // A note is recorded on its own and leaves the pin alone.
         home.record("notes.toml", "docs: note").unwrap().unwrap();
+        assert_ne!(home.head().unwrap().as_deref(), Some(adopted.as_str()));
         assert_eq!(tree_at(None), pinned);
         let status = git(&home.directory, &["status", "--porcelain"], 4096).unwrap();
         assert_eq!(
@@ -694,6 +854,8 @@ mod tests {
         let home = home_at(&repository, scratch.path());
         assert!(home.committed_files("HEAD").unwrap().is_empty());
         assert!(home.working_files().unwrap().is_empty());
+        assert_eq!(home.policy_commit().unwrap(), None);
+        assert_eq!(home.working_commit().unwrap(), None);
         assert!(!home.directory.exists());
         assert!(home.committed_files(&"a".repeat(40)).is_err());
     }

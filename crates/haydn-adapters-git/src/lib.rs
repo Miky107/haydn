@@ -27,6 +27,7 @@ use haydn_core::{
 
 pub mod catalogs;
 pub mod home;
+pub mod operator;
 mod working;
 
 const TREE_LIMIT: usize = 100_000;
@@ -36,6 +37,9 @@ const SNAPSHOT_LIMIT: usize = 128 * 1024 * 1024;
 
 pub struct Repository {
     root: PathBuf,
+    /// A project's repository takes its home into every tree it names. A
+    /// catalog's cached clone is only read.
+    project: bool,
 }
 
 pub struct GitRepositories;
@@ -47,6 +51,7 @@ impl Repository {
         let root = String::from_utf8(root)?;
         Ok(Self {
             root: fs::canonicalize(root.trim_end_matches('\n'))?,
+            project: true,
         })
     }
 }
@@ -117,6 +122,9 @@ impl RepositoryView for Repository {
         )?;
         let tree = String::from_utf8(output)?.trim().to_owned();
         validate_object(&tree)?;
+        if !self.project {
+            return Ok(tree);
+        }
         self.snapshot(&tree, home)
     }
 

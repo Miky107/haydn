@@ -1,0 +1,194 @@
+//! The operator's memory on disk: a Git repository of plain TOML beside the
+//! projects' homes, which the operator can sync between devices with Git.
+//! Haydn commits there and never pushes (ADR 0071).
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use haydn_adapters_system::config;
+use haydn_core::{
+    Result,
+    home::{self, KeySource, Project as Local},
+    notes,
+    operator::{self, Candidate, Facts, Memory, Project, Report, Texts},
+};
+
+use super::home::{commit_paths, init_repository};
+use super::{Repository, git, git_unless};
+
+/// `$XDG_DATA_HOME/haydn/operator`.
+pub fn directory() -> Result<PathBuf> {
+    Ok(config::data_dir()?.join("operator"))
+}
+
+fn read(directory: &Path, name: &str) -> Result<Option<String>> {
+    match fs::read_to_string(directory.join(name)) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The operator's memory; empty when there is none yet.
+pub fn load() -> Result<Memory> {
+    let directory = directory()?;
+    Memory::parse(&Texts {
+        lessons: read(&directory, operator::LESSONS)?,
+        instruments: read(&directory, operator::INSTRUMENTS)?,
+        counters: read(&directory, operator::COUNTERS)?,
+        rejections: read(&directory, operator::REJECTIONS)?,
+    })
+}
+
+/// Write the memory's files and commit what changed. Nothing is written
+/// when nothing differs, and nothing is pushed.
+pub fn store(memory: &Memory) -> Result<Option<String>> {
+    let directory = directory()?;
+    let texts = memory.render()?;
+    let files = [
+        (operator::LESSONS, texts.lessons),
+        (operator::INSTRUMENTS, texts.instruments),
+        (operator::COUNTERS, texts.counters),
+        (operator::REJECTIONS, texts.rejections),
+    ];
+    let changed: Vec<_> = files
+        .iter()
+        .filter(|(name, text)| read(&directory, name).ok().flatten() != *text)
+        .collect();
+    if changed.is_empty() {
+        return Ok(None);
+    }
+    if !directory.join(".git").exists() {
+        init_repository(&directory)?;
+    }
+    let mut names = Vec::new();
+    for (name, text) in changed {
+        match text {
+            Some(text) => fs::write(directory.join(name), text)?,
+            None => {
+                let _ = fs::remove_file(directory.join(name));
+            }
+        }
+        names.push((*name).to_owned());
+    }
+    commit_paths(&directory, &names, "chore: update the operator's memory")
+}
+
+/// Every project this device has a home for.
+fn observe() -> Result<Vec<Project>> {
+    let repos = config::data_dir()?.join("repos");
+    let Ok(listing) = fs::read_dir(&repos) else {
+        return Ok(Vec::new());
+    };
+    let mut projects = Vec::new();
+    for entry in listing.flatten() {
+        let directory = entry.path();
+        let Some(dirname) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(Some(local)) = read(&directory, home::PROJECT_FILE) else {
+            continue;
+        };
+        let Ok(local) = toml::from_str::<Local>(&local) else {
+            continue;
+        };
+        let Some(key) = dirname
+            .strip_prefix(&format!("{}-", local.name))
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let lessons = read(&directory, home::NOTES_FILE)?
+            .map(|text| notes::lessons(&text))
+            .transpose()
+            .unwrap_or_default()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(text, applies_when)| Candidate { text, applies_when })
+            .collect();
+        let instruments = read(&directory, operator::PROJECT_INSTRUMENTS)?
+            .and_then(|text| operator::parse_held(&text).ok())
+            .unwrap_or_default();
+        projects.push(Project {
+            key,
+            countable: local.key_source == KeySource::RootCommit,
+            facts: facts(Path::new(&local.root), &local.name),
+            lessons,
+            instruments,
+        });
+    }
+    projects.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(projects)
+}
+
+/// What the repository at `root` contains, or `None` when it cannot be read
+/// here now or is no longer the project it was.
+fn facts(root: &Path, name: &str) -> Option<Facts> {
+    let repository = Repository::open(root).ok()?;
+    let common = repository.common_dir().ok()?;
+    if home::project_name(&common) != name {
+        return None;
+    }
+    let listed = git(
+        &repository.root,
+        &["ls-files", "-z", "--cached"],
+        16 * 1024 * 1024,
+    )
+    .ok()?;
+    let tracked: BTreeSet<String> = listed
+        .split(|byte| *byte == 0)
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let remotes = git_unless(
+        &repository.root,
+        &["config", "--get-regexp", r"^remote\..*\.url$"],
+        64 * 1024,
+        Some(1),
+    )
+    .ok()?
+    .map(|output| {
+        String::from_utf8_lossy(&output)
+            .lines()
+            .filter_map(|line| line.split_once(' ').map(|(_, url)| url.to_owned()))
+            .collect()
+    })
+    .unwrap_or_default();
+    Some(Facts {
+        name: name.to_owned(),
+        tracked,
+        remotes,
+    })
+}
+
+/// One promotion pass over every project's home on this device. Counters,
+/// promoted items and refusals are written to the operator's repository.
+pub fn sync() -> Result<(Report, Memory)> {
+    let mut memory = load()?;
+    let report = operator::sync(&mut memory, &observe()?);
+    store(&memory)?;
+    Ok((report, memory))
+}
+
+/// The lines a session start adds for the project at `root`.
+pub fn session_lines(root: &Path) -> Result<Vec<String>> {
+    let memory = load()?;
+    if memory.lessons.is_empty() {
+        return Ok(Vec::new());
+    }
+    let repository = Repository::open(root)?;
+    let listed = git(
+        &repository.root,
+        &["ls-files", "-z", "--cached"],
+        16 * 1024 * 1024,
+    )?;
+    let tracked: Vec<String> = listed
+        .split(|byte| *byte == 0)
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect();
+    Ok(operator::session_lines(&memory, &tracked))
+}

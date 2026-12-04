@@ -104,7 +104,10 @@ impl CatalogFetcher for GitCatalogs {
                 cached("FETCH_HEAD")?.ok_or("fetch named no commit")?
             }
         };
-        let repository = Repository { root };
+        let repository = Repository {
+            root,
+            project: false,
+        };
         let tree = repository.tree(&commit)?;
         let mut snapshot = Snapshot::default();
         for entry in repository.entries(&tree)? {

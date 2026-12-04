@@ -128,7 +128,10 @@ pub(super) fn normalized_scope(mut paths: Vec<String>) -> Result<Vec<String>> {
 }
 
 pub(super) fn in_scope(path: &str, scope: &[String]) -> bool {
+    // The home's files are not the repository's: its scope guards the
+    // repository, and what the home carries is reviewed as policy.
     scope.is_empty()
+        || crate::home::is_legacy(path)
         || scope
             .iter()
             .any(|prefix| Path::new(path).starts_with(prefix))

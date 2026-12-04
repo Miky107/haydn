@@ -27,7 +27,11 @@ pub const SCOPES: &str = "scopes";
 /// Files of the home that are never part of a pinned snapshot: they change
 /// without the policy changing, and pinning them would invalidate every
 /// receipt each time a note is written.
-const STATE_FILES: &[&str] = &[NOTES_FILE, RATCHET_FILE, PROJECT_FILE, ".gitignore"];
+pub const STATE_FILES: &[&str] = &[NOTES_FILE, RATCHET_FILE, PROJECT_FILE, ".gitignore", "home"];
+
+/// The snapshot's pin: a file naming the home commit its files came from, or
+/// `none`. It is how a tree says which policy it carries.
+pub const MARKER: &str = ".haydn/home";
 
 /// Where a snapshot keeps the files that used to live in the repository.
 const SNAPSHOT_DIRECTORY: &str = ".haydn";
