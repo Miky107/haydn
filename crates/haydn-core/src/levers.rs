@@ -35,6 +35,24 @@ impl Kind {
     }
 }
 
+/// What the lever guards, for the report and for a rules table: an
+/// `architecture` lever enforces a structural rule (a layering, a hexagonal
+/// boundary, an ownership rule) rather than one behavior. The tool that
+/// checks it is the agent's; Haydn knows only the tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Architecture,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Architecture => "architecture",
+        }
+    }
+}
+
 /// One entry of a driver's feature map: how a user reaches the feature, how
 /// the driver operates it, and the observable end state that proves it works.
 /// The verifier is the feature: its receipt is the feature's receipt.
@@ -72,6 +90,9 @@ pub struct Binding {
     /// evidence markers, for the person who decides. Only `formal`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chart: Option<String>,
+    /// What the lever guards, when it enforces a structural rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
 }
 
 const FIELD: usize = 1000;
@@ -356,7 +377,23 @@ mod tests {
             feature: None,
             properties: Vec::new(),
             chart: None,
+            level: None,
         }
+    }
+
+    #[test]
+    fn a_lever_may_say_it_enforces_an_architecture_rule() {
+        let parsed: Binding =
+            toml::from_str("kind = \"check\"\ncovers = [\"domain/**\"]\nlevel = \"architecture\"")
+                .unwrap();
+        assert_eq!(parsed.level, Some(Level::Architecture));
+        assert!(parsed.validate("domain-imports-no-adapter").is_ok());
+        // The tag is part of what a receipt matches, and is optional.
+        assert_ne!(parsed, lever(&["domain/**"]));
+        assert!(
+            toml::from_str::<Binding>("kind = \"check\"\ncovers = [\"a\"]\nlevel = \"style\"")
+                .is_err()
+        );
     }
 
     #[test]

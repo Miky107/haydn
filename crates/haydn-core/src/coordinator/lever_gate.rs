@@ -602,9 +602,12 @@ pub(super) fn report_text(run: &Run, subject: &str) -> String {
         if out.is_empty() {
             out.push_str("Levers\n");
         }
+        let level = binding(run, &gate.verifier)
+            .and_then(|lever| lever.level)
+            .map_or_else(String::new, |level| format!(", {}", level.as_str()));
         let _ = write!(
             out,
-            "- {} ({}): qualification {}",
+            "- {} ({}{level}): qualification {}",
             gate.verifier,
             section.kind.as_str(),
             serde_json::to_value(section.qualification.status)
