@@ -3494,6 +3494,9 @@ mod egress_gate {
     }
 
     impl Edge for Fake {
+        fn model_clis(&self) -> Vec<String> {
+            vec!["tool-a".into()]
+        }
         fn environment(&self) -> Vec<(String, String)> {
             vec![("DEPLOY_TOKEN".into(), "plain-value-0042".into())]
         }
@@ -3688,7 +3691,7 @@ mod egress_gate {
             reason.contains("github_token at prompt, offset 4"),
             "{reason}"
         );
-        assert!(reason.contains("subagent reviewer (sonnet)"));
+        assert!(reason.contains("agent reviewer (sonnet)"));
         let reason = denial(gate(
             &store,
             &edge,
@@ -3702,7 +3705,7 @@ mod egress_gate {
         assert_eq!(gate(&store, &edge, &clock, &launch("review src/")), None);
         let entries = ledger::list(&edge.ledger.segments().unwrap(), None, None);
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].destination, "subagent reviewer (sonnet)");
+        assert_eq!(entries[0].destination, "agent reviewer (sonnet)");
         // A launch with no prompt in its payload sends nothing the edge can read.
         let bare = HookEvent::Observe(Observed::Delegate {
             subagent_type: None,

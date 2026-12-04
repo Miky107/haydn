@@ -18,9 +18,6 @@ use crate::Result;
 use crate::redact::{Pattern, RedactPolicy};
 pub use scan::{Content, FileAdds, Finding, Location, Unit};
 
-/// Command-line tools of other model providers whose prompts are scanned.
-pub const MODEL_CLIS: [&str; 2] = ["codex", "gemini"];
-
 /// An external scanner: a command whose findings arrive as SARIF. Haydn
 /// never installs or wraps it; the declaration is the command and where
 /// its report goes.
@@ -62,8 +59,8 @@ impl Scanner {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EgressPolicy {
-    /// Command-line tools of other model providers, besides `codex` and
-    /// `gemini`, whose prompt is scanned before the tool runs.
+    /// Command-line tools of other model providers, besides the ones the
+    /// edge already knows, whose prompt is scanned before the tool runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_clis: Vec<String>,
     /// External scanners whose findings add to the built-in ones at a push.
@@ -88,10 +85,11 @@ impl Rules {
     /// The defaults and what each source adds. A scanner named twice is the
     /// first one declared, so the operator's, passed first, wins.
     pub fn merged<'a>(
+        defaults: &[String],
         sources: impl IntoIterator<Item = (&'a EgressPolicy, &'a RedactPolicy)>,
     ) -> Self {
         let mut rules = Self {
-            model_clis: MODEL_CLIS.map(str::to_owned).to_vec(),
+            model_clis: defaults.to_vec(),
             ..Self::default()
         };
         for (egress, redact) in sources {
@@ -201,6 +199,8 @@ pub struct Outcome {
 
 /// Everything the hook's egress decision cannot do itself.
 pub trait Edge {
+    /// The model tools whose prompts are always scanned; policy adds to them.
+    fn model_clis(&self) -> Vec<String>;
     /// Haydn's own environment.
     fn environment(&self) -> Vec<(String, String)>;
     /// The operator's `[egress]` and `[redact]`, which no repository sets.

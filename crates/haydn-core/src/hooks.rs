@@ -271,13 +271,13 @@ impl HookInput {
 
 /// Whether the payload `raw` of a tool call about to run is a send the
 /// egress edge looks at; a hook that fails on it holds it (ADR 0101).
-pub fn send_held(point: HookPoint, raw: &[u8]) -> Option<()> {
+pub fn send_held(point: HookPoint, raw: &[u8], model_clis: &[String]) -> Option<()> {
     if point != HookPoint::PreToolUse {
         return None;
     }
     let input: HookInput = serde_json::from_slice(raw).ok()?;
     let event = input.event(point)?;
-    crate::coordinator::is_send(&event).then_some(())
+    crate::coordinator::is_send(&event, model_clis).then_some(())
 }
 
 /// The files a patch envelope adds, updates, deletes, or moves to.
@@ -487,13 +487,14 @@ mod tests {
             event("pre-tool-use", payload),
             Some(HookEvent::Observe(Observed::Delegate { prompt: Some(prompt), .. })) if prompt == "do it"
         ));
-        let held = |point, raw: &str| send_held(point, raw.as_bytes()).is_some();
+        let tools = ["tool-a".to_owned()];
+        let held = |point, raw: &str| send_held(point, raw.as_bytes(), &tools).is_some();
         assert!(held(HookPoint::PreToolUse, payload));
         assert!(!held(HookPoint::PostToolUse, payload));
         for (command, send) in [
             ("git push origin main", true),
             ("gh pr comment 1 -b x", true),
-            ("codex exec hi", true),
+            ("tool-a exec hi", true),
             ("git status", false),
         ] {
             let raw = format!(

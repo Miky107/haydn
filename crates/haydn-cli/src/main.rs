@@ -5031,6 +5031,8 @@ fn run_context(store: &SqliteRunStore) -> Result<RunContext<'_>> {
 }
 
 fn main() {
+    // What Haydn redacts includes the values of its own secret-named variables.
+    haydn_core::redact::install(haydn_core::redact::Rules::from_environment(std::env::vars()));
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     concise::configure(&matches, cli.full);
@@ -5497,7 +5499,12 @@ fn run(cli: Cli) -> Result<()> {
             // A send the edge looks at is held instead: no receipt, no send.
             let raw = read_input()?;
             hook(event, store, ask, skills, answers, reads, &raw).or_else(|error| {
-                let held = haydn_core::hooks::send_held(event, &raw).map(|_| {
+                let held = haydn_core::hooks::send_held(
+                    event,
+                    &raw,
+                    &haydn_adapters_system::egress::MODEL_CLIS.map(str::to_owned),
+                )
+                .map(|_| {
                     format!(
                         "haydn egress: Haydn could not check this send ({error}), so it is held. Fix what the error names, or ask the operator."
                     )

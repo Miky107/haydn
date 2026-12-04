@@ -266,8 +266,8 @@ class EdgeTests(unittest.TestCase):
         self.assertEqual(s.shell("gh pr comment 4 --body 'looks good'", env=env)[0], "allow")
         self.assertEqual(s.shell("gh pr view 4", env=env)[0], "allow")
         self.assertEqual(s.agent("Review the change in src/.")[0], "allow")
-        self.assertEqual([entry["sink"] for entry in s.ledger()], ["gh", "subagent"])
-        self.assertEqual(s.ledger()[1]["destination"], "subagent reviewer (sonnet)")
+        self.assertEqual([entry["sink"] for entry in s.ledger()], ["gh", "agent"])
+        self.assertEqual(s.ledger()[1]["destination"], "agent reviewer (sonnet)")
         self.assertEqual(s.shell("git push origin main")[0], "allow")  # nothing to send
 
     def test_another_providers_tool_is_scanned_by_policy(self):

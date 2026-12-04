@@ -139,6 +139,15 @@ pub fn secret_name(name: &str) -> bool {
         .any(|word| upper.contains(word))
 }
 
+static AMBIENT: std::sync::OnceLock<Rules> = std::sync::OnceLock::new();
+
+/// Make `rules` the ones [`redact`] applies, once for the process: the
+/// binary reads its own environment and installs it at start (the core
+/// reaches no environment itself).
+pub fn install(rules: Rules) {
+    let _ = AMBIENT.set(rules);
+}
+
 /// The shortest environment value that counts as a secret.
 const MIN_ENV_VALUE: usize = 8;
 
@@ -168,10 +177,13 @@ impl Rules {
         self
     }
 
-    /// Haydn's own environment, read once.
+    /// The rules installed for this process, or none before [`install`].
     pub fn ambient() -> &'static Rules {
-        static AMBIENT: std::sync::OnceLock<Rules> = std::sync::OnceLock::new();
-        AMBIENT.get_or_init(|| Rules::from_environment(std::env::vars()))
+        static NONE: Rules = Rules {
+            env_values: Vec::new(),
+            patterns: Vec::new(),
+        };
+        AMBIENT.get().unwrap_or(&NONE)
     }
 }
 

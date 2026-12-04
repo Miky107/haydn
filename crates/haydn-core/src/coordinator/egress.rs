@@ -268,12 +268,9 @@ fn known_approvals(store: &dyn RunStore) -> Result<Vec<chat_approval::ChatApprov
 
 /// Whether `event` is a send the edge looks at, so a hook that failed
 /// before it could decide holds it instead of allowing it.
-pub fn is_send(event: &HookEvent) -> bool {
+pub fn is_send(event: &HookEvent, model_clis: &[String]) -> bool {
     match event {
-        HookEvent::Shell { command } => {
-            let defaults = crate::egress::MODEL_CLIS.map(str::to_owned);
-            !sends(command, &defaults).is_empty()
-        }
+        HookEvent::Shell { command } => !sends(command, model_clis).is_empty(),
         HookEvent::Observe(Observed::Delegate { prompt, .. }) => prompt.is_some(),
         _ => false,
     }
@@ -303,7 +300,11 @@ pub(crate) fn gate(
     // scanner runs only from what the pushed commit holds.
     let mut local = project.clone();
     local.0.scanners.clear();
-    let base = Rules::merged([(&operator.0, &operator.1), (&local.0, &local.1)]);
+    let defaults = edge.model_clis();
+    let base = Rules::merged(
+        &defaults,
+        [(&operator.0, &operator.1), (&local.0, &local.1)],
+    );
     let found: Vec<(Send, String)> = match event {
         HookEvent::Shell { command } => sends(command, &base.model_clis)
             .into_iter()
@@ -316,13 +317,13 @@ pub(crate) fn gate(
             prompt: Some(prompt),
         }) => {
             let destination = match (subagent_type.as_deref(), model.as_deref()) {
-                (Some(kind), Some(model)) => format!("subagent {kind} ({model})"),
-                (Some(kind), None) => format!("subagent {kind}"),
-                (None, Some(model)) => format!("subagent ({model})"),
-                (None, None) => "subagent".to_owned(),
+                (Some(kind), Some(model)) => format!("agent {kind} ({model})"),
+                (Some(kind), None) => format!("agent {kind}"),
+                (None, Some(model)) => format!("agent ({model})"),
+                (None, None) => "agent".to_owned(),
             };
             let delegation = Send::Text {
-                sink: "subagent",
+                sink: "agent",
                 destination,
                 label: "prompt",
                 files: Vec::new(),
@@ -373,11 +374,14 @@ fn send_all(
                     }
                 };
                 let committed = plan.policy.as_deref().map(tables).unwrap_or_default();
-                let rules = Rules::merged([
-                    (&sources.operator.0, &sources.operator.1),
-                    (&sources.project.0, &sources.project.1),
-                    (&committed.0, &committed.1),
-                ]);
+                let rules = Rules::merged(
+                    &edge.model_clis(),
+                    [
+                        (&sources.operator.0, &sources.operator.1),
+                        (&sources.project.0, &sources.project.1),
+                        (&committed.0, &committed.1),
+                    ],
+                );
                 (
                     plan.destination.clone(),
                     plan.content.clone(),
@@ -546,7 +550,7 @@ mod tests {
     use super::*;
 
     fn defaults() -> Vec<String> {
-        crate::egress::MODEL_CLIS.map(str::to_owned).to_vec()
+        ["tool-a", "tool-b"].map(str::to_owned).to_vec()
     }
 
     fn kinds(line: &str) -> Vec<String> {
@@ -646,15 +650,15 @@ mod tests {
 
     #[test]
     fn other_providers_tools_are_found_by_policy() {
-        assert_eq!(kinds("codex exec 'fix the bug'"), ["model_cli: codex"]);
+        assert_eq!(kinds("tool-a exec 'fix the bug'"), ["model_cli: tool-a"]);
         assert_eq!(
-            kinds("npx -y x; /usr/local/bin/gemini -p 'hi'"),
-            ["model_cli: gemini"]
+            kinds("npx -y x; /usr/local/bin/tool-b -p 'hi'"),
+            ["model_cli: tool-b"]
         );
-        assert_eq!(kinds("env K=v nohup codex exec x"), ["model_cli: codex"]);
-        assert!(kinds("ls codex").is_empty());
+        assert_eq!(kinds("env K=v nohup tool-a exec x"), ["model_cli: tool-a"]);
+        assert!(kinds("ls tool-a").is_empty());
         let more = ["aider".to_owned()];
         assert_eq!(sends("aider --message hi", &more).len(), 1);
-        assert!(sends("codex exec hi", &more).is_empty());
+        assert!(sends("tool-a exec hi", &more).is_empty());
     }
 }
