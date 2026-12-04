@@ -279,7 +279,7 @@ pub fn snapshot_directory(verifier: &str) -> String {
     crate::home::placement(&directory(verifier)).unwrap_or_else(|| directory(verifier))
 }
 
-fn valid_pattern(pattern: &str) -> bool {
+pub(crate) fn valid_pattern(pattern: &str) -> bool {
     !pattern.is_empty()
         && pattern.len() <= 300
         && !pattern.starts_with('/')

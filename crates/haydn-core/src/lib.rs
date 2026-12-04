@@ -5,6 +5,7 @@
 //! Concrete adapters live in the adapter crates; only the binaries choose
 //! which adapter implements each port.
 
+pub mod agent_text;
 pub mod artifacts;
 pub mod automation;
 pub mod autonomy;
