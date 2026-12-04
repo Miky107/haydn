@@ -28,6 +28,7 @@ mod graph;
 mod guard;
 mod honest_gate;
 mod hook;
+mod hygiene;
 mod hypotheses;
 mod interrogation;
 mod kept;
@@ -154,6 +155,7 @@ pub use honest_gate::{
     section as honest_section,
 };
 pub use hook::{HookEvent, HookVerdict, bound_request, hook, unreadable_hooks};
+pub use hygiene::{PruneReport, footprints, prune_runs};
 pub use interrogation::{
     Claim, Interrogated, Judgment, PlanItem, Replay, Stage, Submission, drop_claim,
     interrogation_status, judge_packet, prepare_interrogation, record_submission, record_verdicts,
@@ -413,6 +415,9 @@ struct Run {
     /// The agents that fired an integrate node or took a slot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     integrators: Vec<String>,
+    /// Set when the operator cancelled the run (ADR 0103); it stays readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cancelled: Option<hygiene::Cancelled>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -1458,6 +1463,7 @@ fn submit(
                 graph: Vec::new(),
                 locks: Vec::new(),
                 integrators: Vec::new(),
+                cancelled: None,
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
             Disposition::Accepted {
@@ -2350,6 +2356,7 @@ fn load_run(records: &dyn Records, id: &str) -> Result<Option<Run>> {
 }
 
 fn record_run(tx: &dyn Transaction, clock: &dyn Clock, run: &mut Run, event: &str) -> Result<()> {
+    hygiene::refuse_cancelled(run, event)?;
     run.revision = run.revision.checked_add(1).ok_or("revision exhausted")?;
     run.lease = Some(Lease::renew(run.lease, clock));
     tx.save_run(&run.id, run.revision, event, &serde_json::to_string(run)?)

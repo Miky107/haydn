@@ -24,12 +24,17 @@ pub enum RunStatus {
     Delivered,
     Transferred,
     Archived,
+    /// The operator cancelled it (ADR 0103).
+    Cancelled,
 }
 
 impl RunStatus {
     pub(super) fn of(run: &Run, ownership: &Ownership, archived: bool) -> Self {
         if archived {
             return Self::Archived;
+        }
+        if run.cancelled.is_some() {
+            return Self::Cancelled;
         }
         if matches!(ownership, Ownership::Transferred { .. }) {
             return Self::Transferred;

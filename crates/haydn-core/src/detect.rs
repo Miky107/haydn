@@ -217,6 +217,8 @@ pub enum Observation {
     },
     /// The model a session runs, as its host reported at a start.
     Model { model: String },
+    /// A note the session start already told, so it is not told twice.
+    Brief { topic: String },
     /// The agent claimed to be done; the event's tree is the tree then.
     Stop,
     /// `haydn report` was produced; the event's tree is the tree then.
@@ -389,6 +391,7 @@ impl Observation {
             Self::Classified { .. } => "classified",
             Self::Mutation { .. } => "mutation",
             Self::SurvivorResolved { .. } => "survivor_resolved",
+            Self::Brief { .. } => "brief",
         }
     }
 }
@@ -1986,6 +1989,9 @@ mod tests {
             },
             Observation::Model {
                 model: "opus-4".to_owned(),
+            },
+            Observation::Brief {
+                topic: "stale-runs".to_owned(),
             },
             Observation::Stop,
             Observation::Report,

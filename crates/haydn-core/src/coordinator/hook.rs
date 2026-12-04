@@ -165,11 +165,20 @@ pub fn hook(
                 }
                 other => other,
             };
-            let reminders = if store.exists() {
+            let mut reminders = if store.exists() {
                 observe::start_reminders(store, repositories, clock, cwd, observer.session)?
             } else {
                 Vec::new()
             };
+            reminders.extend(super::hygiene::stale_note(
+                store,
+                repositories,
+                clock,
+                store_path,
+                cwd,
+                observer.session,
+                *compacted,
+            )?);
             Ok(match (verdict, reminders.is_empty()) {
                 (verdict, true) => verdict,
                 (HookVerdict::Advise(said), false) => {
@@ -664,13 +673,14 @@ fn bound_elsewhere(
     }))
 }
 
-/// Runs neither archived nor transferred away.
+/// Runs neither archived, cancelled nor transferred away.
 pub(super) fn eligible_runs(records: &dyn Records) -> Result<Vec<Run>> {
     let mut runs = Vec::new();
     for (id, state) in records.runs()? {
         let run: Run = serde_json::from_str(&state)
             .map_err(|error| format!("run {id} has an unreadable record: {error}"))?;
         if records.archive(&id)?.is_some()
+            || run.cancelled.is_some()
             || matches!(
                 Ownership::from_records(&records.transfers(&id)?),
                 Ownership::Transferred { .. }

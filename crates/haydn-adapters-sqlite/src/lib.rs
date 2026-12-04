@@ -28,7 +28,7 @@ use haydn_core::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 19;
+pub const FORMAT: u32 = 20;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -131,6 +131,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 18,
         to: 19,
         apply: format_19,
+    },
+    Step {
+        from: 19,
+        to: 20,
+        apply: format_20,
     },
 ];
 
@@ -336,6 +341,14 @@ fn format_18(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
 /// are unchanged, but an older release would fail to read a run holding a kind it does not
 /// know, so the format marks stores that may hold them.
 fn format_19(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    Ok(())
+}
+
+/// A cancelled run (ADR 0103) lives in the run state, and a session's note that its start
+/// already told something is a new kind of session event. Their tables are unchanged, but an
+/// older release would drop the cancellation when it next records the run, reopening it, and
+/// would fail to read the new event kind, so the format marks stores that may hold them.
+fn format_20(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
     Ok(())
 }
 
@@ -2324,6 +2337,22 @@ mod tests {
         let upgraded = upgrade(&path)?;
         assert_eq!((upgraded.from_format, upgraded.to_format), (16, FORMAT));
         assert_eq!(SqliteRunStore::new(path).ledger()?[0].flaky, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_format_19_store_upgrades_to_20_and_accepts_runs() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = format_1(directory.path())?;
+        let held = upgrade_with(&path, &MIGRATIONS[..18])?;
+        assert_eq!(held.to_format, 19);
+        let upgraded = upgrade(&path)?;
+        assert_eq!((upgraded.from_format, upgraded.to_format), (19, 20));
+        let tx = SqliteRunStore::new(path.clone()).begin()?;
+        tx.save_run("run", 1, "opened", "state")?;
+        tx.commit()?;
+        let records = SqliteRunStore::new(path).read()?;
+        assert_eq!(records.run_state("run")?.as_deref(), Some("state"));
         Ok(())
     }
 
