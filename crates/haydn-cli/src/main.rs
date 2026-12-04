@@ -5381,8 +5381,9 @@ fn run(cli: Cli) -> Result<()> {
                     emit(&coordinator::prepare_cold_read(
                         context,
                         &run,
-                        &std::fs::read_to_string(file)?,
+                        &std::fs::read_to_string(&file)?,
                         document(spec),
+                        &file.canonicalize()?.to_string_lossy(),
                     )?)
                 }
                 ColdreadAction::Record { file, returned, .. } => {
@@ -7206,6 +7207,19 @@ fn run(cli: Cli) -> Result<()> {
                 emit(&checked)?;
                 std::process::exit(1);
             }
+            // The criteria came from this document: delivery waits for its
+            // cold read when the work needs one.
+            coordinator::record_document(
+                context,
+                &run,
+                &text,
+                if spec {
+                    haydn_core::coldread::Document::Spec
+                } else {
+                    haydn_core::coldread::Document::Ticket
+                },
+                &file.canonicalize()?.to_string_lossy(),
+            )?;
             let mut recorded = Vec::new();
             for criterion in checked.criteria {
                 let proof = match criterion.proof {
