@@ -522,13 +522,9 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
         }
     }
     let Some(subject) = super::unmet::latest_subject(&run).map(str::to_owned) else {
-        out.push_str("Nothing was checked in this run yet.
-");
+        out.push_str("Nothing was checked in this run yet.\n");
         if let Some(text) = super::evaluation::independence_text(&run, None) {
-            writeln!(out, "
-## Independent review
-
-{text}")?;
+            writeln!(out, "\n## Independent review\n\n{text}")?;
         }
         out.push_str(&super::observe::journal(records.as_ref(), &run.id)?);
         return Ok(out);
