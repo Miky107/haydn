@@ -1159,6 +1159,8 @@ exit "$failed"
             outputs["hook"] = report(
                 "hook", "stop", "--store", fixture.store, payload=json.dumps({"cwd": str(fixture.repo)}),
             )
+            outputs["egress list"] = report("egress", "list", "--store", fixture.store)
+            outputs["egress verify"] = report("egress", "verify", "--store", fixture.store)
             def commit(tree, *parents):
                 header = "".join(f"parent {parent}\n" for parent in parents)
                 person = "Fixture <fixture@example.invalid> 0 +0000"

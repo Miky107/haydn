@@ -36,7 +36,7 @@ It names the candidate, the question or slice, your paths, the allowed effects a
 
 ## Operator rules
 
-Never run, answer or pipe input into an operator command (`approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`, `dispose-finding`, `gates propose`, `gates approve`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, `external approve`, `external approve-group`); report the need. Never push or post outside the repository. A refusal or hook denial is a fact to report, never to get around; the guard asks only for work at risk: take its alternative.
+Never run, answer or pipe input into an operator command (`approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`, `dispose-finding`, `gates propose`, `gates approve`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, `external approve`, `external approve-group`); report the need. Never push or post outside the repository. A denied push or send names where its secret is: remove it, or ask the operator to confirm a false positive. Never paste a secret into a subagent prompt. A refusal or hook denial is a fact to report, never to get around; the guard asks only for work at risk: take its alternative.
 
 ## Return
 
