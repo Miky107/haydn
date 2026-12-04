@@ -50,5 +50,7 @@
   {"name": "a delegated agent is recorded", "records": true, "event": "pre-tool-use", "expect": "silent",
    "payload": {"session_id": "s1", "transcript_path": "/tmp/s1.jsonl", "cwd": "$REPO", "hook_event_name": "PreToolUse",
                "tool_name": "Agent", "tool_use_id": "t10",
-               "tool_input": {"description": "Explore", "prompt": "Find it", "subagent_type": "Explore"}}}
+               "tool_input": {"description": "Explore", "prompt": "Find it", "subagent_type": "Explore"}}},
+  {"name": "a user message that answers no request", "event": "user-prompt-submit", "expect": "silent", "payload": {"session_id": "s1", "transcript_path": "/tmp/s1.jsonl", "cwd": "$REPO", "hook_event_name": "UserPromptSubmit", "permission_mode": "default", "prompt": "please continue"}},
+  {"name": "an answer to a question that names no request", "event": "post-tool-use", "expect": "silent", "payload": {"session_id": "s1", "transcript_path": "/tmp/s1.jsonl", "cwd": "$REPO", "hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_use_id": "t12", "tool_input": {"questions": [{"question": "Which color?", "header": "Color", "options": [{"label": "Blue", "description": "b"}, {"label": "Red", "description": "r"}], "multiSelect": false}]}, "tool_response": {"questions": [{"question": "Which color?"}], "answers": {"Which color?": "Blue"}, "annotations": {}}}}
 ]

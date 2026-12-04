@@ -152,6 +152,18 @@ async function omp() {
     const results = await fire("tool_call", call("task", "k1", { agent: "task", name: "Review it", task: "x".repeat(500) }), agent("main", "s9"));
     return { results, calls: asked(), sent: sent() };
   });
+  await scenario("the user types", async () => {
+    answer("user-prompt-submit", "advise");
+    const typed = (text, source, ctx) => fire("input", { type: "input", text, source }, ctx);
+    const results = [
+      ...(await typed("approve ap-1a2b3c4d", "interactive", agent("main", "s11"))),
+      ...(await typed("approve ap-1a2b3c4d", "rpc", agent("main", "s11"))),
+      ...(await typed("please continue", "interactive", agent("main", "s11"))),
+      ...(await typed(`${"x".repeat(300)} ap-1a2b3c4d`, "interactive", agent("main", "s11"))),
+      ...(await typed("deny ap-1a2b3c4d", "interactive", agent("sub", "s11"))),
+    ];
+    return { results, calls: asked(), sent: sent() };
+  });
   await scenario("a stop carries the reply", async () => {
     answer("stop", "proceed");
     const messages = [{ role: "user", content: "hi" }, { role: "assistant", content: [{ type: "text", text: "I used haydn:build." }, { type: "thinking", text: "no" }] }];
@@ -354,6 +366,17 @@ async function opencode() {
     await after("patch", "v5", { patchText: "*** Begin Patch\n*** End Patch" });
     await after("skill", "v6", { name: "haydn-review" });
     await after("grep", "v7", {});
+    return { calls: asked(), said: spoke() };
+  });
+  await scenario("v1 the user types", async () => {
+    answer("user-prompt-submit", "advise");
+    const main = open("ses_v6");
+    const typed = (parts) => hooks["chat.message"]({ sessionID: main }, { message: {}, parts });
+    await typed([{ type: "text", text: "approve ap-1a2b3c4d" }]);
+    await typed([{ type: "text", text: "approve ap-1a2b3c4d", synthetic: true }]);
+    await typed([{ type: "text", text: "please continue" }]);
+    await typed([{ type: "text", text: `${"x".repeat(300)} ap-1a2b3c4d` }]);
+    await typed([{ type: "text", text: "deny ap-1a2b3c4d" }, { type: "file", url: "f" }]);
     return { calls: asked(), said: spoke() };
   });
   await scenario("v1 session created", async () => {

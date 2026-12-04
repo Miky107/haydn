@@ -26,6 +26,7 @@ case "$2" in
   pre-tool-use) printf '%s' "$STUB_REPLY_PRE_TOOL_USE" ;;
   post-tool-use) printf '%s' "$STUB_REPLY_POST_TOOL_USE" ;;
   session-start) printf '%s' "$STUB_REPLY_SESSION_START" ;;
+  user-prompt-submit) printf '%s' "$STUB_REPLY_USER_PROMPT_SUBMIT" ;;
 esac
 """
 DENY = "outside the scope"
@@ -158,6 +159,18 @@ class OmpShimTests(unittest.TestCase):
             "message": {"customType": "haydn-detect", "content": "Open a run.", "display": True},
             "options": {"deliverAs": "nextTurn"}}])
 
+    def test_only_the_users_own_short_input_naming_a_request_is_reported_as_an_answer(self):
+        seen = self.seen["the user types"]
+        [call] = seen["calls"]
+        self.assertEqual(call["argv"], f"hook user-prompt-submit --store {STORE}")
+        self.assertEqual(call["payload"], {"cwd": "/work", "hook_event_name": "UserPromptSubmit",
+                                            "session_id": "s11", "prompt": "approve ap-1a2b3c4d"})
+        self.assertEqual(len(seen["sent"]), 1)
+
+    def test_a_session_start_says_the_host_reports_answers(self):
+        [call] = self.seen["session start advises"]["first"]["calls"]
+        self.assertEqual(call["argv"], f"hook session-start --store {STORE} --answers")
+
     def test_a_stop_says_it_reports_skill_loads_and_passes_the_last_reply(self):
         [call] = self.seen["a stop carries the reply"]["calls"]
         self.assertEqual(call["argv"], f"hook stop --store {STORE} --skills")
@@ -245,6 +258,19 @@ class OpencodeShimTests(unittest.TestCase):
         self.assertEqual([p["source"] for p in payloads(seen["later"])], ["compact"])
         self.assertEqual(seen["child"], [])
         self.assertEqual(self.seen["disposed"]["calls"], [])
+
+    def test_the_1x_generation_reports_the_users_text_naming_a_request_and_says_it_reports_answers(self):
+        seen = self.seen["v1 the user types"]
+        # Not the synthetic text, the long text or the message with no request in it.
+        self.assertEqual([call["argv"] for call in seen["calls"]], [f"hook user-prompt-submit --store {STORE}"] * 2)
+        self.assertEqual([call["payload"]["prompt"] for call in seen["calls"]],
+                         ["approve ap-1a2b3c4d", "deny ap-1a2b3c4d"])
+        self.assertEqual(len(seen["said"]), 2)
+        [start] = self.seen["v1 session created"]["first"]["calls"]
+        self.assertEqual(start["argv"], f"hook session-start --store {STORE} --answers")
+        # The second generation has no such hook yet, so it never says it does.
+        [second] = self.seen["first prompt starts a session"]["first"]["calls"]
+        self.assertEqual(second["argv"], f"hook session-start --store {STORE}")
 
     def test_the_1x_generation_runs_the_same_hooks(self):
         seen = self.seen["v1 tool call denied"]

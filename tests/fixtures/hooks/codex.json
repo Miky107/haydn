@@ -23,5 +23,6 @@
    "payload": {"session_id": "s1", "turn_id": "u1", "transcript_path": null, "cwd": "$REPO", "hook_event_name": "PostToolUse",
                "model": "m", "tool_name": "apply_patch", "tool_use_id": "c4",
                "tool_input": {"command": "*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-a\n+b\n*** End Patch\n"},
-               "tool_response": {"success": true}}}
+               "tool_response": {"success": true}}},
+  {"name": "a user message that answers no request", "event": "user-prompt-submit", "expect": "silent", "payload": {"session_id": "s1", "turn_id": "u1", "transcript_path": null, "cwd": "$REPO", "hook_event_name": "UserPromptSubmit", "model": "m", "permission_mode": "default", "prompt": "please continue"}}
 ]
