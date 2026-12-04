@@ -28,6 +28,7 @@ pub mod hooks;
 pub mod independence;
 pub mod isolation;
 pub mod kinds;
+pub mod lease;
 pub mod lessons;
 pub mod levers;
 pub mod limits;
