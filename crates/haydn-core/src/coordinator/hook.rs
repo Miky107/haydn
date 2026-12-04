@@ -118,6 +118,15 @@ pub fn hook(
             if observer.answers {
                 observe::announce_answers(store, repositories, clock, cwd, observer.session)?;
             }
+            if observer.reads {
+                super::agent_text::announce_reads(
+                    store,
+                    repositories,
+                    clock,
+                    cwd,
+                    observer.session,
+                )?;
+            }
             // A session start alone makes no store; one that exists keeps the model.
             if let (Some(model), Some(session)) = (observer.model, observer.session)
                 && store.exists()

@@ -55,6 +55,8 @@ pub struct Observer<'a> {
     pub conflicts: &'a dyn Fn(&Path) -> Vec<String>,
     /// The session's earlier text, when the host keeps a transcript.
     pub transcript: &'a dyn Fn() -> Option<String>,
+    /// The host reports finished reads of files to `post-tool-use` (ADR 0094).
+    pub reads: bool,
 }
 
 /// A hook event that is recorded rather than enforced.
@@ -73,6 +75,9 @@ pub enum Observed {
         /// lint, never kept (ADR 0070).
         prompt: Option<String>,
     },
+    /// A read tool finished on these absolute paths. Only the paths that are
+    /// agent text are kept (ADR 0094).
+    Read(Vec<PathBuf>),
     /// The agent claims to be done.
     Stopped { reply: Option<String> },
 }
@@ -373,6 +378,18 @@ pub(super) fn observe(
     observed: &Observed,
     observer: &Observer<'_>,
 ) -> Result<HookVerdict> {
+    if let Observed::Read(paths) = observed {
+        super::agent_text::record_read(
+            store,
+            repositories,
+            clock,
+            cwd,
+            paths,
+            observer.session,
+            observer.call,
+        )?;
+        return Ok(HookVerdict::Allow);
+    }
     let now = clock.now_ms();
     let tx = store.begin()?;
     let Some(place) = place(tx.as_ref(), repositories, cwd)? else {
@@ -439,6 +456,8 @@ pub(super) fn observe(
             format!("stop:{}", tree.as_deref().unwrap_or_default()),
             Observation::Stop,
         ),
+        // Handled above: a read is recorded only for agent text and never judged.
+        Observed::Read(_) => return Ok(HookVerdict::Allow),
     };
     let (key, observation) = observation;
     let filing = Filing {
@@ -494,7 +513,21 @@ pub(super) fn observe(
         },
     };
     let mut verdicts = match observed {
-        Observed::Edited(_) => detect::after_edit(&situation, &events),
+        Observed::Edited(paths) => {
+            let mut verdicts = detect::after_edit(&situation, &events);
+            if let Some(repo) = repo {
+                let globs = super::agent_text::declared_globs(tx.as_ref(), repo)?;
+                let edited: Vec<String> = paths
+                    .iter()
+                    .filter_map(|path| path.strip_prefix(repo).ok())
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect();
+                verdicts.extend(detect::agent_text_edited(
+                    &situation, &events, &globs, &edited,
+                ));
+            }
+            verdicts
+        }
         Observed::Delegate {
             subagent_type,
             description,
@@ -519,7 +552,7 @@ pub(super) fn observe(
             let shipped = (observer.shipped_skills)();
             detect::at_stop(&situation, &events, reply.as_deref(), shipped.as_deref())
         }
-        Observed::Skill(_) => Vec::new(),
+        Observed::Skill(_) | Observed::Read(_) => Vec::new(),
     };
     // What a stop could not say is said at the next hook that reaches the model.
     if !matches!(observed, Observed::Stopped { .. }) {

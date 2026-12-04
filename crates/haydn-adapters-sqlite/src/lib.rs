@@ -615,6 +615,45 @@ impl Records for Session {
         Ok(records)
     }
 
+    fn repo_reads(&self, repo: &str) -> Result<Vec<SessionRecord>> {
+        if !table(&self.0, "session_events")? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.0.prepare_cached(
+            "SELECT key, session, run_id, detail, tree, recorded_ms FROM session_events
+             WHERE repo=?1 AND kind IN ('read', 'reads_reported') ORDER BY seq",
+        )?;
+        let rows = statement.query_map([repo], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (key, session, run_id, detail, tree, at) = row?;
+            let Ok(observation) = serde_json::from_str(&detail) else {
+                continue;
+            };
+            records.push(SessionRecord {
+                key,
+                session,
+                run_id,
+                event: Event {
+                    observation,
+                    repo: Some(repo.to_owned()),
+                    tree,
+                    at_ms: u64::try_from(at)?,
+                },
+            });
+        }
+        Ok(records)
+    }
+
     fn chat_approvals(&self) -> Result<Vec<ChatApproval>> {
         if !table(&self.0, "chat_approvals")? {
             return Ok(Vec::new());
@@ -839,7 +878,9 @@ impl Transaction for Session {
 
     fn prune_session_events(&self, before_ms: u64) -> Result<()> {
         self.0.execute(
-            "DELETE FROM session_events WHERE recorded_ms < ?1 AND run_id IS NULL",
+            // A project's declared agent-text globs outlive the retention of what sessions saw.
+            "DELETE FROM session_events
+             WHERE recorded_ms < ?1 AND run_id IS NULL AND kind <> 'text_classes'",
             [i64::try_from(before_ms)?],
         )?;
         Ok(())
@@ -1903,6 +1944,56 @@ mod tests {
             .collect();
         assert_eq!(keys, ["s1:a1", "s2:a2"]);
         assert!(store.read()?.run_events("missing")?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn reads_of_agent_text_are_read_back_by_checkout_and_a_newer_kind_is_skipped() -> Result<()> {
+        use haydn_core::detect::Observation::{Read, ReadsReported, TextClasses};
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("state/runs.sqlite3");
+        let store = SqliteRunStore::new(path.clone());
+        let read = |path: &str| Read {
+            path: path.to_owned(),
+        };
+        let tx = store.begin()?;
+        tx.save_session_event(&record("s1", "r1", Some("run"), read("AGENTS.md")))?;
+        tx.save_session_event(&record("s2", "r2", None, read("AGENTS.md")))?;
+        tx.save_session_event(&record("s1", "m", None, ReadsReported))?;
+        let mut elsewhere = record("s3", "r3", None, read("other.md"));
+        elsewhere.event.repo = Some("/else".to_owned());
+        tx.save_session_event(&elsewhere)?;
+        // The declaration of agent text outlives the retention of what sessions saw.
+        let mut declared = record(
+            "",
+            "t",
+            None,
+            TextClasses {
+                globs: vec!["AGENTS.md".to_owned()],
+            },
+        );
+        declared.event.at_ms = 1;
+        tx.save_session_event(&declared)?;
+        // A record of a kind a newer release writes is skipped, not an error.
+        tx.save_session_event(&record("s1", "n", None, read("x")))?;
+        tx.commit()?;
+        rusqlite::Connection::open(&path)?.execute(
+            "UPDATE session_events SET detail='{\"kind\":\"from_the_future\"}' WHERE key='n'",
+            [],
+        )?;
+        let kinds: Vec<String> = store
+            .read()?
+            .repo_reads("/r")?
+            .into_iter()
+            .map(|found| format!("{}:{}", found.session, found.event.observation.kind()))
+            .collect();
+        assert_eq!(kinds, ["s1:read", "s2:read", "s1:reads_reported"]);
+        let tx = store.begin()?;
+        tx.prune_session_events(1_000)?;
+        tx.commit()?;
+        let kept = store.read()?.session_events(None, None, Some("/r"))?;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].event.observation.kind(), "text_classes");
         Ok(())
     }
 

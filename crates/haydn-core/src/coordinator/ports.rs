@@ -192,6 +192,9 @@ pub trait Records {
     /// Everything recorded for a run, from any session, with the model
     /// records of the sessions it came from, oldest first (ADR 0074).
     fn run_events(&self, run: &str) -> Result<Vec<SessionRecord>>;
+    /// The reads of agent text recorded in a checkout by any session, with the
+    /// marks that its host reports reads, oldest first (ADR 0094).
+    fn repo_reads(&self, repo: &str) -> Result<Vec<SessionRecord>>;
     /// Every approval request kept, oldest first (ADR 0083).
     fn chat_approvals(&self) -> Result<Vec<super::chat_approval::ChatApproval>>;
 }

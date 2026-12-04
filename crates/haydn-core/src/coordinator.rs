@@ -1,3 +1,4 @@
+mod agent_text;
 mod approvals;
 mod archive;
 mod assignments;
@@ -87,6 +88,7 @@ use ports::{
     TrialRunner,
 };
 
+pub use agent_text::{Classified, Inventory, Proposed, classify, inventory, propose};
 pub use approvals::{
     AuthorKind, CheckAttribution, CheckOrigin, CheckState, ProviderApproval, ProviderCheck,
     ProviderError, ProviderFailure, ProviderReview, ProviderThread, attribute_checks,

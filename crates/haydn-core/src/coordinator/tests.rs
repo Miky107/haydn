@@ -259,6 +259,23 @@ impl Records for Session {
             .collect())
     }
 
+    fn repo_reads(&self, repo: &str) -> Result<Vec<super::ports::SessionRecord>> {
+        use crate::detect::Observation;
+        let tables = self.tables.borrow();
+        Ok(tables
+            .session_events
+            .iter()
+            .filter(|record| {
+                record.event.repo.as_deref() == Some(repo)
+                    && matches!(
+                        record.event.observation,
+                        Observation::Read { .. } | Observation::ReadsReported
+                    )
+            })
+            .cloned()
+            .collect())
+    }
+
     fn last_compaction_ms(&self, run: &str) -> Result<Option<u64>> {
         let tables = self.tables.borrow();
         Ok(tables

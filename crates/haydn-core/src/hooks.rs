@@ -95,6 +95,11 @@ pub struct ToolInput {
     file_path: Option<PathBuf>,
     #[serde(default)]
     notebook_path: Option<PathBuf>,
+    /// Where other hosts' read tools name the file (`path`, `filePath`).
+    #[serde(default)]
+    path: Option<PathBuf>,
+    #[serde(default, rename = "filePath")]
+    file_path_camel: Option<PathBuf>,
     #[serde(default)]
     command: Option<CommandLine>,
     /// The skill a `Skill` call loads.
@@ -171,6 +176,17 @@ impl HookInput {
                 .cloned()
                 .collect(),
             "apply_patch" => patch_paths(&command?),
+            // A finished read is recorded for the paths that are agent text; a read
+            // before it ran is nothing (ADR 0094).
+            "Read" | "read" | "View" | "view" if after => {
+                let path = input
+                    .file_path
+                    .as_ref()
+                    .or(input.path.as_ref())
+                    .or(input.file_path_camel.as_ref())?;
+                let cwd = self.cwd.as_deref().unwrap_or(Path::new("."));
+                return Some(HookEvent::Observe(Observed::Read(vec![cwd.join(path)])));
+            }
             "Bash" if !after => return Some(HookEvent::Shell { command: command? }),
             "Skill" if after => {
                 let name = input.skill.as_deref()?.trim();
@@ -441,6 +457,13 @@ mod tests {
             )
             .is_none()
         );
+        assert!(
+            event(
+                "pre-tool-use",
+                r#"{"cwd":"/r","tool_name":"Read","tool_input":{"file_path":"AGENTS.md"}}"#
+            )
+            .is_none()
+        );
         let stop = event(
             "stop",
             r#"{"cwd":"/r","stop_hook_active":true,"session_id":"s"}"#,
@@ -464,6 +487,28 @@ mod tests {
         );
         assert!(unanswered.is_none());
         assert_eq!(reply(HookPoint::UserPromptSubmit, HookVerdict::Allow), None);
+    }
+
+    #[test]
+    fn a_finished_read_is_an_observation_and_nothing_else_reads_are() {
+        for payload in [
+            r#"{"cwd":"/r","tool_name":"Read","tool_input":{"file_path":"AGENTS.md"}}"#,
+            r#"{"cwd":"/r","tool_name":"read","tool_input":{"path":"AGENTS.md"}}"#,
+            r#"{"cwd":"/r","tool_name":"read","tool_input":{"filePath":"/r/AGENTS.md"}}"#,
+        ] {
+            match event("post-tool-use", payload) {
+                Some(HookEvent::Observe(Observed::Read(paths))) => {
+                    assert_eq!(paths, [PathBuf::from("/r/AGENTS.md")], "{payload}");
+                }
+                _ => panic!("expected a read: {payload}"),
+            }
+        }
+        for payload in [
+            r#"{"cwd":"/r","tool_name":"Read","tool_input":{}}"#,
+            r#"{"cwd":"/r","tool_name":"Grep","tool_input":{"path":"src"}}"#,
+        ] {
+            assert!(event("post-tool-use", payload).is_none(), "{payload}");
+        }
     }
 
     #[test]
