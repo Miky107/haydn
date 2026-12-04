@@ -291,22 +291,32 @@ fn current_receipts(run: &Run, tree: Option<&str>) -> Vec<CurrentReceipt> {
     found
 }
 
-/// What the run graph estimates for a run: the work, and the order to do it.
+/// What the run graph estimates for a run: the work, and the chain that
+/// bounds it.
 pub(super) struct Plan {
     /// The nodes of the graph.
     pub nodes: usize,
-    /// Total work, the sum of every node's estimate.
-    pub t1: u32,
+    /// Total work still to do, the sum of the nodes' estimates.
+    pub t1: u64,
     /// The longest chain of dependent work.
-    pub t_inf: u32,
-    /// The nodes in the order the plan takes them.
+    pub t_inf: u64,
+    /// The longest chain, first node to last.
     pub order: Vec<String>,
 }
 
-/// The run graph's plan for `run`. The graph is owned elsewhere; until it
-/// lands there is no plan, and no run is framed.
-pub(super) fn plan(_run: &Run) -> Option<Plan> {
-    None
+/// The run graph's plan for `run`: none when the graph is empty or its nodes
+/// wait for each other, and then no run is framed.
+pub(super) fn plan(run: &Run) -> Option<Plan> {
+    let found = crate::graph::plan(&run.graph, run.graph_policy.sequential_below())?;
+    if found.nodes == 0 {
+        return None;
+    }
+    Some(Plan {
+        nodes: found.nodes,
+        t1: found.work,
+        t_inf: found.span,
+        order: found.critical_path,
+    })
 }
 
 /// The framing of long work: what done is, how much there is, how rigorous
@@ -318,7 +328,7 @@ pub(super) fn framing(run: &Run) -> Option<String> {
 
 fn framed(run: &Run, plan: &Plan) -> Option<String> {
     use std::fmt::Write as _;
-    if plan.t1 <= run.work_kind_limits.framing_above_t1 {
+    if plan.t1 <= u64::from(run.work_kind_limits.framing_above_t1) {
         return None;
     }
     let mut out = String::from(
@@ -372,7 +382,7 @@ fn framed(run: &Run, plan: &Plan) -> Option<String> {
         None => "no kind declared".to_owned(),
     };
     let _ = writeln!(out, "- Rigor: {rigor}; gates held: {}.", gates.join(", "));
-    let _ = writeln!(out, "- Plan order: {}.", plan.order.join(" → "));
+    let _ = writeln!(out, "- Critical path: {}.", plan.order.join(" → "));
     Some(out)
 }
 
@@ -448,7 +458,7 @@ pub(super) fn sections(
 mod tests {
     use super::*;
 
-    fn plan(t1: u32) -> Plan {
+    fn plan(t1: u64) -> Plan {
         Plan {
             nodes: 12,
             t1,
@@ -458,16 +468,16 @@ mod tests {
     }
 
     #[test]
-    fn no_plan_means_no_framing() {
-        // The run graph is not here yet, so nothing frames a run.
-        let world = super::super::tests::finished_run();
-        assert!(framing(&world).is_none());
+    fn a_run_with_no_graph_has_no_plan_and_no_framing() {
+        let run = super::super::tests::finished_run();
+        assert!(super::plan(&run).is_none());
+        assert!(framing(&run).is_none());
     }
 
     #[test]
     fn long_work_is_framed_from_the_run_and_short_work_is_not() {
         let run = super::super::tests::finished_run();
-        let limit = run.work_kind_limits.framing_above_t1;
+        let limit = u64::from(run.work_kind_limits.framing_above_t1);
         assert!(framed(&run, &plan(limit)).is_none(), "at the threshold");
         let text = framed(&run, &plan(limit + 1)).expect("above the threshold");
         for expected in [
@@ -475,7 +485,7 @@ mod tests {
             "it passes",
             "Scope: 12 nodes, T1 = 11, T∞ = 5.",
             "Rigor: no kind declared; gates held:",
-            "Plan order: parse → store → report.",
+            "Critical path: parse → store → report.",
             "no answer is needed",
         ] {
             assert!(text.contains(expected), "{expected:?} missing from {text}");

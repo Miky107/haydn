@@ -351,3 +351,55 @@ fn the_graph_survives_a_round_trip_through_the_store() {
     let plan = crate::coordinator::plan(world.context(), &run).unwrap();
     assert_eq!(plan.plan.work, 1);
 }
+
+#[test]
+fn the_framing_appears_once_the_graph_plans_more_work_than_the_policy_allows() {
+    use crate::coordinator::resume::{framing, plan};
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    assert!(plan(&world.state(&run)).is_none(), "no nodes, no plan");
+    let node = |id: &str, estimate: u32, after: &[&str]| Proposal {
+        estimate,
+        after: after.iter().map(|id| (*id).to_owned()).collect(),
+        ..proposal(id, Kind::Research)
+    };
+    let limit = world.state(&run).work_kind_limits.framing_above_t1;
+    let first = add(&world, &run, node("a", limit, &[]));
+    assert!(
+        matches!(first.disposition, Disposition::GraphChanged(_)),
+        "{}",
+        shown(&first)
+    );
+    let at_threshold = world.state(&run);
+    assert_eq!(
+        plan(&at_threshold).map(|found| found.t1),
+        Some(u64::from(limit))
+    );
+    assert!(
+        framing(&at_threshold).is_none(),
+        "work at the threshold is not framed"
+    );
+
+    add(&world, &run, node("b", 3, &["a"]));
+    let above = world.state(&run);
+    let found = plan(&above).expect("the graph has a plan");
+    assert_eq!(
+        (found.nodes, found.t1, found.t_inf, found.order.as_slice()),
+        (
+            2,
+            u64::from(limit) + 3,
+            u64::from(limit) + 3,
+            ["a".to_owned(), "b".to_owned()].as_slice()
+        )
+    );
+    let text = framing(&above).expect("work above the threshold is framed");
+    assert!(
+        text.contains(&format!(
+            "Scope: 2 nodes, T1 = {}, T∞ = {}.",
+            limit + 3,
+            limit + 3
+        )),
+        "{text}"
+    );
+    assert!(text.contains("Critical path: a → b."), "{text}");
+}
