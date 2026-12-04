@@ -42,6 +42,9 @@ pub struct Repository {
     pub diagnostics: Vec<String>,
     /// How firmly the policy asks the provider for approvals, when it does.
     pub provider_approvals: Option<GateMode>,
+    /// Files Haydn once read from the repository and no longer reads: its
+    /// policy, environment and notes (ADR 0071).
+    pub legacy: Vec<String>,
 }
 
 impl Repository {
@@ -61,7 +64,14 @@ impl Repository {
                 })
                 .then(|| policy.gates.mode(GateClass::ExternalApprovals))
                 .filter(|mode| *mode != GateMode::Off),
+            legacy: Vec::new(),
         }
+    }
+
+    /// The repository with the legacy files it still carries.
+    pub fn with_legacy(mut self, legacy: Vec<String>) -> Self {
+        self.legacy = legacy;
+        self
     }
 }
 
@@ -247,6 +257,7 @@ pub fn report(
             isolation,
             diagnostics,
             provider_approvals,
+            legacy,
         }) => {
             items.push(Item::new(
                 Check::Repository,
@@ -271,6 +282,21 @@ pub fn report(
                     Some("run haydn discover and correct the policy it reports"),
                 ),
             });
+            if !legacy.is_empty() {
+                items.push(Item::new(
+                    Check::Policy,
+                    "legacy-files",
+                    State::Warning,
+                    format!(
+                        "haydn no longer reads {} from the repository: {}",
+                        if legacy.len() == 1 { "this file" } else { "these files" },
+                        legacy.join(", ")
+                    ),
+                    Some(
+                        "run haydn home import to copy them into the project's home; then delete them from the repository",
+                    ),
+                ));
+            }
             for need in needs(&paths) {
                 items.push(toolchain(&need, tools));
             }
@@ -518,6 +544,7 @@ mod tests {
             isolation,
             diagnostics: Vec::new(),
             provider_approvals: None,
+            legacy: Vec::new(),
         };
         let optional = report(
             Inputs {
@@ -562,6 +589,7 @@ mod tests {
                 isolation: Isolation::Process,
                 diagnostics: Vec::new(),
                 provider_approvals: mode,
+                legacy: Vec::new(),
             };
             let report = report(
                 Inputs {
