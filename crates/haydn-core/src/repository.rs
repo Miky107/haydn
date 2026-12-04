@@ -860,7 +860,8 @@ fn merge_policies(
                     Err(error) => discovery.diagnostics.push(format!("{source}: {error}")),
                 }
             }
-            match crate::quality::Policy::new(bindings.mutants.as_ref(), bindings.quality.as_ref()) {
+            match crate::quality::Policy::new(bindings.mutants.as_ref(), bindings.quality.as_ref())
+            {
                 Ok(policy) => discovery.quality = policy,
                 Err(error) => discovery.diagnostics.push(format!("{source}: {error}")),
             }

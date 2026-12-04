@@ -120,12 +120,12 @@ pub fn failure_lines(format: Format, text: &str, bars: &Bars) -> Vec<String> {
 }
 
 /// The case-level result a report text carries, when its format has cases
-/// and the text holds them. SARIF and LCOV carry none.
+/// and the text holds them. SARIF, LCOV and duplicate pairs carry none.
 pub fn case_results(format: Format, text: &str) -> Option<cases::Results> {
     match parse(format, text).ok()? {
         Report::Metrics(report) => report.results().cloned(),
         Report::Junit(report) => Some(report.results().clone()),
-        Report::Sarif(_) | Report::Lcov(_) => None,
+        Report::Sarif(_) | Report::Lcov(_) | Report::Duplicates(_) => None,
     }
 }
 
@@ -560,6 +560,7 @@ mod case_model_tests {
             &Context {
                 changed: &Default::default(),
                 bars: &Bars::default(),
+                quality: &Default::default(),
             },
         )
         .unwrap();

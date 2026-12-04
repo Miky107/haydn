@@ -4229,10 +4229,8 @@ fn run_mutants(arguments: MutantArguments) -> Result<serde_json::Value> {
         if !declared {
             return Ok(None);
         }
-        Ok(
-            coordinator::latest_results(context, &run, &verifier, tree)?
-                .and_then(|latest| latest.results),
-        )
+        Ok(coordinator::latest_results(context, &run, &verifier, tree)?
+            .and_then(|latest| latest.results))
     };
     // The unmutated copy runs first, in the same sandbox.
     let control = check_once(

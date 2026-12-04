@@ -232,7 +232,14 @@ mod tests {
     }
 
     fn debts(changed: &lines::Changed, bars: &Bars) -> Vec<Debt> {
-        let parts = compare(&parse(REPORT).unwrap(), &Context { changed, bars });
+        let parts = compare(
+            &parse(REPORT).unwrap(),
+            &Context {
+                changed,
+                bars,
+                quality: &Default::default(),
+            },
+        );
         parts.debts
     }
 
