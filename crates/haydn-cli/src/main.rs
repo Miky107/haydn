@@ -1112,6 +1112,18 @@ enum RunsAction {
         #[arg(long)]
         subject: Option<String>,
     },
+    /// Cancel this repository's runs that are idle and either still at an early
+    /// state or have lost their branch. The operator confirms; nothing is deleted.
+    Prune {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Days a run must have been idle.
+        #[arg(long, default_value_t = haydn_core::hygiene::DEFAULT_IDLE_DAYS)]
+        days: u64,
+        /// List what would be cancelled and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -5164,6 +5176,7 @@ fn provider_approvals(change: Option<String>, repository: &Path) -> Box<dyn Prov
 const TEST_PROBES: &str = "HAYDN_TEST_PROBES";
 
 fn doctor(repo: &std::path::Path, store: Option<PathBuf>, hosts: &[String]) -> Result<()> {
+    let store_for_doctor = store.clone();
     let status = run_store(store)
         .and_then(|store| sqlite::status(store.path()))
         .map_err(|error| error.to_string());
@@ -5184,6 +5197,7 @@ fn doctor(repo: &std::path::Path, store: Option<PathBuf>, hosts: &[String]) -> R
         store: status,
         repository,
         hosts,
+        orphans: orphans(repo, store_for_doctor).ok(),
     };
     let report = match std::env::var(TEST_PROBES) {
         Ok(script) => {
@@ -5197,6 +5211,23 @@ fn doctor(repo: &std::path::Path, store: Option<PathBuf>, hosts: &[String]) -> R
         ),
     };
     emit(&report)
+}
+
+/// The state of this repository's runs that git no longer backs. A store
+/// that does not exist yet holds none.
+fn orphans(repo: &Path, store: Option<PathBuf>) -> Result<haydn_core::hygiene::Orphans> {
+    use coordinator::ports::RunStore as _;
+    let view = git::Repository::open(repo)?;
+    let store = run_store(store)?;
+    let footprints = if store.exists() {
+        coordinator::footprints(store.read()?.as_ref(), &view)?
+    } else {
+        Vec::new()
+    };
+    Ok(haydn_core::hygiene::orphans(
+        &footprints,
+        &view.facts(true)?,
+    ))
 }
 
 /// No trial runner ships with this release; tests script the grades.
@@ -5777,6 +5808,20 @@ fn run(cli: Cli) -> Result<()> {
                 subject,
             },
         )?),
+        Command::Runs {
+            action:
+                RunsAction::Prune {
+                    store,
+                    days,
+                    dry_run,
+                },
+        } => {
+            let store = run_store(store)?;
+            let context = run_context(&store)?;
+            emit(&authorized(&store, clock()?, None, |operator| {
+                coordinator::prune_runs(context, operator, &std::env::current_dir()?, days, dry_run)
+            })?)
+        }
         Command::Request {
             action: RequestAction::Show { store, request_id },
         } => emit(&coordinator::show_request(&run_store(store)?, &request_id)?),

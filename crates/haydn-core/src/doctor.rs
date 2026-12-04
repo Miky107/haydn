@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::gates::GateClass;
 use crate::gates::GateMode;
+use crate::hygiene::{Orphan, OrphanKind, Orphans};
 use crate::isolation::{ContainerProbe, Isolation};
 use crate::repository::RepositoryPolicy;
 use crate::store::{Compatibility, StoreStatus};
@@ -32,6 +33,9 @@ pub struct Inputs<'a> {
     pub repository: std::result::Result<Repository, String>,
     /// Host executables the plugin may run in.
     pub hosts: &'a [String],
+    /// Haydn state whose git counterpart is gone, when it could be read
+    /// (ADR 0103).
+    pub orphans: Option<Orphans>,
 }
 
 /// The repository at HEAD, as far as the report needs it.
@@ -108,6 +112,8 @@ pub enum Check {
     Host,
     /// The change request provider's client, when the policy needs it.
     Provider,
+    /// Haydn state that git no longer backs (ADR 0103).
+    State,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -338,6 +344,9 @@ pub fn report(
         ),
     });
     items.extend(hosts(inputs.hosts, tools));
+    if let Some(orphans) = &inputs.orphans {
+        items.extend(orphan_items(orphans));
+    }
     DoctorReport {
         schema_version: VERSION,
         ready: items.iter().all(|item| item.state != State::Missing),
@@ -455,6 +464,37 @@ fn provider(mode: GateMode, tools: &dyn Toolchains) -> Item {
     }
 }
 
+fn orphan_items(orphans: &Orphans) -> Vec<Item> {
+    let mut items: Vec<Item> = orphans.found.iter().map(orphan_item).collect();
+    if let Some(count) = orphans.unreachable_receipts.filter(|count| *count > 0) {
+        items.push(Item::new(
+            Check::State,
+            "receipts",
+            State::Warning,
+            format!("{count} receipts were recorded on trees no ref reaches any more"),
+            Some("tag or branch the work you still need; git may collect the rest"),
+        ));
+    }
+    items
+}
+
+fn orphan_item(orphan: &Orphan) -> Item {
+    let (name, what) = match orphan.kind {
+        OrphanKind::RunBranch => ("run-branch", "branch is gone"),
+        OrphanKind::RunWorktree => ("run-worktree", "worktree is gone"),
+        OrphanKind::AssignmentBranch => ("assignment-branch", "slice branch is gone"),
+        OrphanKind::NodeWorktree => ("node-worktree", "worktree is gone"),
+        OrphanKind::Bundle => ("bundle", "holds no node or arena entry"),
+    };
+    Item::new(
+        Check::State,
+        name,
+        State::Warning,
+        format!("run {}: {} {what}", orphan.run_id, orphan.subject),
+        Some(&orphan.fix),
+    )
+}
+
 fn hosts(names: &[String], tools: &dyn Toolchains) -> Vec<Item> {
     let found = names
         .iter()
@@ -551,6 +591,7 @@ mod tests {
                 store: Err("unreadable".to_owned()),
                 repository: Ok(repository(paths(&["go.mod"]), Isolation::Process)),
                 hosts: &[],
+                orphans: None,
             },
             &tools,
             &tools,
@@ -572,6 +613,7 @@ mod tests {
                 store: Err("unreadable".to_owned()),
                 repository: Ok(repository(Vec::new(), Isolation::Container)),
                 hosts: &[],
+                orphans: None,
             },
             &tools,
             &tools,
@@ -596,6 +638,7 @@ mod tests {
                     store: Err("unreadable".to_owned()),
                     repository: Ok(repository),
                     hosts: &[],
+                    orphans: None,
                 },
                 &tools,
                 &tools,
@@ -613,5 +656,44 @@ mod tests {
         assert_eq!(gh(&signed_out, Some(GateMode::Error)), Some(State::Missing));
         assert_eq!(gh(&[], Some(GateMode::Error)), Some(State::Missing));
         assert_eq!(gh(&[], Some(GateMode::Warning)), Some(State::Warning));
+    }
+
+    #[test]
+    fn orphaned_state_is_a_warning_that_names_what_to_do() {
+        let tools = Fake(BTreeMap::from([("git", "git version 2.45.0")]));
+        let orphans = Orphans {
+            found: vec![Orphan {
+                kind: OrphanKind::RunBranch,
+                run_id: "r1".to_owned(),
+                subject: "task/a".to_owned(),
+                fix: "recreate it".to_owned(),
+            }],
+            unreachable_receipts: Some(3),
+        };
+        let report = report(
+            Inputs {
+                store: Err("unreadable".to_owned()),
+                repository: Err("none".to_owned()),
+                hosts: &[],
+                orphans: Some(orphans),
+            },
+            &tools,
+            &tools,
+        );
+        let state: Vec<_> = report
+            .items
+            .iter()
+            .filter(|item| item.check == Check::State)
+            .map(|item| (item.name.as_str(), item.state, item.fix.is_some()))
+            .collect();
+        assert_eq!(
+            state,
+            [
+                ("run-branch", State::Warning, true),
+                ("receipts", State::Warning, true)
+            ]
+        );
+        let receipts = report.items.iter().find(|item| item.name == "receipts");
+        assert!(receipts.is_some_and(|item| item.detail.starts_with("3 receipts")));
     }
 }
