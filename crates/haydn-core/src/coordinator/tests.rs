@@ -6,6 +6,7 @@ mod graph;
 mod hypotheses;
 mod integration;
 mod playbooks;
+mod quality;
 mod replay;
 mod resume;
 mod retention;
@@ -465,6 +466,9 @@ impl RepositoryView for Tree {
     fn root(&self) -> &Path {
         Path::new(ROOT)
     }
+    fn project_key(&self) -> Option<String> {
+        Some("p-test".into())
+    }
     fn tree(&self, _: &str) -> Result<String> {
         Ok("tree".into())
     }
@@ -523,6 +527,9 @@ impl SnapshotReader for SharedTree {
 impl RepositoryView for SharedTree {
     fn root(&self) -> &Path {
         self.0.root()
+    }
+    fn project_key(&self) -> Option<String> {
+        self.0.project_key()
     }
     fn tree(&self, reference: &str) -> Result<String> {
         self.0.tree(reference)

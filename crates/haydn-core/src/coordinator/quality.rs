@@ -612,13 +612,3 @@ pub fn bundles(context: RunContext<'_>, run_id: &str) -> Result<Vec<Bundle>> {
     let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
     Ok(run.bundles)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolutions_name_how_a_survivor_closed() {
-        assert_eq!(Resolution::Killed.as_str(), "killed");
-    }
-}

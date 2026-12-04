@@ -169,7 +169,7 @@ pub fn mutants(
             let Some((mutated, operator)) = mutate(line) else {
                 continue;
             };
-            let (anchor, anchor_lines) = crate::quality::anchor_at(&trimmed, &added, index);
+            let (anchor, anchor_lines) = crate::quality::anchor_of(line);
             let count = seen.entry((anchor.clone(), operator.clone())).or_default();
             let occurrence = *count;
             *count += 1;

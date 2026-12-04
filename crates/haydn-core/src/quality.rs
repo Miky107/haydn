@@ -16,8 +16,6 @@ use crate::levers;
 
 /// How many evaluated mutation sites make a result strong evidence.
 pub const MIN_SITES: usize = 5;
-/// Lines of a hunk, on each side of a mutated line, an anchor holds.
-const REACH: usize = 8;
 
 // ---------------------------------------------------------------------
 // Policy
@@ -175,7 +173,7 @@ impl Sites {
 pub struct Survivor {
     pub id: String,
     pub path: String,
-    /// Hash of the normalized lines around the break, inside its hunk.
+    /// Hash of the normalized text of the line the break changes.
     pub anchor: String,
     pub anchor_lines: usize,
     pub operator: String,
@@ -200,29 +198,12 @@ fn digest_of(lines: &[String]) -> String {
     format!("{:x}", hasher.finalize())[..16].to_owned()
 }
 
-/// The anchor of the break at `index`: the normalized non-blank lines of its
-/// hunk within reach of it, as a hash and a line count. `added` says which
-/// lines the change added; a hunk is a run of added lines.
-pub fn anchor_at(lines: &[&str], added: &[bool], index: usize) -> (String, usize) {
-    let (mut from, mut to) = (index, index);
-    while from > 0 && (added[from - 1] || lines[from - 1].trim().is_empty()) {
-        from -= 1;
-    }
-    while to + 1 < lines.len() && (added[to + 1] || lines[to + 1].trim().is_empty()) {
-        to += 1;
-    }
-    let hunk: Vec<(usize, String)> = (from..=to)
-        .filter(|&at| !lines[at].trim().is_empty())
-        .map(|at| (at, normalize(lines[at])))
-        .collect();
-    let center = hunk.iter().position(|(at, _)| *at == index).unwrap_or(0);
-    let start = center.saturating_sub(REACH);
-    let end = (center + REACH + 1).min(hunk.len());
-    let window: Vec<String> = hunk[start..end]
-        .iter()
-        .map(|(_, text)| text.clone())
-        .collect();
-    (digest_of(&window), window.len())
+/// The anchor of a break: the normalized text of the line it changes, as a
+/// hash and a line count. The region is the added line itself, so editing
+/// anything around it, or moving it, leaves its key alone; editing the line
+/// is a different break.
+pub fn anchor_of(line: &str) -> (String, usize) {
+    (digest_of(&[normalize(line)]), 1)
 }
 
 /// Where the lines of an anchor sit in `text`: the first and last line, 1-based.
@@ -699,16 +680,16 @@ mod tests {
     }
 
     #[test]
-    fn a_survivor_key_survives_a_line_move_and_an_edit_elsewhere() {
+    fn a_survivor_key_survives_a_line_move_and_an_edit_around_it() {
+        let (anchor, count) = anchor_of("  if a == b {");
         let old = "head\nif a == b {\n  go()\n}\n";
-        let lines: Vec<&str> = old.lines().collect();
-        let added = [false, true, true, true];
-        let (anchor, count) = anchor_at(&lines, &added, 1);
+        assert_eq!(locate(old, &anchor, count), Some((2, 2)));
         let moved = format!("one\ntwo\nthree\n{old}tail\n");
-        let at = locate(&moved, &anchor, count).expect("found after the move");
-        assert_eq!(at, (5, 7));
-        assert_eq!(locate(old, &anchor, count), Some((2, 4)));
-        // Same break, same key, wherever it sits; another operator is another key.
+        assert_eq!(locate(&moved, &anchor, count), Some((5, 5)));
+        let edited = "head\nextra\nif  a == b {\n  go2()\n}\n";
+        assert_eq!(locate(edited, &anchor, count), Some((3, 3)));
+        // Same break, same key, wherever it sits; another operator, path or
+        // occurrence is another key.
         assert_eq!(
             survivor_id("src/a", &anchor, "== → !=", 0),
             survivor_id("src/a", &anchor, "== → !=", 0)
@@ -721,21 +702,13 @@ mod tests {
             survivor_id("src/a", &anchor, "== → !=", 0),
             survivor_id("src/b", &anchor, "== → !=", 0)
         );
-        // Whitespace is not part of the text.
-        assert_eq!(locate("if  a == b {\n go()\n}\n", &anchor, 3), Some((1, 3)));
-        assert_eq!(locate("nothing here\n", &anchor, count), None);
-    }
-
-    #[test]
-    fn an_anchor_stays_inside_its_hunk() {
-        let lines = ["old", "new a", "new b", "old"];
-        let added = [false, true, true, false];
-        let alone = anchor_at(&lines, &added, 1);
-        assert_eq!(alone.1, 2);
         assert_ne!(
-            alone,
-            anchor_at(&["old", "new a", "old"], &[false, true, false], 1)
+            survivor_id("src/a", &anchor, "== → !=", 0),
+            survivor_id("src/a", &anchor, "== → !=", 1)
         );
+        // Editing the line itself is a different break, and a deleted one is gone.
+        assert_ne!(anchor_of("if a == c {").0, anchor);
+        assert_eq!(locate("nothing here\n", &anchor, count), None);
     }
 
     #[test]
