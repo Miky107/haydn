@@ -58,6 +58,7 @@ HOSTS = {
         "manifests": [".claude-plugin/plugin.json"],
         "extra": {"hooks/hooks.json": "hooks/hooks.json"},
         "asks": True,
+        "reads": True,
     },
     "cursor": {
         "output": "cursor/haydn",
@@ -279,6 +280,9 @@ def package(host, output, binaries, cargo_options, bundle=True, checksums=None):
         target = (destination / relative).resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(SOURCE / source, target)
+        if not spec.get("reads") and source == "hooks/hooks.json":
+            # Only a host whose read tool reports finished reads announces them (ADR 0094).
+            target.write_text(target.read_text().replace(" --reads\"", "\""))
         if spec.get("asks") and source == "hooks/hooks.json":
             # This host can ask the user to confirm a command; others deny it.
             text = target.read_text().replace("hook pre-tool-use\"", "hook pre-tool-use --ask\"")
