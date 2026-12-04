@@ -16,7 +16,7 @@ use super::session::{binds, binds_at};
 use super::*;
 use crate::detect::{
     self, Binding, CriterionFacts, Decision, Detector, EntryKind, Event, FailedAttempt,
-    Observation, RunFacts, Situation, Verdict,
+    Observation, RulingSource, RunFacts, Situation, Verdict,
 };
 use crate::worktree::Checkout;
 
@@ -482,13 +482,20 @@ pub fn record_report(
 /// One entry of the run journal.
 pub struct LogEntry {
     pub kind: EntryKind,
-    pub text: String,
+    /// The entry; a ruling has none, because its words are the user's.
+    pub text: Option<String>,
     /// Why, for a decision.
     pub because: Option<String>,
     /// The alternative a decision did not take.
     pub instead: Option<String>,
     /// A label the run graph's slots and receipts name (ADR 0077).
     pub tag: Option<String>,
+    /// The criterion a hypothesis expects to move.
+    pub criterion: Option<String>,
+    /// The hypothesis a decision keeps.
+    pub hypothesis: Option<String>,
+    /// Quote the user's last turn as a ruling.
+    pub quote_last_user_turn: bool,
 }
 
 /// Where an entry was filed.
@@ -499,6 +506,12 @@ pub struct Logged {
     /// `run` when a run is bound, else `checkout`.
     pub filed_under: &'static str,
     pub run_id: Option<String>,
+    /// The identifier a hypothesis was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The user's words a ruling quotes, as recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quoted: Option<String>,
 }
 
 fn clean(text: &str, limit: usize) -> Option<String> {
@@ -521,7 +534,7 @@ pub fn record_log(
     working_tree: &dyn Fn(&Path) -> Option<String>,
 ) -> Result<Logged> {
     const LIMIT: &str = "an entry, its reason and its alternative each take 1 to 500 characters, without control characters";
-    let text = clean(&entry.text, 500).ok_or(LIMIT)?;
+    let kind = entry.kind;
     let optional = |value: Option<&str>| -> Result<Option<String>> {
         value
             .map(|value| clean(value, 500).ok_or(LIMIT))
@@ -537,11 +550,31 @@ pub fn record_log(
         }
         None => None,
     };
-    if entry.kind == EntryKind::Decision && because.is_none() {
+    let criterion = optional(entry.criterion.as_deref())?;
+    let hypothesis = optional(entry.hypothesis.as_deref())?;
+    if kind == EntryKind::Ruling {
+        if entry.text.is_some() || !entry.quote_last_user_turn {
+            return Err("a ruling is the user's own words: use `--kind ruling --quote-last-user-turn` without text, and Haydn copies the user's last turn from the hook record".into());
+        }
+    } else if entry.quote_last_user_turn {
+        return Err("`--quote-last-user-turn` applies to `--kind ruling`".into());
+    }
+    let text = match (&entry.text, kind) {
+        (_, EntryKind::Ruling) => None,
+        (Some(text), _) => Some(clean(text, 500).ok_or(LIMIT)?),
+        (None, _) => return Err("an entry needs its text".into()),
+    };
+    if kind == EntryKind::Decision && because.is_none() {
         return Err("a decision needs its reason: add `--because \"why\"`".into());
     }
-    if entry.kind != EntryKind::Decision && (because.is_some() || instead.is_some()) {
+    if !matches!(kind, EntryKind::Decision) && (because.is_some() || instead.is_some()) {
         return Err("`--because` and `--instead` apply to `--kind decision`".into());
+    }
+    if kind != EntryKind::Decision && hypothesis.is_some() {
+        return Err("`--hypothesis` applies to `--kind decision`".into());
+    }
+    if kind != EntryKind::Hypothesis && criterion.is_some() {
+        return Err("`--criterion` applies to `--kind hypothesis`".into());
     }
     let repository = context.repositories.open(directory).ok();
     let repo = repository
@@ -554,54 +587,131 @@ pub fn record_log(
         }
         None => None,
     };
-    let held = match &run {
-        Some(id) => {
-            Some(super::load_run(context.store.read()?.as_ref(), id)?.ok_or("unknown run")?)
-        }
-        None => None,
-    };
+    let needs_run = matches!(kind, EntryKind::Hypothesis | EntryKind::Ruling)
+        || (kind == EntryKind::Decision && hypothesis.is_some());
+    if needs_run && run.is_none() {
+        return Err("a hypothesis, a ruling and a decision that keeps a hypothesis belong to a run; open one with `start`".into());
+    }
+    let tx = context.store.begin()?;
+    let mut loaded = None;
+    if let Some(id) = &run {
+        loaded = Some(load_run(tx.as_ref(), id)?.ok_or("unknown run")?);
+    }
     let tree = repository
         .as_ref()
         .and_then(|repository| working_tree(repository.root()));
     let commit = repository
         .as_ref()
         .and_then(|repository| repository.head().ok().flatten());
-    let attached = super::trail::attach(held.as_ref(), commit, tree.as_deref());
-    let tx = context.store.begin()?;
-    if let Some(id) = &run
-        && tx.run_state(id)?.is_none()
-    {
-        return Err("unknown run".into());
-    }
+    let attached = super::trail::attach(loaded.as_ref(), commit, tree.as_deref());
+    let now = context.clock.now_ms();
+    let mut id = None;
+    let mut quoted = None;
+    let (key, observation) = match kind {
+        EntryKind::Hypothesis => {
+            let run = loaded.as_ref().expect("a run is required above");
+            if let Some(name) = &criterion
+                && super::criteria::check_of(run, name).is_none()
+            {
+                return Err(format!(
+                    "{name} is not an open criterion with a check; add it with `criterion add`"
+                )
+                .into());
+            }
+            if tree.is_none() {
+                return Err(
+                    "the working tree could not be read, so the hypothesis has no starting point"
+                        .into(),
+                );
+            }
+            let (held, _) = super::hypotheses::recorded(tx.as_ref(), &run.id)?;
+            let name = format!("H{}", held.len() + 1);
+            id = Some(name.clone());
+            (
+                format!("hypothesis:{name}"),
+                Observation::Hypothesis {
+                    id: name,
+                    text: text.clone().unwrap_or_default(),
+                    criterion,
+                    attempts: Some(u32::try_from(run.attempts.len()).unwrap_or(u32::MAX)),
+                },
+            )
+        }
+        EntryKind::Ruling => {
+            let run = loaded.as_ref().expect("a run is required above");
+            let turn = tx
+                .session_events(None, Some(&run.id), None)?
+                .into_iter()
+                .rev()
+                .find(|record| {
+                    record.run_id.as_deref() == Some(run.id.as_str())
+                        && matches!(record.event.observation, Observation::UserTurn { .. })
+                })
+                .ok_or(
+                    "no user turn is recorded for this run; the host's prompt hook records it",
+                )?;
+            let Observation::UserTurn { text } = turn.event.observation else {
+                unreachable!("filtered above")
+            };
+            if text.is_empty() {
+                return Err("the user's last turn is too long to quote".into());
+            }
+            quoted = Some(text.clone());
+            (
+                format!("ruling:{}", turn.event.at_ms),
+                Observation::Ruling {
+                    text,
+                    source: RulingSource::Marked,
+                    asked: None,
+                },
+            )
+        }
+        _ => {
+            if let (Some(name), Some(run)) = (&hypothesis, &loaded) {
+                let (held, _) = super::hypotheses::recorded(tx.as_ref(), &run.id)?;
+                if !held.iter().any(|known| &known.id == name) {
+                    return Err(format!("the run has no hypothesis {name}").into());
+                }
+            }
+            let text = text.clone().unwrap_or_default();
+            (
+                format!(
+                    "journal:{}:{}:{}:{text}",
+                    kind.as_str(),
+                    run.as_deref().or(repo.as_deref()).unwrap_or_default(),
+                    tag.as_deref().unwrap_or_default()
+                ),
+                Observation::Journal {
+                    entry: kind,
+                    text,
+                    because,
+                    instead,
+                    attached,
+                    tag,
+                    hypothesis,
+                },
+            )
+        }
+    };
     tx.save_session_event(&SessionRecord {
-        key: format!(
-            "journal:{}:{}:{}:{text}",
-            entry.kind.as_str(),
-            run.as_deref().or(repo.as_deref()).unwrap_or_default(),
-            tag.as_deref().unwrap_or_default()
-        ),
+        key,
         session: String::new(),
         run_id: run.clone(),
         event: Event {
-            observation: Observation::Journal {
-                entry: entry.kind,
-                text,
-                because,
-                instead,
-                attached,
-                tag,
-            },
+            observation,
             repo,
             tree,
-            at_ms: context.clock.now_ms(),
+            at_ms: now,
         },
     })?;
     tx.commit()?;
     Ok(Logged {
         recorded: true,
-        kind: entry.kind.as_str(),
+        kind: kind.as_str(),
         filed_under: if run.is_some() { "run" } else { "checkout" },
         run_id: run,
+        id,
+        quoted,
     })
 }
 
@@ -617,6 +727,7 @@ pub(super) fn journal(records: &dyn Records, run: &str) -> Result<String> {
             text,
             because,
             instead,
+            hypothesis,
             ..
         } = record.event.observation
         else {
@@ -629,9 +740,10 @@ pub(super) fn journal(records: &dyn Records, run: &str) -> Result<String> {
             let because = because.unwrap_or_default();
             let instead =
                 instead.map_or_else(String::new, |other| format!(" Instead of: {other}."));
+            let keeps = hypothesis.map_or_else(String::new, |id| format!(" Keeps {id}."));
             writeln!(
                 decided,
-                "- {text} — because {}.{instead}",
+                "- {text} — because {}.{instead}{keeps}",
                 because.trim_end_matches('.')
             )?;
         } else {

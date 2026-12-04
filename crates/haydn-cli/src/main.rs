@@ -487,10 +487,13 @@ enum Command {
         format: TrailKind,
     },
     /// Write an entry to the run's journal, which the report shows. A
-    /// decision is a reversible choice made instead of asking the user.
+    /// decision is a reversible choice made instead of asking the user. A
+    /// hypothesis says what the next unit of work should improve; Haydn
+    /// closes it from the receipts that follow. A ruling quotes the user's
+    /// last turn, which Haydn copies itself.
     Log {
-        /// The entry.
-        text: String,
+        /// The entry; a ruling takes none.
+        text: Option<String>,
         #[arg(long, value_enum, default_value_t = LogKind::Note)]
         kind: LogKind,
         /// Why the choice was made; for a decision.
@@ -502,6 +505,16 @@ enum Command {
         /// A label a run graph slot or receipt names, such as `intent:C1`.
         #[arg(long)]
         tag: Option<String>,
+        /// The criterion whose check should move; for a hypothesis. The
+        /// run's checks when omitted.
+        #[arg(long)]
+        criterion: Option<String>,
+        /// The hypothesis the decision keeps despite its receipts.
+        #[arg(long)]
+        hypothesis: Option<String>,
+        /// Quote the user's last turn as a ruling, in the user's words.
+        #[arg(long)]
+        quote_last_user_turn: bool,
         #[arg(long)]
         store: Option<PathBuf>,
         /// The run; the open one bound to this checkout and branch when
@@ -1522,6 +1535,8 @@ enum LogKind {
     Note,
     Decision,
     Finding,
+    Hypothesis,
+    Ruling,
 }
 
 impl From<LogKind> for haydn_core::detect::EntryKind {
@@ -1530,6 +1545,8 @@ impl From<LogKind> for haydn_core::detect::EntryKind {
             LogKind::Note => Self::Note,
             LogKind::Decision => Self::Decision,
             LogKind::Finding => Self::Finding,
+            LogKind::Hypothesis => Self::Hypothesis,
+            LogKind::Ruling => Self::Ruling,
         }
     }
 }
@@ -4142,13 +4159,17 @@ fn run(cli: Cli) -> Result<()> {
             because,
             instead,
             tag,
+            criterion,
+            hypothesis,
+            quote_last_user_turn,
             store,
             run,
         } => {
             let records = run_store(store)?;
+            let here = std::env::current_dir()?;
             emit(&coordinator::record_log(
                 run_context(&records)?,
-                &std::env::current_dir()?,
+                &here,
                 run,
                 coordinator::LogEntry {
                     kind: kind.into(),
@@ -4156,6 +4177,9 @@ fn run(cli: Cli) -> Result<()> {
                     because,
                     instead,
                     tag,
+                    criterion,
+                    hypothesis,
+                    quote_last_user_turn,
                 },
                 &|directory| git::snapshot_working_tree(directory).ok(),
             )?)

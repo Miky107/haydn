@@ -380,6 +380,29 @@ pub(super) fn any_open(run: &Run) -> bool {
         .any(|criterion| criterion.dropped.is_none())
 }
 
+/// The check that proves the open criterion `id`: its verifier and case.
+pub(super) fn check_of<'a>(run: &'a Run, id: &str) -> Option<(&'a str, Option<&'a str>)> {
+    run.criteria
+        .iter()
+        .find(|criterion| criterion.id == id && criterion.dropped.is_none())
+        .and_then(|criterion| match &criterion.proof {
+            Proof::Check { verifier, case, .. } => Some((verifier.as_str(), case.as_deref())),
+            Proof::Attestation { .. } => None,
+        })
+}
+
+/// The checks the open criteria are proved by, with their cases.
+pub(super) fn checks(run: &Run) -> Vec<(&str, Option<&str>)> {
+    run.criteria
+        .iter()
+        .filter(|criterion| criterion.dropped.is_none())
+        .filter_map(|criterion| match &criterion.proof {
+            Proof::Check { verifier, case, .. } => Some((verifier.as_str(), case.as_deref())),
+            Proof::Attestation { .. } => None,
+        })
+        .collect()
+}
+
 /// The verifiers the open criteria are proved by.
 pub(super) fn verifiers(run: &Run) -> Vec<&str> {
     let mut found: Vec<&str> = run

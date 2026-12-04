@@ -283,6 +283,9 @@ pub fn hint(reason: &str) -> &'static str {
         "perf_not_measured" => {
             "A perf change needs a baseline-versus-candidate measurement: `haydn performance record` for both roles, or the same check run twice on each tree."
         }
+        "hypothesis_unresolved" => {
+            "A hypothesis has no receipt after it, or its receipts show no progress or a regression; revert its changes, or log a decision that keeps it with `--hypothesis ID`."
+        }
         "oneliner_too_large" => {
             "A oneliner changes one file and a few lines; the blocker says how far this one goes."
         }

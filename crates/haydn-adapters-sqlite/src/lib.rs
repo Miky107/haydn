@@ -726,6 +726,15 @@ impl Transaction for Session {
         Ok(changed > 0)
     }
 
+    fn replace_session_event(&self, record: &SessionRecord) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM session_events WHERE session=?1 AND key=?2",
+            params![record.session, record.key],
+        )?;
+        self.save_session_event(record)?;
+        Ok(())
+    }
+
     fn prune_session_events(&self, before_ms: u64) -> Result<()> {
         self.0.execute(
             "DELETE FROM session_events WHERE recorded_ms < ?1 AND run_id IS NULL",

@@ -341,6 +341,15 @@ impl Transaction for Session {
         Ok(true)
     }
 
+    fn replace_session_event(&self, record: &super::ports::SessionRecord) -> Result<()> {
+        let mut tables = self.tables.borrow_mut();
+        tables
+            .session_events
+            .retain(|held| !(held.session == record.session && held.key == record.key));
+        tables.session_events.push(record.clone());
+        Ok(())
+    }
+
     fn prune_session_events(&self, before_ms: u64) -> Result<()> {
         self.tables
             .borrow_mut()

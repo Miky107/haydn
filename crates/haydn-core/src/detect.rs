@@ -74,6 +74,10 @@ pub enum EntryKind {
     Decision,
     /// Something the agent found out.
     Finding,
+    /// What a unit of work is expected to improve, before it is done (ADR 0079).
+    Hypothesis,
+    /// A human ruling, in the user's own words (ADR 0079).
+    Ruling,
 }
 
 impl EntryKind {
@@ -82,6 +86,27 @@ impl EntryKind {
             Self::Note => "note",
             Self::Decision => "decision",
             Self::Finding => "finding",
+            Self::Hypothesis => "hypothesis",
+            Self::Ruling => "ruling",
+        }
+    }
+}
+
+/// How a ruling came to be recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RulingSource {
+    /// The user's answer to a request of Haydn's, copied by a hook.
+    Approval,
+    /// A turn the agent marked as a ruling; Haydn copied the words.
+    Marked,
+}
+
+impl RulingSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approval => "approval",
+            Self::Marked => "marked",
         }
     }
 }
@@ -178,6 +203,33 @@ pub enum Observation {
         /// A label the run graph's slots and receipts name (ADR 0077).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tag: Option<String>,
+        /// The hypothesis a decision keeps despite its receipts (ADR 0079).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hypothesis: Option<String>,
+    },
+    /// What a unit of work is expected to improve, registered before it;
+    /// the event's tree is the working tree then (ADR 0079).
+    Hypothesis {
+        id: String,
+        text: String,
+        /// The criterion whose check should move; the run's checks when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        criterion: Option<String>,
+        /// How many attempts the run held then: its own clock, which orders
+        /// the receipts before the hypothesis from those after it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempts: Option<u32>,
+    },
+    /// The user's last turn in this context, copied by a hook and replaced by
+    /// the next one; an empty text stands for a turn too long to keep.
+    UserTurn { text: String },
+    /// A human ruling, quoted from the user and never from the agent.
+    Ruling {
+        text: String,
+        source: RulingSource,
+        /// The question a ruling answered, when the host reported one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<String>,
     },
     /// A check finished on the event's tree. The attempt holds the receipt
     /// and the result; the event puts it in time for the trail.
@@ -200,6 +252,9 @@ impl Observation {
             Self::Report => "report",
             Self::Journal { .. } => "journal",
             Self::Check { .. } => "check",
+            Self::Hypothesis { .. } => "hypothesis",
+            Self::UserTurn { .. } => "user_turn",
+            Self::Ruling { .. } => "ruling",
             Self::Decision { .. } => "decision",
             Self::Answers => "answers",
             Self::Model { .. } => "model",
@@ -1154,6 +1209,7 @@ mod tests {
                 instead: None,
                 attached: Attached::default(),
                 tag: None,
+                hypothesis: None,
             }),
         ];
         assert!(unrecorded_choice(&situation, &recorded, reply).allows());
@@ -1167,6 +1223,7 @@ mod tests {
                 instead: None,
                 attached: Attached::default(),
                 tag: None,
+                hypothesis: None,
             }),
         ];
         assert!(!unrecorded_choice(&situation, &noted, reply).allows());
@@ -1195,6 +1252,7 @@ mod tests {
                 instead: None,
                 attached: Attached::default(),
                 tag: None,
+                hypothesis: None,
             }),
         ];
         assert!(pending_reminders(&answered).iter().all(Verdict::allows));
@@ -1254,6 +1312,7 @@ mod tests {
                     result: Some(CheckResult::Passed),
                 },
                 tag: None,
+                hypothesis: None,
             },
             Observation::Check {
                 verifier: "unit".to_owned(),

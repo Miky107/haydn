@@ -152,7 +152,8 @@ pub(super) fn hold(context: RunContext<'_>, directory: &Path) -> Result<Held> {
                 continue;
             }
             if renamed(repository.as_ref(), bound, &here) {
-                held.bound.push((run.id.clone(), Why::Renamed(bound.branch.clone())));
+                held.bound
+                    .push((run.id.clone(), Why::Renamed(bound.branch.clone())));
                 continue;
             }
         }
@@ -181,11 +182,7 @@ fn renamed(repository: &dyn RepositoryView, bound: &Checkout, here: &Checkout) -
 }
 
 /// The run a command in `directory` means, or why none is.
-pub(super) fn resolve(
-    context: RunContext<'_>,
-    directory: &Path,
-    reading: bool,
-) -> Result<String> {
+pub(super) fn resolve(context: RunContext<'_>, directory: &Path, reading: bool) -> Result<String> {
     let none = "no run is open for this checkout and branch; open one with `start`";
     if !context.store.exists() {
         return Err(none.into());

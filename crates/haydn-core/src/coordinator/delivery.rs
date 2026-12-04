@@ -179,7 +179,10 @@ pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
         "external_approvals" | "external_checks" => Some(GateClass::ExternalApprovals),
         "delivery_policy" | "target" | "policy" | "task_revision" => None,
         _ if requirement.starts_with("finding:") => Some(GateClass::Findings),
-        _ if requirement.starts_with("criterion:") || requirement.starts_with("kind:") => {
+        _ if requirement.starts_with("criterion:")
+            || requirement.starts_with("kind:")
+            || requirement.starts_with("hypothesis:") =>
+        {
             Some(GateClass::Criteria)
         }
         _ if requirement.starts_with("ratchet:") => Some(GateClass::Verification),
@@ -291,7 +294,23 @@ pub(super) fn delivery_evidence_held(
     subject: &str,
 ) -> Result<DeliveryEvidence> {
     let mut evidence = delivery_evidence(repositories, run, subject)?;
+    // Hypotheses live in the run's journal, which the run's state does not
+    // hold, so they join the blockers here, where the records are at hand.
+    let repository = repository_for_run(repositories, run)?;
+    let unresolved =
+        super::hypotheses::unmet(records, repository.as_ref(), run, &evidence.subject)?;
     let held = super::report_gate::ratchet(records, run, &evidence.subject)?;
+    if !unresolved.is_empty() {
+        for (requirement, reason, hint) in unresolved {
+            evidence.blockers.push(DeliveryBlocker {
+                requirement,
+                reason: reason.to_owned(),
+                hint,
+                isolation: None,
+            });
+        }
+        evidence.apply_gates(run);
+    }
     if !held.is_empty() {
         for (verifier, worse) in held {
             evidence.blockers.push(DeliveryBlocker {

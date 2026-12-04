@@ -167,6 +167,19 @@ pub(super) fn latest<'a>(run: &'a Run, verifier: &str, subject: &str) -> Option<
         .find(|gate| gate.verifier == verifier && gate.subject == subject)
 }
 
+/// What the report of `verifier` on `subject` shows against the run's base,
+/// as a count of what got better and whether anything got worse; `None`
+/// when it was not compared.
+pub(super) fn movement(run: &Run, verifier: &str, subject: &str) -> Option<(usize, bool)> {
+    let gate = latest(run, verifier, subject)?;
+    let GateResult::Compared { evaluation } = &gate.result else {
+        return None;
+    };
+    let better = &evaluation.improved;
+    let counted = better.units_improved + better.results_fixed + better.cases_fixed;
+    Some((counted + better.worst_touched.len(), evaluation.regression))
+}
+
 fn waived(run: &Run, verifier: &str, debt: &Debt) -> bool {
     run.report_waivers.iter().any(|waiver| {
         waiver.verifier == verifier && waiver.debt == debt.id && waiver.value == debt.value

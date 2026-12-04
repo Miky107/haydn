@@ -196,6 +196,9 @@ pub trait Transaction: Records {
     fn save_compaction(&self, run: &str, recorded_ms: u64) -> Result<()>;
     /// Record an observation once per session and key; `false` when it was already there.
     fn save_session_event(&self, record: &SessionRecord) -> Result<bool>;
+    /// Record an observation, replacing the one held for the same session
+    /// and key.
+    fn replace_session_event(&self, record: &SessionRecord) -> Result<()>;
     /// Forget unbound observations recorded before `before_ms`.
     fn prune_session_events(&self, before_ms: u64) -> Result<()>;
     /// Insert an approval request, or replace the one with its identifier.
