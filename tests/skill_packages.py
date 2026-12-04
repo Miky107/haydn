@@ -184,5 +184,48 @@ class SizeTests(unittest.TestCase):
             self.assertIsNone(validator.baseline("plugin/skills.toml"))
 
 
+class WarningTests(unittest.TestCase):
+    """Warnings never fail the build (ADR 0102); they name what to look at."""
+
+    def test_a_skill_larger_than_what_the_host_keeps_at_compaction_warns(self):
+        large = "x" * (validator.COMPACTION_TOKENS["claude"] * validator.CHARACTERS_PER_TOKEN + 8)
+        self.assertIn("keeps the first 5000", validator.compaction_warning("claude", "big", large))
+        self.assertIsNone(validator.compaction_warning("claude", "ok", "short"))
+        self.assertIsNone(validator.compaction_warning("codex", "big", large), "no documented value")
+
+    def test_no_packaged_skill_exceeds_the_claude_compaction_budget_today(self):
+        for name in SOURCE_SKILLS:
+            text = (ROOT / "plugin/skills" / name / "SKILL.md").read_text()
+            self.assertIsNone(validator.compaction_warning("claude", name, text), name)
+
+    def test_a_tool_another_host_has_is_flagged_where_the_host_lacks_it(self):
+        text = "Ask with AskUserQuestion, then edit with apply_patch."
+        self.assertEqual(validator.foreign_tools("codex", text), ["AskUserQuestion"])
+        self.assertEqual(validator.foreign_tools("claude", text), ["apply_patch"])
+        self.assertEqual(validator.foreign_tools("agents", text), ["AskUserQuestion", "apply_patch"])
+        self.assertEqual(validator.foreign_tools("claude", "Read the file with your own tools."), [])
+
+    def test_the_skill_set_names_no_foreign_tool_today(self):
+        for host in validator.HOST_TOOLS:
+            for name in SOURCE_SKILLS:
+                text = (ROOT / "plugin/skills" / name / "SKILL.md").read_text()
+                self.assertEqual(validator.foreign_tools(host, text), [], f"{host} {name}")
+
+    def test_descriptions_that_share_most_of_their_words_collide(self):
+        same = {"a": "Investigate how and why code behaves from pinned sources.",
+                "b": "Investigate how code behaves and why, from pinned sources.",
+                "c": "Render invoices as documents for accountants."}
+        found = validator.description_overlaps(same)
+        self.assertEqual([(left, right) for _, left, right in found], [("a", "b")])
+        self.assertGreater(found[0][0], validator.OVERLAP_THRESHOLD)
+
+    def test_the_current_descriptions_raise_no_overlap_warning(self):
+        descriptions = {}
+        for name in SOURCE_SKILLS:
+            fields, _ = validator.frontmatter(ROOT / "plugin/skills" / name / "SKILL.md")
+            descriptions[name] = fields["description"]
+        self.assertEqual(validator.description_overlaps(descriptions), [])
+
+
 if __name__ == "__main__":
     unittest.main()

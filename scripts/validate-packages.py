@@ -76,6 +76,37 @@ REFERENCE_LINK = re.compile(r"\]\((references/[^\s)]*)\)")
 REFERENCE_FILE = re.compile(r"references/[A-Za-z0-9_-]+\.md")
 # What a host should load at once, with a method skill's playbooks included.
 PACKAGED_LINES = 500
+# Warnings (ADR 0102): size and trigger hygiene that never fails the build,
+# like the size table. They print at the end and are collected in WARNINGS.
+WARNINGS = []
+# What a host keeps of one skill when it compacts the conversation, in tokens.
+# Claude Code re-attaches the first 5,000 tokens of the most recent invocation
+# of each skill (https://code.claude.com/docs/en/skills, "Skill content
+# lifecycle"). A host absent here has no documented value and is not checked.
+COMPACTION_TOKENS = {"claude": 5000}
+# Tokens are estimated from characters; four per token is the usual rule of thumb.
+CHARACTERS_PER_TOKEN = 4
+# Tool names that belong to some host and to no other: a skill packaged for a
+# host should not name another's. The names are minimum sets, taken from each
+# host's tool documentation; `agents` is the generic package and names none.
+HOST_TOOLS = {
+    "claude": {"AskUserQuestion", "TodoWrite", "NotebookEdit", "WebFetch", "WebSearch", "MultiEdit",
+               "ExitPlanMode"},
+    "codex": {"apply_patch", "update_plan", "request_user_input"},
+    "cursor": {"WebSearch", "WebFetch"},
+    "omp": {"todo_write", "ask_user_question", "web_fetch"},
+    "opencode": {"apply_patch", "todo_write", "web_fetch"},
+    "agents": set(),
+}
+# Two skill descriptions whose normalized word sets overlap more than this
+# (Jaccard) compete for the same triggers. The set today peaks at 0.29
+# (principle-research-first and research); 0.35 leaves room above that.
+OVERLAP_THRESHOLD = 0.35
+STOP_WORDS = frozenset(
+    "a an the and or of to in on for with from by at as is are be it its this that these those use when asks "
+    "ask any not no into than then so if but about over via per each such can may will do does done only also "
+    "their them they you your we our my me i which who what how why where there here has have had was were been "
+    "being up out off s".split())
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 FLAG = re.compile(r"(?<![\w-])--([a-z][a-z0-9-]*)")
 WORD = re.compile(r"[a-z][a-z-]*")
@@ -347,6 +378,48 @@ def check_skills(budget, skills, allowed=frozenset()):
     return listing, rows
 
 
+def warn(message):
+    WARNINGS.append(message)
+
+
+def compaction_warning(host, name, text):
+    """A warning when a packaged SKILL.md is larger than what `host` keeps of
+    a skill at compaction, or None. Hosts without a documented value pass."""
+    limit = COMPACTION_TOKENS.get(host)
+    tokens = len(text) // CHARACTERS_PER_TOKEN
+    if limit is None or tokens <= limit:
+        return None
+    return (f"{host}: {name}/SKILL.md is about {tokens} tokens; {host} keeps the first {limit} of a skill "
+            "when it compacts, so the rest is lost mid-session")
+
+
+def foreign_tools(host, text):
+    """The tool names `text` uses that another host has and `host` lacks."""
+    known = set().union(*HOST_TOOLS.values())
+    named = {token for token in re.findall(r"[A-Za-z_]+", text) if token in known}
+    return sorted(named - HOST_TOOLS[host])
+
+
+def description_words(description):
+    return {word for word in re.findall(r"[a-z0-9]+", description.lower())
+            if word not in STOP_WORDS and len(word) > 1}
+
+
+def description_overlaps(descriptions, threshold=OVERLAP_THRESHOLD):
+    """Pairs of skills, with their Jaccard overlap, whose descriptions share
+    more than `threshold` of their normalized words; the strongest first."""
+    words = {name: description_words(text) for name, text in descriptions.items()}
+    pairs = []
+    names = sorted(words)
+    for index, left in enumerate(names):
+        for right in names[index + 1:]:
+            union = words[left] | words[right]
+            score = len(words[left] & words[right]) / len(union) if union else 0.0
+            if score > threshold:
+                pairs.append((score, left, right))
+    return sorted(pairs, reverse=True)
+
+
 def role_bodies():
     """Each shared role's name and body, checking its frontmatter."""
     shared = json.loads((SOURCE / "agents/roles.hosts.json").read_text())
@@ -510,6 +583,10 @@ def check_package(host, package, version, roles, identities):
         body = (skill / "SKILL.md").read_text()
         lines = len(body.splitlines())
         require(lines <= PACKAGED_LINES, f"{host}: {skill.name}/SKILL.md has {lines} lines; keep it under {PACKAGED_LINES}")
+        if message := compaction_warning(host, skill.name, body):
+            warn(message)
+        for tool in foreign_tools(host, body):
+            warn(f"{host}: {skill.name}/SKILL.md names the tool {tool}, which {host} does not have")
         if not (skill / "scripts").exists():
             require("scripts/haydn" not in body, f"{host}: {skill.name} calls scripts/haydn but lacks it")
             continue
@@ -637,11 +714,18 @@ def main():
     check_core()
     version, roles, listing, rows = check_source(binary)
     print("\n".join(size_table(rows)))
+    descriptions = {name: frontmatter(SOURCE / f"skills/{name}/SKILL.md")[0]["description"]
+                    for name in skill_manifest()[1]}
+    for score, left, right in description_overlaps(descriptions):
+        warn(f"descriptions of {left} and {right} overlap {score:.2f} (above {OVERLAP_THRESHOLD}); "
+             "the trigger evals decide whether they collide")
     print(f"listing {listing} of {skill_manifest()[0]['listing']} characters")
     found = check_packages(Path(args.dist), version, roles)
     if args.marketplace:
         check_marketplace(Path(args.marketplace), version, roles)
         found.append("marketplace")
+    for message in WARNINGS:
+        print(f"warning: {message}", file=sys.stderr)
     print(f"Verified the core boundary, the plugin source ({listing} characters of skill listing), "
           f"and {len(found)} package(s): {', '.join(found) or 'none'}.")
 
