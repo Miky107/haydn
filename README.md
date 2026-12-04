@@ -16,7 +16,7 @@ _Conduct the change. Prove it. Deliver it._
 
 A coding agent reasons well, but it still infers many things it should look up. It guesses which tests apply, recalls a file from an earlier read, judges whether a diff touched a contract, and reports a verification it never ran. **Haydn replaces those guesses with commands that return facts.**
 
-Haydn is a local CLI plus a plugin. The CLI computes answers from exact Git trees: the rules and verifiers a repository declares, what changed between two trees, which functions and callers a change affects, what an isolated verifier observed, and whether a candidate meets its delivery requirements. The plugin's skills tell the agent when to call each command. The model keeps the judgment, and Haydn supplies the evidence.
+Haydn is a local CLI plus a plugin. The CLI computes answers from exact Git trees: the rules and verifiers a repository declares, what changed between two trees, what an isolated verifier observed, and whether a candidate meets its delivery requirements. The plugin's skills tell the agent when to call each command. The model keeps the judgment, and Haydn supplies the evidence.
 
 The core knows nothing about models or hosts. One plugin source is packaged for Claude Code, Codex, Cursor, OpenCode, Oh My Pi, and any agent that reads `.agents/skills`.
 
@@ -25,10 +25,8 @@ The core knows nothing about models or hosts. One plugin source is packaged for 
 | Your request | What Haydn establishes |
 | :--- | :--- |
 | “What do I have to run before this is done?” | The verifiers and rules this repository declares for the touched paths, read from the pinned policy tree. |
-| “Review this branch.” | Tree IDs for base and candidate, the changed functions and callers, and review findings whose cited lines are checked against those trees. |
+| “Review this branch.” | Tree IDs for base and candidate, and review findings whose cited lines are checked against those trees. |
 | “Did the tests pass?” | A receipt from an approved runner in an isolated container, tied to the exact candidate tree, or a recorded refusal. |
-| “Is this getting more complex?” | Per-function complexity changes between two trees, with coverage gaps for unsupported languages. |
-| “Did this change weaken a test?” | Every change between the two trees that touches what verifies it: tests, expected outputs, policy, pipeline and environment. |
 | “Don't forget requirement X.” | An acceptance criterion on the run, which holds delivery until a check or a person shows it on that exact tree. |
 | “Get an independent review.” | A pinned packet for a fresh reviewer that has none of the implementer's reasoning, validated on return. |
 | “Can we ship it?” | The delivery requirements still open for that candidate, so the operator records delivery only when they are met. |
@@ -46,7 +44,7 @@ The core knows nothing about models or hosts. One plugin source is packaged for 
 1. **Discover.** Read the repository's own rules, verifiers, and instruction files from a pinned policy tree.
 2. **Pin.** Resolve refs once to Git tree IDs, so every later fact refers to the same content.
 3. **Verify.** Reserve a declared verifier. The operator approves the runner, and Haydn launches it in isolation and records a receipt.
-4. **Review.** Compute structural and complexity facts, write findings, and validate each cited location against the trees. Optionally hand a released packet to an independent reviewer.
+4. **Review.** Write findings and validate each cited location against the trees. Optionally hand a released packet to an independent reviewer.
 5. **Deliver.** Compare the evidence with the run's requirements. The operator records delivery at an interactive terminal.
 
 Every command prints one JSON document. A refusal is evidence, not an obstacle: the skills tell the agent to report it, not to retry with different inputs. Decisions that grant authority, such as approving a runner, revising scope, attesting a review, or delivering, are operator commands that ask for confirmation at a terminal. The agent shows you the exact command and waits.
@@ -174,18 +172,17 @@ Set `HAYDN_BIN` to make every skill use another `haydn` executable.
 
 ### From source
 
-You need Rust (edition 2024) and Go 1.27.4 for the bundled complexity
-providers. `scripts/package.py HOST` builds a package with the executables in
-`libexec/`, which the wrapper prefers over any download:
+You need Rust (edition 2024). `scripts/package.py HOST` builds a package with
+the `haydn` executable in `libexec/`, which the wrapper prefers over any
+download:
 
 ```sh
 python3 scripts/package.py claude      # claude, codex, cursor, opencode, omp, agents
 claude --plugin-dir dist/claude/haydn
 ```
 
-Without Go, build the executables yourself and pass the directory that holds
-`haydn`, `haydn-structural`, `haydn-complexity` and `haydn-go-complexity`
-with `--binaries DIR`.
+To package an executable you built yourself, pass the directory that holds
+`haydn` with `--binaries DIR`.
 
 `python3 scripts/package.py marketplace` writes the tree that the release
 workflow publishes on the `marketplace` branch.
@@ -229,8 +226,7 @@ Verification runs best in a local Docker or Podman container with an approved ru
 
 | Component | Purpose |
 | :--- | :--- |
-| **Core** (`crates/`) | Hexagonal Rust workspace. `haydn-core` and `haydn-analysis` hold discovery, pinning, review facts, run state, and verification behind ports, with no knowledge of models or hosts. Adapters (system, SQLite, Git, OCI runtimes, providers) live in the `haydn-adapters-*` crates; `haydn-cli` wires them into the binaries. |
-| **Providers** (`providers/`) | Structural facts (tree-sitter), complexity for Rust, C-family, and Go, and C/C++ definitions through an approved clangd image. |
+| **Core** (`crates/`) | Hexagonal Rust workspace. `haydn-core` holds discovery, pinning, review validation, run state, and verification behind ports, with no knowledge of models, hosts, or programming languages. Adapters (system, SQLite, Git, OCI runtimes) live in the `haydn-adapters-*` crates; `haydn-cli` wires them into the `haydn` binary. |
 | **Plugin** (`plugin/`) | The single source for skills, shared references, the reviewer role, the `scripts/haydn` wrapper, and the host manifests. |
 | **Packaging** (`scripts/package.py`) | One host table that turns the plugin source into each host's layout. |
 | **Design** (`docs/`) | Architecture, workflows, tool contracts, security, validation, and the ADRs. |
@@ -241,19 +237,19 @@ Verification runs best in a local Docker or Podman container with an approved ru
 cargo build --release
 cargo test
 cargo clippy --all-targets -- -D warnings
-python3 scripts/package.py claude             # bundles haydn with its complexity providers
+python3 scripts/package.py claude             # bundles the haydn executable
 python3 scripts/validate-packages.py          # core boundary, plugin source, built packages
 python3 evals/routing.py                      # each request ranks its own skill
 python3 evals/behavior.py                     # real sessions graded from tool calls; spends tokens
 python3 evals/usage.py --since 14d            # how your own agent sessions used Haydn
-for suite in conformance discovery structural complexity dependencies scope_revisions definitions repository_metrics usage_report; do
+for suite in conformance discovery scope_revisions usage_report; do
   HAYDN_TEST_BINARY=dist/claude/haydn/libexec/haydn PYTHONPATH=tests python3 tests/$suite.py
 done
 ```
 
-The suites use the packaged binary because the complexity tests need the providers installed next to it. Tests that launch container verifiers need Docker and a runner (`HAYDN_TEST_RUNNER`) and are skipped without one; `tests/process_runner.py` needs neither; `tests/host_handoff.py` drives installed hosts. See [validation](docs/validation.md).
+The suites run the packaged binary, the one the plugin ships. Tests that launch container verifiers need Docker and a runner (`HAYDN_TEST_RUNNER`) and are skipped without one; `tests/process_runner.py` needs neither; `tests/host_handoff.py` drives installed hosts. See [validation](docs/validation.md).
 
-`validate-packages.py` fails if the core names a coding agent or model vendor, if `haydn-core` or `haydn-analysis` touches the filesystem, processes, or an adapter, or depends on an adapter crate, the CLI, SQLite, or temporary files, if a skill calls a command the CLI does not have, or if two host packages differ in anything but their layout. With Claude Code installed, also run `claude plugin validate dist/claude/haydn`.
+`validate-packages.py` fails if the core names a coding agent or model vendor, if `haydn-core` touches the filesystem, processes, or an adapter, or depends on an adapter crate, the CLI, SQLite, or temporary files, if a skill calls a command the CLI does not have, or if two host packages differ in anything but their layout. With Claude Code installed, also run `claude plugin validate dist/claude/haydn`.
 
 Start with the [design overview](docs/README.md), [ADR 0051 · Harness-neutral host contract](docs/adr/0051-harness-neutral-host-contract.md), and [ADR 0052 · Hexagonal core](docs/adr/0052-hexagonal-core-and-composition-root.md).
 

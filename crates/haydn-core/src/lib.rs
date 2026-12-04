@@ -1,8 +1,7 @@
 //! Haydn core: deterministic engineering facts from exact Git trees.
 //!
 //! The library holds the domain model, the use cases, and the port traits
-//! (`coordinator::ports`, `repository::RepositoryProvider`); the analysis
-//! ports live in the `haydn-analysis` crate.
+//! (`coordinator::ports`, `repository::RepositoryProvider`).
 //! Concrete adapters live in the adapter crates; only the binaries choose
 //! which adapter implements each port.
 

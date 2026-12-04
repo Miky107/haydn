@@ -10,16 +10,11 @@ inferring the answer. `haydn` must be on `PATH`; see the Haydn README.
   `haydn schema NAME` gives one schema.
 - Rules, verifiers, and instruction sources that apply to a change:
   `haydn discover --repo . --policy-ref REF --instruction-file AGENTS.md`.
-- What changed, pinned to Git tree IDs: `haydn review --repo . --base REF
-  --candidate REF`. Use the returned tree IDs, not refs, in later commands.
-- Changed functions, callers, complexity, and dependency rules:
-  `haydn structural`, `haydn complexity`, and `haydn dependencies` with
-  `--base TREE_ID --candidate TREE_ID`.
-- What a change touched that verifies it: `haydn integrity --repo . --base
-  TREE_ID --candidate TREE_ID`. What the team noted about the code:
-  `haydn notes --repo . --path PATH`.
-- Exact source on a tree: `haydn read-source --repo . --tree TREE_ID
-  --path PATH`. Cite only lines read this way.
+- Pin a ref to its Git tree ID with `git rev-parse REF^{tree}`, and use
+  tree IDs, not refs, in later commands. Read exact source on a tree with
+  `git show TREE_ID:PATH`, and see what changed with `git diff --stat
+  TREE_ID TREE_ID`.
+- What the team noted about the code: `haydn notes --repo . --path PATH`.
 - To wait for a run, never sleep, poll or `watch`: run `haydn continue --run
   RUN_UUID --request-id NEW_UUID --max-transitions N` or `haydn status
   --run RUN_UUID`, and
