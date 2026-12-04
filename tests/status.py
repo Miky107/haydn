@@ -153,6 +153,7 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(continued["disposition"], "continued", continued)
         self.assertEqual(self.status(1_000, run)["next_action"]["action"], "launch")
 
+    @unittest.skipUnless(os.environ.get("HAYDN_TEST_RUNNER"), "requires a local Docker runner")
     def test_an_attempt_launched_and_finished_asks_for_reconcile_then_interpretation(self):
         runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
         options = dict(zip(runner[::2], runner[1::2]))
