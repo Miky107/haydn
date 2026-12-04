@@ -489,8 +489,6 @@ pub(super) struct Qualification {
     /// was qualified; a later candidate that covers other bytes needs a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<String>,
-}
-
     /// The real past mistake the patch was taken from, when it was one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fault_from: Option<FaultOrigin>,

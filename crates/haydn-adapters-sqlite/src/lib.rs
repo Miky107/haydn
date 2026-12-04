@@ -587,6 +587,559 @@ impl Records for Session {
     }
 }
 
+fn transfers(connection: &Connection, run: &str) -> Result<Vec<TransferRecord>> {
+    if !table(connection, "transfers")? {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection.prepare(
+        "SELECT sequence, direction, peer_store, revision, digest FROM transfers
+         WHERE run_id=?1 ORDER BY sequence",
+    )?;
+    let rows = statement
+        .query_map([run], |row| {
+            Ok((
+                row.get::<_, u32>(0)?,
+                row.get::<_, String>(1)?,
+                row.get(2)?,
+                row.get::<_, i64>(3)?,
+                row.get(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(sequence, direction, peer_store, revision, digest)| {
+            Ok(TransferRecord {
+                sequence,
+                direction: match direction.as_str() {
+                    "out" => Direction::Out,
+                    "in" => Direction::In,
+                    _ => return Err(format!("unknown transfer direction {direction}").into()),
+                },
+                peer_store,
+                revision: u64::try_from(revision)?,
+                digest,
+            })
+        })
+        .collect()
+}
+
+/// Refuse a state change for a run this store archived or handed to another store.
+fn require_owned(connection: &Connection, run: &str) -> Result<()> {
+    if let Some(archived) = archive::archive(connection, run)? {
+        return Err(format!(
+            "run {run} was archived at revision {}; it is read-only",
+            archived.revision
+        )
+        .into());
+    }
+    if let Ownership::Transferred { store_id, revision } =
+        Ownership::from_records(&transfers(connection, run)?)
+    {
+        return Err(format!(
+            "run {run} was transferred to store {store_id} at revision {revision}; \
+             continue it in that store"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+impl Transaction for Session {
+    fn save_run(&self, id: &str, revision: i64, event: &str, state: &str) -> Result<()> {
+        let connection = &self.0;
+        require_owned(connection, id)?;
+        connection.execute(
+            "INSERT INTO runs(id, state) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET state=excluded.state",
+            params![id, state],
+        )?;
+        connection.execute(
+            "INSERT INTO events(run_id, revision, kind, state) VALUES (?1, ?2, ?3, ?4)",
+            params![id, revision, event, state],
+        )?;
+        Ok(())
+    }
+
+    fn save_request(&self, id: &str, payload: &str, result: &str) -> Result<()> {
+        // A record that is not a coordinator request names no run to fence.
+        if let Some(run) = haydn_core::coordinator::request_run_id(payload, result)
+            .ok()
+            .flatten()
+        {
+            require_owned(&self.0, &run)?;
+        }
+        self.0.execute(
+            "INSERT INTO requests(id, payload, result) VALUES (?1, ?2, ?3)",
+            params![id, payload, result],
+        )?;
+        Ok(())
+    }
+
+    fn save_artifact(&self, record: &ArtifactRecord, reference: &ArtifactReference) -> Result<()> {
+        archive::save_artifact(&self.0, record, reference)
+    }
+
+    fn save_cleanup(&self, record: &CleanupRecord) -> Result<()> {
+        archive::save_cleanup(&self.0, record)
+    }
+
+    fn save_obligation(&self, obligation: &CleanupObligation) -> Result<()> {
+        require_owned(&self.0, &obligation.run_id)?;
+        archive::save_obligation(&self.0, obligation)
+    }
+
+    fn save_expiration(&self, expiration: &Expiration) -> Result<()> {
+        archive::save_expiration(&self.0, expiration)
+    }
+
+    fn retire_request(&self, retired: &RetiredRequest) -> Result<()> {
+        archive::retire_request(&self.0, retired)
+    }
+
+    fn save_archive(&self, record: &ArchiveRecord) -> Result<()> {
+        archive::save_archive(&self.0, record)
+    }
+
+    fn save_compaction(&self, run: &str, recorded_ms: u64) -> Result<()> {
+        require_owned(&self.0, run)?;
+        self.0.execute(
+            "INSERT INTO host_events(run_id, kind, recorded_ms) VALUES (?1, 'compaction', ?2)",
+            params![run, i64::try_from(recorded_ms)?],
+        )?;
+        Ok(())
+    }
+
+    fn save_session_event(&self, record: &SessionRecord) -> Result<bool> {
+        let changed = self.0.execute(
+            "INSERT OR IGNORE INTO session_events(session, key, run_id, repo, kind, detail, tree, recorded_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                record.session,
+                record.key,
+                record.run_id,
+                record.event.repo,
+                record.event.observation.kind(),
+                serde_json::to_string(&record.event.observation)?,
+                record.event.tree,
+                i64::try_from(record.event.at_ms)?,
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    fn replace_session_event(&self, record: &SessionRecord) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM session_events WHERE session=?1 AND key=?2",
+            params![record.session, record.key],
+        )?;
+        self.save_session_event(record)?;
+        Ok(())
+    }
+
+    fn prune_session_events(&self, before_ms: u64) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM session_events WHERE recorded_ms < ?1 AND run_id IS NULL",
+            [i64::try_from(before_ms)?],
+        )?;
+        Ok(())
+    }
+
+    fn save_chat_approval(&self, approval: &ChatApproval) -> Result<()> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO chat_approvals(id, digest, word, summary, checkout, tree, run_id,
+                 requested_ms, state, decided_ms, used_ms, channel)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                approval.id,
+                approval.digest,
+                approval.word,
+                approval.summary,
+                approval.checkout,
+                approval.tree,
+                approval.run_id,
+                i64::try_from(approval.requested_ms)?,
+                approval.state.as_str(),
+                approval.decided_ms.map(i64::try_from).transpose()?,
+                approval.used_ms.map(i64::try_from).transpose()?,
+                approval.channel,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn prune_chat_approvals(&self, before_ms: u64) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM chat_approvals WHERE requested_ms < ?1 AND state IN ('used', 'closed')",
+            [i64::try_from(before_ms)?],
+        )?;
+        Ok(())
+    }
+
+    fn commit(self: Box<Self>) -> Result<()> {
+        self.0.execute_batch("COMMIT")?;
+        Ok(())
+    }
+}
+
+pub fn default_path() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME").ok_or("HOME is unavailable")?;
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(home).join(".local/state"));
+    if !state.is_absolute() {
+        return Err("state directory must be absolute".into());
+    }
+    Ok(state.join("haydn").join("runs.sqlite3"))
+}
+
+/// Report how this release can use the store, without changing it.
+pub fn status(path: &Path) -> Result<StoreStatus> {
+    let mut status = StoreStatus {
+        schema_version: VERSION,
+        path: path.display().to_string(),
+        compatibility: Compatibility::Missing,
+        format: None,
+        current_format: FORMAT,
+        store_id: None,
+        journal_mode: None,
+        records: None,
+        maintenance: None,
+        snapshot: None,
+        migrations: Vec::new(),
+    };
+    if !path.exists() {
+        return Ok(status);
+    }
+    let connection = open(path, Mode::Read)?;
+    let (app, format) = markers(&connection)?;
+    status.compatibility = classify(&connection, app, format)?;
+    if !matches!(app, APP_ID | SNAPSHOT_APP_ID) {
+        return Ok(status);
+    }
+    status.format = Some(format);
+    status.journal_mode =
+        Some(connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?);
+    if status.compatibility == Compatibility::Newer {
+        return Ok(status);
+    }
+    status.records = Some(position(&connection)?);
+    status.store_id = store_id(&connection)?;
+    status.maintenance = maintenance(&connection, path)?;
+    status.snapshot = snapshot(&connection)?;
+    if table(&connection, "migrations")? {
+        let mut statement = connection.prepare(
+            "SELECT from_format, to_format, release FROM migrations ORDER BY from_format",
+        )?;
+        status.migrations = statement
+            .query_map([], |row| {
+                Ok(Migration {
+                    from_format: row.get(0)?,
+                    to_format: row.get(1)?,
+                    release: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    Ok(status)
+}
+
+/// Migrate the store to this release's format in one transaction.
+pub fn upgrade(path: &Path) -> Result<StoreUpgrade> {
+    upgrade_with(path, MIGRATIONS)
+}
+
+fn upgrade_with(path: &Path, steps: &[Step]) -> Result<StoreUpgrade> {
+    let target = steps.last().map_or(1, |step| step.to);
+    let mut connection = open(path, Mode::Write)?;
+    // Holding the maintenance lock makes any recorded intent stale.
+    let _owner = maintenance_lock(path)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (app, from) = markers(&tx)?;
+    if app != APP_ID || !(1..=target).contains(&from) {
+        return Err(refusal(&classify(&tx, app, from)?, from).into());
+    }
+    let before = History::read(&tx)?;
+    let mut applied = Vec::new();
+    let mut format = from;
+    while format < target {
+        let step = steps
+            .iter()
+            .find(|step| step.from == format)
+            .ok_or_else(|| format!("no supported upgrade from store format {format}"))?;
+        (step.apply)(&tx)?;
+        tx.execute(
+            "INSERT INTO migrations(from_format, to_format, release) VALUES (?1, ?2, ?3)",
+            params![step.from, step.to, RELEASE],
+        )?;
+        applied.push(Migration {
+            from_format: step.from,
+            to_format: step.to,
+            release: RELEASE.into(),
+        });
+        format = step.to;
+    }
+    if History::read(&tx)? != before {
+        return Err("upgrade would change recorded runs, requests, or events".into());
+    }
+    let store_id = store_id(&tx)?.ok_or("upgraded store has no identity")?;
+    tx.execute("DELETE FROM maintenance", [])?;
+    tx.pragma_update(None, "user_version", format)?;
+    tx.commit()?;
+    wal(&connection)?;
+    Ok(StoreUpgrade {
+        schema_version: VERSION,
+        path: path.display().to_string(),
+        store_id,
+        from_format: from,
+        to_format: format,
+        applied,
+        records: before.position(),
+    })
+}
+
+/// Copy the store into an inspection-only snapshot at a new path.
+///
+/// State changes are fenced while the copy is taken, so it reflects one
+/// committed position.
+pub fn backup(source: &Path, destination: &Path) -> Result<StoreBackup> {
+    let parent = destination
+        .parent()
+        .ok_or("backup path requires a containing directory")?;
+    private_directory(parent, true)?;
+    if fs::symlink_metadata(destination).is_ok() {
+        return Err("backup path already exists".into());
+    }
+    let mut connection = open(source, Mode::Write)?;
+    let _owner = maintenance_lock(source)?;
+    let (app, format) = markers(&connection)?;
+    if app != APP_ID || !(1..=FORMAT).contains(&format) {
+        return Err(refusal(&classify(&connection, app, format)?, format).into());
+    }
+    let copy = tempfile::Builder::new()
+        .prefix(".haydn-backup")
+        .tempfile_in(parent)?;
+    let target = copy.path().to_str().ok_or("backup path must be UTF-8")?;
+    if format == FORMAT {
+        let owner = uuid::Uuid::new_v4().to_string();
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO maintenance(singleton, operation, owner) VALUES (1, 'backup', ?1)",
+            [&owner],
+        )?;
+        tx.commit()?;
+        let copied = connection.execute("VACUUM INTO ?1", [target]);
+        connection.execute("DELETE FROM maintenance WHERE owner=?1", [&owner])?;
+        copied?;
+    } else {
+        // A format 1 store has no maintenance intent; hold its writer lock.
+        let mut fence = open(source, Mode::Write)?;
+        let held = fence.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        connection.execute("VACUUM INTO ?1", [target])?;
+        drop(held);
+    }
+    let snapshot = seal(copy.path(), source)?;
+    copy.persist_noclobber(destination)
+        .map_err(|error| error.error)?;
+    File::open(parent)?.sync_all()?;
+    Ok(StoreBackup {
+        schema_version: VERSION,
+        backup: destination.display().to_string(),
+        snapshot,
+    })
+}
+
+/// Mark a fresh copy inspection-only and record where it came from.
+fn seal(path: &Path, source: &Path) -> Result<Snapshot> {
+    let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (_, format) = markers(&tx)?;
+    let snapshot = Snapshot {
+        source: source.display().to_string(),
+        source_store: store_id(&tx)?,
+        source_format: format,
+        position: position(&tx)?,
+        release: RELEASE.into(),
+    };
+    if table(&tx, "maintenance")? {
+        tx.execute("DELETE FROM maintenance", [])?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE snapshot(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+             source TEXT NOT NULL, source_store TEXT, source_format INTEGER NOT NULL,
+             release TEXT NOT NULL, runs INTEGER NOT NULL, requests INTEGER NOT NULL,
+             events INTEGER NOT NULL);",
+    )?;
+    tx.execute(
+        "INSERT INTO snapshot VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            snapshot.source,
+            snapshot.source_store,
+            snapshot.source_format,
+            snapshot.release,
+            snapshot.position.runs,
+            snapshot.position.requests,
+            snapshot.position.events
+        ],
+    )?;
+    tx.pragma_update(None, "application_id", SNAPSHOT_APP_ID)?;
+    tx.commit()?;
+    connection.pragma_update_and_check(None, "journal_mode", "DELETE", |row| {
+        row.get::<_, String>(0)
+    })?;
+    Ok(snapshot)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Read,
+    Write,
+    Create,
+}
+
+fn open(path: &Path, mode: Mode) -> Result<Connection> {
+    let parent = path
+        .parent()
+        .ok_or("store path requires a containing directory")?;
+    // A directory-like path such as ~/.local/state/haydn would otherwise
+    // become a database file and shadow the default store's directory.
+    if mode == Mode::Create
+        && !path.exists()
+        && path
+            .extension()
+            .is_none_or(|extension| extension != "sqlite3")
+    {
+        return Err(format!(
+            "a new run store must be a .sqlite3 file, for example {}",
+            path.join("runs.sqlite3").display()
+        )
+        .into());
+    }
+    private_directory(parent, mode == Mode::Create)?;
+    if mode == Mode::Create && !path.exists() {
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err("store requires a private regular file".into());
+    }
+    let flags = if mode == Mode::Read {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    let connection = Connection::open_with_flags(path, flags)?;
+    connection.busy_timeout(Duration::from_secs(5))?;
+    if mode != Mode::Read {
+        connection.pragma_update(None, "synchronous", "FULL")?;
+    }
+    Ok(connection)
+}
+
+fn private_directory(path: &Path, create: bool) -> Result<()> {
+    if create && !path.exists() {
+        DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    }
+    if !fs::symlink_metadata(path)?.is_dir()
+        || fs::metadata(path)?.permissions().mode() & 0o077 != 0
+    {
+        return Err("store requires a private containing directory".into());
+    }
+    Ok(())
+}
+
+/// Create an empty store in the current format, or move a current one to WAL.
+fn initialize(connection: &mut Connection) -> Result<()> {
+    let (app, format) = markers(connection)?;
+    if app == APP_ID && format == FORMAT {
+        return wal(connection);
+    }
+    if app != 0 || format != 0 {
+        return Ok(());
+    }
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (app, format) = markers(&tx)?;
+    if app != 0 || format != 0 || tables(&tx)? != 0 {
+        return Ok(());
+    }
+    tx.execute_batch(FORMAT_1)?;
+    for step in MIGRATIONS {
+        (step.apply)(&tx)?;
+    }
+    tx.pragma_update(None, "application_id", APP_ID)?;
+    tx.pragma_update(None, "user_version", FORMAT)?;
+    tx.commit()?;
+    wal(connection)
+}
+
+fn wal(connection: &Connection) -> Result<()> {
+    let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if mode != "wal" {
+        connection
+            .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
+    }
+    Ok(())
+}
+
+/// Check, inside the writer transaction, that this release may change the
+/// store now.
+fn admit(connection: &Connection, path: &Path) -> Result<()> {
+    let (app, format) = markers(connection)?;
+    if app != APP_ID || format != FORMAT {
+        return Err(refusal(&classify(connection, app, format)?, format).into());
+    }
+    if maintenance(connection, path)?.is_some_and(|intent| intent.active) {
+        return Err("run store is under maintenance; state-changing work stays pending".into());
+    }
+    Ok(())
+}
+
+fn refusal(compatibility: &Compatibility, format: u32) -> String {
+    match compatibility {
+        Compatibility::UpgradeAvailable => {
+            format!("run store format {format} needs `haydn store upgrade` before it accepts work")
+        }
+        Compatibility::Newer => {
+            format!("run store format {format} is newer than this release supports ({FORMAT})")
+        }
+        Compatibility::Snapshot => {
+            "run store is an inspection-only snapshot; it cannot admit or launch work".into()
+        }
+        Compatibility::Missing => "no run store exists at this path".into(),
+        Compatibility::Foreign | Compatibility::Current => {
+            "existing file is not a supported Haydn run store".into()
+        }
+    }
+}
+
+fn classify(connection: &Connection, app: i32, format: u32) -> Result<Compatibility> {
+    Ok(match app {
+        SNAPSHOT_APP_ID => Compatibility::Snapshot,
+        APP_ID if format == FORMAT => Compatibility::Current,
+        APP_ID if format > FORMAT => Compatibility::Newer,
+        APP_ID if format >= 1 => Compatibility::UpgradeAvailable,
+        0 if format == 0 && tables(connection)? == 0 => Compatibility::Missing,
+        _ => Compatibility::Foreign,
+    })
+}
+
+fn markers(connection: &Connection) -> Result<(i32, u32)> {
+    let app = connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let format: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    Ok((app, u32::try_from(format).unwrap_or(u32::MAX)))
+}
+
+fn tables(connection: &Connection) -> Result<i64> {
+    Ok(connection.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?)
+}
+
 fn table(connection: &Connection, name: &str) -> Result<bool> {
     Ok(connection.query_row(
         "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=?1",

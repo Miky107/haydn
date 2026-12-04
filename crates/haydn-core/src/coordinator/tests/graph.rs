@@ -71,6 +71,7 @@ fn log(world: &World, run: &str, text: &str, tag: &str) {
             criterion: None,
             hypothesis: None,
             quote_last_user_turn: false,
+            source: Some("https://example.test/finding".into()),
         },
         &|_| None,
     )

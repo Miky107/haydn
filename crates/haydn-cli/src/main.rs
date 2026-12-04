@@ -4771,17 +4771,19 @@ fn run(cli: Cli) -> Result<()> {
             let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
             let hint = run.clone();
             match (rule, verifier, debt) {
-                (Some(rule), _, _) => emit(&authorized(&records, clock()?, Some(&hint), |operator| {
-                    coordinator::waive_rule(
-                        context,
-                        operator,
-                        run,
-                        system::RandomIds.new_id(),
-                        rule,
-                        reason,
-                        expires,
-                    )
-                })?),
+                (Some(rule), _, _) => {
+                    emit(&authorized(&records, clock()?, Some(&hint), |operator| {
+                        coordinator::waive_rule(
+                            context,
+                            operator,
+                            run,
+                            system::RandomIds.new_id(),
+                            rule,
+                            reason,
+                            expires,
+                        )
+                    })?)
+                }
                 (None, Some(verifier), Some(debt)) => {
                     emit(&authorized(&records, clock()?, Some(&hint), |operator| {
                         coordinator::waive_debt(

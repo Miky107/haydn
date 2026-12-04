@@ -496,6 +496,7 @@ pub(super) fn fire(
                 tag: Some(format!("fired:{node}")),
                 attached: crate::detect::Attached::default(),
                 hypothesis: None,
+                source: None,
             },
             repo: None,
             tree: None,

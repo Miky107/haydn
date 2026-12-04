@@ -1412,6 +1412,9 @@ mod tests {
             text: "the retry lives in the client".to_owned(),
             because: None,
             instead: None,
+            attached: Attached::default(),
+            tag: None,
+            hypothesis: None,
             source: source.map(str::to_owned),
         })
     }
@@ -1540,17 +1543,20 @@ mod tests {
                 },
                 tag: None,
                 hypothesis: None,
+                source: None,
             },
             Observation::Check {
                 verifier: "unit".to_owned(),
                 attempt: "a1".to_owned(),
-                source: None,
             },
             Observation::Journal {
                 entry: EntryKind::Finding,
                 text: "c".to_owned(),
                 because: None,
                 instead: None,
+                attached: Attached::default(),
+                tag: None,
+                hypothesis: None,
                 source: Some("acme/tool#1".to_owned()),
             },
             Observation::Correction {
