@@ -253,7 +253,7 @@ fn session_events(
                         entry: EntryKind::Decision,
                         ..
                     } | Observation::Correction { .. }
-                    | Observation::Recall
+                        | Observation::Recall
                 )
                 || record.event.at_ms.saturating_add(LOOKBACK_MS) >= since
         })
@@ -620,9 +620,6 @@ pub fn record_log(
                 crate::research::SHAPES
             )
             .into());
-        }
-        (EntryKind::Finding, Some(source)) if crate::recall::transcript_session(source).is_some() => {
-            Some(crate::recall::transcript_source(source)?.to_owned())
         }
         (EntryKind::Finding, Some(source)) => Some(match &repository {
             Some(repository) => crate::research::check(repository.as_ref(), source)?,

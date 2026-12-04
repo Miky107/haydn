@@ -325,7 +325,9 @@ fn overlap(a: &[String], b: &[String]) -> bool {
 pub fn repeated_corrections(notes: &[Correction]) -> Vec<Problem> {
     let mut groups: BTreeMap<String, Vec<&Correction>> = BTreeMap::new();
     for note in notes {
-        let group = groups.entry(crate::operator::normalize(&note.text)).or_default();
+        let group = groups
+            .entry(crate::operator::normalize(&note.text))
+            .or_default();
         group.push(note);
     }
     let mut found = Vec::new();
@@ -413,7 +415,9 @@ pub fn transcript_source(source: &str) -> std::result::Result<&str, String> {
 /// not a commit never confirms anything: `names_a_commit` is Git's answer.
 pub fn confirmed(text: &str, store: &[String], names_a_commit: &dyn Fn(&str) -> bool) -> bool {
     let wanted = crate::operator::normalize(text);
-    store.iter().any(|record| crate::operator::normalize(record) == wanted)
+    store
+        .iter()
+        .any(|record| crate::operator::normalize(record) == wanted)
         || text
             .split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|word| (7..=40).contains(&word.len()))

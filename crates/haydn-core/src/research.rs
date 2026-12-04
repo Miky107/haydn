@@ -9,8 +9,7 @@ use crate::Result;
 use crate::repository::{RepositoryView, validate_path};
 
 /// The words that describe the accepted sources, for the refusal.
-pub const SHAPES: &str =
-    "a pull request (owner/repo#N), a commit, a URL (https://...), or path:line";
+pub const SHAPES: &str = "a pull request (owner/repo#N), a commit, a URL (https://...), path:line, or transcript:SESSION_ID";
 
 /// The longest source kept.
 const LIMIT: usize = 500;
@@ -26,6 +25,9 @@ pub enum Source<'a> {
     Line { path: &'a str, line: u32 },
     /// An abbreviated or full commit name.
     Commit(&'a str),
+    /// What an agent took from a host transcript (ADR 0086), kept as given.
+    /// Recall calls it an agent summary until a record or a commit confirms it.
+    Transcript(&'a str),
 }
 
 /// What a source looks like, without asking the repository.
@@ -38,6 +40,9 @@ pub fn parse(source: &str) -> std::result::Result<Source<'_>, String> {
         return Err(shape(
             "must be 1 to 500 characters without spaces or control characters",
         ));
+    }
+    if source.starts_with(crate::recall::TRANSCRIPT) {
+        return crate::recall::transcript_source(source).map(Source::Transcript);
     }
     if let Some(rest) = source
         .strip_prefix("https://")
@@ -83,10 +88,12 @@ pub fn parse(source: &str) -> std::result::Result<Source<'_>, String> {
 
 /// Check `source`: its shape, and for a commit and a `path:line` that the
 /// repository has them. A pull request reference and a URL are kept as
-/// given, because nothing here may reach the network.
+/// given, because nothing here may reach the network; so is a transcript.
 pub fn check(repository: &dyn RepositoryView, source: &str) -> Result<String> {
     match parse(source)? {
-        Source::Change(given) | Source::Url(given) => Ok(given.to_owned()),
+        Source::Change(given) | Source::Url(given) | Source::Transcript(given) => {
+            Ok(given.to_owned())
+        }
         Source::Commit(name) => {
             repository
                 .commit(name)
@@ -120,6 +127,11 @@ mod tests {
     #[test]
     fn each_shape_is_recognized() {
         assert_eq!(parse("acme/tool#12"), Ok(Source::Change("acme/tool#12")));
+        assert_eq!(
+            parse("transcript:s-1"),
+            Ok(Source::Transcript("transcript:s-1"))
+        );
+        assert!(parse("transcript:").is_err());
         assert_eq!(
             parse("https://example.org/a?b=1#frag"),
             Ok(Source::Url("https://example.org/a?b=1#frag"))

@@ -25,10 +25,10 @@ use haydn_core::{
     worktree::Checkout,
 };
 
+mod history;
 pub mod home;
 pub mod operator;
 mod playbook_home;
-mod history;
 mod working;
 
 pub use playbook_home::PlaybookHomes;
