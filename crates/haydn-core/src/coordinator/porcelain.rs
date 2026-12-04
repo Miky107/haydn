@@ -312,6 +312,7 @@ pub fn add_criterion(
     statement: String,
     proof: Proof,
     existing_behavior: bool,
+    ruling: bool,
 ) -> Result<Response> {
     submit_now(
         context,
@@ -321,6 +322,7 @@ pub fn add_criterion(
             statement,
             proof,
             existing_behavior,
+            ruling,
         },
     )
 }
@@ -623,6 +625,7 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
         writeln!(out, "{line}")?;
     }
     let criteria = super::criteria::states(&run);
+    let rulings = super::rulings::quoted(records.as_ref(), &run.id)?;
     if !criteria.is_empty() {
         writeln!(out, "\n## Acceptance criteria\n")?;
         for criterion in criteria {
@@ -644,6 +647,17 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
                 value["id"].as_str().unwrap_or_default(),
                 value["statement"].as_str().unwrap_or_default()
             )?;
+            // The user's own words that approved the rule, never restated.
+            if let Some(at) = value["ruling"].as_str()
+                && let Some(ruling) = rulings
+                    .iter()
+                    .find(|ruling| super::rulings::instant(ruling.at_ms) == at)
+            {
+                writeln!(out, "  Approved by the user ({at}):")?;
+                for line in ruling.text.lines() {
+                    writeln!(out, "  > {line}")?;
+                }
+            }
         }
     }
     push_section(&mut out, &super::rules::report_text(&run, now));

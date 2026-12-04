@@ -291,6 +291,37 @@ class StatusTests(FormalCase):
         self.lever_check()
         self.assertEqual(self.states()["P1"], "property_broken")
 
+    def user_says(self, prompt):
+        self.fixture.cli("hook", "user-prompt-submit", "--store", self.fixture.store,
+                         payload=json.dumps({
+                             "session_id": "session-user", "cwd": str(self.fixture.repo.resolve()),
+                             "hook_event_name": "UserPromptSubmit", "prompt": prompt}))
+        self.cli("log", "--kind", "ruling", "--quote-last-user-turn", "--store", self.fixture.store)
+
+    def add_property(self, *extra):
+        return json.loads(self.cli(
+            "criterion", "add", "--store", self.fixture.store, "--id", "P1",
+            "--lever", "model-junit", "--property", "no-lost-update", *extra,
+            "two writers never lose an update", check=False).stdout)
+
+    def test_a_property_criterion_links_the_ruling_that_approved_it(self):
+        self.open(model=HELD_ALL)
+        refused = self.add_property("--ruling")
+        self.assertEqual(refused["disposition"], "rejected", refused)
+        self.assertIn("no ruling to link", refused["reason"])
+        self.user_says("Yes: two writers must never lose an update.")
+        self.assertEqual(self.add_property("--ruling")["disposition"], "criterion_recorded")
+        linked = self.criteria()["P1"]
+        self.assertRegex(linked["ruling"], r"^\d{4}-\d\d-\d\dT")
+        self.assertIn("> Yes: two writers must never lose an update.", self.report())
+
+    def test_a_criterion_without_the_flag_links_no_ruling(self):
+        self.open(model=HELD_ALL)
+        self.user_says("Yes: two writers must never lose an update.")
+        self.assertEqual(self.add_property()["disposition"], "criterion_recorded")
+        self.assertNotIn("ruling", self.criteria()["P1"])
+        self.assertNotIn("Approved by the user", self.report())
+
     def test_a_property_criterion_names_a_declared_property(self):
         self.open()
         refused = json.loads(self.cli(

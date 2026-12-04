@@ -272,6 +272,10 @@ pub(super) enum Input {
         proof: super::criteria::Proof,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         existing_behavior: bool,
+        /// The user's latest ruling approved the criterion's property; the
+        /// criterion keeps a link to it (ADR 0087).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ruling: bool,
     },
     SettleCriterion {
         criterion_id: String,

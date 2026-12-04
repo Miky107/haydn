@@ -1598,14 +1598,18 @@ fn submit(
                         statement,
                         proof,
                         existing_behavior,
+                        ruling,
                     } => criteria::add(
                         context,
                         tx.as_ref(),
                         &mut run,
                         criterion_id,
-                        statement,
-                        proof,
-                        existing_behavior,
+                        criteria::Draft {
+                            statement,
+                            proof,
+                            existing_behavior,
+                            ruling,
+                        },
                     )?,
                     Input::BindCriterion {
                         criterion_id,

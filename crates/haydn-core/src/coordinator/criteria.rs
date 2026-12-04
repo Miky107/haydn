@@ -79,6 +79,10 @@ pub(super) struct Criterion {
     /// model changed (ADR 0087).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) decided: Option<super::properties::Decided>,
+    /// When the ruling that approved the property was recorded: the user's
+    /// own words, which `report` quotes beside the criterion (ADR 0087).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) ruling_at_ms: Option<u64>,
 }
 
 impl Criterion {
@@ -95,6 +99,7 @@ impl Criterion {
             attested: Vec::new(),
             dropped: None,
             decided: None,
+            ruling_at_ms: None,
         }
     }
 }
@@ -121,15 +126,28 @@ fn text(value: &str, limit: usize) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+/// What a request asks to add as a criterion.
+pub(super) struct Draft {
+    pub(super) statement: String,
+    pub(super) proof: Proof,
+    pub(super) existing_behavior: bool,
+    /// Link the user's latest ruling as what approved it.
+    pub(super) ruling: bool,
+}
+
 pub(super) fn add(
     context: RunContext<'_>,
     tx: &dyn Transaction,
     run: &mut Run,
     id: String,
-    statement: String,
-    proof: Proof,
-    existing_behavior: bool,
+    draft: Draft,
 ) -> Result<Response> {
+    let Draft {
+        statement,
+        proof,
+        existing_behavior,
+        ruling,
+    } = draft;
     if validate_id(&id).is_err() || !text(&statement, 500) {
         return Ok(reject(
             "a criterion needs an identifier and a statement of 1 to 500 characters",
@@ -227,6 +245,21 @@ pub(super) fn add(
             ));
         }
     }
+    let ruling_at_ms = if ruling {
+        if !matches!(proof, Proof::Property { .. }) {
+            return Ok(reject(
+                "a ruling approves the property of a formal lever: add it with --lever and --property",
+            ));
+        }
+        let Some(latest) = super::rulings::quoted(tx, &run.id)?.pop() else {
+            return Ok(reject(
+                "the run holds no ruling to link: log the user's approval with `haydn log --kind ruling --quote-last-user-turn` first",
+            ));
+        };
+        Some(latest.at_ms)
+    } else {
+        None
+    };
     run.criteria.push(Criterion {
         id: id.clone(),
         statement,
@@ -235,6 +268,7 @@ pub(super) fn add(
         attested: Vec::new(),
         dropped: None,
         decided: None,
+        ruling_at_ms,
     });
     record_run(tx, context.clock, run, "criterion_added")?;
     Ok(Disposition::CriterionRecorded {
@@ -264,6 +298,7 @@ pub(super) fn add_repro(
         attested: Vec::new(),
         dropped: None,
         decided: None,
+        ruling_at_ms: None,
     });
     Ok(())
 }
@@ -705,6 +740,9 @@ pub(super) struct CriterionState {
     proof: Proof,
     /// `met`, `dropped`, or why it is unmet.
     state: String,
+    /// The instant of the ruling that approved it, when one is linked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ruling: Option<String>,
 }
 
 pub(super) fn states(run: &Run) -> Vec<CriterionState> {
@@ -721,6 +759,7 @@ pub(super) fn states(run: &Run) -> Vec<CriterionState> {
                 shortfall(run, criterion, subject).unwrap_or("met")
             }
             .to_owned(),
+            ruling: criterion.ruling_at_ms.map(super::rulings::instant),
         })
         .collect()
 }

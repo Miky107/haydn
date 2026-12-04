@@ -2251,6 +2251,10 @@ enum CriterionAction {
         /// The property of `--lever`, as its policy declares it.
         #[arg(long, requires = "lever")]
         property: Option<String>,
+        /// The user's latest ruling approved this rule: link the criterion
+        /// to it, and the report quotes it beside the rule.
+        #[arg(long, requires = "property")]
+        ruling: bool,
         /// The behavior already holds, so its check need not have failed.
         #[arg(long)]
         existing: bool,
@@ -4832,6 +4836,7 @@ fn run(cli: Cli) -> Result<()> {
                     comparison,
                     lever,
                     property,
+                    ruling,
                     existing,
                     statement,
                 },
@@ -4861,7 +4866,7 @@ fn run(cli: Cli) -> Result<()> {
                 }
             };
             emit(&coordinator::add_criterion(
-                context, &run, id, statement, proof, existing,
+                context, &run, id, statement, proof, existing, ruling,
             )?)
         }
         Command::Criterion {
@@ -4920,6 +4925,7 @@ fn run(cli: Cli) -> Result<()> {
                     criterion.statement,
                     proof,
                     criterion.existing,
+                    false,
                 )?;
                 recorded.push(serde_json::json!({"id": criterion.id, "response": response}));
             }
