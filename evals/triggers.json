@@ -1202,7 +1202,9 @@
    "compete a simpler version of this function against the current one",
    "use code judo on this conditional logic",
    "have a judge pick the simpler of the existing code and my rewrite, in both orders",
-   "adopt the simpler formulation only if the judge is calibrated"
+   "adopt the simpler formulation only if the judge is calibrated",
+   "a special case spread across five functions, can a single formulation absorb it",
+   "keep the existing code unless the rewrite wins in both judge orders"
   ],
   "should_not": [
    "build two whole implementations of the cache and compare them",
