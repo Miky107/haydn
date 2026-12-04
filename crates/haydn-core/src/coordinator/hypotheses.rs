@@ -27,6 +27,9 @@ pub(super) struct Hypothesis {
     pub criterion: Option<String>,
     /// How many attempts the run held when it was registered.
     pub attempts: usize,
+    /// How many it held when the next hypothesis was registered: its unit of
+    /// work ends there, and the receipts after belong to the next one.
+    pub until: Option<usize>,
     /// The working tree when it was registered.
     pub tree: Option<String>,
 }
@@ -54,6 +57,7 @@ pub(super) fn recorded(records: &dyn Records, run: &str) -> Result<(Vec<Hypothes
                 text,
                 criterion,
                 attempts: attempts.map_or(0, |count| count as usize),
+                until: None,
                 tree: record.event.tree,
             }),
             Observation::Journal {
@@ -68,6 +72,10 @@ pub(super) fn recorded(records: &dyn Records, run: &str) -> Result<(Vec<Hypothes
             }
             _ => {}
         }
+    }
+    for index in 1..hypotheses.len() {
+        let next = hypotheses[index].attempts;
+        hypotheses[index - 1].until = Some(next);
     }
     Ok((hypotheses, kept))
 }
@@ -150,7 +158,11 @@ fn latest<'a>(
 
 pub(super) fn verdict(run: &Run, hypothesis: &Hypothesis) -> Verdict {
     let start = hypothesis.attempts.min(run.attempts.len());
-    let (earlier, later) = run.attempts.split_at(start);
+    let end = hypothesis.until.map_or(run.attempts.len(), |until| {
+        until.clamp(start, run.attempts.len())
+    });
+    let (earlier, rest) = run.attempts.split_at(start);
+    let later = &rest[..end - start];
     let (mut progress, mut regress, mut seen) = (false, false, false);
     for (verifier, case) in concerned(run, hypothesis) {
         let Some((after, now)) = latest(run, later.iter(), verifier, case) else {
@@ -196,8 +208,10 @@ pub(super) fn verdict(run: &Run, hypothesis: &Hypothesis) -> Verdict {
 /// The tree after the first work a hypothesis saw checked: where its changes
 /// are read from.
 fn first_checked<'a>(run: &'a Run, hypothesis: &Hypothesis) -> Option<&'a str> {
+    let end = hypothesis.until.unwrap_or(run.attempts.len());
     run.attempts
         .iter()
+        .take(end)
         .skip(hypothesis.attempts)
         .find(|attempt| {
             counts(run, attempt)

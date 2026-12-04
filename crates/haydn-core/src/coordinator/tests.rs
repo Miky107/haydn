@@ -3,6 +3,7 @@
 
 mod assignments;
 mod graph;
+mod hypotheses;
 mod integration;
 mod replay;
 mod retention;
@@ -860,6 +861,32 @@ impl World {
     fn receipt(&self, run: &str) -> Receipt {
         self.state(run).attempts[0].receipt.clone().unwrap()
     }
+}
+
+/// A run with one finished passing attempt of `unit`, and a criterion on it.
+pub(super) fn finished_run() -> Run {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    let launched = world.launch(&run, &attempt, Some(world.executor()));
+    let Disposition::LaunchClaimed(_) = launched.disposition else {
+        panic!("{}", shown(&launched));
+    };
+    let (_, _, handoff) = world.supervisor.0.borrow()[0].clone();
+    supervise(
+        world.context(),
+        &run,
+        &attempt,
+        &handoff,
+        42,
+        world.executor(),
+    )
+    .unwrap();
+    let mut state = world.state(&run);
+    state.criteria = serde_json::from_value(serde_json::json!([
+        {"id": "C", "statement": "it passes", "proof": {"kind": "check", "verifier": "unit"}}
+    ]))
+    .unwrap();
+    state
 }
 
 fn shown(response: &Response) -> String {

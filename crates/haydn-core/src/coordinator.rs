@@ -39,6 +39,7 @@ mod report_gate;
 mod request;
 mod response;
 mod restrictions;
+mod resume;
 mod retention;
 mod rulings;
 mod runs;
@@ -159,6 +160,7 @@ use response::{
 pub use restrictions::{
     FactCase, ProposalInput, RestrictionReport, TrialGrade, propose_restriction,
 };
+pub use resume::{ContinueOutput, Resume, resume_point};
 pub use retention::{Pruning, prune_artifacts};
 pub use runs::{
     RequestRecord, RunFilter, RunHistory, RunList, RunStatus, history, list_runs, request_run_id,

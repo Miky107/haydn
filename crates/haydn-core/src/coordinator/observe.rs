@@ -392,9 +392,15 @@ pub(super) fn observe(
         verdicts.extend(detect::pending_reminders(&events));
     }
     verdicts.retain(|verdict| !verdict.allows() || verdict.scope.starts_with("delivered:"));
+    // Long work is framed once in the chat, where the agent reads it and
+    // keeps working; a stop could not say it, so it is not told there.
+    let framed = match (&place.run, observed) {
+        (_, Observed::Stopped { .. }) | (None, _) => None,
+        (Some(run), _) => super::resume::framing_once(tx.as_ref(), run, now)?,
+    };
     if verdicts.is_empty() {
         tx.commit()?;
-        return Ok(HookVerdict::Allow);
+        return Ok(framed.map_or(HookVerdict::Allow, HookVerdict::Advise));
     }
 
     // The detectors read a policy that turns hooks off: a repository
@@ -426,6 +432,7 @@ pub(super) fn observe(
             Decision::Inject(_) | Decision::Allow => {}
         }
     }
+    injects.extend(framed);
     tx.commit()?;
     Ok(if !blocks.is_empty() {
         HookVerdict::Block(blocks.join("\n"))

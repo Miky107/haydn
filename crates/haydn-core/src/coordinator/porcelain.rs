@@ -479,6 +479,12 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
         }
         out.push_str(&super::interrogation::report_text(&run));
         out.push_str(&super::observe::journal(records.as_ref(), &run.id)?);
+        out.push_str(&super::resume::sections(
+            records.as_ref(),
+            &run,
+            None,
+            None,
+        )?);
         return Ok(out);
     };
     let short = |tree: &str| tree.chars().take(12).collect::<String>();
@@ -589,6 +595,13 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
     }
     out.push_str(&super::interrogation::report_text(&run));
     out.push_str(&super::observe::journal(records.as_ref(), &run.id)?);
+    let repository = repository_for_run(context.repositories, &run).ok();
+    out.push_str(&super::resume::sections(
+        records.as_ref(),
+        &run,
+        repository.as_deref(),
+        Some(&subject),
+    )?);
     if super::unmet::delivered(&run) {
         writeln!(out, "\nDelivery of this tree is recorded.")?;
     }

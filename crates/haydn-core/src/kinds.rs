@@ -59,6 +59,10 @@ pub struct Limits {
     /// The most lines a oneliner may change.
     #[serde(default = "Limits::lines")]
     pub oneliner_max_lines: u32,
+    /// The total work (T1 of the run graph's plan) above which a run gets
+    /// a framing block (ADR 0079).
+    #[serde(default = "Limits::framing")]
+    pub framing_above_t1: u32,
 }
 
 impl Limits {
@@ -67,6 +71,10 @@ impl Limits {
     }
 
     fn lines() -> u32 {
+        10
+    }
+
+    fn framing() -> u32 {
         10
     }
 
@@ -80,6 +88,7 @@ impl Default for Limits {
         Self {
             oneliner_max_files: Self::files(),
             oneliner_max_lines: Self::lines(),
+            framing_above_t1: Self::framing(),
         }
     }
 }

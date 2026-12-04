@@ -3791,7 +3791,15 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(reason) = &advanced.no_runner {
                 eprintln!("haydn: no runner for this attempt: {reason}");
             }
-            emit(&advanced.report)
+            // Where the run stands, from the store alone: the working tree
+            // says which receipts need not be repeated.
+            let tree = git::snapshot_working_tree(&here).ok();
+            let resume =
+                coordinator::resume_point(run_context(&records)?, &here, &run, tree.as_deref())?;
+            emit(&coordinator::ContinueOutput {
+                report: advanced.report,
+                resume,
+            })
         }
         Command::Start {
             store,

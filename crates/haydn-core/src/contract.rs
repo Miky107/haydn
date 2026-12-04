@@ -170,7 +170,7 @@ pub fn schema(name: &str) -> Result<Schema> {
         "attribute-output" => output::<coordinator::Attribution>(),
         "keep-input-output" => output::<coordinator::KeptInputReport>(),
         "status-output" => output::<coordinator::StatusReport>(),
-        "continue-output" => output::<coordinator::ContinueReport>(),
+        "continue-output" => output::<coordinator::ContinueOutput>(),
         "transfer-identity-output" => output::<crate::transfer::StoreIdentity>(),
         "transfer-export-output" => output::<crate::transfer::TransferExport>(),
         "transfer-import-output" => output::<crate::transfer::TransferImport>(),
