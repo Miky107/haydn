@@ -130,6 +130,18 @@ pub trait RepositoryView: SnapshotReader {
         Ok(None)
     }
 
+    /// The commit a name resolves to, failing when the repository has no
+    /// such commit.
+    fn commit(&self, _reference: &str) -> Result<String> {
+        Err("this repository offers no commits".into())
+    }
+
+    /// The patch a commit introduced, or with `inverse` the patch that undoes
+    /// it. A merge commit and a commit that changes nothing have none.
+    fn commit_patch(&self, _commit: &str, _inverse: bool) -> Result<Vec<u8>> {
+        Err("this repository offers no commit patches".into())
+    }
+
     /// The checkout this view reads and the branch it has checked out.
     fn checkout(&self) -> Result<Option<crate::worktree::Checkout>> {
         Ok(None)
@@ -294,6 +306,10 @@ struct Bindings {
     report: Option<ReportPolicy>,
     /// `[work_kinds]`: what a `oneliner` may change (ADR 0072).
     work_kinds: Option<kinds::Limits>,
+    /// `[[rules]]`: the project's table of rules, each with how it is
+    /// enforced (ADR 0080).
+    #[serde(default)]
+    rules: Vec<crate::lessons::Rule>,
     /// The preset beneath this policy, pinned by version or digest.
     preset: Option<catalog::PresetPin>,
     /// Extensions beneath this policy, each pinned by version or digest.
@@ -387,6 +403,7 @@ fn discover_tree(
         retention: None,
         report_bars: reports::Bars::default(),
         work_kind_limits: kinds::Limits::default(),
+        rules: Vec::new(),
         catalog: None,
         verification: None,
         gates: GateModes::default(),
@@ -625,6 +642,12 @@ fn merge_policies(
             }
             if let Some(limits) = bindings.work_kinds {
                 discovery.work_kind_limits = limits;
+            }
+            for rule in bindings.rules {
+                match rule.problem() {
+                    Some(problem) => discovery.diagnostics.push(format!("{source}: {problem}")),
+                    None => discovery.rules.push(rule),
+                }
             }
             if let Some((applied, conflicts)) = bindings.applied {
                 for conflict in &conflicts {
@@ -1005,6 +1028,9 @@ pub struct RepositoryPolicy {
     /// What `[work_kinds]` lets a oneliner change; the defaults when unset.
     #[serde(skip_serializing_if = "kinds::Limits::is_default")]
     pub work_kind_limits: kinds::Limits,
+    /// The rules of `[[rules]]`: what the project keeps and how each is enforced.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<crate::lessons::Rule>,
     /// The preset and extensions the root policy applied beneath itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub catalog: Option<catalog::Applied>,

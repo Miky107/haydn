@@ -225,6 +225,53 @@ impl RepositoryView for Repository {
             .collect()
     }
 
+    fn commit(&self, reference: &str) -> Result<String> {
+        if reference.is_empty() || reference.starts_with('-') || reference.len() > 512 {
+            return Err("invalid Git reference".into());
+        }
+        let revision = format!("{reference}^{{commit}}");
+        let output = git(
+            &self.root,
+            &["rev-parse", "--verify", "--end-of-options", &revision],
+            4096,
+        )?;
+        let commit = String::from_utf8(output)?.trim().to_owned();
+        validate_object(&commit)?;
+        Ok(commit)
+    }
+
+    fn commit_patch(&self, commit: &str, inverse: bool) -> Result<Vec<u8>> {
+        validate_object(commit)?;
+        let parents = git(
+            &self.root,
+            &["rev-list", "--parents", "-n", "1", commit],
+            4096,
+        )?;
+        if String::from_utf8(parents)?.split_whitespace().count() > 2 {
+            return Err(format!("{commit} is a merge commit, which has no single patch").into());
+        }
+        let mut arguments = vec![
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "-p",
+            "--binary",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+        ];
+        if inverse {
+            arguments.push("-R");
+        }
+        arguments.push(commit);
+        let patch = git(&self.root, &arguments, FILE_LIMIT)?;
+        if patch.is_empty() {
+            return Err(format!("{commit} changes no files").into());
+        }
+        Ok(patch)
+    }
+
     fn check_ref_name(&self, reference: &str) -> Result<()> {
         git(&self.root, &["check-ref-format", reference], 4096)?;
         Ok(())

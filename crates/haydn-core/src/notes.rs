@@ -189,6 +189,25 @@ pub fn corrections(text: &str, label: &str, paths: &[String]) -> Result<Vec<Stri
     Ok(related(&parse(text, label)?, paths))
 }
 
+/// The corrections in the notes file `label` that say what `text` says
+/// (compared as [`crate::lessons::normalize`] does) about the same paths:
+/// the earlier occurrences of one mistake. A note about no path matches
+/// another about none.
+pub fn repeats(existing: &str, label: &str, text: &str, paths: &[String]) -> Result<Vec<String>> {
+    let wanted = crate::lessons::normalize(text);
+    Ok(parse(existing, label)?
+        .note
+        .iter()
+        .filter(|own| {
+            own.kind == Some(Kind::Correction)
+                && crate::lessons::normalize(&own.text) == wanted
+                && (own.paths.is_empty() && paths.is_empty()
+                    || own.paths.iter().any(|own| overlaps(own, paths)))
+        })
+        .map(|own| own.id.clone())
+        .collect())
+}
+
 fn related(file: &File, paths: &[String]) -> Vec<String> {
     file.note
         .iter()
@@ -502,6 +521,29 @@ text = "Prefer plain functions."
         let odd = private_directory(Path::new("/w/my repo/.git"));
         assert!(odd.starts_with("my-repo-"), "{odd}");
         assert!(!odd.contains('/'));
+    }
+
+    #[test]
+    fn a_repeat_says_the_same_about_the_same_paths() {
+        let (written, _) = add(
+            "",
+            NOTES,
+            NewNote {
+                text: "Never build the path by hand.".into(),
+                ..correction("one", "src/queue")
+            },
+            "tree".into(),
+        )
+        .unwrap();
+        let said =
+            |text: &str, path: &str| repeats(&written, NOTES, text, &[path.to_owned()]).unwrap();
+        assert_eq!(
+            said("never  BUILD the path by hand", "src/queue/retry.rs"),
+            ["one"]
+        );
+        assert!(said("Never build the path by hand.", "docs").is_empty());
+        assert!(said("Always close the file.", "src/queue").is_empty());
+        assert!(repeats(&written, NOTES, "x", &[]).unwrap().is_empty());
     }
 
     #[test]
