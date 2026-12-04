@@ -475,5 +475,55 @@ class ExtensionTests(PlaybookCase):
                          "playbook propose"} <= set(commands))
 
 
+class RemovedPinTests(PlaybookCase):
+    """Presets and catalogs are gone (ADR 0084): a policy that still pins one
+    says what to do instead, and the old commands point at the policy."""
+
+    VERIFIER = (
+        '[[verifications]]\nid = "test"\nstage = "verify"\n'
+        'argv = ["make", "test"]\ncriterion = "Makefile"\n'
+    )
+
+    def diagnostics(self, policy):
+        self.commit({".haydn.toml": policy, "Makefile": "test:\n\ttrue\n"})
+        found = json.loads(self.run_cli("discover", "--repo", ".", "--policy-ref", "HEAD").stdout)
+        return found, " ".join(found.get("diagnostics", []))
+
+    def test_a_policy_that_pins_a_preset_says_what_to_do(self):
+        found, message = self.diagnostics(
+            'schema_version = 1\npreset = { name = "rust-cli", version = "1.0.0" }\n\n' + self.VERIFIER
+        )
+        self.assertIn("`preset` is no longer supported", message)
+        self.assertIn("declare them here under [[verifications]]", message)
+        self.assertNotIn("unknown field", message)
+        self.assertEqual(found["verifications"], [])
+
+    def test_a_policy_that_pins_extensions_says_what_to_do(self):
+        found, message = self.diagnostics(
+            "schema_version = 1\nextensions = []\n\n" + self.VERIFIER
+        )
+        self.assertIn("`extensions` is no longer supported", message)
+        self.assertIn(".agents/playbooks/", message)
+        self.assertNotIn("unknown field", message)
+
+    def test_a_policy_without_either_pin_is_read_as_before(self):
+        found, message = self.diagnostics("schema_version = 1\n\n" + self.VERIFIER)
+        self.assertEqual(message, "")
+        self.assertEqual([v["id"] for v in found["verifications"]], ["test"])
+
+    def test_the_catalog_commands_are_gone_and_say_what_to_build_instead(self):
+        self.commit({})
+        for argv in (("list",), ("show", "rust-cli"), ("list", "--dir", "catalog")):
+            done = self.run_cli("catalog", *argv, code=1)
+            self.assertIn("gone", done.stderr, argv)
+            self.assertIn("Build the project's environment and verifiers", done.stderr, argv)
+            self.assertIn("Haydn policy", done.stderr, argv)
+        done = self.fixture.cli("version", "--json", check=False, env=self.env)
+        commands = json.loads(done.stdout)["commands"]
+        self.assertFalse([c for c in commands if c.startswith("catalog")])
+        for name in ("catalog-list-output", "catalog-show-output"):
+            self.assertNotEqual(self.fixture.cli("schema", name, check=False).returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

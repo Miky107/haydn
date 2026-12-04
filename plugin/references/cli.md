@@ -36,7 +36,6 @@ Contents: [output size](#output-size) · [read-only facts](#read-only-facts) · 
 | Is a portable receipt intact, signed by a trusted key, and is its candidate still current? | `receipt verify FILE [--repo PATH] [--allowed-signers FILE]`, needs no store; see [receipts](receipts.md) |
 | What has a run spent, and which deadlines hold? | `budget --run RUN_UUID [--store PATH]` |
 | How do a run's design experiments compare? | `experiments --run RUN_UUID [--store PATH]` |
-| Which presets does a catalog offer? | `catalog list [--dir PATH \| --git URL --ref REF]`, then `catalog show NAME [--version V] [--digest D]`; see [catalogs](catalogs.md) |
 | Which project playbooks apply, and what does a bundled playbook say with their changes? | `playbook list [--kind KIND]`, `playbook show STEM [--kind KIND]`, `playbook check [--kind KIND]` (exit 1 when a change is unanchored), each with `--repo . --policy-ref REF`; see [playbooks](playbooks.md) |
 | Record that the run applies a playbook, or propose a change to one | `playbook use FILE [--run RUN_UUID]`; `playbook propose STEM --change after\|before\|replace\|in --anchor TEXT --text TEXT [--file NAME --when SENTENCE]` writes Haydn's home, never the repository |
 | Does text meant for a pull request, issue or comment leak anything internal? | `text check FILE\|- [--repo PATH] [--policy-ref REF]`; exits 1 on a finding |
@@ -196,7 +195,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 
 ## Gates and host hooks
 
-The root `policy.toml` of the project's home sets each delivery gate under `[gates]` (`verification`, `generated`, `findings`, `scope`, `review`, `budgets`, `external_approvals`) to `error` (the default; it blocks), `warning` (reported in `gate_warnings`, preview and deliver, never blocking) or `off`. A `[[gates.verifiers]]` entry (`verifier`, `mode`) sets one verifier's mode; otherwise the pinned preset's gate for a verifier it supplies applies, then the class mode. A nested policy may only tighten a gate. `deliver` records each warning it passed in `delivery_waivers`; report them.
+The root `policy.toml` of the project's home sets each delivery gate under `[gates]` (`verification`, `generated`, `findings`, `scope`, `review`, `budgets`, `external_approvals`) to `error` (the default; it blocks), `warning` (reported in `gate_warnings`, preview and deliver, never blocking) or `off`. A `[[gates.verifiers]]` entry (`verifier`, `mode`) sets one verifier's mode; otherwise the class mode applies. A nested policy may only tighten a gate. `deliver` records each warning it passed in `delivery_waivers`; report them.
 
 A run is bound to the checkout and branch it opened in; open it on a branch of its own, and on the default branch run `git switch -c task/NAME` first. A run that did open on the default branch may still switch that checkout to a branch of its own: that is not drift and clears `default_branch`, so do not wave it through at delivery. From any other branch, leaving it (another branch or a detached head) reports `branch_changed`; switch back. The `worktree` gate (default `warning`) covers work on another branch, in another checkout of the repository, or on its default branch; `status` lists it under `worktree`. At `error` it holds delivery, and the pre-tool-use hook denies edits and commits made outside the bound checkout and branch.
 
