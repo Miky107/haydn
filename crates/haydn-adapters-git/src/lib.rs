@@ -331,6 +331,8 @@ impl RepositoryView for Repository {
                 message: message.trim_end().to_owned(),
                 files: files
                     .split('\0')
+                    // Git ends the format with a newline before the names.
+                    .map(|file| file.trim_start_matches('\n'))
                     .filter(|file| !file.is_empty())
                     .map(str::to_owned)
                     .collect(),
