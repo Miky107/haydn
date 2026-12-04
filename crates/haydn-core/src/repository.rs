@@ -155,7 +155,7 @@ pub trait RepositoryView: SnapshotReader {
 
     /// The newest commits on the first-parent line of `reference`, newest
     /// first, each with the tree it leaves and the tree of its first parent.
-    fn lineage(&self, _reference: &str, _limit: usize) -> Result<Vec<Step>> {
+    fn recent_steps(&self, _reference: &str, _limit: usize) -> Result<Vec<Step>> {
         Err("this repository offers no history".into())
     }
 

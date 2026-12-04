@@ -695,7 +695,12 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
         out.push('\n');
     }
     if let Ok(view) = super::repository_for_run(context.repositories, &run)
-        && let Ok(text) = crate::gate_integrity::report_text(view.as_ref(), &run.baseline, &subject)
+        && let Ok(text) = crate::gate_integrity::report_text(
+            view.as_ref(),
+            &run.baseline,
+            &subject,
+            &super::honest_gate::case_effects(&run, &subject),
+        )
     {
         out.push_str(&text);
     }

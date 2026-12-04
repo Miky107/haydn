@@ -589,7 +589,7 @@ fn stub() -> Stub {
 
 #[test]
 fn delivery_holds_a_class_with_an_unapproved_effect_and_names_it() {
-    let held = holds(&stub(), "base", "candidate").unwrap();
+    let held = holds(&stub(), "base", "candidate", &[]).unwrap();
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].0, "gate:ci");
     assert!(
@@ -607,10 +607,14 @@ fn delivery_is_not_held_once_the_exact_effect_is_approved() {
         approvals: Some(approvals.to_text().unwrap()),
         ..stub()
     };
-    assert!(holds(&approved, "base", "candidate").unwrap().is_empty());
+    assert!(
+        holds(&approved, "base", "candidate", &[])
+            .unwrap()
+            .is_empty()
+    );
     let mut further = approved;
     further.files[0].2 = "timeout: 99\n";
-    assert_eq!(holds(&further, "base", "candidate").unwrap().len(), 1);
+    assert_eq!(holds(&further, "base", "candidate", &[]).unwrap().len(), 1);
 }
 
 #[test]
@@ -619,12 +623,12 @@ fn a_policy_that_does_not_parse_is_an_error_not_an_empty_policy() {
         policy: "[classes]\nbogus = [\"x\"]\n",
         ..stub()
     };
-    assert!(holds(&broken, "base", "candidate").is_err());
+    assert!(holds(&broken, "base", "candidate", &[]).is_err());
 }
 
 #[test]
 fn the_report_shows_each_change_with_its_approval_state_and_what_it_could_not_read() {
-    let text = report_text(&stub(), "base", "candidate").unwrap();
+    let text = report_text(&stub(), "base", "candidate", &[]).unwrap();
     assert!(text.starts_with("## Gate changes"), "{text}");
     assert!(
         text.contains("[ci] ci.yml: timeout 10 -> 30 (awaiting the user's approval)"),
@@ -635,7 +639,7 @@ fn the_report_shows_each_change_with_its_approval_state_and_what_it_could_not_re
         ..stub()
     };
     // Nothing found, but the commit messages were not read: say so, never "clean".
-    let text = report_text(&quiet, "base", "candidate").unwrap();
+    let text = report_text(&quiet, "base", "candidate", &[]).unwrap();
     assert!(text.contains("commit messages not read"), "{text}");
 }
 

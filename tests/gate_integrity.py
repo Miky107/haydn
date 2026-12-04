@@ -13,7 +13,7 @@ import re
 import shutil
 import unittest
 
-from report_gates import ReportCase, policy
+from report_gates import RUNNER, ReportCase, policy
 
 CI = "jobs:\n  test:\n    timeout-minutes: 10\n    retries: 1\n    steps:\n      - run: make test\n"
 COVERAGE = "[report]\nfail_under = 90\n"
@@ -37,8 +37,13 @@ class GateCase(ReportCase):
         self.addCleanup(
             lambda: os.environ.__setitem__("XDG_DATA_HOME", previous)
             if previous is not None else os.environ.pop("XDG_DATA_HOME", None))
-        self.base = self.commit(policy([]), files=FILES)
+        self.base = self.commit(self.policy_text(), files={**FILES, **self.extra_files})
         self.run = self.start()
+
+    extra_files = {}
+
+    def policy_text(self):
+        return policy([])
 
     def gates(self, *argv, check=True):
         done = self.cli("gates", *argv, "--store", self.fixture.store, check=check)
@@ -77,6 +82,38 @@ class GateCase(ReportCase):
             str(path.relative_to(self.fixture.repo))
             for path in self.fixture.repo.rglob("*")
             if ".git" not in path.relative_to(self.fixture.repo).parts and path.is_file())
+
+
+CASES = r"""set -u
+skipped=""
+[ -f skip.flag ] && skipped="<skipped/>"
+echo "<testsuites><testsuite name=\"s\"><testcase classname=\"c\" name=\"alpha\">$skipped</testcase><testcase classname=\"c\" name=\"beta\"/></testsuite></testsuites>"
+"""
+
+
+@unittest.skipUnless(RUNNER, "requires a local Docker runner")
+class CaseEffectTests(GateCase):
+    """The case model's gate changes (ADR 0093 section 4): a case that passed
+    on the base tree and is skipped on the candidate."""
+
+    extra_files = {"cases.sh": CASES}
+
+    def policy_text(self):
+        return policy([("cases", "cases.sh", '{ format = "junit" }')])
+
+    def test_a_case_skipped_since_the_base_is_a_gate_change_until_it_is_approved(self):
+        self.declare()
+        self.assertEqual(self.effects(self.inventory("--run", self.run)), [])
+        (self.fixture.repo / "skip.flag").write_text("x\n", encoding="utf-8")
+        self.cli("check", "--store", self.fixture.store, "cases")
+        found = self.effects(self.inventory("--run", self.run))
+        self.assertEqual(
+            [(item["kind"], item["key"]) for item in found], [("quarantine", "c::alpha")], found)
+        self.assertIn("skipped on the candidate", found[0]["line"])
+        self.assertFalse(found[0]["approved"])
+        self.approve("--run", self.run)
+        self.assertTrue(all(item["approved"] for item in self.effects(
+            self.inventory("--run", self.run))))
 
 
 class UndeclaredTests(GateCase):

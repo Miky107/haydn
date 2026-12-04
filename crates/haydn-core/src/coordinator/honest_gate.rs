@@ -223,6 +223,59 @@ pub(super) struct Quarantined {
     pub reason: String,
 }
 
+/// The gate changes the case model reports (ADR 0093 §4): a case that passed
+/// on the base tree and is skipped or gone on `subject`. It reads the run's
+/// reports, so it holds for any report format. A quarantine is an operator
+/// command, which is already the user's confirmation.
+pub(super) fn case_effects(run: &Run, subject: &str) -> Vec<crate::gate_integrity::Effect> {
+    use crate::gate_integrity::Effect;
+    use crate::reports::cases::Outcome;
+    let mut found = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for attempt in run
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.subject == subject)
+    {
+        let verifier = attempt.binding.id.as_str();
+        if !seen.insert(verifier) {
+            continue;
+        }
+        let Some(latest) = attempts(run, verifier, subject).into_iter().next_back() else {
+            continue;
+        };
+        let Some(base) = base_of(run, &latest.binding).and_then(results_of) else {
+            continue;
+        };
+        let now = results_of(latest);
+        for name in base.names() {
+            if base.outcome(name) != Some(Outcome::Pass) {
+                continue;
+            }
+            let change = match now.as_ref().and_then(|results| results.outcome(name)) {
+                Some(Outcome::Skip) => "passed on the base tree, skipped on the candidate",
+                None if now.is_some() => {
+                    "passed on the base tree, gone from the candidate's report"
+                }
+                _ => continue,
+            };
+            found.push(Effect::quarantine(verifier, name, change));
+        }
+    }
+    found
+}
+
+/// [`case_effects`] of the run `run_id` on `subject`.
+pub fn case_gate_effects(
+    context: RunContext<'_>,
+    run_id: &str,
+    subject: &str,
+) -> Result<Vec<crate::gate_integrity::Effect>> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    Ok(case_effects(&run, subject))
+}
+
 /// The cases of `verifier` the operator quarantined in this run.
 pub fn quarantined(
     context: RunContext<'_>,

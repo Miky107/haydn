@@ -509,7 +509,12 @@ fn acceptance(
         });
     }
     // A weakened gate holds delivery until the user confirms the change (ADR 0093).
-    match crate::gate_integrity::holds(repository, &run.baseline, &evidence.subject) {
+    match crate::gate_integrity::holds(
+        repository,
+        &run.baseline,
+        &evidence.subject,
+        &super::honest_gate::case_effects(run, &evidence.subject),
+    ) {
         Ok(held) => {
             for (requirement, hint) in held {
                 evidence.blockers.push(DeliveryBlocker {

@@ -177,9 +177,13 @@ fn measure(range: &Range) -> Result<Measured> {
     };
     let (policy, approvals) = gate::home(&view)?;
     let mut inventory = gate::measure(&view, &policy, &base, &candidate)?;
-    inventory
-        .effects
-        .extend(gate::case_effects(&base, &candidate));
+    if let Some(run) = &range.run {
+        inventory.effects.extend(coordinator::case_gate_effects(
+            run_context(&store)?,
+            run,
+            &candidate,
+        )?);
+    }
     Ok(Measured {
         view,
         base,
@@ -327,7 +331,7 @@ fn propose(arguments: Propose) -> Result<()> {
 
 /// The tree a reference's commit leaves, without the home's files.
 fn raw_tree(view: &git::Repository, reference: &str) -> Result<String> {
-    view.lineage(reference, 1)?
+    view.recent_steps(reference, 1)?
         .into_iter()
         .next()
         .map(|step| step.tree)

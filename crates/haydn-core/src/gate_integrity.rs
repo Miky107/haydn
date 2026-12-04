@@ -1219,7 +1219,7 @@ pub fn inputs(view: &dyn RepositoryView, base: &str, candidate: &str) -> Result<
 /// The commit messages of the change that turns `base` into the head, or
 /// `None` when the commits cannot be told apart from the base.
 pub fn change_messages(view: &dyn RepositoryView, base: &str) -> Option<Vec<String>> {
-    let steps = view.lineage("HEAD", MESSAGE_WINDOW).ok()?;
+    let steps = view.recent_steps("HEAD", MESSAGE_WINDOW).ok()?;
     let mut messages = Vec::new();
     for step in steps {
         // A run's trees are snapshots that carry the project's home, so a
@@ -1264,21 +1264,21 @@ pub fn home(view: &dyn RepositoryView) -> Result<(Policy, Approvals)> {
     Ok((policy, approvals))
 }
 
-/// The gate changes of the case model: a case that moved from pass to skip,
-/// or disappeared (ADR 0093 §4). The case model lands with the honest-checks
-/// work; until it does there are none to report. This is the one place that
-/// work connects.
-pub fn case_effects(_base: &str, _candidate: &str) -> Vec<Effect> {
-    Vec::new()
-}
-
 /// The report's section on gate changes: each with whether the user approved
 /// it, and the coverage. Empty when there is nothing to say: no change found
 /// and nothing left unread, or no gate file touched.
-pub fn report_text(view: &dyn RepositoryView, base: &str, candidate: &str) -> Result<String> {
+///
+/// `cases` are the gate changes of the case model (ADR 0093 §4): the run's
+/// reports say them, a tree does not.
+pub fn report_text(
+    view: &dyn RepositoryView,
+    base: &str,
+    candidate: &str,
+    cases: &[Effect],
+) -> Result<String> {
     let (policy, approvals) = home(view)?;
     let mut found = measure(view, &policy, base, candidate)?;
-    found.effects.extend(case_effects(base, candidate));
+    found.effects.extend(cases.iter().cloned());
     let partial = found.coverage.inspected != found.coverage.hunks
         || found.coverage.uninspected_files > 0
         || !found.coverage.messages;
@@ -1316,10 +1316,11 @@ pub fn holds(
     view: &dyn RepositoryView,
     base: &str,
     candidate: &str,
+    cases: &[Effect],
 ) -> Result<Vec<(String, String)>> {
     let (policy, approvals) = home(view)?;
     let mut inventory = measure(view, &policy, base, candidate)?;
-    inventory.effects.extend(case_effects(base, candidate));
+    inventory.effects.extend(cases.iter().cloned());
     let open = unapproved(&approvals, &inventory.effects);
     let classes: BTreeSet<&str> = open.iter().map(|effect| effect.class.as_str()).collect();
     Ok(classes
@@ -1506,7 +1507,7 @@ pub fn calibrate(
     policy: &Policy,
     commits: usize,
 ) -> Result<Calibration> {
-    let steps = view.lineage("HEAD", commits)?;
+    let steps = view.recent_steps("HEAD", commits)?;
     let mut out = Calibration {
         commits: steps.len(),
         hunks: 0,

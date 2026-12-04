@@ -138,7 +138,7 @@ pub use graph::{
     take_slot,
 };
 pub use honest_gate::{
-    Section as HonestSection, latest_results, quarantine_case, quarantined,
+    Section as HonestSection, case_gate_effects, latest_results, quarantine_case, quarantined,
     section as honest_section,
 };
 pub use hook::{HookEvent, HookVerdict, hook, unreadable_hooks};

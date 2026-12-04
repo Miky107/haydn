@@ -386,7 +386,7 @@ impl RepositoryView for Repository {
         Ok(commits)
     }
 
-    fn lineage(&self, reference: &str, limit: usize) -> Result<Vec<Step>> {
+    fn recent_steps(&self, reference: &str, limit: usize) -> Result<Vec<Step>> {
         if reference.is_empty() || reference.starts_with('-') || reference.len() > 512 {
             return Err("invalid Git reference".into());
         }
