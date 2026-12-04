@@ -338,13 +338,13 @@ pub fn merge(existing: &str, incoming: &str, label: &str) -> Result<(String, usi
     let mut file = parse(existing, NOTES)?;
     let mut changed = 0;
     for mut note in parse(incoming, label)?.note {
-        if let Some(held) = file.note.iter_mut().find(|own| own.id == note.id) {
-            if held.text == note.text {
-                if union_provenance(held, &note) {
-                    changed += 1;
-                }
-                continue;
+        if let Some(held) = file.note.iter_mut().find(|own| own.id == note.id)
+            && held.text == note.text
+        {
+            if union_provenance(held, &note) {
+                changed += 1;
             }
+            continue;
         }
         let again = |id: &str, text: &str| {
             id.strip_prefix(note.id.as_str())
