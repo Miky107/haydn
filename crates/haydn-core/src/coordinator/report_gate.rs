@@ -88,6 +88,8 @@ pub enum Standing {
     VerifierChanged,
     /// One was, but the environment has changed since.
     EnvironmentChanged,
+    /// One was, but a path the lever covers has changed since (ADR 0075).
+    CoverageChanged,
 }
 
 fn qualification(run: &Run, gate: &ReportGate) -> Standing {
@@ -258,7 +260,7 @@ fn evaluate(
 
 /// What the instrument was: its command, report format and the content of
 /// its declared inputs on `tree`.
-fn verifier_identity(
+pub(super) fn verifier_identity(
     repository: &dyn RepositoryView,
     binding: &Binding,
     tree: &str,
@@ -282,7 +284,7 @@ fn verifier_identity(
 }
 
 /// What the attempt ran in: the runner and the repository's environment.
-fn environment_identity(attempt: &Attempt) -> String {
+pub(super) fn environment_identity(attempt: &Attempt) -> String {
     format!(
         "{}|{}",
         attempt.runner.as_deref().unwrap_or(""),
@@ -322,7 +324,14 @@ pub(super) fn compare(
     // A qualification the repository already earned for this very
     // instrument and environment holds in this run too.
     if qualification(run, &record) != Standing::Current
-        && let Some(earned) = inherited(tx, run, &record)?
+        && let Some(earned) = inherited(
+            tx,
+            run,
+            verifier,
+            &record.verifier_identity,
+            &record.environment_identity,
+            None,
+        )?
     {
         run.qualifications.push(earned);
     }
@@ -349,6 +358,10 @@ pub(super) struct Qualification {
     pub environment_identity: String,
     /// Digest of the patch that seeded the fault.
     pub patch_digest: String,
+    /// Digest of the files a lever covered on `subject` when the instrument
+    /// was qualified; a later candidate that covers other bytes needs a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<String>,
     /// The candidate the patch was applied to, and the tree it made.
     pub subject: String,
     pub faulted: String,
@@ -363,7 +376,15 @@ pub(super) struct Qualification {
 
 /// A qualification another run of the repository recorded for the same
 /// verifier and environment identity.
-fn inherited(records: &dyn Records, run: &Run, gate: &ReportGate) -> Result<Option<Qualification>> {
+/// With `coverage`, only one made on those very covered bytes.
+pub(super) fn inherited(
+    records: &dyn Records,
+    run: &Run,
+    verifier: &str,
+    verifier_identity: &str,
+    environment_identity: &str,
+    coverage: Option<&str>,
+) -> Result<Option<Qualification>> {
     for (id, state) in records.runs()? {
         if id == run.id {
             continue;
@@ -375,10 +396,11 @@ fn inherited(records: &dyn Records, run: &Run, gate: &ReportGate) -> Result<Opti
             continue;
         }
         if let Some(found) = other.qualifications.into_iter().rev().find(|found| {
-            found.verifier == gate.verifier
+            found.verifier == verifier
                 && found.detected_by.is_some()
-                && found.verifier_identity == gate.verifier_identity
-                && found.environment_identity == gate.environment_identity
+                && found.verifier_identity == verifier_identity
+                && found.environment_identity == environment_identity
+                && coverage.is_none_or(|coverage| found.coverage.as_deref() == Some(coverage))
         }) {
             return Ok(Some(found));
         }
@@ -424,7 +446,25 @@ pub(super) fn qualify(
             )));
         }
     };
+    let coverage = match run
+        .bindings
+        .iter()
+        .find(|binding| binding.id == verifier)
+        .and_then(|binding| binding.lever.as_deref())
+    {
+        Some(lever) => {
+            let covered = lever.coverage(verifier, &repository.entries(&subject)?);
+            if covered.files == 0 {
+                return Ok(reject(format!(
+                    "the covers of {verifier} select no file on this candidate, so a qualification would guard nothing; fix `covers` in [[verifications]] of .haydn.toml"
+                )));
+            }
+            Some(covered.digest)
+        }
+        None => None,
+    };
     let record = Qualification {
+        coverage,
         verifier: verifier.to_owned(),
         verifier_identity: verifier_identity(repository.as_ref(), &attempt.binding, &subject)?,
         environment_identity: environment_identity(attempt),
@@ -735,7 +775,11 @@ pub fn waive_debt(
     dispatch(context, request, None, true)
 }
 
-fn submit_now_report(context: RunContext<'_>, run_id: &str, input: Input) -> Result<Response> {
+pub(super) fn submit_now_report(
+    context: RunContext<'_>,
+    run_id: &str,
+    input: Input,
+) -> Result<Response> {
     let revision = {
         let records = context.store.read()?;
         let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;

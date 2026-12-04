@@ -528,6 +528,11 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
     };
     let short = |tree: &str| tree.chars().take(12).collect::<String>();
     out.push_str(&super::report_gate::improved_text(&run, &subject));
+    let levers = super::lever_gate::report_text(&run, &subject);
+    if !levers.is_empty() {
+        writeln!(out, "## {}", levers.trim_end())?;
+        out.push('\n');
+    }
     writeln!(out, "## Verification\n")?;
     writeln!(out, "Candidate tree `{}`.\n", short(&subject))?;
     // The latest result of each check on this tree.

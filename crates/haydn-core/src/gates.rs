@@ -301,6 +301,24 @@ pub fn hint(reason: &str) -> &'static str {
         "report_unqualified" => {
             "The instrument was never shown to catch a fault in this form; run `haydn check VERIFIER --fault PATCH` with a patch that breaks what it guards."
         }
+        "lever_unrecorded" => {
+            "A lever's coverage was never recorded on this candidate; run `haydn check VERIFIER`."
+        }
+        "lever_unqualified" => {
+            "The lever was never shown to catch a fault in this form; run `haydn check VERIFIER --fault PATCH` with a patch that breaks what it verifies."
+        }
+        "lever_stale" => {
+            "A path the lever covers changed since it was qualified; run `haydn check VERIFIER --fault PATCH` again."
+        }
+        "lever_verdict_missing" => {
+            "A driver's evidence has no verdict from an independent reviewer; run `haydn evaluate prepare` and have a reviewer return a `verdicts` entry for the feature."
+        }
+        "lever_verdict_mismatch" => {
+            "The reviewer says the driver's evidence does not show the expected end state, whatever its exit status; fix the feature and drive it again."
+        }
+        "lever_verdict_unclear" => {
+            "The reviewer could not tell from the driver's evidence; make it capture what shows the end state, drive again and have it judged again."
+        }
         "criterion_unattested" => {
             "A person must confirm it on this candidate with `criterion attest`."
         }

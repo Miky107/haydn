@@ -18,6 +18,7 @@ mod hook;
 mod kept;
 mod kinds;
 mod lease;
+mod lever_gate;
 mod limits;
 mod obligations;
 mod observe;
@@ -96,6 +97,9 @@ pub use generation::generated_evidence;
 use generation::regeneration_check;
 pub use hook::{HookEvent, HookVerdict, hook};
 pub use kept::{InputKind, KeepInput, Keeping, KeptInputReport, keep_input};
+pub use lever_gate::{
+    Section as LeverSection, declares_lever, record_lever, section as lever_section,
+};
 pub use limits::BudgetReport;
 use limits::{Assessment, Boundary, RunLimits};
 pub use observe::{LogEntry, Logged, Observed, Observer, record_log, record_report};
@@ -243,6 +247,9 @@ struct Run {
     /// Seeded faults the report verifiers did or did not catch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     qualifications: Vec<report_gate::Qualification>,
+    /// What each lever covered and printed when `check` measured a candidate (ADR 0075).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lever_gates: Vec<lever_gate::LeverGate>,
     /// The enforcement mode of each delivery gate.
     #[serde(default, skip_serializing_if = "GateModes::is_default")]
     gates: GateModes,
@@ -1244,6 +1251,7 @@ fn submit(
                 description,
                 work_kind_limits: discovery.work_kind_limits,
                 report_gates: Vec::new(),
+                lever_gates: Vec::new(),
                 report_waivers: Vec::new(),
                 qualifications: Vec::new(),
                 verification: discovery.verification,
@@ -1453,6 +1461,9 @@ fn submit(
                     }
                     Input::CompareReport { verifier, subject } => {
                         report_gate::compare(context, tx.as_ref(), &mut run, &verifier, &subject)?
+                    }
+                    Input::RecordLever { verifier, subject } => {
+                        lever_gate::record(context, tx.as_ref(), &mut run, &verifier, &subject)?
                     }
                     Input::Qualify {
                         verifier,

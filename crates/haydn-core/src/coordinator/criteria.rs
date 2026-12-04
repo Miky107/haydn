@@ -350,6 +350,7 @@ fn shortfall(run: &Run, criterion: &Criterion, subject: Option<&str>) -> Option<
             // The comparison with the base is the control: the check need
             // not have failed first.
             super::report_gate::shortfall(run, verifier, subject, *condition)
+                .or_else(|| super::lever_gate::shortfall(run, verifier, subject))
         }
         Proof::Check { verifier, case, .. } => {
             let case = case.as_deref();
@@ -362,6 +363,9 @@ fn shortfall(run: &Run, criterion: &Criterion, subject: Option<&str>) -> Option<
             let Some(first) = passed.next() else {
                 return Some(UNVERIFIED);
             };
+            if let Some(reason) = super::lever_gate::shortfall(run, verifier, subject) {
+                return Some(reason);
+            }
             // A refactor keeps behavior and a oneliner is too small to show a
             // defect: neither needs its check to have failed first.
             if criterion.existing_behavior

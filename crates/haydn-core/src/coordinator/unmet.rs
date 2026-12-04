@@ -134,6 +134,9 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
             {
                 push(GateClass::Verification, required, reason, true);
             }
+            if let Some(reason) = super::lever_gate::shortfall(run, required, subject) {
+                push(GateClass::Verification, required, reason, true);
+            }
             continue;
         }
         // Say why: a receipt that did not pass is not a missing one.

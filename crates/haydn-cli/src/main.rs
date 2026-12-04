@@ -1847,6 +1847,11 @@ struct CheckReport {
     /// receipt on the run's base tree (ADR 0069).
     #[serde(skip_serializing_if = "Option::is_none")]
     report: Option<serde_json::Value>,
+    /// For a verifier that declares a lever: what it covers, whether its
+    /// qualification still holds for those bytes and, for a driver, the
+    /// receipt and the reviewer's verdict side by side (ADR 0075).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lever: Option<serde_json::Value>,
     /// For `--fault`: whether the instrument caught the seeded fault.
     #[serde(skip_serializing_if = "Option::is_none")]
     qualification: Option<Qualification>,
@@ -1989,7 +1994,34 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
             });
         resume_after_gate(&records, check.store.as_deref(), &run, &mut checked)?;
     }
+    // A lever is measured on the bytes it covers, so a qualification made on
+    // other bytes shows as stale here and at delivery.
+    if !documented
+        && !probe
+        && checked.refused.is_none()
+        && checked
+            .attempt
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            == Some("finished")
+        && coordinator::declares_lever(context, &run, &verifier)?
+    {
+        coordinator::record_lever(context, &run, &verifier, &subject)?;
+        checked.lever = lever_value(context, &run, &verifier, &subject)?;
+        resume_after_gate(&records, check.store.as_deref(), &run, &mut checked)?;
+    }
     Ok(checked)
+}
+
+fn lever_value(
+    context: RunContext<'_>,
+    run: &str,
+    verifier: &str,
+    subject: &str,
+) -> Result<Option<serde_json::Value>> {
+    Ok(coordinator::lever_section(context, run, verifier, subject)?
+        .map(serde_json::to_value)
+        .transpose()?)
 }
 
 /// `check --fault`: run the verifier on an isolated copy of the candidate
@@ -2072,6 +2104,7 @@ fn qualify(
             .to_owned(),
         faulted_tree: faulted,
     });
+    checked.lever = lever_value(context, run, verifier, subject)?;
     resume_after_gate(records, store, run, &mut checked)?;
     Ok(checked)
 }
@@ -2114,6 +2147,7 @@ fn check_once(
             stop: None,
             next_action: None,
             report: None,
+            lever: None,
             qualification: None,
         });
     }
@@ -2147,6 +2181,7 @@ fn check_once(
         stop: progress.get_mut("stop").map(serde_json::Value::take),
         next_action: progress.get_mut("next_action").map(serde_json::Value::take),
         report: None,
+        lever: None,
         qualification: None,
     })
 }

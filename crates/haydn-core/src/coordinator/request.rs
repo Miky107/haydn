@@ -276,6 +276,12 @@ pub(super) enum Input {
         verifier: String,
         subject: String,
     },
+    /// What a lever covered and printed on a candidate: the digest its
+    /// qualification must match (ADR 0075).
+    RecordLever {
+        verifier: String,
+        subject: String,
+    },
     /// What a verifier did on a candidate with a seeded fault: the evidence
     /// that its report can be trusted (ADR 0069).
     Qualify {

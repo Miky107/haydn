@@ -129,20 +129,22 @@ impl Binding {
         self.feature.is_some()
     }
 
-    /// The tree entries `covers` selects.
-    pub fn covered<'a>(&self, entries: &'a [TreeEntry]) -> Vec<&'a TreeEntry> {
-        entries
+    /// The digest of the paths the lever covers and of the lever's own
+    /// files (see [`directory`]), with their objects, in a tree; and how
+    /// many files `covers` selects. A changed, added or removed file changes
+    /// the digest, so changing the instrument stales its qualification as
+    /// changing what it verifies does.
+    pub fn coverage(&self, verifier: &str, entries: &[TreeEntry]) -> Coverage {
+        let own = directory(verifier);
+        let selected = |entry: &TreeEntry| {
+            self.covers
+                .iter()
+                .any(|pattern| matches(pattern, &entry.path))
+        };
+        let files = entries.iter().filter(|entry| selected(entry)).count();
+        let mut covered: Vec<(&str, &str)> = entries
             .iter()
-            .filter(|entry| self.covers.iter().any(|pattern| matches(pattern, &entry.path)))
-            .collect()
-    }
-
-    /// The digest of the covered paths and their objects in a tree, and how
-    /// many files it covers. A changed, added or removed covered file changes it.
-    pub fn coverage(&self, entries: &[TreeEntry]) -> Coverage {
-        let mut covered: Vec<(&str, &str)> = self
-            .covered(entries)
-            .into_iter()
+            .filter(|entry| selected(entry) || matches(&own, &entry.path))
             .map(|entry| (entry.path.as_str(), entry.object.as_str()))
             .collect();
         covered.sort_unstable();
@@ -152,7 +154,7 @@ impl Binding {
         }
         Coverage {
             digest: format!("{:x}", Sha256::digest(text.as_bytes())),
-            files: covered.len(),
+            files,
         }
     }
 }
@@ -291,14 +293,29 @@ mod tests {
     #[test]
     fn coverage_changes_with_a_covered_file_only() {
         let lever = lever(&["src/**"]);
-        let before = lever.coverage(&[entry("src/a", "1"), entry("docs/x", "1")]);
-        let elsewhere = lever.coverage(&[entry("src/a", "1"), entry("docs/x", "2")]);
-        let edited = lever.coverage(&[entry("src/a", "2"), entry("docs/x", "1")]);
-        let added = lever.coverage(&[entry("src/a", "1"), entry("src/b", "1")]);
+        let before = lever.coverage("v", &[entry("src/a", "1"), entry("docs/x", "1")]);
+        let elsewhere = lever.coverage("v", &[entry("src/a", "1"), entry("docs/x", "2")]);
+        let edited = lever.coverage("v", &[entry("src/a", "2"), entry("docs/x", "1")]);
+        let added = lever.coverage("v", &[entry("src/a", "1"), entry("src/b", "1")]);
         assert_eq!(before, elsewhere);
         assert_ne!(before.digest, edited.digest);
         assert_ne!(before.digest, added.digest);
         assert_eq!(before.files, 1);
+    }
+
+    #[test]
+    fn the_levers_own_files_are_covered_too() {
+        let lever = lever(&["src/**"]);
+        let own = ".haydn/levers/v/drive.sh";
+        let before = lever.coverage("v", &[entry("src/a", "1"), entry(own, "1")]);
+        let edited = lever.coverage("v", &[entry("src/a", "1"), entry(own, "2")]);
+        let other = lever.coverage("v", &[entry("src/a", "1"), entry(".haydn/levers/w/x", "2")]);
+        assert_ne!(before.digest, edited.digest);
+        assert_eq!(before.files, 1, "the count is of `covers` alone");
+        assert_eq!(
+            lever.coverage("v", &[entry("src/a", "1")]).digest,
+            other.digest
+        );
     }
 
     #[test]
@@ -310,12 +327,24 @@ mod tests {
         };
         let mut driver = lever(&["src"]);
         driver.kind = Kind::Driver;
-        assert!(driver.validate("d").unwrap_err().to_string().contains("feature"));
+        assert!(
+            driver
+                .validate("d")
+                .unwrap_err()
+                .to_string()
+                .contains("feature")
+        );
         driver.feature = Some(feature.clone());
         driver.validate("d").unwrap();
         let mut check = lever(&["src"]);
         check.feature = Some(feature);
-        assert!(check.validate("c").unwrap_err().to_string().contains("driver"));
+        assert!(
+            check
+                .validate("c")
+                .unwrap_err()
+                .to_string()
+                .contains("driver")
+        );
     }
 
     #[test]

@@ -289,6 +289,7 @@ fn prepare_packet(context: RunContext<'_>, run: &Run, subject: &str) -> Result<P
         &run.policy_tree,
         &run.scope,
         &paths,
+        super::lever_gate::features(run, subject),
     )?;
     if serde_json::to_vec(&packet)?.len() > 256 * 1024 {
         return Err("review packet exceeds 256 KiB, use a narrower candidate scope".into());
@@ -359,6 +360,42 @@ pub(super) fn review_for_delivery<'a>(
         return Err("review_coverage_pending");
     }
     Ok(&evaluation.id)
+}
+
+/// The verdict an independent reviewer gave a driver feature on `subject`,
+/// when the packet they judged held the very end state and evidence
+/// (`digest`) the run has now. Only a packet released through
+/// `evaluate prepare` and attested independent counts.
+pub(super) fn verdict_for(
+    run: &Run,
+    subject: &str,
+    feature: &str,
+    digest: &str,
+) -> Option<crate::levers::Verdict> {
+    run.evaluations
+        .iter()
+        .rev()
+        .filter(|evaluation| {
+            evaluation.subject == subject
+                && evaluation.assigned
+                && evaluation.state == EvaluationState::Observed
+                && evaluation
+                    .packet
+                    .features
+                    .iter()
+                    .any(|entry| entry.feature == feature && entry.digest == digest)
+        })
+        .find_map(|evaluation| match &evaluation.observation {
+            Some(Observation::Reviewed {
+                review,
+                independence: Independence::OperatorAttested { .. },
+            }) => review
+                .verdicts
+                .iter()
+                .find(|verdict| verdict.feature() == feature)
+                .map(|verdict| verdict.verdict()),
+            _ => None,
+        })
 }
 
 /// A finding of an observed review, named `<evaluation id>.<n>`.

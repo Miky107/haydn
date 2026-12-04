@@ -14,6 +14,34 @@ pub struct ReviewDraft {
     /// Checks or evidence needed to establish claims that remain open.
     #[schemars(length(max = 32))]
     pub coverage_gaps: Vec<String>,
+    /// One verdict per driver feature in the packet's `features` (ADR 0075):
+    /// whether the captured evidence shows the expected end state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 32))]
+    pub verdicts: Vec<FeatureVerdict>,
+}
+
+/// What a reviewer concluded about one feature from its captured evidence.
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FeatureVerdict {
+    /// The driver verifier named in the packet's `features`.
+    #[schemars(length(min = 1, max = 100))]
+    pub feature: String,
+    pub verdict: crate::levers::Verdict,
+    /// What in the evidence supports it.
+    #[schemars(length(min = 1, max = 2000))]
+    pub note: String,
+}
+
+impl FeatureVerdict {
+    pub fn feature(&self) -> &str {
+        &self.feature
+    }
+
+    pub fn verdict(&self) -> crate::levers::Verdict {
+        self.verdict
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -68,6 +96,41 @@ pub struct Packet {
     criteria: Vec<(String, Option<String>)>,
     changes: Vec<crate::repository::Change>,
     sources: Vec<Source>,
+    /// What each driver captured and what it should show (ADR 0075).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    features: Vec<Feature>,
+}
+
+/// A driver feature as the reviewer sees it: the expected end state, the
+/// receipt of the run that drove it, and the evidence it captured.
+#[derive(Clone, Serialize, JsonSchema)]
+pub struct Feature {
+    pub feature: String,
+    pub reach: String,
+    pub drive: String,
+    pub expect: String,
+    /// The driver's own receipt: the attempt, whether the command passed
+    /// and its exit status. A passing exit is not a verdict.
+    pub attempt: String,
+    pub outcome: String,
+    pub exit_code: Option<i32>,
+    pub artifacts: Vec<Artifact>,
+    /// The identity a verdict binds to: the end state and the evidence.
+    pub digest: String,
+}
+
+/// One captured file. `text` is the content when it reads as text,
+/// `base64` when it is small binary; the digest is of the bytes either way.
+/// `haydn evidence --attempt ATTEMPT --to DIR` writes the files out.
+#[derive(Clone, Serialize, JsonSchema)]
+pub struct Artifact {
+    pub name: String,
+    pub digest: String,
+    pub bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base64: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -85,6 +148,7 @@ impl Packet {
         policy_tree: &str,
         scope: &[String],
         criteria_paths: &[&str],
+        features: Vec<Feature>,
     ) -> Result<Self> {
         let changes = repo.changes(baseline, candidate)?;
         if changes.is_empty() {
@@ -123,6 +187,7 @@ impl Packet {
             criteria: repo.text_sources(policy_tree, criteria_paths)?,
             changes,
             sources,
+            features,
         })
     }
 
@@ -149,6 +214,15 @@ impl Packet {
                     available: source.text.is_some(),
                 })
                 .collect(),
+            features: self
+                .features
+                .iter()
+                .map(|feature| FeatureEntry {
+                    feature: feature.feature.clone(),
+                    attempt: feature.attempt.clone(),
+                    digest: feature.digest.clone(),
+                })
+                .collect(),
         }
     }
 
@@ -164,6 +238,19 @@ impl Packet {
             })
             .collect();
         let draft = parse_draft(input)?;
+        for (index, verdict) in draft.verdicts.iter().enumerate() {
+            if !self
+                .features
+                .iter()
+                .any(|feature| feature.feature == verdict.feature)
+            {
+                return Err(format!(
+                    "verdicts[{index}].feature: {} is not a feature in the review packet",
+                    verdict.feature
+                )
+                .into());
+            }
+        }
         validate_draft(&draft, |location| {
             sources
                 .get(&(location.side, &location.path))
@@ -183,6 +270,17 @@ pub struct Manifest {
     pub scope: Vec<String>,
     pub criteria: Vec<Criterion>,
     pub sources: Vec<SourceEntry>,
+    /// The driver features the packet put to the reviewer, each with the
+    /// digest of its end state and evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<FeatureEntry>,
+}
+
+#[derive(Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct FeatureEntry {
+    pub feature: String,
+    pub attempt: String,
+    pub digest: String,
 }
 
 #[derive(Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -260,8 +358,8 @@ fn parse_draft(input: &[u8]) -> Result<ReviewDraft> {
     let mut parser = serde_json::Deserializer::from_str(input);
     let draft: ReviewDraft = serde_path_to_error::deserialize(&mut parser)?;
     parser.end()?;
-    if draft.findings.len() > 32 || draft.coverage_gaps.len() > 32 {
-        return Err("review accepts up to 32 findings and 32 coverage gaps".into());
+    if draft.findings.len() > 32 || draft.coverage_gaps.len() > 32 || draft.verdicts.len() > 32 {
+        return Err("review accepts up to 32 findings, 32 coverage gaps and 32 verdicts".into());
     }
     Ok(draft)
 }
@@ -293,6 +391,18 @@ fn validate_draft(
     }
     for (index, gap) in draft.coverage_gaps.iter().enumerate() {
         check_text(gap, 2000, &format!("coverage_gaps[{index}]"))?;
+    }
+    let mut features = HashSet::new();
+    for (index, verdict) in draft.verdicts.iter().enumerate() {
+        check_text(&verdict.feature, 100, &format!("verdicts[{index}].feature"))?;
+        check_text(&verdict.note, 2000, &format!("verdicts[{index}].note"))?;
+        if !features.insert(verdict.feature.as_str()) {
+            return Err(format!(
+                "verdicts[{index}]: {} already has a verdict; give one per feature",
+                verdict.feature
+            )
+            .into());
+        }
     }
     Ok(())
 }

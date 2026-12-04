@@ -455,6 +455,13 @@ fn acceptance(
             {
                 evidence.block(required, reason);
             }
+            if attempt.is_some()
+                && detail.is_some()
+                && let Some(reason) =
+                    super::lever_gate::shortfall(run, required, Some(&evidence.subject))
+            {
+                evidence.block(required, reason);
+            }
             if let Some((attempt, detail)) = attempt.zip(detail) {
                 match shortfall(minimum, attempt.isolation()) {
                     Some(shortfall) => {

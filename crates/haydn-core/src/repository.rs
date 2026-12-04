@@ -891,7 +891,7 @@ pub struct Binding {
     /// goes stale when a covered path changes. Part of the verifier a
     /// receipt records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lever: Option<levers::Binding>,
+    pub lever: Option<Box<levers::Binding>>,
     /// Set only on the verifier synthesized from a `[[generated]]` declaration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regeneration: Option<Box<generated::Regeneration>>,
