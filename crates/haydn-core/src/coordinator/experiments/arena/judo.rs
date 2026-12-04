@@ -382,24 +382,8 @@ pub(in crate::coordinator) fn packets(
             .ok_or_else(|| format!("arm {id} has not reported"))
     };
     let (current_tree, alt_tree) = (tree_of(&judo.current)?, tree_of(&judo.alt)?);
-    let paths: Vec<&str> = crate::coordinator::evaluation::review_criteria_paths(run)
-        .into_iter()
-        .collect();
-    let diff = |tree: &str| -> Result<Packet> {
-        let packet = Packet::prepare(
-            repository.as_ref(),
-            &run.baseline,
-            tree,
-            &run.policy_tree,
-            &run.scope,
-            &paths,
-            Vec::new(),
-        )?;
-        if serde_json::to_vec(&packet)?.len() > 256 * 1024 {
-            return Err("an arm's diff exceeds 256 KiB: use a narrower scope".into());
-        }
-        Ok(packet)
-    };
+    // An arm is read as any candidate is: one packet builder, one size limit.
+    let diff = |tree: &str| crate::coordinator::evaluation::prepare_packet(context, run, tree);
     let mut changed: Vec<String> = Vec::new();
     for tree in [&current_tree, &alt_tree] {
         for change in repository.changes(&run.baseline, tree)? {
