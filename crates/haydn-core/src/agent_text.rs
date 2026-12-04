@@ -533,8 +533,8 @@ mod tests {
 
     #[test]
     fn a_declaration_replaces_the_table_and_keeps_the_rest_of_the_policy() {
-        let new = globs(&["AGENTS.md", "docs/**"]);
-        let block = "[agent_text]\nglobs = [\"AGENTS.md\", \"docs/**\"]\n";
+        let new = globs(&["RULES.md", "docs/**"]);
+        let block = "[agent_text]\nglobs = [\"RULES.md\", \"docs/**\"]\n";
         assert_eq!(declare_in("", &new), block);
         let policy =
             "schema_version = 1\n[agent_text]\nglobs = [\"old\"]\n[gates]\ncriteria = \"off\"\n";
