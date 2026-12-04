@@ -65,6 +65,9 @@ pub fn hook(
 ) -> Result<HookVerdict> {
     let clock = observer.clock;
     if let HookEvent::Answered(reply) = event {
+        // The same words settle an approval asked for in the chat and, when
+        // the run waits for the operator, are kept verbatim as rulings.
+        super::rulings::capture(store, repositories, runner, store_path, clock, cwd, reply)?;
         return super::chat_approval::answer(store, clock, reply);
     }
     if let HookEvent::Shell { command } = event

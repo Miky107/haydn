@@ -433,6 +433,16 @@ mod tests {
     }
 
     #[test]
+    fn a_declined_question_is_no_answer() {
+        let unanswered = event(
+            "post-tool-use",
+            r#"{"cwd":"/r","tool_name":"AskUserQuestion","tool_input":{"questions":[]},"tool_response":"declined"}"#,
+        );
+        assert!(unanswered.is_none());
+        assert_eq!(reply(HookPoint::UserPromptSubmit, HookVerdict::Allow), None);
+    }
+
+    #[test]
     fn replies_match_the_host_shapes() {
         let text = |point, verdict| serde_json::to_string(&reply(point, verdict)).unwrap();
         assert_eq!(

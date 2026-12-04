@@ -67,18 +67,18 @@ pub enum Observed {
 }
 
 /// The place a session works in, and the run it works under.
-struct Place {
-    repo: Option<String>,
+pub(super) struct Place {
+    pub repo: Option<String>,
     /// The one open run bound to this checkout and branch.
-    run: Option<Run>,
+    pub run: Option<Run>,
     /// Several open runs are bound here, so none is picked.
-    ambiguous: bool,
+    pub ambiguous: bool,
 }
 
 /// Locate the session, or `None` when hooks are turned off for it. The
 /// checkout is read from its files when the repository port can, so an edit
 /// costs no Git process.
-fn place(
+pub(super) fn place(
     records: &dyn Records,
     repositories: &dyn RepositoryProvider,
     cwd: &Path,

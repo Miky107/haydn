@@ -40,6 +40,7 @@ mod request;
 mod response;
 mod restrictions;
 mod retention;
+mod rulings;
 mod runs;
 mod scope;
 mod scope_review;
