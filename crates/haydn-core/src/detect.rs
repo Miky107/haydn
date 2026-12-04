@@ -231,6 +231,10 @@ pub enum Observation {
         /// rule is only written down: its id.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         doc_rule: Option<String>,
+        /// The bundled playbook step the correction names, which a repeat
+        /// proposes a change to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<crate::playbook::StepRef>,
     },
     /// What a unit of work is expected to improve, registered before it;
     /// the event's tree is the working tree then (ADR 0079).
@@ -877,17 +881,30 @@ pub fn research_first(situation: &Situation, events: &[Event]) -> Verdict {
 pub fn repeated_correction(events: &[Event]) -> Verdict {
     const SELF: Detector = Detector::RepeatedCorrection;
     for event in events {
-        let Observation::Correction { note, repeats, .. } = &event.observation else {
+        let Observation::Correction {
+            note,
+            repeats,
+            step,
+            ..
+        } = &event.observation
+        else {
             continue;
         };
         if repeats.is_empty() || events.iter().any(|seen| seen.decided(SELF, note)) {
             continue;
         }
+        // A correction about a step of a playbook asks the playbook to change.
+        let playbook = step.as_ref().map_or_else(String::new, |step| {
+            format!(
+                " The correction names the `{}` step of the `{}` playbook: propose the change there with `haydn playbook propose {} --change replace --anchor \"{}\" --text \"TEXT\" --when \"WHEN\"` (the operator adopts it) rather than another rule.",
+                step.title, step.stem, step.stem, step.title
+            )
+        });
         return Verdict {
             detector: SELF,
             scope: note.clone(),
             decision: Decision::Inject(format!(
-                "Haydn: the correction `{note}` says what `{}` said, on the same paths: this is the second time. Guidance did not stop it. Apply the `prevent` technique (load `haydn:prevent`): fix at the highest level that works (the wrong path removed, a type or lint error, a test), prove the check on the real past mistake with `haydn check VERIFIER --fault-from COMMIT`, and record the rule with `haydn rules add \"text\" --level LEVEL --check VERIFIER`.",
+                "Haydn: the correction `{note}` says what `{}` said, on the same paths: this is the second time. Guidance did not stop it. Apply the `prevent` technique (load `haydn:prevent`): fix at the highest level that works (the wrong path removed, a type or lint error, a test), prove the check on the real past mistake with `haydn check VERIFIER --fault-from COMMIT`, and record the rule with `haydn rules add \"text\" --level LEVEL --check VERIFIER`.{playbook}",
                 repeats.join("`, `")
             )),
         };
@@ -1524,6 +1541,7 @@ mod tests {
             note: note.to_owned(),
             repeats: repeats.iter().map(|id| (*id).to_owned()).collect(),
             doc_rule: doc_rule.map(str::to_owned),
+            step: None,
         })
     }
 
@@ -1542,6 +1560,40 @@ mod tests {
             decided(Detector::RepeatedCorrection, "two"),
         ];
         assert!(repeated_correction(&told).allows());
+    }
+
+    #[test]
+    fn a_repeated_correction_about_a_playbook_step_proposes_the_change_there() {
+        let step = crate::playbook::step_named("Always Reproduce it before you touch the code")
+            .expect("a bundled step");
+        let named = event(Observation::Correction {
+            note: "two".to_owned(),
+            repeats: vec!["one".to_owned()],
+            doc_rule: None,
+            step: Some(step),
+        });
+        let verdict = repeated_correction(&[named]);
+        let text = message(&verdict);
+        assert!(
+            text.contains("haydn playbook propose bugfix --change replace"),
+            "{text}"
+        );
+        assert!(text.contains("\"Reproduce it\""), "{text}");
+        // One that names no step keeps to the prevent technique alone.
+        let verdict = repeated_correction(&[corrected("two", &["one"], None)]);
+        let plain = message(&verdict);
+        assert!(!plain.contains("playbook propose"), "{plain}");
+    }
+
+    #[test]
+    fn a_step_is_named_by_its_lead_and_a_common_word_names_none() {
+        let found = crate::playbook::step_named("the add the REGRESSION test step was skipped");
+        assert_eq!(
+            found.map(|step| step.title),
+            Some("Add the regression test".to_owned())
+        );
+        assert!(crate::playbook::step_named("please verify it").is_none());
+        assert!(crate::playbook::step_named("close the file").is_none());
     }
 
     #[test]
@@ -1620,6 +1672,7 @@ mod tests {
                 note: "n".to_owned(),
                 repeats: vec!["m".to_owned()],
                 doc_rule: Some("r".to_owned()),
+                step: None,
             },
             Observation::Decision {
                 detector: Detector::StaleReport,

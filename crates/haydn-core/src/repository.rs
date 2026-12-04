@@ -1689,7 +1689,7 @@ stages = [
         for (pin, hint) in [
             (
                 "preset = { name = \"rust-cli\", version = \"1.0.0\" }",
-                "declare them here under [[verifications]]",
+                "under [[verifications]] in the policy of the project's home (`haydn home`)",
             ),
             ("extensions = []", "keep the team's changes as playbooks"),
             (

@@ -156,6 +156,7 @@ pub fn record_correction(
                 note,
                 repeats: repeats.clone(),
                 doc_rule: doc_rule.clone(),
+                step: crate::playbook::step_named(text),
             },
             repo,
             tree: None,

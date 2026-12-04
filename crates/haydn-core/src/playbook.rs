@@ -885,6 +885,42 @@ pub fn gated(kind: Option<WorkKind>, stem: &str, step: &str) -> bool {
         .any(|lead| step.starts_with(&format!("**{lead}")))
 }
 
+/// The bundled playbook step a correction is about.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepRef {
+    pub stem: String,
+    /// The bold lead the step starts with.
+    pub title: String,
+}
+
+/// The shortest lead a correction can name without it being a common word.
+const NAMED_AT_LEAST: usize = 8;
+
+/// The bundled step whose bold lead `text` names, comparing without case.
+/// A correction that says what a step says, again, is the playbook asking
+/// to change (`haydn playbook propose`), not another rule.
+pub fn step_named(text: &str) -> Option<StepRef> {
+    let lowered = text.to_lowercase();
+    for stem in SHIPPED.stems() {
+        for step in SHIPPED.steps(stem).unwrap_or_default() {
+            let Some(title) = step
+                .strip_prefix("**")
+                .and_then(|rest| rest.split_once("**"))
+                .map(|(title, _)| title.trim_end_matches(['.', ':', ' ']))
+            else {
+                continue;
+            };
+            if title.chars().count() >= NAMED_AT_LEAST && lowered.contains(&title.to_lowercase()) {
+                return Some(StepRef {
+                    stem: stem.to_owned(),
+                    title: title.to_owned(),
+                });
+            }
+        }
+    }
+    None
+}
+
 /// The digest an operator lists under `[playbooks] adopted` to let one
 /// change replace a gated step: the stem, the verb, the bundled step's words
 /// and the change's text.

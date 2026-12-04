@@ -240,6 +240,21 @@ class RecurrenceTests(Case):
         self.assertIn("--fault-from", reminder)
         self.assertIsNone(self.edit())
 
+    def test_a_repeat_about_a_playbook_step_proposes_the_change_to_the_playbook(self):
+        self.open()
+        self.note("c1", "You skipped Reproduce it again.", "src")
+        self.assertIsNone(self.edit())
+        self.note("c2", "you skipped  reproduce it again", "src/lib.txt")
+        reminder = self.edit()
+        self.assertIn("haydn:prevent", reminder)
+        self.assertIn('haydn playbook propose bugfix --change replace --anchor "Reproduce it"', reminder)
+
+    def test_a_repeat_that_names_no_step_does_not_mention_the_playbooks(self):
+        self.open()
+        self.note("c1", "Never build the path by hand.", "src")
+        self.note("c2", "Never build the path by hand.", "src/lib.txt")
+        self.assertNotIn("playbook propose", self.edit())
+
     def test_another_text_or_other_paths_are_not_a_repeat(self):
         self.open()
         self.note("c1", "Never build the path by hand.", "src")
