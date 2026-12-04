@@ -234,6 +234,8 @@ pub enum Observation {
     /// A check finished on the event's tree. The attempt holds the receipt
     /// and the result; the event puts it in time for the trail.
     Check { verifier: String, attempt: String },
+    /// The framing of long work was told in the chat (ADR 0079).
+    Framed,
     /// A detector spoke for `scope`.
     Decision { detector: Detector, scope: String },
     /// A host announced at a session start that it reports the user's
@@ -254,6 +256,7 @@ impl Observation {
             Self::Check { .. } => "check",
             Self::Hypothesis { .. } => "hypothesis",
             Self::UserTurn { .. } => "user_turn",
+            Self::Framed => "framed",
             Self::Ruling { .. } => "ruling",
             Self::Decision { .. } => "decision",
             Self::Answers => "answers",

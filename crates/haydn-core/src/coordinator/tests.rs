@@ -6,6 +6,7 @@ mod graph;
 mod hypotheses;
 mod integration;
 mod replay;
+mod resume;
 mod retention;
 mod standing;
 mod usage;

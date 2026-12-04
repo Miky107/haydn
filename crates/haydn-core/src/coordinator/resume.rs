@@ -378,7 +378,16 @@ fn framed(run: &Run, plan: &Plan) -> Option<String> {
 /// The framing, the first time it is asked for in a run: a record keeps it
 /// from being told twice.
 pub(super) fn framing_once(tx: &dyn Transaction, run: &Run, at_ms: u64) -> Result<Option<String>> {
-    let Some(text) = framing(run) else {
+    told_once(tx, run, framing(run), at_ms)
+}
+
+pub(super) fn told_once(
+    tx: &dyn Transaction,
+    run: &Run,
+    framing: Option<String>,
+    at_ms: u64,
+) -> Result<Option<String>> {
+    let Some(text) = framing else {
         return Ok(None);
     };
     let told = tx.save_session_event(&ports::SessionRecord {
@@ -386,13 +395,7 @@ pub(super) fn framing_once(tx: &dyn Transaction, run: &Run, at_ms: u64) -> Resul
         session: String::new(),
         run_id: Some(run.id.clone()),
         event: Event {
-            observation: Observation::Journal {
-                entry: EntryKind::Note,
-                text: "framing told".to_owned(),
-                because: None,
-                instead: None,
-                hypothesis: None,
-            },
+            observation: Observation::Framed,
             repo: None,
             tree: None,
             at_ms,
