@@ -1478,6 +1478,68 @@ enum ChangeAction {
         #[arg(long, required = true)]
         change: Vec<String>,
     },
+    /// The ordered blockers of a pull request and the single next action:
+    /// a conflict, then open threads, then checks, then the user's step.
+    /// With a run, each look is kept so fix rounds and reruns are counted.
+    Next {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// The run; the open one bound to this checkout and branch when
+        /// omitted, else nothing is recorded.
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        change: String,
+    },
+    /// Allow and record the one rerun a failing check gets on a head. The
+    /// agent reruns it with its own tools; haydn writes nothing.
+    Rerun {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        change: String,
+        /// The failing check's name.
+        #[arg(long)]
+        check: String,
+    },
+    /// Reproduce what a review thread claims by running the agent's check as
+    /// a probe. A reproduction becomes a red criterion the fix must turn
+    /// green; a claim that does not reproduce is answered with the receipt.
+    Claim {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        change: String,
+        /// The thread's key, as `change next` lists it.
+        #[arg(long)]
+        thread: String,
+        /// The attempt that already ran the reproduction, when it waited for
+        /// an approval; its receipt is read, nothing is run again.
+        #[arg(long, conflicts_with_all = ["name", "source", "probe_file", "command"])]
+        attempt: Option<String>,
+        /// The name to give the reproduction's check, when it is run now.
+        #[arg(requires = "source")]
+        name: Option<String>,
+        /// The repository file that documents the command after `--`.
+        #[arg(long, requires = "command")]
+        source: Option<String>,
+        /// Run on the candidate plus this local file at this repository
+        /// path, as `LOCAL=PATH`.
+        #[arg(long, value_name = "LOCAL=PATH")]
+        probe_file: Vec<String>,
+        #[arg(last = true, requires = "source")]
+        command: Vec<String>,
+    },
     /// Observe again until no check on the head is pending, or the time is
     /// up, so the agent never waits in a loop of its own.
     Watch {
@@ -1544,6 +1606,30 @@ enum ExternalAction {
         /// File with the body; standard input when absent.
         #[arg(long)]
         body_file: Option<PathBuf>,
+        /// The review thread this draft answers, by the key `change next`
+        /// lists. Its evidence is checked against the pull request's
+        /// current head before the draft is accepted.
+        #[arg(long, requires_all = ["reply", "evidence", "change"])]
+        thread: Option<String>,
+        /// `fixed`: a commit pushed to the head that touches the thread's
+        /// path. `disputed`: a `receipt:ATTEMPT` or a `path:line` on the head.
+        #[arg(long, value_enum, requires = "thread")]
+        reply: Option<ReplyChoice>,
+        /// The commit, `receipt:ATTEMPT` or `path:line` the reply cites.
+        #[arg(long, requires = "thread")]
+        evidence: Option<String>,
+        /// The pull request the thread is on.
+        #[arg(long, requires = "thread")]
+        change: Option<String>,
+    },
+    /// Show every drafted reply of the run in one confirmation and approve
+    /// the ones the operator names, at an interactive local terminal. Each
+    /// approval is recorded alone, against its own text.
+    ApproveGroup {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: String,
     },
     /// Approve a draft's exact body at an interactive local terminal.
     Approve {
@@ -1589,6 +1675,13 @@ enum ExternalAction {
         #[arg(long)]
         change: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum ReplyChoice {
+    Fixed,
+    Disputed,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -2406,6 +2499,70 @@ struct ChangeReport {
     /// Why the provider could not report, for the operator.
     #[serde(skip_serializing_if = "Option::is_none")]
     unavailable: Option<serde_json::Value>,
+}
+
+/// `change claim`: run the agent's reproduction through the check runner,
+/// or take the attempt it already ran, and record what the receipt says.
+/// Until the interrogation lands (ADR 0076) this function is the bridge
+/// from a review thread to a criterion.
+#[allow(clippy::too_many_arguments)]
+fn claim(
+    repo: PathBuf,
+    store: Option<PathBuf>,
+    run: Option<String>,
+    change: String,
+    thread: String,
+    attempt: Option<String>,
+    name: Option<String>,
+    source: Option<String>,
+    probe_file: Vec<String>,
+    command: Vec<String>,
+) -> Result<coordinator::ClaimJudgment> {
+    let repository = repo.canonicalize()?;
+    let records = run_store(store.clone())?;
+    let context = run_context(&records)?;
+    let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
+    let review = provider_approvals(Some(change), &repository)
+        .review(&repository)
+        .map_err(|error| format!("the provider could not report: {}", error.detail))?;
+    let attempt = match (attempt, name, source) {
+        (Some(attempt), _, _) => attempt,
+        (None, Some(name), Some(source)) => {
+            let checked = run_check(CheckArguments {
+                store,
+                run: Some(run.clone()),
+                verifier: name,
+                source: Some(source),
+                subject: None,
+                command,
+                network: false,
+                fault: None,
+                probe_file,
+            })?;
+            let id = checked
+                .attempt
+                .get("attempt_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            match id {
+                Some(id) => id,
+                None => {
+                    return Err(format!(
+                        "the reproduction could not be reserved: {}",
+                        serde_json::to_string(&checked.refused)?
+                    )
+                    .into());
+                }
+            }
+        }
+        _ => {
+            return Err(
+                "name the attempt that ran the reproduction, or give a name, `--source` and the command"
+                    .into(),
+            );
+        }
+    };
+    coordinator::claim_attempt(context, &run, &review, &thread, &attempt)
 }
 
 /// What `check` reports.
@@ -4569,6 +4726,66 @@ fn run(cli: Cli) -> Result<()> {
                 "mergeable_in_order": mergeable,
             }))
         }
+        Command::Change {
+            action:
+                ChangeAction::Next {
+                    repo,
+                    store,
+                    run,
+                    change,
+                },
+        } => {
+            let repository = repo.canonicalize()?;
+            let records = run_store(store)?;
+            let provider = provider_approvals(Some(change), &repository);
+            emit(&coordinator::next(
+                run_context(&records)?,
+                provider.as_ref(),
+                &repository,
+                &std::env::current_dir()?,
+                run,
+            )?)
+        }
+        Command::Change {
+            action:
+                ChangeAction::Rerun {
+                    repo,
+                    store,
+                    run,
+                    change,
+                    check,
+                },
+        } => {
+            let repository = repo.canonicalize()?;
+            let records = run_store(store)?;
+            let context = run_context(&records)?;
+            let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
+            let provider = provider_approvals(Some(change), &repository);
+            emit(&coordinator::rerun(
+                context,
+                provider.as_ref(),
+                &repository,
+                &run,
+                &check,
+            )?)
+        }
+        Command::Change {
+            action:
+                ChangeAction::Claim {
+                    repo,
+                    store,
+                    run,
+                    change,
+                    thread,
+                    attempt,
+                    name,
+                    source,
+                    probe_file,
+                    command,
+                },
+        } => emit(&claim(
+            repo, store, run, change, thread, attempt, name, source, probe_file, command,
+        )?),
         Command::Change { action } => {
             let (repo, change, wait) = match action {
                 ChangeAction::Status { repo, change } => (repo, change, None),
@@ -4581,7 +4798,10 @@ fn run(cli: Cli) -> Result<()> {
                     change,
                     Some(std::time::Duration::from_secs(minutes * 60)),
                 ),
-                ChangeAction::Stack { .. } => unreachable!("handled above"),
+                ChangeAction::Stack { .. }
+                | ChangeAction::Next { .. }
+                | ChangeAction::Rerun { .. }
+                | ChangeAction::Claim { .. } => unreachable!("handled above"),
             };
             let repository = repo.canonicalize()?;
             let provider = provider_approvals(Some(change), &repository);
@@ -5282,6 +5502,10 @@ fn external(action: ExternalAction) -> Result<()> {
             target,
             target_ref,
             body_file,
+            thread,
+            reply,
+            evidence,
+            change,
         } => {
             let body = match body_file {
                 Some(path) => read_bounded(std::fs::File::open(path)?)?,
@@ -5289,6 +5513,32 @@ fn external(action: ExternalAction) -> Result<()> {
             };
             let body = String::from_utf8(body).map_err(|_| "the body is not UTF-8")?;
             let store = run_store(store)?;
+            if let (Some(thread), Some(reply), Some(evidence), Some(change)) =
+                (thread, reply, evidence, change)
+            {
+                if !matches!(target, TargetChoice::PrComment) {
+                    return Err("a reply to a review thread is a `pr_comment`".into());
+                }
+                let directory = std::env::current_dir()?;
+                let provider = provider_approvals(Some(change), &directory);
+                return emit(&coordinator::draft_reply(
+                    run_context(&store)?,
+                    provider.as_ref(),
+                    run,
+                    revision,
+                    request_id,
+                    target_ref,
+                    body,
+                    coordinator::ReplyRecord {
+                        thread,
+                        kind: match reply {
+                            ReplyChoice::Fixed => coordinator::ReplyKind::Fixed,
+                            ReplyChoice::Disputed => coordinator::ReplyKind::Disputed,
+                        },
+                        evidence,
+                    },
+                )?);
+            }
             emit(&coordinator::draft_external(
                 run_context(&store)?,
                 run,
@@ -5297,6 +5547,14 @@ fn external(action: ExternalAction) -> Result<()> {
                 target.into(),
                 target_ref,
                 body,
+            )?)
+        }
+        ExternalAction::ApproveGroup { store, run } => {
+            let store = run_store(store)?;
+            emit(&coordinator::approve_group(
+                run_context(&store)?,
+                &TerminalOperator,
+                &run,
             )?)
         }
         ExternalAction::Approve {
