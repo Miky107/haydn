@@ -7,6 +7,12 @@
 //!    {"symbol": ["Outer", "inner"], "span": {...}, "scores": {"cyclomatic": 3}}]}]}
 //! ```
 //!
+//! A report may also carry case-level results (ADR 0092): `"cases": [{"name":
+//! "...", "outcome": "pass|fail|skip|error"}]` and `"run_count": N`. They map
+//! into the case model that JUnit maps into, so any tool's output reaches
+//! Haydn through a small wrapper with no dependence on JUnit. `files` may be
+//! left out of a report that only carries cases.
+//!
 //! A score is any finite number the meter names; a lower one is better.
 //! Haydn knows no language. It knows two score kinds by name, `cyclomatic`
 //! and `crap`, only to give them a default bar. A unit's `span` says which
@@ -18,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::cases::{self, Case, Outcome, Results};
 use super::{
     Context, Debt, Delta as AnyDelta, Improvements, Listing, Parts, Regression, Totals, WorstScore,
     lines,
@@ -38,7 +45,19 @@ pub struct Provider {
 struct Wire {
     schema_version: u32,
     provider: Provider,
-    files: Vec<WireFile>,
+    #[serde(default)]
+    files: Option<Vec<WireFile>>,
+    #[serde(default)]
+    cases: Option<Vec<WireCase>>,
+    #[serde(default)]
+    run_count: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireCase {
+    name: String,
+    outcome: String,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +92,14 @@ struct Measured {
 pub struct Report {
     provider: Provider,
     units: BTreeMap<Unit, Measured>,
+    /// The case-level results, when the report carries any.
+    cases: Option<Results>,
+}
+
+impl Report {
+    pub fn results(&self) -> Option<&Results> {
+        self.cases.as_ref()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema)]
@@ -116,9 +143,35 @@ pub fn parse(text: &str) -> Result<Report> {
             );
         }
     }
+    if wire.files.is_none() && wire.cases.is_none() && wire.run_count.is_none() {
+        return Err("a metric report carries files, cases or a run count".into());
+    }
+    let cases = if wire.cases.is_some() || wire.run_count.is_some() {
+        let listed = wire.cases.unwrap_or_default().into_iter().map(|case| {
+            if case.name.is_empty() || case.name.chars().any(char::is_control) {
+                return Err(format!("a case has the invalid name {:?}", case.name));
+            }
+            let outcome = Outcome::parse(&case.outcome).ok_or_else(|| {
+                format!(
+                    "case {} has the outcome {:?}; use pass, fail, skip or error",
+                    case.name, case.outcome
+                )
+            })?;
+            Ok(Case {
+                name: case.name,
+                outcome,
+            })
+        });
+        Some(Results::new(
+            listed.collect::<std::result::Result<Vec<_>, String>>()?,
+            wire.run_count,
+        )?)
+    } else {
+        None
+    };
     let mut paths = BTreeSet::new();
     let mut units = BTreeMap::new();
-    for file in wire.files {
+    for file in wire.files.unwrap_or_default() {
         validate_path(&file.path)?;
         if !paths.insert(file.path.clone()) {
             return Err(format!("duplicate metric file {}", file.path).into());
@@ -157,6 +210,7 @@ pub fn parse(text: &str) -> Result<Report> {
     Ok(Report {
         provider: wire.provider,
         units,
+        cases,
     })
 }
 
@@ -192,6 +246,9 @@ pub struct Delta {
     /// The largest score the base report holds, by score name: what a new
     /// unit is measured against.
     pub base_largest: BTreeMap<String, f64>,
+    /// The cases' delta, when both reports carry cases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cases: Option<cases::Delta>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -383,13 +440,14 @@ pub(super) fn compare(
             *slot = slot.max(*score);
         }
     }
-    Ok(Parts {
+    let mut parts = Parts {
         delta: AnyDelta::Metrics(Delta {
             changed: Listing::new(changed),
             added: Listing::new(added),
             removed: Listing::new(removed),
             unchanged,
             base_largest,
+            cases: None,
         }),
         regressions,
         debts,
@@ -399,7 +457,20 @@ pub(super) fn compare(
             ..Improvements::default()
         },
         totals,
-    })
+    };
+    if let (Some(base), Some(candidate)) = (&base.cases, &candidate.cases) {
+        let found = cases::compare(base, candidate, context);
+        if let AnyDelta::Metrics(delta) = &mut parts.delta {
+            delta.cases = Some(found.delta);
+        }
+        parts.regressions.extend(found.regressions);
+        parts.debts.extend(found.debts);
+        parts.improvements.cases_added = found.improvements.cases_added;
+        parts.improvements.cases_fixed = found.improvements.cases_fixed;
+        parts.totals.lower.extend(found.totals.lower);
+        parts.totals.higher.extend(found.totals.higher);
+    }
+    Ok(parts)
 }
 
 #[cfg(test)]

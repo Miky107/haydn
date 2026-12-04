@@ -59,6 +59,7 @@ pub fn statuses(
         Format::Junit => junit(text)?,
         Format::Sarif => sarif(text)?,
         Format::Metrics => metrics_of(text)?,
+        Format::Lcov => return Err("an LCOV report names no property".into()),
     };
     Ok(declared
         .iter()

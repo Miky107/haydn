@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 
+pub mod cases;
 pub mod junit;
+pub mod lcov;
 pub mod lines;
 pub mod metrics;
 pub mod properties;
@@ -32,6 +34,8 @@ pub enum Format {
     Sarif,
     /// JUnit XML: test cases.
     Junit,
+    /// LCOV tracefile: line coverage, held to a patch-coverage bar.
+    Lcov,
 }
 
 impl Format {
@@ -40,6 +44,7 @@ impl Format {
             Self::Metrics => "metrics",
             Self::Sarif => "sarif",
             Self::Junit => "junit",
+            Self::Lcov => "lcov",
         }
     }
 }
@@ -63,6 +68,7 @@ pub enum Report {
     Metrics(metrics::Report),
     Sarif(sarif::Report),
     Junit(junit::Report),
+    Lcov(lcov::Report),
 }
 
 pub fn parse(format: Format, text: &str) -> Result<Report> {
@@ -70,6 +76,7 @@ pub fn parse(format: Format, text: &str) -> Result<Report> {
         Format::Metrics => Report::Metrics(metrics::parse(text)?),
         Format::Sarif => Report::Sarif(sarif::parse(text)?),
         Format::Junit => Report::Junit(junit::parse(text)?),
+        Format::Lcov => Report::Lcov(lcov::parse(text)?),
     })
 }
 
@@ -81,6 +88,7 @@ impl Report {
             Self::Metrics(report) => report.failures(bars),
             Self::Sarif(report) => report.failures(),
             Self::Junit(report) => report.failures(),
+            Self::Lcov(_) => Vec::new(),
         }
     }
 }
@@ -111,7 +119,8 @@ const SCORE_BARS: [(&str, f64); 2] = [("cyclomatic", 10.0), ("crap", 10.0)];
 impl Bars {
     pub fn new(overrides: BTreeMap<String, f64>) -> Result<Self> {
         for (name, bar) in &overrides {
-            if name.is_empty() || !bar.is_finite() || *bar < 0.0 {
+            let over = name == "patch_coverage" && *bar > 100.0;
+            if name.is_empty() || !bar.is_finite() || *bar < 0.0 || over {
                 return Err(format!(
                     "[report.bars] {name:?} takes a number of at least 0; fix it in {}",
                     crate::repository::POLICY
@@ -139,6 +148,12 @@ impl Bars {
     /// How many results on changed lines SARIF allows.
     pub fn results(&self) -> usize {
         self.count("sarif_results")
+    }
+
+    /// The share of added or changed lines an LCOV report must cover, in
+    /// percent: 80 unless the project sets `patch_coverage`.
+    pub fn patch_coverage(&self) -> f64 {
+        self.0.get("patch_coverage").copied().unwrap_or(80.0)
     }
 
     /// How many newly skipped cases JUnit allows.
@@ -257,6 +272,7 @@ pub enum Delta {
     Metrics(metrics::Delta),
     Sarif(sarif::Delta),
     Junit(junit::Delta),
+    Lcov(lcov::Delta),
 }
 
 /// One reason a candidate is worse than its base.
@@ -369,6 +385,7 @@ pub fn compare(
             sarif::compare(base, candidate, context)?
         }
         (Report::Junit(base), Report::Junit(candidate)) => junit::compare(base, candidate, context),
+        (Report::Lcov(_), Report::Lcov(candidate)) => lcov::compare(candidate, context),
         _ => return Err("the two reports are in different formats".to_owned()),
     };
     Ok(Evaluation {
@@ -439,5 +456,119 @@ mod failure_tests {
         let lines = failure_lines(Format::Junit, "not xml", &Bars::default());
         assert_eq!(lines.len(), 1);
         assert!(lines[0].starts_with("the output does not parse as junit"));
+    }
+}
+
+#[cfg(test)]
+mod case_model_tests {
+    use super::*;
+
+    fn metrics(cases: &str, run_count: &str) -> String {
+        format!(
+            r#"{{"schema_version":1,"provider":{{"name":"w","version":"1","method":"m","configuration":"c"}},"cases":{cases}{run_count}}}"#
+        )
+    }
+
+    fn junit(cases: &str) -> String {
+        format!("<testsuite>{cases}</testsuite>")
+    }
+
+    fn results(format: Format, text: &str) -> cases::Results {
+        match parse(format, text).unwrap() {
+            Report::Metrics(report) => report.results().unwrap().clone(),
+            Report::Junit(report) => report.results().clone(),
+            _ => panic!("no case model"),
+        }
+    }
+
+    #[test]
+    fn metrics_and_junit_map_the_same_cases_to_the_same_model() {
+        let from_metrics = results(
+            Format::Metrics,
+            &metrics(
+                r#"[{"name":"a","outcome":"pass"},{"name":"b","outcome":"fail"},{"name":"c","outcome":"skip"},{"name":"d","outcome":"error"}]"#,
+                "",
+            ),
+        );
+        let from_junit = results(
+            Format::Junit,
+            &junit(
+                r#"<testcase name="a"/><testcase name="b"><failure/></testcase>
+                   <testcase name="c"><skipped/></testcase><testcase name="d"><error/></testcase>"#,
+            ),
+        );
+        for name in ["a", "b", "c", "d"] {
+            assert_eq!(
+                from_metrics.outcome(name),
+                from_junit.outcome(name),
+                "{name}"
+            );
+        }
+        assert_eq!(from_metrics.run_count(), from_junit.run_count());
+        assert_eq!(from_metrics.failing(), from_junit.failing());
+    }
+
+    fn verdict(format: Format, base: &str, candidate: &str) -> (bool, Vec<String>) {
+        let evaluation = compare_text(
+            format,
+            base,
+            candidate,
+            &Context {
+                changed: &Default::default(),
+                bars: &Bars::default(),
+            },
+        )
+        .unwrap();
+        (
+            evaluation.regression,
+            evaluation
+                .regressions
+                .items
+                .into_iter()
+                .map(|regression| format!("{}:{}", regression.key, regression.reason))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn the_same_cases_in_either_format_give_the_same_verdict() {
+        let (base_m, base_j) = (
+            metrics(
+                r#"[{"name":"a","outcome":"pass"},{"name":"b","outcome":"pass"}]"#,
+                "",
+            ),
+            junit(r#"<testcase name="a"/><testcase name="b"/>"#),
+        );
+        let (cand_m, cand_j) = (
+            metrics(r#"[{"name":"a","outcome":"fail"}]"#, ""),
+            junit(r#"<testcase name="a"><failure/></testcase>"#),
+        );
+        let by_metrics = verdict(Format::Metrics, &base_m, &cand_m);
+        let by_junit = verdict(Format::Junit, &base_j, &cand_j);
+        assert!(by_metrics.0);
+        assert_eq!(by_metrics, by_junit);
+        let clean = verdict(Format::Metrics, &base_m, &base_m);
+        assert_eq!(clean, verdict(Format::Junit, &base_j, &base_j));
+        assert!(!clean.0);
+    }
+
+    #[test]
+    fn a_metrics_report_may_state_only_a_run_count() {
+        let found = results(Format::Metrics, &metrics("[]", r#","run_count":0"#));
+        assert_eq!(found.run_count(), 0);
+        let counted = results(Format::Metrics, &metrics("[]", r#","run_count":120"#));
+        assert_eq!(counted.run_count(), 120);
+        assert!(
+            parse(
+                Format::Metrics,
+                &metrics(r#"[{"name":"a","outcome":"flaky"}]"#, "")
+            )
+            .is_err()
+        );
+        assert!(parse(
+            Format::Metrics,
+            r#"{"schema_version":1,"provider":{"name":"w","version":"1","method":"m","configuration":"c"}}"#
+        )
+        .is_err());
     }
 }

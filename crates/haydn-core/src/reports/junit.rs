@@ -1,61 +1,37 @@
-//! JUnit XML: test cases keyed by class name and name.
+//! JUnit XML: test cases keyed by class name and name. A report maps into
+//! the case model, which holds every rule about cases.
 
-use std::collections::BTreeMap;
-
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
+use super::cases::{self, Case, Outcome, Results};
 use super::xml::{self, Element};
-use super::{Context, Debt, Delta as AnyDelta, Improvements, Listing, Parts, Regression, Totals};
+use super::{Context, Parts};
 use crate::Result;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Status {
-    Passed,
-    Skipped,
-    Failed,
-}
+pub use super::cases::{Added, Delta, Status, Worsened};
 
 #[derive(Debug)]
 pub struct Report {
-    /// Every case by `classname` and `name`, with the worst status among
-    /// its instances and how many instances the report holds.
-    cases: BTreeMap<Key, Observed>,
+    /// Every case by `classname` and `name`.
+    pub(super) cases: Results,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Key {
-    class: String,
-    name: String,
-}
-
-impl Key {
-    fn label(&self) -> String {
-        if self.class.is_empty() {
-            self.name.clone()
-        } else {
-            format!("{}::{}", self.class, self.name)
-        }
+impl Report {
+    pub fn results(&self) -> &Results {
+        &self.cases
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Observed {
-    status: Status,
-    instances: usize,
+fn label(class: &str, name: &str) -> String {
+    if class.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{class}::{name}")
+    }
 }
 
 impl Report {
     /// The label of each case that failed or errored.
     pub fn failures(&self) -> Vec<String> {
-        self.cases
-            .iter()
-            .filter(|(_, observed)| observed.status == Status::Failed)
-            .map(|(key, _)| key.label())
-            .collect()
+        self.cases.failing()
     }
 }
 
@@ -68,193 +44,46 @@ pub fn parse(text: &str) -> Result<Report> {
         )
         .into());
     }
-    let mut cases: BTreeMap<Key, Observed> = BTreeMap::new();
+    let mut cases = Vec::new();
     let mut pending: Vec<&Element> = vec![&root];
     while let Some(element) = pending.pop() {
         if element.name == "testcase" {
             let name = element
                 .attribute("name")
                 .ok_or("a testcase has no name attribute")?;
-            let key = Key {
-                class: element
-                    .attribute("classname")
-                    .unwrap_or_default()
-                    .to_owned(),
-                name: name.to_owned(),
-            };
-            let status = status_of(element);
-            let seen = cases.entry(key).or_insert(Observed {
-                status,
-                instances: 0,
+            cases.push(Case {
+                name: label(element.attribute("classname").unwrap_or_default(), name),
+                outcome: outcome_of(element),
             });
-            seen.status = seen.status.max(status);
-            seen.instances += 1;
         } else {
             pending.extend(&element.children);
         }
     }
-    Ok(Report { cases })
+    Ok(Report {
+        cases: Results::new(cases, None)?,
+    })
 }
 
-fn status_of(case: &Element) -> Status {
-    let mut status = Status::Passed;
+fn outcome_of(case: &Element) -> Outcome {
+    let mut outcome = Outcome::Pass;
     for child in &case.children {
         match child.name.as_str() {
-            "failure" | "error" => return Status::Failed,
-            "skipped" => status = Status::Skipped,
+            "failure" => return Outcome::Fail,
+            "error" => return Outcome::Error,
+            "skipped" => outcome = Outcome::Skip,
             _ => {}
         }
     }
-    status
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-pub struct Delta {
-    /// Cases the base report has and the candidate does not.
-    pub disappeared: Listing<String>,
-    /// Cases whose status changed to one other than passed.
-    pub worsened: Listing<Worsened>,
-    /// Cases only the candidate has.
-    pub added: Listing<Added>,
-    /// Cases that stopped failing or skipping.
-    pub improved: Listing<String>,
-    pub unchanged: usize,
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-pub struct Worsened {
-    pub case: String,
-    pub base: Status,
-    pub candidate: Status,
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-pub struct Added {
-    pub case: String,
-    pub status: Status,
+    outcome
 }
 
 pub(super) fn compare(base: &Report, candidate: &Report, context: &Context<'_>) -> Parts {
-    let (mut disappeared, mut worsened, mut added, mut improved) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let mut regressions = Vec::new();
-    let mut unchanged = 0;
-    for (key, before) in &base.cases {
-        let Some(after) = candidate.cases.get(key) else {
-            regressions.push(Regression::new(
-                key.label(),
-                "case_disappeared",
-                "the base report has this case and the candidate report does not",
-            ));
-            disappeared.push(key.label());
-            continue;
-        };
-        if after.instances < before.instances {
-            regressions.push(Regression::new(
-                key.label(),
-                "instances_disappeared",
-                format!(
-                    "{} instances of this case in the base report, {} in the candidate",
-                    before.instances, after.instances
-                ),
-            ));
-        }
-        if after.status == before.status {
-            unchanged += 1;
-        } else if after.status == Status::Passed {
-            improved.push(key.label());
-        } else {
-            regressions.push(Regression::new(
-                key.label(),
-                "case_worsened",
-                format!(
-                    "{} in the base report, {} in the candidate",
-                    word(before.status),
-                    word(after.status)
-                ),
-            ));
-            worsened.push(Worsened {
-                case: key.label(),
-                base: before.status,
-                candidate: after.status,
-            });
-        }
-    }
-    for (key, after) in &candidate.cases {
-        if !base.cases.contains_key(key) {
-            added.push(Added {
-                case: key.label(),
-                status: after.status,
-            });
-        }
-    }
-    // The bar: no case skipped that the base did not skip.
-    let newly_skipped: Vec<Debt> = candidate
-        .cases
-        .iter()
-        .filter(|(key, after)| {
-            after.status == Status::Skipped
-                && base
-                    .cases
-                    .get(key)
-                    .is_none_or(|before| before.status != Status::Skipped)
-        })
-        .map(|(key, _)| Debt {
-            id: format!("junit:{}", key.label()),
-            unit: key.label(),
-            detail: "a case the candidate skips and the base did not".to_owned(),
-            value: "skipped".to_owned(),
-        })
-        .collect();
-    let debts = newly_skipped
-        .into_iter()
-        .skip(context.bars.skipped())
-        .collect();
-    let count = |status: Status| {
-        candidate
-            .cases
-            .values()
-            .filter(|observed| observed.status == status)
-            .count() as f64
-    };
-    let totals = Totals {
-        lower: BTreeMap::from([
-            ("failed".to_owned(), count(Status::Failed)),
-            ("skipped".to_owned(), count(Status::Skipped)),
-        ]),
-        higher: BTreeMap::from([("cases".to_owned(), candidate.cases.len() as f64)]),
-    };
-    let improvements = Improvements {
-        cases_added: added.len(),
-        cases_fixed: improved.len(),
-        ..Improvements::default()
-    };
-    let delta = AnyDelta::Junit(Delta {
-        disappeared: Listing::new(disappeared),
-        worsened: Listing::new(worsened),
-        added: Listing::new(added),
-        improved: Listing::new(improved),
-        unchanged,
-    });
-    Parts {
-        delta,
-        regressions,
-        debts,
-        improvements,
-        totals,
-    }
-}
-
-fn word(status: Status) -> &'static str {
-    match status {
-        Status::Passed => "passed",
-        Status::Skipped => "skipped",
-        Status::Failed => "failed",
-    }
+    cases::compare(&base.cases, &candidate.cases, context).into_parts()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::Delta as AnyDelta;
     use super::*;
 
     fn suite(cases: &str) -> Report {
@@ -374,7 +203,11 @@ mod bar_tests {
         let parts = compare(&base, &candidate, &context);
         assert_eq!(parts.debts.len(), 1);
         assert_eq!(parts.debts[0].id, "junit:new");
-        let lenient = Bars::new(BTreeMap::from([("junit_skipped".to_owned(), 1.0)])).unwrap();
+        let lenient = Bars::new(std::collections::BTreeMap::from([(
+            "junit_skipped".to_owned(),
+            1.0,
+        )]))
+        .unwrap();
         context.bars = &lenient;
         assert!(compare(&base, &candidate, &context).debts.is_empty());
     }
