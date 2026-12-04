@@ -71,7 +71,7 @@ pub enum Observed {
         model: Option<String>,
         /// What the launch tells the agent: read for packet hashes and the
         /// lint, never kept (ADR 0070).
-        prompt: String,
+        prompt: Option<String>,
     },
     /// The agent claims to be done.
     Stopped { reply: Option<String> },
@@ -428,7 +428,11 @@ pub(super) fn observe(
                 subagent_type: subagent_type.clone(),
                 model: model.clone(),
                 call: observer.call.map(str::to_owned),
-                packet_hashes: crate::protocol::hashes_in(prompt),
+                packet_hashes: prompt
+                    .as_deref()
+                    .map(crate::protocol::hashes_in)
+                    .unwrap_or_default(),
+                prompt_reported: prompt.is_some(),
             },
         ),
         Observed::Stopped { .. } => (
@@ -503,7 +507,7 @@ pub(super) fn observe(
             description,
             &detect::Launch {
                 model: model.as_deref(),
-                prompt,
+                prompt: prompt.as_deref().unwrap_or_default(),
             },
             &mut || (observer.transcript)(),
         )],

@@ -523,6 +523,7 @@ mod tests {
                     model: None,
                     call: None,
                     packet_hashes: Vec::new(),
+                    prompt_reported: false,
                 },
             ),
             record(

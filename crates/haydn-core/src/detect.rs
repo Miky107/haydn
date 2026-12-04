@@ -209,6 +209,10 @@ pub enum Observation {
         /// prompt itself is never kept.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         packet_hashes: Vec<String>,
+        /// The host reported the launch's prompt. One that does not leaves
+        /// the brief unseen, which is not the same as altered (ADR 0098).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        prompt_reported: bool,
     },
     /// The model a session runs, as its host reported at a start.
     Model { model: String },
@@ -1909,12 +1913,14 @@ mod tests {
                 model: None,
                 call: None,
                 packet_hashes: Vec::new(),
+                prompt_reported: false,
             },
             Observation::Agent {
                 subagent_type: Some("haydn-evaluator".to_owned()),
                 model: Some("opus".to_owned()),
                 call: Some("toolu_1".to_owned()),
                 packet_hashes: vec![format!("sha256:{}", "a".repeat(64))],
+                prompt_reported: false,
             },
             Observation::Model {
                 model: "opus-4".to_owned(),

@@ -182,7 +182,7 @@ impl HookInput {
                     subagent_type: input.subagent_type.clone(),
                     description: input.description.clone().unwrap_or_default(),
                     model: input.model.clone().filter(|model| !model.trim().is_empty()),
-                    prompt: input.prompt.clone().unwrap_or_default(),
+                    prompt: input.prompt.clone(),
                 }));
             }
             _ => return None,

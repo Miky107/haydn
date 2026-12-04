@@ -308,6 +308,7 @@ mod tests {
             model: model.map(str::to_owned),
             call: Some(call.to_owned()),
             packet_hashes: Vec::new(),
+            prompt_reported: false,
         })
     }
 
