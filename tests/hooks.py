@@ -692,7 +692,7 @@ class DetectorTests(unittest.TestCase):
         self.delegate(subagent_type="haydn-reviewer", description="Review")
         self.edit("src/lib.rs")
         self.log("keep the flag", "--kind", "decision", "--because", "callers use it", "--instead", "remove it")
-        self.log("it reads the clock", "--kind", "finding")
+        self.log("it reads the clock", "--kind", "finding", "--source", "https://example.test/clock")
         _, tree = self.journal_event("keep the flag")
         attempt = self.check(tree, 0)
         self.fixture.cli("report", "--store", self.fixture.store)

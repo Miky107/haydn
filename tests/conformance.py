@@ -100,6 +100,8 @@ class Fixture:
         # Each fixture has a Haydn home of its own; the suites run one fixture at a time.
         self.data = Path(directory) / "data"
         os.environ["XDG_DATA_HOME"] = str(self.data)
+        # A command that names no store records into the default one; keep it in the sandbox.
+        os.environ["XDG_STATE_HOME"] = str(Path(directory) / "state-home")
         self.git("init", "-q")
 
     def git(self, *argv):

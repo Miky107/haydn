@@ -90,6 +90,8 @@ class GraphCase(unittest.TestCase):
         argv = ["log", text, "--kind", kind, "--store", self.fixture.store, "--run", self.run]
         if kind == "decision":
             argv += ["--because", "the reason"]
+        if kind == "finding":
+            argv += ["--source", "https://example.test/survey"]
         return json.loads(self.fixture.cli(*argv, *(["--tag", tag] if tag else [])).stdout)
 
     def edit(self, path):

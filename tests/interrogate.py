@@ -198,7 +198,8 @@ class PacketTests(InterrogationCase):
         # The journal holds what the implementer chose, found and noted. Each
         # kind carries the marker in every field it takes.
         self.cli("log", f"{TRAIL} a note", "--kind", "note", "--store", self.fixture.store)
-        self.cli("log", f"{TRAIL} a finding", "--kind", "finding", "--store", self.fixture.store)
+        self.cli("log", f"{TRAIL} a finding", "--kind", "finding",
+                 "--source", "https://example.test/finding", "--store", self.fixture.store)
         self.cli("log", f"{TRAIL} a decision", "--kind", "decision", "--because", f"{TRAIL} why",
                  "--instead", f"{TRAIL} the other way", "--store", self.fixture.store)
         # A hypothesis, the decision that keeps it and a ruling quoted from the
