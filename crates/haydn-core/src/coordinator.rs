@@ -2,6 +2,7 @@ mod agent_text;
 mod approvals;
 mod archive;
 mod assignments;
+mod audit;
 mod attribution;
 mod automatic;
 mod autonomy;
@@ -110,6 +111,7 @@ pub use approvals::{
 };
 pub use archive::{Archival, archive_run, show_artifact};
 pub use assignments::integrate;
+pub use audit::self_audit;
 pub use attribution::{Attribution, CaseHistory, attribute, case_history};
 pub use automatic::{
     AttemptEnvironment, PendingApproval, approve_automatically, awaiting_approval,

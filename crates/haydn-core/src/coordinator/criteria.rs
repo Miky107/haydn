@@ -815,6 +815,15 @@ pub(super) fn states(run: &Run) -> Vec<CriterionState> {
         .collect()
 }
 
+/// The criteria that are neither met nor dropped on the latest candidate.
+pub(super) fn open_ids(run: &Run) -> Vec<String> {
+    states(run)
+        .into_iter()
+        .filter(|criterion| !matches!(criterion.state.as_str(), "met" | "dropped"))
+        .map(|criterion| criterion.id)
+        .collect()
+}
+
 /// The open criteria only a person can settle on the latest candidate.
 pub(super) fn awaiting_attestation(run: &Run) -> Vec<String> {
     let subject = unmet::latest_subject(run);

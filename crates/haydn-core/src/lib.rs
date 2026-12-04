@@ -8,6 +8,7 @@
 pub mod agent_text;
 pub mod architecture;
 pub mod artifacts;
+pub mod audit;
 pub mod automation;
 pub mod autonomy;
 pub mod cases;

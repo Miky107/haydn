@@ -263,6 +263,13 @@ enum Command {
         run: String,
         #[arg(long)]
         subject: String,
+        /// A JSON file with the worker's self-audit (`asked`, `done`,
+        /// `verified` with receipt ids, `unverified`, `skipped`). Haydn checks
+        /// it against the run: a `verified` claim without a passing receipt of
+        /// the run moves to `unverified`, and an open criterion nobody listed
+        /// is added there.
+        #[arg(long)]
+        audit: Option<PathBuf>,
     },
     /// Report the budgets, charges and deadlines of one run.
     Budget {
@@ -5698,14 +5705,22 @@ fn run(cli: Cli) -> Result<()> {
             repo,
             run,
             subject,
+            audit,
         } => {
             let store = run_store(store)?;
-            emit(&coordinator::handoff(
-                run_context(&store)?,
-                &repo,
-                &run,
-                &subject,
-            )?)
+            let handoff = coordinator::handoff(run_context(&store)?, &repo, &run, &subject)?;
+            let Some(audit) = audit else {
+                return emit(&handoff);
+            };
+            let bytes = std::fs::read(&audit)
+                .map_err(|error| format!("cannot read the audit {}: {error}", audit.display()))?;
+            haydn_core::strict_json::validate(&bytes)?;
+            let audit: haydn_core::audit::SelfAudit = serde_json::from_slice(&bytes)?;
+            emit(&serde_json::json!({
+                "schema_version": 1,
+                "audit": coordinator::self_audit(run_context(&store)?, &run, audit)?,
+                "handoff": handoff,
+            }))
         }
         Command::Budget { store, run } => {
             let store = run_store(store)?;
