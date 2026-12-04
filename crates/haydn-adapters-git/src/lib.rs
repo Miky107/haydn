@@ -17,8 +17,8 @@ use haydn_core::{
     Result,
     coordinator::ports::Refs,
     repository::{
-        Change, Commit, EntryKind, Listing, RepositoryProvider, RepositoryView, SnapshotReader,
-        TreeEntry, Unresolved,
+        Change, Commit, EntryKind, Listing, Located, RepositoryProvider, RepositoryView,
+        SnapshotReader, TreeEntry, Unresolved,
         UnresolvedReason::{self, *},
         text_sources, validate_path,
     },
@@ -54,6 +54,47 @@ impl RepositoryProvider for GitRepositories {
     fn open(&self, path: &Path) -> Result<Box<dyn RepositoryView>> {
         Ok(Box::new(Repository::open(path)?))
     }
+
+    fn locate(&self, path: &Path) -> Option<Located> {
+        locate(path)
+    }
+}
+
+/// The checkout holding `path` and its branch, read from `.git` and `HEAD`
+/// without running Git. A layout this does not know, such as a reftable
+/// repository, answers `None`.
+fn locate(path: &Path) -> Option<Located> {
+    let path = fs::canonicalize(path).ok()?;
+    let (root, dot) = path.ancestors().find_map(|directory| {
+        let dot = directory.join(".git");
+        fs::symlink_metadata(&dot).ok().map(|_| (directory, dot))
+    })?;
+    let git_dir = if dot.is_dir() {
+        dot
+    } else {
+        // A linked worktree or a submodule: `.git` is a file naming its directory.
+        let text = fs::read_to_string(&dot).ok()?;
+        let target = text.trim().strip_prefix("gitdir: ")?;
+        root.join(target)
+    };
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    let branch = match head.strip_prefix("ref: ") {
+        Some(reference) => {
+            let name = reference.strip_prefix("refs/heads/")?;
+            // A reftable repository keeps this placeholder in HEAD.
+            if name == ".invalid" {
+                return None;
+            }
+            Some(name.to_owned())
+        }
+        None if head.len() >= 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()) => None,
+        None => return None,
+    };
+    Some(Located {
+        root: root.to_path_buf(),
+        branch,
+    })
 }
 
 impl RepositoryView for Repository {
@@ -793,6 +834,43 @@ impl NulRecords for [u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_checkout_and_its_branch_are_read_without_running_git() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let git_dir = root.join("main/.git");
+        fs::create_dir_all(git_dir.join("worktrees/linked")).unwrap();
+        fs::create_dir_all(root.join("main/src/deep")).unwrap();
+        fs::write(git_dir.join("HEAD"), "ref: refs/heads/task/x\n").unwrap();
+        let found = locate(&root.join("main/src/deep")).unwrap();
+        assert_eq!(found.root, root.join("main"));
+        assert_eq!(found.branch.as_deref(), Some("task/x"));
+        // A linked worktree names its own directory in a `.git` file.
+        fs::create_dir_all(root.join("linked/src")).unwrap();
+        fs::write(
+            root.join("linked/.git"),
+            format!("gitdir: {}\n", git_dir.join("worktrees/linked").display()),
+        )
+        .unwrap();
+        fs::write(
+            git_dir.join("worktrees/linked/HEAD"),
+            "ref: refs/heads/other\n",
+        )
+        .unwrap();
+        assert_eq!(
+            locate(&root.join("linked/src")).unwrap().branch.as_deref(),
+            Some("other")
+        );
+        // A detached head has no branch; a layout this does not know is not guessed.
+        fs::write(git_dir.join("HEAD"), format!("{}\n", "a".repeat(40))).unwrap();
+        assert_eq!(locate(&root.join("main")).unwrap().branch, None);
+        fs::write(git_dir.join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+        assert!(locate(&root.join("main")).is_none());
+        fs::write(git_dir.join("HEAD"), "garbage").unwrap();
+        assert!(locate(&root.join("main")).is_none());
+        assert!(locate(&root.join("missing")).is_none());
+    }
 
     #[test]
     fn blob_identity_matches_git() {

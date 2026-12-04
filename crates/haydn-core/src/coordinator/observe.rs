@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use super::ports::{Clock, SessionRecord};
-use super::session::binds;
+use super::session::{binds, binds_at};
 use super::*;
 use crate::detect::{
     self, Binding, CriterionFacts, Decision, Detector, EntryKind, Event, FailedAttempt,
@@ -67,41 +67,55 @@ struct Place {
     ambiguous: bool,
 }
 
-/// Locate the session, or `None` when hooks are turned off for it.
+/// Locate the session, or `None` when hooks are turned off for it. The
+/// checkout is read from its files when the repository port can, so an edit
+/// costs no Git process.
 fn place(
     records: &dyn Records,
     repositories: &dyn RepositoryProvider,
     cwd: &Path,
 ) -> Result<Option<Place>> {
-    let Ok(repository) = repositories.open(cwd) else {
-        return Ok(Some(Place {
-            repo: None,
-            run: None,
-            ambiguous: false,
-        }));
+    let located = repositories.locate(cwd);
+    let opened = match located {
+        Some(_) => None,
+        None => repositories.open(cwd).ok(),
     };
-    let repo = Some(repository.root().to_string_lossy().into_owned());
+    let root = match (&located, &opened) {
+        (Some(located), _) => located.root.clone(),
+        (None, Some(repository)) => repository.root().to_path_buf(),
+        (None, None) => {
+            return Ok(Some(Place {
+                repo: None,
+                run: None,
+                ambiguous: false,
+            }));
+        }
+    };
     let open: Vec<Run> = super::hook::eligible_runs(records)?
         .into_iter()
         .filter(|run| !unmet::delivered(run))
         .collect();
-    // Without an open run there is nothing to bind, so the checkout's
-    // branch is not read.
-    let here: Option<Checkout> = if open.is_empty() {
-        None
-    } else {
-        repository.checkout().ok().flatten()
+    // Without an open run there is nothing to bind, so the branch is not read.
+    let here: Option<Checkout> = match (&located, open.is_empty()) {
+        (None, false) => opened
+            .as_ref()
+            .and_then(|repository| repository.checkout().ok().flatten()),
+        _ => None,
     };
     let mut bound: Vec<Run> = open
         .into_iter()
-        .filter(|run| here.as_ref().is_some_and(|here| binds(run, here)))
+        .filter(|run| match (&located, &here) {
+            (Some(located), _) => binds_at(run, &located.root, located.branch.as_deref()),
+            (None, Some(here)) => binds(run, here),
+            (None, None) => false,
+        })
         .collect();
     if bound.iter().any(|run| !run.hooks.enabled) {
         return Ok(None);
     }
     let ambiguous = bound.len() > 1;
     Ok(Some(Place {
-        repo,
+        repo: Some(root.to_string_lossy().into_owned()),
         run: (bound.len() == 1).then(|| bound.remove(0)),
         ambiguous,
     }))
@@ -312,8 +326,9 @@ pub(super) fn observe(
     tx.prune_session_events(now.saturating_sub(RETENTION_MS))?;
 
     let events = session_events(tx.as_ref(), &session, run.map(|run| run.id.as_str()), repo)?;
-    let baseline = match (&place.run, repo) {
-        (Some(run), Some(_)) => repositories
+    // The run's starting tree is only a stop's question, and costs a Git process.
+    let baseline = match (&place.run, observed) {
+        (Some(run), Observed::Stopped { .. }) => repositories
             .open(cwd)
             .and_then(|repository| repository.tree(&run.baseline))
             .unwrap_or_else(|_| run.baseline.clone()),

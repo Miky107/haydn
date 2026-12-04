@@ -52,6 +52,21 @@ pub fn validate_instruction_files(names: &[String]) -> Result<()> {
 
 pub trait RepositoryProvider {
     fn open(&self, path: &Path) -> Result<Box<dyn RepositoryView>>;
+
+    /// Where `path` sits, for a hook that must stay fast: read from the
+    /// repository's files, running no process. `None` when that cannot be
+    /// told, and the caller opens the repository.
+    fn locate(&self, _path: &Path) -> Option<Located> {
+        None
+    }
+}
+
+/// The checkout a path is in, and the branch it has checked out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Located {
+    pub root: PathBuf,
+    /// Absent on a detached head.
+    pub branch: Option<String>,
 }
 
 /// The text of tracked files on a tree, each with its path; `None` for a

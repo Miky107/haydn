@@ -126,6 +126,17 @@ pub(super) fn binds(run: &Run, here: &Checkout) -> bool {
     })
 }
 
+/// [`binds`] for a checkout read without Git: its path and branch, the
+/// default branch being the one the run recorded when it opened.
+pub(super) fn binds_at(run: &Run, path: &Path, branch: Option<&str>) -> bool {
+    run.checkout.as_ref().is_some_and(|bound| {
+        bound.path == path
+            && branch.is_some()
+            && bound.branch.as_deref() == branch
+            && branch != bound.default_branch.as_deref()
+    })
+}
+
 /// The most documented commands one message quotes.
 const QUOTED: usize = 3;
 /// A longer command is left for `discover` to show.
