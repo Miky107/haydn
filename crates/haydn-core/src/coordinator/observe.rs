@@ -172,6 +172,7 @@ pub(super) fn facts(run: &Run, baseline: String) -> Result<RunFacts> {
             .iter()
             .any(|evaluation| Some(evaluation.subject.as_str()) == latest),
         ready: Vec::new(),
+        kind: run.kind,
     })
 }
 
@@ -251,7 +252,7 @@ fn session_events(
                     Observation::Journal {
                         entry: EntryKind::Decision,
                         ..
-                    }
+                    } | Observation::Correction { .. }
                 )
                 || record.event.at_ms.saturating_add(LOOKBACK_MS) >= since
         })
@@ -503,6 +504,8 @@ pub struct LogEntry {
     pub hypothesis: Option<String>,
     /// Quote the user's last turn as a ruling.
     pub quote_last_user_turn: bool,
+    /// Where a finding came from; a finding needs one (ADR 0080).
+    pub source: Option<String>,
 }
 
 /// Where an entry was filed.
@@ -584,6 +587,29 @@ pub fn record_log(
         return Err("`--criterion` applies to `--kind hypothesis`".into());
     }
     let repository = context.repositories.open(directory).ok();
+    let source = match (entry.kind, entry.source.as_deref()) {
+        (EntryKind::Finding, None) => {
+            return Err(format!(
+                "a finding needs its source: add `--source SRC`, where SRC is {}",
+                crate::research::SHAPES
+            )
+            .into());
+        }
+        (EntryKind::Finding, Some(source)) => Some(match &repository {
+            Some(repository) => crate::research::check(repository.as_ref(), source)?,
+            None => match crate::research::parse(source)? {
+                crate::research::Source::Commit(_) | crate::research::Source::Line { .. } => {
+                    return Err(format!(
+                        "the source {source:?} names this repository, which could not be opened here"
+                    )
+                    .into());
+                }
+                _ => source.to_owned(),
+            },
+        }),
+        (_, Some(_)) => return Err("`--source` applies to `--kind finding`".into()),
+        (_, None) => None,
+    };
     let repo = repository
         .as_ref()
         .map(|repository| repository.root().to_string_lossy().into_owned());
@@ -683,16 +709,18 @@ pub fn record_log(
             let text = text.clone().unwrap_or_default();
             (
                 format!(
-                    "journal:{}:{}:{}:{text}",
+                    "journal:{}:{}:{}:{text}:{}",
                     kind.as_str(),
                     run.as_deref().or(repo.as_deref()).unwrap_or_default(),
-                    tag.as_deref().unwrap_or_default()
+                    tag.as_deref().unwrap_or_default(),
+                    source.as_deref().unwrap_or_default()
                 ),
                 Observation::Journal {
                     entry: kind,
                     text,
                     because,
                     instead,
+                    source,
                     attached,
                     tag,
                     hypothesis,
@@ -735,6 +763,7 @@ pub(super) fn journal(records: &dyn Records, run: &str) -> Result<String> {
             because,
             instead,
             hypothesis,
+            source,
             ..
         } = record.event.observation
         else {
@@ -753,6 +782,8 @@ pub(super) fn journal(records: &dyn Records, run: &str) -> Result<String> {
                 "- {text} — because {}.{instead}{keeps}",
                 because.trim_end_matches('.')
             )?;
+        } else if kind == EntryKind::Finding && source.is_some() {
+            // Listed under "Researched", ahead of what improved.
         } else {
             writeln!(others, "- {}: {text}", kind.as_str())?;
         }
@@ -771,6 +802,56 @@ pub(super) fn journal(records: &dyn Records, run: &str) -> Result<String> {
             writeln!(out, "- {} (request {})", request.headline(), request.id)?;
         }
     }
+    Ok(out)
+}
+
+/// A finding with the source it names.
+pub(super) struct Researched {
+    pub text: String,
+    pub source: String,
+    pub at_ms: u64,
+}
+
+/// The findings with a source that belong to the run: those logged under it
+/// and those logged at its checkout, which research before the run opened
+/// leaves there. Oldest first.
+pub(super) fn researched(records: &dyn Records, run: &Run) -> Result<Vec<Researched>> {
+    let mut found = Vec::new();
+    let repository = run.repository.to_string_lossy();
+    for record in records.session_events(None, Some(&run.id), Some(&repository))? {
+        if record.run_id.as_deref().is_some_and(|id| id != run.id) {
+            continue;
+        }
+        if let Observation::Journal {
+            entry: EntryKind::Finding,
+            text,
+            source: Some(source),
+            ..
+        } = record.event.observation
+        {
+            found.push(Researched {
+                text,
+                source,
+                at_ms: record.event.at_ms,
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// The report's "Researched" section: what was found before acting, and
+/// where it came from. Empty when nothing was recorded.
+pub(super) fn researched_text(records: &dyn Records, run: &Run) -> Result<String> {
+    use std::fmt::Write as _;
+    let found = researched(records, run)?;
+    if found.is_empty() {
+        return Ok(String::new());
+    }
+    let mut out = String::from("## Researched\n\n");
+    for finding in found {
+        writeln!(out, "- {} — {}", finding.text, finding.source)?;
+    }
+    out.push('\n');
     Ok(out)
 }
 

@@ -458,6 +458,14 @@ pub fn latest_observation(context: RunContext<'_>, run_id: &str) -> Result<serde
     }))
 }
 
+/// A report section after a blank line, when it has any text.
+fn push_section(out: &mut String, section: &str) {
+    if !section.is_empty() {
+        out.push('\n');
+        out.push_str(section);
+    }
+}
+
 /// What the run shows about its latest candidate, for people: what was
 /// verified, how, and what is still open. Every line comes from records.
 pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
@@ -471,6 +479,9 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
             None => writeln!(out, "Kind: {}\n", kind.as_str())?,
         }
     }
+    let now = context.clock.now_ms();
+    run.as_of_ms.set(Some(now));
+    out.push_str(&super::observe::researched_text(records.as_ref(), &run)?);
     let Some(subject) = super::unmet::latest_subject(&run).map(str::to_owned) else {
         // Interrogation reruns are probes: they leave no candidate, but they have a story.
         out.push_str("Nothing was checked in this run yet.\n");
@@ -478,6 +489,7 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
             writeln!(out, "\n## Independent review\n\n{text}")?;
         }
         out.push_str(&super::interrogation::report_text(&run));
+        push_section(&mut out, &super::rules::report_text(&run, now));
         out.push_str(&super::observe::journal(records.as_ref(), &run.id)?);
         out.push_str(&super::resume::sections(
             records.as_ref(),
@@ -557,6 +569,7 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
             )?;
         }
     }
+    push_section(&mut out, &super::rules::report_text(&run, now));
     let open: Vec<String> = super::unmet::unmet(&run)
         .into_iter()
         .filter(|unmet| unmet.gate != crate::gates::GateClass::Criteria)

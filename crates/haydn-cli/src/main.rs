@@ -536,12 +536,23 @@ enum Command {
         /// Quote the user's last turn as a ruling, in the user's words.
         #[arg(long)]
         quote_last_user_turn: bool,
+        /// Where a finding came from, required for `--kind finding`: a pull
+        /// request (owner/repo#N), a commit, a URL or `path:line`. A commit
+        /// and a file line must exist in this repository.
+        #[arg(long)]
+        source: Option<String>,
         #[arg(long)]
         store: Option<PathBuf>,
         /// The run; the open one bound to this checkout and branch when
         /// omitted, else the entry goes to the checkout's journal.
         #[arg(long)]
         run: Option<String>,
+    },
+    /// The project's table of rules: how each is enforced, and the rules
+    /// this run proposes.
+    Rules {
+        #[command(subcommand)]
+        action: RulesAction,
     },
     /// Write the files a check printed between evidence markers, such as a
     /// screenshot, into a new directory to look at.
@@ -1428,6 +1439,9 @@ enum NotesAction {
         /// without one it applies everywhere.
         #[arg(long)]
         applies_when: Vec<String>,
+        /// The run store a correction is recorded in, for the detectors.
+        #[arg(long)]
+        store: Option<PathBuf>,
         text: String,
     },
 }
@@ -1565,6 +1579,60 @@ fn run_status(value: &str) -> std::result::Result<coordinator::RunStatus, String
     use serde::de::{Deserialize, IntoDeserializer, value::Error};
     coordinator::RunStatus::deserialize(IntoDeserializer::<Error>::into_deserializer(value))
         .map_err(|error| error.to_string())
+}
+
+#[derive(Subcommand)]
+enum RulesAction {
+    /// List the rules with their level, their check and its qualification;
+    /// the doc-only ones are flagged.
+    List {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Defaults to the only run bound to this checkout and branch.
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// Propose a rule in the run. Adopting it is the operator's: add the
+    /// `[[rules]]` entry this prints to the project's policy and revise the
+    /// run onto it.
+    Add {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Defaults to the only run bound to this checkout and branch.
+        #[arg(long)]
+        run: Option<String>,
+        /// How the rule is kept: the strongest that works. Every level but
+        /// doc is enforced by a check.
+        #[arg(long, value_enum)]
+        level: RuleLevel,
+        /// The verifier that enforces it; `haydn check VERIFIER --fault-from
+        /// COMMIT` qualifies it on a real past mistake.
+        #[arg(long)]
+        check: Option<String>,
+        /// What must hold, in one sentence.
+        text: String,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RuleLevel {
+    Architecture,
+    Type,
+    Lint,
+    Test,
+    Doc,
+}
+
+impl From<RuleLevel> for haydn_core::lessons::Level {
+    fn from(level: RuleLevel) -> Self {
+        match level {
+            RuleLevel::Architecture => Self::Architecture,
+            RuleLevel::Type => Self::Type,
+            RuleLevel::Lint => Self::Lint,
+            RuleLevel::Test => Self::Test,
+            RuleLevel::Doc => Self::Doc,
+        }
+    }
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -2143,13 +2211,21 @@ enum CriterionAction {
         /// Defaults to the only run bound to this checkout and branch.
         #[arg(long)]
         run: Option<String>,
-        #[arg(long)]
-        verifier: String,
+        #[arg(long, requires = "debt", conflicts_with = "rule")]
+        verifier: Option<String>,
         /// The debt's id, as `check` lists it.
-        #[arg(long)]
-        debt: String,
+        #[arg(long, requires = "verifier", conflicts_with = "rule")]
+        debt: Option<String>,
+        /// Instead of a debt, excuse a rule a correction restated from being
+        /// raised to a level a check enforces; its id from `rules list`.
+        #[arg(long, required_unless_present = "verifier")]
+        rule: Option<String>,
         #[arg(long)]
         reason: String,
+        /// The day, `YYYY-MM-DD`, the waiver ends; the gate applies again
+        /// from then. Without it the waiver does not end.
+        #[arg(long)]
+        expires: Option<String>,
     },
     /// Remove a criterion from the delivery requirements, with the reason.
     Drop {
@@ -2203,6 +2279,16 @@ struct CheckArguments {
     /// regression. The working copy is never touched.
     #[arg(long, value_name = "PATCH", conflicts_with_all = ["probe_file", "source", "network"])]
     fault: Option<PathBuf>,
+    /// Qualify the verifier with a real past mistake: the patch is the diff
+    /// COMMIT introduced, applied to an isolated copy of the candidate, and
+    /// the receipt records the commit. The verifier must fail on it or, for
+    /// a verifier with a report, report a regression.
+    #[arg(long, value_name = "COMMIT", conflicts_with_all = ["fault", "probe_file", "source", "network"])]
+    fault_from: Option<String>,
+    /// With `--fault-from`: COMMIT is the fix, and the patch is its inverse,
+    /// which brings the mistake back.
+    #[arg(long, requires = "fault_from")]
+    revert: bool,
     /// Run on the candidate plus this local file at this repository path,
     /// as `LOCAL=PATH`; the checkout is not touched and the result is a
     /// probe, never evidence about the change.
@@ -2292,6 +2378,12 @@ struct Qualification {
     reason: Option<String>,
     patch_digest: String,
     faulted_tree: String,
+    /// The commit the patch came from, for `--fault-from`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fault_from: Option<String>,
+    /// The patch is the inverse of that commit.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    revert: bool,
 }
 
 /// The tree a repro runs on: the interrogated candidate with the repro
@@ -2591,6 +2683,8 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
     }
     let probe = !check.probe_file.is_empty();
     if let Some(patch) = &check.fault {
+        let bytes = std::fs::read(patch)
+            .map_err(|error| format!("cannot read the patch {}: {error}", patch.display()))?;
         return qualify(
             &records,
             check.store.as_deref(),
@@ -2598,7 +2692,29 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
             &run,
             &verifier,
             &subject,
-            patch,
+            bytes,
+            None,
+        );
+    }
+    if let Some(commit) = &check.fault_from {
+        let checkout = coordinator::working_checkout(context, &run, &here)?;
+        let repository = git::Repository::open(&checkout)?;
+        let commit = repository
+            .commit(commit)
+            .map_err(|_| format!("the commit {commit} does not exist in this repository"))?;
+        let bytes = repository.commit_patch(&commit, check.revert)?;
+        return qualify(
+            &records,
+            check.store.as_deref(),
+            context,
+            &run,
+            &verifier,
+            &subject,
+            bytes,
+            Some(coordinator::FaultOrigin {
+                commit,
+                revert: check.revert,
+            }),
         );
     }
     // A verifier that declares a report is compared with its own receipt on
@@ -2692,6 +2808,7 @@ fn lever_value(
 
 /// `check --fault`: run the verifier on an isolated copy of the candidate
 /// with a seeded fault and record whether it noticed.
+#[allow(clippy::too_many_arguments)]
 fn qualify(
     records: &SqliteRunStore,
     store: Option<&Path>,
@@ -2699,10 +2816,9 @@ fn qualify(
     run: &str,
     verifier: &str,
     subject: &str,
-    patch: &Path,
+    bytes: Vec<u8>,
+    fault_from: Option<coordinator::FaultOrigin>,
 ) -> Result<CheckReport> {
-    let bytes = std::fs::read(patch)
-        .map_err(|error| format!("cannot read the patch {}: {error}", patch.display()))?;
     let here = std::env::current_dir()?;
     let checkout = coordinator::working_checkout(context, run, &here)?;
     let faulted = git::patched_tree(&checkout, subject, &bytes)?;
@@ -2743,8 +2859,9 @@ fn qualify(
     {
         return Ok(checked);
     }
+    let origin = fault_from.clone();
     let recorded = serde_json::to_value(coordinator::qualify_instrument(
-        context, run, verifier, subject, &faulted, &bytes,
+        context, run, verifier, subject, &faulted, &bytes, fault_from,
     )?)?;
     let detected_by = recorded
         .get("detected_by")
@@ -2769,6 +2886,8 @@ fn qualify(
             .unwrap_or_default()
             .to_owned(),
         faulted_tree: faulted,
+        revert: origin.as_ref().is_some_and(|origin| origin.revert),
+        fault_from: origin.map(|origin| origin.commit),
     });
     checked.lever = lever_value(context, run, verifier, subject)?;
     resume_after_gate(records, store, run, &mut checked)?;
@@ -3371,6 +3490,7 @@ fn run(cli: Cli) -> Result<()> {
                     kind,
                     path,
                     applies_when,
+                    store,
                     text,
                 }),
             ..
@@ -3385,6 +3505,9 @@ fn run(cli: Cli) -> Result<()> {
                 NoteKind::Correction => notes::Kind::Correction,
                 NoteKind::Lesson => notes::Kind::Lesson,
             };
+            // The same correction, said again about the same paths (ADR 0080).
+            let repeats = notes::repeats(&existing, notes::NOTES, &text, &path)?;
+            let correction_text = text.clone();
             let added = notes::NewNote {
                 id: id.clone(),
                 kind,
@@ -3396,12 +3519,26 @@ fn run(cli: Cli) -> Result<()> {
             home.write(haydn_core::home::NOTES_FILE, written.as_bytes())?;
             home.record(haydn_core::home::NOTES_FILE, &format!("docs: note {id}"))?;
             let promoted = home::promote_after_note();
+            let corrected = if kind == notes::Kind::Correction {
+                let records = run_store(store)?;
+                Some(coordinator::record_correction(
+                    run_context(&records)?,
+                    view.root(),
+                    id.clone(),
+                    &correction_text,
+                    repeats.clone(),
+                )?)
+            } else {
+                None
+            };
             emit(&serde_json::json!({
                 "schema_version": 1,
                 "promoted": promoted,
                 "note": id,
                 "file": home.directory.join(haydn_core::home::NOTES_FILE),
                 "earlier_corrections": related,
+                "repeats": repeats,
+                "correction": corrected,
             }))
         }
         Command::Ticket {
@@ -4164,6 +4301,7 @@ fn run(cli: Cli) -> Result<()> {
             criterion,
             hypothesis,
             quote_last_user_turn,
+            source,
             store,
             run,
         } => {
@@ -4182,9 +4320,39 @@ fn run(cli: Cli) -> Result<()> {
                     criterion,
                     hypothesis,
                     quote_last_user_turn,
+                    source,
                 },
                 &|directory| git::snapshot_working_tree(directory).ok(),
             )?)
+        }
+        Command::Rules {
+            action: RulesAction::List { store, run },
+        } => {
+            let records = run_store(store)?;
+            let context = run_context(&records)?;
+            let run = coordinator::latest_run(context, &std::env::current_dir()?, run)?;
+            emit(&coordinator::rules_view(context, &run)?)
+        }
+        Command::Rules {
+            action:
+                RulesAction::Add {
+                    store,
+                    run,
+                    level,
+                    check,
+                    text,
+                },
+        } => {
+            let records = run_store(store)?;
+            let context = run_context(&records)?;
+            let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
+            let response = coordinator::propose_rule(context, &run, text, level.into(), check)?;
+            let view = coordinator::rules_view(context, &run)?;
+            emit(&serde_json::json!({
+                "schema_version": 1,
+                "response": response,
+                "adopt": view.adopt,
+            }))
         }
         Command::Change {
             action:
@@ -4593,24 +4761,43 @@ fn run(cli: Cli) -> Result<()> {
                     run,
                     verifier,
                     debt,
+                    rule,
                     reason,
+                    expires,
                 },
         } => {
             let records = run_store(store)?;
             let context = run_context(&records)?;
             let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
             let hint = run.clone();
-            emit(&authorized(&records, clock()?, Some(&hint), |operator| {
-                coordinator::waive_debt(
-                    context,
-                    operator,
-                    run,
-                    system::RandomIds.new_id(),
-                    verifier,
-                    debt,
-                    reason,
-                )
-            })?)
+            match (rule, verifier, debt) {
+                (Some(rule), _, _) => emit(&authorized(&records, clock()?, Some(&hint), |operator| {
+                    coordinator::waive_rule(
+                        context,
+                        operator,
+                        run,
+                        system::RandomIds.new_id(),
+                        rule,
+                        reason,
+                        expires,
+                    )
+                })?),
+                (None, Some(verifier), Some(debt)) => {
+                    emit(&authorized(&records, clock()?, Some(&hint), |operator| {
+                        coordinator::waive_debt(
+                            context,
+                            operator,
+                            run,
+                            system::RandomIds.new_id(),
+                            verifier,
+                            debt,
+                            reason,
+                            expires,
+                        )
+                    })?)
+                }
+                _ => Err("name a debt with --verifier and --debt, or a rule with --rule".into()),
+            }
         }
         Command::Criterion { action } => {
             let (target, settlement) = match action {

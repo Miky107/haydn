@@ -42,6 +42,7 @@ mod restrictions;
 mod resume;
 mod retention;
 mod rulings;
+mod rules;
 mod runs;
 mod scope;
 mod scope_review;
@@ -146,8 +147,8 @@ pub use publish::{PublishDecision, admit_publication, revoke_publication};
 pub use receipt::Outcome;
 use receipt::Receipt;
 pub use report_gate::{
-    DebtLine, Section as ReportSection, SectionOutcome, WaivedLine, base_needed, compare_report,
-    declares_report, qualify_instrument, section as report_section, waive_debt,
+    DebtLine, FaultOrigin, Section as ReportSection, SectionOutcome, WaivedLine, base_needed,
+    compare_report, declares_report, qualify_instrument, section as report_section, waive_debt,
 };
 pub use request::schema as request_schema;
 use request::{Input, Request};
@@ -162,6 +163,10 @@ pub use restrictions::{
 };
 pub use resume::{ContinueOutput, Resume, resume_point};
 pub use retention::{Pruning, prune_artifacts};
+pub use rules::{
+    Corrected, RuleLine, RulesView, policy_block, propose_rule, record_correction, rules_view,
+    waive_rule,
+};
 pub use runs::{
     RequestRecord, RunFilter, RunHistory, RunList, RunStatus, history, list_runs, request_run_id,
     search_runs, show_request, transferable,
@@ -269,6 +274,19 @@ struct Run {
     /// What `[work_kinds]` lets a oneliner change when the run opened or its policy last changed.
     #[serde(default, skip_serializing_if = "crate::kinds::Limits::is_default")]
     work_kind_limits: crate::kinds::Limits,
+    /// The project's table of rules when the run opened or its policy last changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<crate::lessons::Rule>,
+    /// Rules proposed in this run; the operator adopts them into the policy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rule_proposals: Vec<rules::RuleProposal>,
+    /// Rules the operator excused from being raised, each until a day.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rule_waivers: Vec<rules::RuleWaiver>,
+    /// The moment a reading that knows the time judges expiring waivers
+    /// against; never stored.
+    #[serde(skip)]
+    as_of_ms: std::cell::Cell<Option<u64>>,
     /// Each report verifier's comparison with its base, newest last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     report_gates: Vec<report_gate::ReportGate>,
@@ -793,6 +811,7 @@ fn inspect(
         return Ok(delivery::delivery_evidence_held(
             conn.as_ref(),
             context.repositories,
+            context.clock,
             &run,
             subject,
         )?
@@ -1084,9 +1103,14 @@ pub fn handoff(
     for receipt in checks.iter_mut().filter_map(|check| check.receipt.as_mut()) {
         receipt.redact();
     }
-    let delivery =
-        delivery::delivery_evidence_held(conn.as_ref(), context.repositories, &run, &subject)?
-            .preview(&run);
+    let delivery = delivery::delivery_evidence_held(
+        conn.as_ref(),
+        context.repositories,
+        context.clock,
+        &run,
+        &subject,
+    )?
+    .preview(&run);
     let pending_attempts = run
         .attempts
         .iter()
@@ -1179,6 +1203,11 @@ fn submit(
     {
         // Refused before the request log, which would keep the secret.
         return Ok(reject(refusal));
+    }
+    if matches!(input, Input::WaiveRule { .. }) && !operator_confirmed {
+        return Ok(reject(
+            "waiving a rule's escalation requires local operator confirmation",
+        ));
     }
     if matches!(input, Input::WaiveDebt { .. }) && !operator_confirmed {
         return Ok(reject(
@@ -1288,6 +1317,10 @@ fn submit(
                 kind,
                 description,
                 work_kind_limits: discovery.work_kind_limits,
+                rules: discovery.rules,
+                rule_proposals: Vec::new(),
+                rule_waivers: Vec::new(),
+                as_of_ms: std::cell::Cell::new(None),
                 report_gates: Vec::new(),
                 lever_gates: Vec::new(),
                 report_waivers: Vec::new(),
@@ -1510,6 +1543,7 @@ fn submit(
                         subject,
                         faulted,
                         patch_digest,
+                        fault_from,
                     } => report_gate::qualify(
                         context,
                         tx.as_ref(),
@@ -1518,11 +1552,13 @@ fn submit(
                         &subject,
                         &faulted,
                         &patch_digest,
+                        fault_from,
                     )?,
                     Input::WaiveDebt {
                         verifier,
                         debt,
                         reason,
+                        expires_ms,
                     } => report_gate::waive(
                         context,
                         tx.as_ref(),
@@ -1530,7 +1566,16 @@ fn submit(
                         &verifier,
                         &debt,
                         reason,
+                        expires_ms,
                     )?,
+                    Input::WaiveRule {
+                        rule,
+                        reason,
+                        expires_ms,
+                    } => rules::waive(context, tx.as_ref(), &mut run, &rule, reason, expires_ms)?,
+                    Input::ProposeRule { text, level, check } => {
+                        rules::propose(context, tx.as_ref(), &mut run, text, level, check)?
+                    }
                     Input::AddCriterion {
                         criterion_id,
                         statement,

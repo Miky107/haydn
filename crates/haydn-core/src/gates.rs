@@ -289,6 +289,18 @@ pub fn hint(reason: &str) -> &'static str {
         "oneliner_too_large" => {
             "A oneliner changes one file and a few lines; the blocker says how far this one goes."
         }
+        "research_missing" => {
+            "This kind of work researches first: pull requests, history, comments, docs, the web. Record what you find with `haydn log --kind finding \"what\" --source SRC`, where SRC is a pull request (owner/repo#N), a commit, a URL or path:line."
+        }
+        "research_after_edit" => {
+            "A finding with a source must be recorded before the run's first edit, and the first one here came after it. Research is first or it is not research: start a new run on a new branch and record the findings before editing, or the operator waives `kind:research` in the gate modes."
+        }
+        "rule_not_raised" => {
+            "A correction restated a rule that was only documented. Raise its level in this change: add the type, lint or test, then `haydn rules add \"text\" --level LEVEL --check VERIFIER`; the operator can waive it with `haydn criterion waive --rule ID --reason WHY --expires DATE`."
+        }
+        "rule_unqualified" => {
+            "The check that enforces the raised rule was never shown to catch the mistake: run `haydn check VERIFIER --fault-from COMMIT` with the commit that made it, then add the rule again."
+        }
         "report_not_compared" => {
             "The verifier's receipt has not been compared with the base's; run `haydn check VERIFIER`."
         }

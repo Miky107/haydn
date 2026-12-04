@@ -181,7 +181,8 @@ pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
         _ if requirement.starts_with("finding:") => Some(GateClass::Findings),
         _ if requirement.starts_with("criterion:")
             || requirement.starts_with("kind:")
-            || requirement.starts_with("hypothesis:") =>
+            || requirement.starts_with("hypothesis:")
+            || requirement.starts_with("rule:") =>
         {
             Some(GateClass::Criteria)
         }
@@ -290,15 +291,27 @@ pub(super) fn worktree_drift(
 pub(super) fn delivery_evidence_held(
     records: &dyn Records,
     repositories: &dyn RepositoryProvider,
+    clock: &dyn Clock,
     run: &Run,
     subject: &str,
 ) -> Result<DeliveryEvidence> {
+    // Waivers that end are judged at this moment, here and in the gates below.
+    run.as_of_ms.set(Some(clock.now_ms()));
     let mut evidence = delivery_evidence(repositories, run, subject)?;
     // Hypotheses live in the run's journal, which the run's state does not
     // hold, so they join the blockers here, where the records are at hand.
     let repository = repository_for_run(repositories, run)?;
     let unresolved =
         super::hypotheses::unmet(records, repository.as_ref(), run, &evidence.subject)?;
+    // Research first and the rules a correction restated read the session's
+    // records, which only a read with the store has.
+    if let Some(reason) = super::rules::research_shortfall(records, run)? {
+        evidence.block(super::rules::RESEARCH, reason);
+    }
+    for (requirement, reason) in super::rules::rule_shortfalls(records, repositories, run)? {
+        evidence.block(requirement, reason);
+    }
+    evidence.apply_gates(run);
     let held = super::report_gate::ratchet(records, run, &evidence.subject)?;
     if !unresolved.is_empty() {
         for (requirement, reason, hint) in unresolved {
@@ -553,7 +566,13 @@ pub(super) fn record_delivery(
         return Ok(result);
     }
     let run = load_run(conn.as_ref(), run_id)?.ok_or("unknown run")?;
-    let preview = delivery_evidence_held(conn.as_ref(), context.repositories, &run, subject)?;
+    let preview = delivery_evidence_held(
+        conn.as_ref(),
+        context.repositories,
+        context.clock,
+        &run,
+        subject,
+    )?;
     if !preview.blockers.is_empty() {
         return Ok(preview.preview(&run));
     }
@@ -621,6 +640,7 @@ pub(super) fn record_delivery(
     let evidence = delivery_evidence_held(
         tx.as_ref(),
         context.repositories,
+        context.clock,
         &current,
         &preview.subject,
     )?;

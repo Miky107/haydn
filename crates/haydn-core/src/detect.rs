@@ -17,6 +17,8 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::kinds::WorkKind;
+
 /// What a detector asks the host to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
@@ -39,6 +41,9 @@ pub enum Detector {
     GenericDelegate,
     UnrecordedChoice,
     ReadyNodes,
+    ResearchFirst,
+    RepeatedCorrection,
+    DocOnlyRepeat,
 }
 
 /// A detector's decision and what it was about. A decision with a scope
@@ -206,6 +211,23 @@ pub enum Observation {
         /// The hypothesis a decision keeps despite its receipts (ADR 0079).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hypothesis: Option<String>,
+        /// Where a finding came from (ADR 0080): a pull request, a commit,
+        /// a URL or `path:line`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
+    /// A correction note was written (ADR 0080). It names notes and rules,
+    /// never their text.
+    Correction {
+        /// The note's id.
+        note: String,
+        /// Earlier corrections that say the same on the same paths.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        repeats: Vec<String>,
+        /// The rule of the project's table the correction restates, when that
+        /// rule is only written down: its id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        doc_rule: Option<String>,
     },
     /// What a unit of work is expected to improve, registered before it;
     /// the event's tree is the working tree then (ADR 0079).
@@ -258,6 +280,7 @@ impl Observation {
             Self::UserTurn { .. } => "user_turn",
             Self::Framed => "framed",
             Self::Ruling { .. } => "ruling",
+            Self::Correction { .. } => "correction",
             Self::Decision { .. } => "decision",
             Self::Answers => "answers",
             Self::Model { .. } => "model",
@@ -313,6 +336,8 @@ pub struct RunFacts {
     /// Graph nodes that are enabled and that resources let fire now
     /// (ADR 0077); empty when the run holds no graph.
     pub ready: Vec<String>,
+    /// The kind of work the run declared.
+    pub kind: Option<WorkKind>,
 }
 
 /// Which run a session works under.
@@ -790,12 +815,111 @@ pub fn generic_delegate(
     }
 }
 
+/// The kinds of work that research first (ADR 0080); a oneliner is exempt.
+pub fn researches_first(kind: WorkKind) -> bool {
+    !matches!(kind, WorkKind::Oneliner)
+}
+
+/// Whether the journal holds a finding that names its source.
+pub fn has_sourced_finding(events: &[Event]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            &event.observation,
+            Observation::Journal {
+                entry: EntryKind::Finding,
+                source: Some(_),
+                ..
+            }
+        )
+    })
+}
+
+/// An edit in a run of a kind that researches first, with no finding that
+/// names a source recorded yet. It reminds; delivery is what refuses.
+pub fn research_first(situation: &Situation, events: &[Event]) -> Verdict {
+    const SELF: Detector = Detector::ResearchFirst;
+    let Some(run) = situation.run() else {
+        return Verdict::allow(SELF);
+    };
+    let edited = events
+        .iter()
+        .any(|event| matches!(event.observation, Observation::Edit { .. }));
+    if !run.kind.is_some_and(researches_first)
+        || !edited
+        || has_sourced_finding(events)
+        || events.iter().any(|event| event.decided(SELF, &run.id))
+    {
+        return Verdict::allow(SELF);
+    }
+    Verdict {
+        detector: SELF,
+        scope: run.id.clone(),
+        decision: Decision::Inject(format!(
+            "Haydn run {}: research first: PRs, history, comments, docs, web, and record what you find with haydn log --kind finding --source",
+            run.id
+        )),
+    }
+}
+
+/// A correction that says what an earlier one did, on the same paths: the
+/// second occurrence, which a reminder has not stopped.
+pub fn repeated_correction(events: &[Event]) -> Verdict {
+    const SELF: Detector = Detector::RepeatedCorrection;
+    for event in events {
+        let Observation::Correction { note, repeats, .. } = &event.observation else {
+            continue;
+        };
+        if repeats.is_empty() || events.iter().any(|seen| seen.decided(SELF, note)) {
+            continue;
+        }
+        return Verdict {
+            detector: SELF,
+            scope: note.clone(),
+            decision: Decision::Inject(format!(
+                "Haydn: the correction `{note}` says what `{}` said, on the same paths: this is the second time. Guidance did not stop it. Apply the `prevent` technique (load `haydn:prevent`): fix at the highest level that works (the wrong path removed, a type or lint error, a test), prove the check on the real past mistake with `haydn check VERIFIER --fault-from COMMIT`, and record the rule with `haydn rules add \"text\" --level LEVEL --check VERIFIER`.",
+                repeats.join("`, `")
+            )),
+        };
+    }
+    Verdict::allow(SELF)
+}
+
+/// A correction that restates a rule nothing enforces.
+pub fn doc_only_repeat(events: &[Event]) -> Verdict {
+    const SELF: Detector = Detector::DocOnlyRepeat;
+    for event in events {
+        let Observation::Correction {
+            note,
+            doc_rule: Some(rule),
+            ..
+        } = &event.observation
+        else {
+            continue;
+        };
+        let scope = format!("{rule}:{note}");
+        if events.iter().any(|seen| seen.decided(SELF, &scope)) {
+            continue;
+        }
+        return Verdict {
+            detector: SELF,
+            scope,
+            decision: Decision::Inject(format!(
+                "Haydn: this rule existed and nothing enforced it: raise its level in this change. The correction `{note}` restates rule `{rule}`, which is only documented. Make it a type, lint or test error, qualify the check with `haydn check VERIFIER --fault-from COMMIT`, and record it with `haydn rules add \"text\" --level LEVEL --check VERIFIER`; delivery waits for it."
+            )),
+        };
+    }
+    Verdict::allow(SELF)
+}
+
 /// What to say after an edit was recorded.
 pub fn after_edit(situation: &Situation, events: &[Event]) -> Vec<Verdict> {
     [
         edit_without_run(situation, events),
         attack_the_premise(situation, events),
         ready_nodes(situation, events),
+        research_first(situation, events),
+        repeated_correction(events),
+        doc_only_repeat(events),
     ]
     .into_iter()
     .filter(|verdict| !verdict.allows())
@@ -887,6 +1011,7 @@ mod tests {
             criteria,
             evaluated,
             ready: Vec::new(),
+            kind: None,
         }
     }
 
@@ -1213,6 +1338,7 @@ mod tests {
                 attached: Attached::default(),
                 tag: None,
                 hypothesis: None,
+                source: None,
             }),
         ];
         assert!(unrecorded_choice(&situation, &recorded, reply).allows());
@@ -1227,6 +1353,7 @@ mod tests {
                 attached: Attached::default(),
                 tag: None,
                 hypothesis: None,
+                source: None,
             }),
         ];
         assert!(!unrecorded_choice(&situation, &noted, reply).allows());
@@ -1256,6 +1383,7 @@ mod tests {
                 attached: Attached::default(),
                 tag: None,
                 hypothesis: None,
+                source: None,
             }),
         ];
         assert!(pending_reminders(&answered).iter().all(Verdict::allows));
@@ -1276,6 +1404,102 @@ mod tests {
             after_edit(&none, &[edit("a.rs", None), edit("b.rs", None)]).len(),
             1
         );
+    }
+
+    fn finding(source: Option<&str>) -> Event {
+        event(Observation::Journal {
+            entry: EntryKind::Finding,
+            text: "the retry lives in the client".to_owned(),
+            because: None,
+            instead: None,
+            source: source.map(str::to_owned),
+        })
+    }
+
+    fn of_kind(kind: Option<WorkKind>) -> Situation {
+        let mut facts = run(vec![], false);
+        facts.kind = kind;
+        with(Binding::Bound(facts), Some("t"))
+    }
+
+    #[test]
+    fn an_edit_before_any_sourced_finding_says_to_research_first_once() {
+        let edits = [edit("a.rs", None)];
+        for kind in [
+            WorkKind::Bugfix,
+            WorkKind::Feature,
+            WorkKind::Refactor,
+            WorkKind::Perf,
+        ] {
+            let situation = of_kind(Some(kind));
+            let verdict = research_first(&situation, &edits);
+            assert!(matches!(verdict.decision, Decision::Inject(_)), "{kind:?}");
+            assert!(
+                message(&verdict).contains("research first: PRs, history, comments, docs, web")
+            );
+            assert!(message(&verdict).contains("haydn log --kind finding --source"));
+            assert_eq!(verdict.scope, "run-1");
+            let told = [edits[0].clone(), decided(Detector::ResearchFirst, "run-1")];
+            assert!(research_first(&situation, &told).allows());
+        }
+    }
+
+    #[test]
+    fn research_is_left_alone_for_a_oneliner_a_kindless_run_or_a_sourced_finding() {
+        let edits = [edit("a.rs", None)];
+        assert!(research_first(&of_kind(Some(WorkKind::Oneliner)), &edits).allows());
+        assert!(research_first(&of_kind(None), &edits).allows());
+        assert!(research_first(&with(Binding::None, None), &edits).allows());
+        let situation = of_kind(Some(WorkKind::Bugfix));
+        assert!(research_first(&situation, &[]).allows());
+        let sourced = [finding(Some("src/a.rs:3")), edits[0].clone()];
+        assert!(research_first(&situation, &sourced).allows());
+        // A finding with no source is not research.
+        let bare = [finding(None), edits[0].clone()];
+        assert!(!research_first(&situation, &bare).allows());
+    }
+
+    fn corrected(note: &str, repeats: &[&str], doc_rule: Option<&str>) -> Event {
+        event(Observation::Correction {
+            note: note.to_owned(),
+            repeats: repeats.iter().map(|id| (*id).to_owned()).collect(),
+            doc_rule: doc_rule.map(str::to_owned),
+        })
+    }
+
+    #[test]
+    fn a_repeated_correction_names_both_and_points_to_prevent_once() {
+        assert!(repeated_correction(&[corrected("two", &[], None)]).allows());
+        let events = [corrected("two", &["one"], None)];
+        let verdict = repeated_correction(&events);
+        assert!(matches!(verdict.decision, Decision::Inject(_)));
+        let text = message(&verdict);
+        assert!(text.contains("`two`") && text.contains("`one`"));
+        assert!(text.contains("haydn:prevent") && text.contains("--fault-from"));
+        assert_eq!(verdict.scope, "two");
+        let told = [
+            events[0].clone(),
+            decided(Detector::RepeatedCorrection, "two"),
+        ];
+        assert!(repeated_correction(&told).allows());
+    }
+
+    #[test]
+    fn a_correction_of_a_doc_only_rule_says_nothing_enforced_it() {
+        assert!(doc_only_repeat(&[corrected("two", &["one"], None)]).allows());
+        let events = [corrected("two", &[], Some("abc"))];
+        let verdict = doc_only_repeat(&events);
+        assert!(
+            message(&verdict).contains(
+                "this rule existed and nothing enforced it: raise its level in this change"
+            )
+        );
+        assert_eq!(verdict.scope, "abc:two");
+        let told = [
+            events[0].clone(),
+            decided(Detector::DocOnlyRepeat, "abc:two"),
+        ];
+        assert!(doc_only_repeat(&told).allows());
     }
 
     #[test]
@@ -1320,6 +1544,19 @@ mod tests {
             Observation::Check {
                 verifier: "unit".to_owned(),
                 attempt: "a1".to_owned(),
+                source: None,
+            },
+            Observation::Journal {
+                entry: EntryKind::Finding,
+                text: "c".to_owned(),
+                because: None,
+                instead: None,
+                source: Some("acme/tool#1".to_owned()),
+            },
+            Observation::Correction {
+                note: "n".to_owned(),
+                repeats: vec!["m".to_owned()],
+                doc_rule: Some("r".to_owned()),
             },
             Observation::Decision {
                 detector: Detector::StaleReport,

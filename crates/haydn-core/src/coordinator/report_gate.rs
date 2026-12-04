@@ -44,6 +44,9 @@ pub(super) struct Waiver {
     /// different debt.
     pub value: String,
     pub reason: String,
+    /// The first millisecond it no longer holds; none means it does not end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_ms: Option<u64>,
 }
 
 pub(super) const NOT_COMPARED: &str = "report_not_compared";
@@ -93,25 +96,40 @@ pub enum Standing {
 }
 
 fn qualification(run: &Run, gate: &ReportGate) -> Standing {
+    standing_by(
+        run,
+        &gate.verifier,
+        &gate.verifier_identity,
+        &gate.environment_identity,
+    )
+    .0
+}
+
+fn standing_by(
+    run: &Run,
+    verifier: &str,
+    verifier_identity: &str,
+    environment_identity: &str,
+) -> (Standing, Option<String>) {
     let caught: Vec<&Qualification> = run
         .qualifications
         .iter()
-        .filter(|found| found.verifier == gate.verifier && found.detected_by.is_some())
+        .filter(|found| found.verifier == verifier && found.detected_by.is_some())
         .collect();
-    if caught.is_empty() {
-        Standing::Missing
-    } else if caught.iter().any(|found| {
-        found.verifier_identity == gate.verifier_identity
-            && found.environment_identity == gate.environment_identity
+    if let Some(found) = caught.iter().rev().find(|found| {
+        found.verifier_identity == verifier_identity
+            && found.environment_identity == environment_identity
     }) {
-        Standing::Current
+        (Standing::Current, Some(found.attempt_id.clone()))
+    } else if caught.is_empty() {
+        (Standing::Missing, None)
     } else if caught
         .iter()
-        .any(|found| found.verifier_identity == gate.verifier_identity)
+        .any(|found| found.verifier_identity == verifier_identity)
     {
-        Standing::EnvironmentChanged
+        (Standing::EnvironmentChanged, None)
     } else {
-        Standing::VerifierChanged
+        (Standing::VerifierChanged, None)
     }
 }
 
@@ -160,6 +178,54 @@ pub(super) fn stale(run: &Run) -> Vec<(String, String)> {
     found
 }
 
+/// How a verifier's instrument stands now, wherever it ran: whether a fault
+/// it caught was seeded in this same command and environment, and that
+/// fault's attempt. The environment is the latest finished run of it, even a
+/// qualification's own; the command is the one the run's policy declares.
+pub(super) fn standing_of(
+    run: &Run,
+    repository: &dyn RepositoryView,
+    verifier: &str,
+) -> Result<(Standing, Option<String>)> {
+    let caught: Vec<&Qualification> = run
+        .qualifications
+        .iter()
+        .filter(|found| found.verifier == verifier && found.detected_by.is_some())
+        .collect();
+    let latest = run.attempts.iter().rev().find(|attempt| {
+        attempt.binding.id == verifier
+            && attempt.disposition == AttemptState::Finished
+            && attempt.input.is_none()
+    });
+    let (Some(binding), Some(latest)) = (
+        run.bindings.iter().find(|binding| binding.id == verifier),
+        latest,
+    ) else {
+        return Ok((Standing::Missing, None));
+    };
+    if caught.is_empty() {
+        return Ok((Standing::Missing, None));
+    }
+    let environment = environment_identity(latest);
+    let (mut same_command, mut same_environment) = (false, None);
+    for found in caught.iter().rev() {
+        let identity = verifier_identity(repository, binding, &found.subject)?;
+        if identity != found.verifier_identity {
+            continue;
+        }
+        same_command = true;
+        if found.environment_identity == environment {
+            same_environment = Some(found.attempt_id.clone());
+            break;
+        }
+    }
+    Ok(match (same_environment, same_command) {
+        (Some(attempt), _) => (Standing::Current, Some(attempt)),
+        (None, true) => (Standing::EnvironmentChanged, None),
+        (None, false) => (Standing::VerifierChanged, None),
+    })
+}
+
 pub(super) fn latest<'a>(run: &'a Run, verifier: &str, subject: &str) -> Option<&'a ReportGate> {
     run.report_gates
         .iter()
@@ -182,7 +248,10 @@ pub(super) fn movement(run: &Run, verifier: &str, subject: &str) -> Option<(usiz
 
 fn waived(run: &Run, verifier: &str, debt: &Debt) -> bool {
     run.report_waivers.iter().any(|waiver| {
-        waiver.verifier == verifier && waiver.debt == debt.id && waiver.value == debt.value
+        waiver.verifier == verifier
+            && waiver.debt == debt.id
+            && waiver.value == debt.value
+            && super::rules::live(run, waiver.expires_ms)
     })
 }
 
@@ -420,6 +489,11 @@ pub(super) struct Qualification {
     /// was qualified; a later candidate that covers other bytes needs a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<String>,
+}
+
+    /// The real past mistake the patch was taken from, when it was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault_from: Option<FaultOrigin>,
     /// The candidate the patch was applied to, and the tree it made.
     pub subject: String,
     pub faulted: String,
@@ -430,6 +504,16 @@ pub(super) struct Qualification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detected_by: Option<String>,
     pub at_ms: u64,
+}
+
+/// The commit a fault patch was taken from (ADR 0080): the mistake itself, or
+/// the fix that undid it, reversed.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+pub struct FaultOrigin {
+    pub commit: String,
+    /// The patch is the inverse of the commit, a fix.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revert: bool,
 }
 
 /// A qualification another run of the repository recorded for the same
@@ -467,6 +551,7 @@ pub(super) fn inherited(
 }
 
 /// Record what the verifier did on a tree with a seeded fault.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn qualify(
     context: RunContext<'_>,
     tx: &dyn Transaction,
@@ -475,6 +560,7 @@ pub(super) fn qualify(
     subject: &str,
     faulted: &str,
     patch_digest: &str,
+    fault_from: Option<FaultOrigin>,
 ) -> Result<Response> {
     let repository = repository_for_run(context.repositories, run)?;
     let (subject, faulted) = (repository.tree(subject)?, repository.tree(faulted)?);
@@ -527,6 +613,7 @@ pub(super) fn qualify(
         verifier_identity: verifier_identity(repository.as_ref(), &attempt.binding, &subject)?,
         environment_identity: environment_identity(attempt),
         patch_digest: patch_digest.to_owned(),
+        fault_from,
         subject,
         faulted,
         attempt_id: attempt.id.clone(),
@@ -558,6 +645,7 @@ pub(super) fn waive(
     verifier: &str,
     debt: &str,
     reason: String,
+    expires_ms: Option<u64>,
 ) -> Result<Response> {
     if reason.trim().is_empty()
         || reason.chars().count() > 500
@@ -590,6 +678,7 @@ pub(super) fn waive(
         debt: owed.id,
         value: owed.value,
         reason,
+        expires_ms,
     });
     record_run(tx, context.clock, run, "report_debt_waived")?;
     Ok(Disposition::ReportRecorded {
@@ -781,6 +870,7 @@ pub fn compare_report(
 }
 
 /// The operator's waiver of one touched unit's debt, confirmed at the terminal.
+#[allow(clippy::too_many_arguments)]
 pub fn waive_debt(
     context: RunContext<'_>,
     operator: &dyn Operator,
@@ -789,8 +879,16 @@ pub fn waive_debt(
     verifier: String,
     debt: String,
     reason: String,
+    expires: Option<String>,
 ) -> Result<Response> {
     validate_id(&request_id)?;
+    let expires_ms = expires
+        .as_deref()
+        .map(crate::lessons::parse_day)
+        .transpose()?;
+    if expires_ms.is_some_and(|end| end <= context.clock.now_ms()) {
+        return Ok(reject("a waiver must expire after today"));
+    }
     let (revision, presentation) = {
         let conn = context.store.read()?;
         let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
@@ -810,8 +908,13 @@ pub fn waive_debt(
         (
             run.revision.to_string(),
             format!(
-                "Waive a touched unit's improvement; the code stays as it is.\nRepository: {:?}\nRun: {}\nVerifier: {verifier}\nUnit: {}\nOwes: {}\nNow: {}\nReason: {reason:?}",
-                run.repository, run.id, owed.unit, owed.detail, owed.value
+                "Waive a touched unit's improvement; the code stays as it is.\nRepository: {:?}\nRun: {}\nVerifier: {verifier}\nUnit: {}\nOwes: {}\nNow: {}\nReason: {reason:?}\nExpires: {}",
+                run.repository,
+                run.id,
+                owed.unit,
+                owed.detail,
+                owed.value,
+                expires.as_deref().unwrap_or("never"),
             ),
         )
     };
@@ -828,6 +931,7 @@ pub fn waive_debt(
             verifier,
             debt,
             reason,
+            expires_ms,
         },
     };
     dispatch(context, request, None, true)
@@ -918,9 +1022,12 @@ pub(super) fn improved_text(run: &Run, subject: &str) -> String {
     if !waived.is_empty() {
         out.push_str("\n### Waived by the operator\n\n");
         for waiver in waived {
+            let until = waiver.expires_ms.map_or_else(String::new, |end| {
+                format!(" (until {})", crate::lessons::day_of(end))
+            });
             let _ = writeln!(
                 out,
-                "- `{}` {} (was {}): {}",
+                "- `{}` {} (was {}): {}{until}",
                 waiver.verifier, waiver.debt, waiver.value, waiver.reason
             );
         }
@@ -1027,6 +1134,7 @@ pub fn qualify_instrument(
     subject: &str,
     faulted: &str,
     patch: &[u8],
+    fault_from: Option<FaultOrigin>,
 ) -> Result<Response> {
     use sha2::{Digest, Sha256};
     submit_now_report(
@@ -1037,6 +1145,7 @@ pub fn qualify_instrument(
             subject: subject.to_owned(),
             faulted: faulted.to_owned(),
             patch_digest: format!("{:x}", Sha256::digest(patch)),
+            fault_from,
         },
     )
 }

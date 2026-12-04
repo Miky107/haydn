@@ -120,6 +120,12 @@ pub(super) enum Disposition {
         verifier: String,
         decided_revision: String,
     },
+    /// A rule was proposed or waived.
+    RuleRecorded {
+        run_id: String,
+        rule: String,
+        decided_revision: String,
+    },
     /// What a verifier did on a tree with a seeded fault. `refused` says why
     /// it qualifies nothing.
     QualificationRecorded {
@@ -530,6 +536,7 @@ impl Response {
             | FindingDisposed { run_id, .. }
             | CriterionRecorded { run_id, .. }
             | ReportRecorded { run_id, .. }
+            | RuleRecorded { run_id, .. }
             | QualificationRecorded { run_id, .. }
             | ExternalDrafted { run_id, .. }
             | ExternalApproved { run_id, .. }

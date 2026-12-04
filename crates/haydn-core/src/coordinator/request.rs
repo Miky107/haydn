@@ -289,6 +289,9 @@ pub(super) enum Input {
         subject: String,
         faulted: String,
         patch_digest: String,
+        /// The commit the fault patch came from, when it was a real past mistake.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fault_from: Option<super::report_gate::FaultOrigin>,
     },
     /// The operator excuses a touched unit from improving. The agent never
     /// submits it: `waive_debt` asks the operator at the terminal.
@@ -296,6 +299,24 @@ pub(super) enum Input {
         verifier: String,
         debt: String,
         reason: String,
+        /// The first millisecond the waiver no longer holds, when it ends.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_ms: Option<u64>,
+    },
+    /// The operator excuses a rule a correction restated from being raised.
+    /// The agent never submits it: `waive_rule` asks at the terminal.
+    WaiveRule {
+        rule: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_ms: Option<u64>,
+    },
+    /// Propose a rule for the project's table, with how it is enforced.
+    ProposeRule {
+        text: String,
+        level: crate::lessons::Level,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check: Option<String>,
     },
     DisposeFinding {
         finding_id: String,
