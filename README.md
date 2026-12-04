@@ -53,16 +53,15 @@ Every command prints one JSON document. A refusal is evidence, not an obstacle: 
 
 ## Workflows
 
-| Skill | Use it to |
-| :--- | :--- |
-| **`haydn`** | Continue a run: read its handoff and route to the next step. |
-| **`design`** | Develop a design decision from the repository's own rules and code. |
-| **`investigate`** | Collect facts about code or a failure before reasoning about it. |
-| **`verify`** | Find the repository's verifier, reserve it, and read the isolated receipt. |
-| **`review`** | Review a candidate tree with validated source locations. |
-| **`deliver`** | Check delivery requirements and have the operator record delivery. |
+| Skill | Kind | Use it to |
+| :--- | :--- | :--- |
+| `haydn`, `plan`, `build`, `review` | Routers | Enter an area of work: each lists its non-negotiable triggers, routes a request to its playbook, indexes the principles and states the report contract. |
+| `bugfix`, `feature`, `refactor`, `investigate`, `research`, `shape`, `ticket`, `review-change`, `security`, `performance` | Playbooks | Follow the numbered method for one kind of request. |
+| `how`, `why`, `impact`, `design`, `interrogate`, `evaluate`, `red-green`, `measure`, `prevent`, `recall`, `parallel`, `ship`, `environment` | Techniques | Apply one technique on its own trigger, even when nobody asked for it. |
+| `principle-*` | Principles | Apply one engineering principle when it can change a decision; the model loads them, the slash menu does not show them. |
+| `worker` | Internal | Give every Haydn role the operator rules and the return contract. |
 
-There are four skills, and the number stays small: `haydn` operates the tool, `plan` investigates, designs and writes tickets, `build` makes changes, and `review` reviews them. Each method lives in a playbook the skill loads; a team adds its own as a pinned extension, not as a new skill. Hosts that install all skills into one directory (OpenCode and `.agents/skills`) name them `haydn`, `haydn-plan`, `haydn-build` and `haydn-review`.
+`plugin/skills.toml` lists every skill with its kind; `scripts/validate-packages.py` holds each to its budget and checks that every skill a document names exists ([ADR 0067](docs/adr/0067-routers-and-leaf-skills.md)). A team adds its own method as a pinned extension, not as a new skill. Hosts that install all skills into one directory (OpenCode and `.agents/skills`) name them `haydn`, `haydn-plan`, `haydn-bugfix` and so on.
 
 ### Try asking
 
