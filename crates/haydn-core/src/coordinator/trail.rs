@@ -305,6 +305,30 @@ fn event_row(
                 .map(|result| result.as_str().to_owned())
                 .unwrap_or_default(),
         ),
+        Observation::Ruling { text, tag, .. } if own => row(
+            "ruling",
+            format!("the user said: {text}"),
+            tag.as_ref()
+                .map(|tag| format!("tagged {tag}"))
+                .unwrap_or_default(),
+            Vec::new(),
+            String::new(),
+        ),
+        Observation::Savepoint { commit, kept, .. } if own => row(
+            "savepoint",
+            format!(
+                "paused safely, keeping {} file{}",
+                kept.len(),
+                if kept.len() == 1 { "" } else { "s" }
+            ),
+            String::new(),
+            [Some(format!("commit:{commit}")), tree(&event.tree)]
+                .into_iter()
+                .flatten()
+                .chain(kept.iter().map(|file| format!("digest:{}", file.digest)))
+                .collect(),
+            String::new(),
+        ),
         _ => return None,
     })
 }

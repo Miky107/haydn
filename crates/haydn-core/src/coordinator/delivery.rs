@@ -189,6 +189,7 @@ pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
             Some(GateClass::Criteria)
         }
         _ if requirement.starts_with("ratchet:") => Some(GateClass::Verification),
+        _ if requirement.starts_with("side_fix:") => Some(GateClass::Scope),
         _ if run
             .bindings
             .iter()
@@ -330,6 +331,24 @@ pub(super) fn delivery_evidence_held(
             }
             evidence.apply_gates(run);
         }
+    }
+    let side_fixes = super::autonomy::side_fixes(
+        records,
+        repository_for_run(repositories, run)?.as_ref(),
+        run,
+        &evidence.subject,
+    )?;
+    let split = !side_fixes.is_empty();
+    for side in side_fixes {
+        evidence.blockers.push(DeliveryBlocker {
+            requirement: format!("side_fix:{}", side.path),
+            reason: "side_fix_unresolved".to_owned(),
+            hint: side.reason,
+            isolation: None,
+        });
+    }
+    if split {
+        evidence.apply_gates(run);
     }
     let held = super::report_gate::ratchet(records, run, &evidence.subject)?;
     if !unresolved.is_empty() {

@@ -6251,3 +6251,6 @@ fn hook(
         None => Ok(()),
     }
 }
+        runner: &OciRunnerOptions,
+        store_path: store.as_deref(),
+        conflicts: &|directory| git::unmerged_paths(directory).unwrap_or_default(),

@@ -27,6 +27,8 @@ pub enum Decision {
     Inject(String),
     /// Hold a stop, once, for this reason.
     BlockOnce(String),
+    /// Let a stop through and say why: the next step is the user's.
+    Release(String),
 }
 
 /// The detectors, as recorded in a [`Observation::Decision`].
@@ -48,6 +50,12 @@ pub enum Detector {
     /// (ADR 0081).
     SessionAdvice,
     NoRecord,
+    /// A stop held, or let through, for unattended work (ADR 0089).
+    UnattendedStop,
+    /// Rounds of checks that moved nothing (ADR 0089).
+    Plateau,
+    /// An edit outside the run's declared scope (ADR 0089).
+    SideFix,
 }
 
 /// A detector's decision and what it was about. A decision with a scope
@@ -60,7 +68,7 @@ pub struct Verdict {
 }
 
 impl Verdict {
-    fn allow(detector: Detector) -> Self {
+    pub(crate) fn allow(detector: Detector) -> Self {
         Self {
             detector,
             scope: String::new(),
@@ -118,6 +126,14 @@ impl RulingSource {
             Self::Marked => "marked",
         }
     }
+}
+
+/// A file a savepoint kept, by the digest of its bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptFile {
+    pub name: String,
+    pub digest: String,
+    pub size: u64,
 }
 
 /// How a check on a tree came out, as the decision trail states it.
@@ -260,6 +276,10 @@ pub enum Observation {
         /// The question a ruling answered, when the host reported one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         asked: Option<String>,
+        /// What the agent said the ruling is about; `unattended` and
+        /// `attended` set the mode of the run (ADR 0089).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
     },
     /// `haydn recall` ran: the agent looked at the project's whole record
     /// before saying what it holds (ADR 0086).
@@ -274,6 +294,17 @@ pub enum Observation {
     /// A host announced at a session start that it reports the user's
     /// replies, so an approval can be asked for in the chat (ADR 0083).
     Answers,
+    /// A safe pause the user asked for: the commit, what was kept and
+    /// where the run goes next (ADR 0089). The event's tree is the
+    /// working tree then.
+    Savepoint {
+        commit: String,
+        kept: Vec<KeptFile>,
+        next: String,
+        /// The user's words that asked for it, when the run was unattended.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        words: Option<String>,
+    },
 }
 
 impl Observation {
@@ -296,6 +327,7 @@ impl Observation {
             Self::Answers => "answers",
             Self::Model { .. } => "model",
             Self::Recall => "recall",
+            Self::Savepoint { .. } => "savepoint",
         }
     }
 }
@@ -312,7 +344,7 @@ pub struct Event {
 }
 
 impl Event {
-    fn decided(&self, detector: Detector, scope: &str) -> bool {
+    pub(crate) fn decided(&self, detector: Detector, scope: &str) -> bool {
         matches!(&self.observation,
             Observation::Decision { detector: seen, scope: when } if *seen == detector && when == scope)
     }
@@ -350,6 +382,8 @@ pub struct RunFacts {
     pub ready: Vec<String>,
     /// The kind of work the run declared.
     pub kind: Option<WorkKind>,
+    /// What unattended work reads (ADR 0089).
+    pub autonomy: Box<crate::autonomy::Autonomy>,
 }
 
 /// Which run a session works under.
@@ -371,7 +405,7 @@ pub struct Situation {
 }
 
 impl Situation {
-    fn run(&self) -> Option<&RunFacts> {
+    pub(crate) fn run(&self) -> Option<&RunFacts> {
         match &self.binding {
             Binding::Bound(run) => Some(run),
             _ => None,
@@ -1052,6 +1086,8 @@ pub fn after_edit(situation: &Situation, events: &[Event]) -> Vec<Verdict> {
         research_first(situation, events),
         repeated_correction(events),
         doc_only_repeat(events),
+        crate::autonomy::plateau(situation, events),
+        crate::autonomy::side_fix(situation, events),
     ]
     .into_iter()
     .filter(|verdict| !verdict.allows())
@@ -1074,6 +1110,7 @@ pub fn at_stop(
         cited_without_loading(situation, events, reply, shipped),
         unrecorded_choice(situation, events, reply),
         no_record(events, reply),
+        crate::autonomy::unattended_stop(situation, events),
     ]
     .into_iter()
     .filter(|verdict| !verdict.allows())
@@ -1145,6 +1182,7 @@ mod tests {
             evaluated,
             ready: Vec::new(),
             kind: None,
+            autonomy: Box::default(),
         }
     }
 
@@ -1162,7 +1200,7 @@ mod tests {
 
     fn message(verdict: &Verdict) -> &str {
         match &verdict.decision {
-            Decision::Inject(text) | Decision::BlockOnce(text) => text,
+            Decision::Inject(text) | Decision::BlockOnce(text) | Decision::Release(text) => text,
             Decision::Allow => "",
         }
     }

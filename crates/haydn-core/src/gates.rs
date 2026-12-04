@@ -499,6 +499,10 @@ pub struct HookPolicy {
     /// checkout, such as a deploy or a database reset.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny_commands: Vec<DeniedCommand>,
+    /// Rounds of checks that move nothing toward green before a plateau is
+    /// named (ADR 0089). Default 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plateau_rounds: Option<u32>,
 }
 
 /// A command a repository forbids: its leading words, and why.
@@ -525,6 +529,7 @@ impl Default for HookPolicy {
             destructive_commands: true,
             publish_admission: true,
             deny_commands: Vec::new(),
+            plateau_rounds: None,
         }
     }
 }
@@ -532,6 +537,11 @@ impl Default for HookPolicy {
 impl HookPolicy {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Flat rounds of checks before a plateau is named.
+    pub fn plateau_rounds(&self) -> u32 {
+        self.plateau_rounds.map_or(3, |rounds| rounds.clamp(2, 50))
     }
 }
 

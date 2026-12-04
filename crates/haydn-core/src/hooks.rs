@@ -291,6 +291,14 @@ pub enum Permission {
 pub struct Proceed {
     #[serde(rename = "continue")]
     pub proceed: bool,
+    /// What the host shows the user when a stop passes: the action the
+    /// run waits on them for (ADR 0089).
+    #[serde(
+        default,
+        rename = "systemMessage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub system_message: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -340,9 +348,10 @@ pub fn reply_for(point: HookPoint, verdict: HookVerdict, can_ask: bool) -> Optio
             decision: Block::Block,
             reason,
         })),
-        (HookPoint::Stop, HookVerdict::Allow) => {
-            Some(HookOutput::Proceed(Proceed { proceed: true }))
-        }
+        (HookPoint::Stop, HookVerdict::Allow) => Some(HookOutput::Proceed(Proceed {
+            proceed: true,
+            system_message: None,
+        })),
         (HookPoint::PreToolUse, HookVerdict::Block(reason)) => Some(HookOutput::Deny(Deny {
             hook_specific_output: ToolDecision {
                 hook_event_name: ToolHook::PreToolUse,
@@ -367,8 +376,15 @@ pub fn reply_for(point: HookPoint, verdict: HookVerdict, can_ask: bool) -> Optio
                 additional_context: context,
             },
         })),
+        (HookPoint::Stop, HookVerdict::Release(said)) => Some(HookOutput::Proceed(Proceed {
+            proceed: true,
+            system_message: Some(said),
+        })),
         (HookPoint::Stop, HookVerdict::Advise(_) | HookVerdict::Ask(_)) => {
-            Some(HookOutput::Proceed(Proceed { proceed: true }))
+            Some(HookOutput::Proceed(Proceed {
+                proceed: true,
+                system_message: None,
+            }))
         }
         (
             HookPoint::PreToolUse
@@ -458,6 +474,15 @@ mod tests {
             r#"{"continue":true}"#
         );
         assert_eq!(reply(HookPoint::PreToolUse, HookVerdict::Allow), None);
+        // A stop that passes can say what the user is waited for.
+        assert_eq!(
+            text(HookPoint::Stop, HookVerdict::Release("w".into())),
+            r#"{"continue":true,"systemMessage":"w"}"#
+        );
+        assert_eq!(
+            reply(HookPoint::PreToolUse, HookVerdict::Release("w".into())),
+            None
+        );
         assert_eq!(
             text(HookPoint::SessionStart, HookVerdict::Advise("a".into())),
             r#"{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"a"}}"#

@@ -7,6 +7,7 @@
 
 pub mod artifacts;
 pub mod automation;
+pub mod autonomy;
 pub mod cases;
 pub mod checkpoint;
 pub mod commands;

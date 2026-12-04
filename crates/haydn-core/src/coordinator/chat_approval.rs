@@ -88,7 +88,7 @@ pub struct ChatApproval {
 
 impl ChatApproval {
     /// Whether the request, or the answer to it, has not yet expired.
-    fn live(&self, now: u64) -> bool {
+    pub(super) fn live(&self, now: u64) -> bool {
         let since = match self.state {
             ChatState::Pending => self.requested_ms,
             _ => self.decided_ms.unwrap_or(self.requested_ms),

@@ -47,6 +47,12 @@ pub struct Observer<'a> {
     pub agent: Option<&'a str>,
     /// The model the host says the session runs.
     pub model: Option<&'a str>,
+    /// The runner the run's next step would use, which its next action names.
+    pub runner: &'a dyn RunnerOptions,
+    /// Where the run store is, when it is not the default one.
+    pub store_path: Option<&'a Path>,
+    /// The paths a directory's working copy holds unresolved conflicts in.
+    pub conflicts: &'a dyn Fn(&Path) -> Vec<String>,
 }
 
 /// A hook event that is recorded rather than enforced.
@@ -173,6 +179,7 @@ pub(super) fn facts(run: &Run, baseline: String) -> Result<RunFacts> {
             .any(|evaluation| Some(evaluation.subject.as_str()) == latest),
         ready: Vec::new(),
         kind: run.kind,
+        autonomy: Box::default(),
     })
 }
 
@@ -358,10 +365,21 @@ pub(super) fn observe(
         binding: match &place.run {
             Some(run) => {
                 let mut bound = facts(run, baseline)?;
-                // Only an edit says what is ready, so a stop reads no graph.
-                if matches!(observed, Observed::Edited(_)) {
+                // An edit says what is ready; a stop in unattended work says
+                // where the run goes next, which can be a ready node.
+                let stopping = matches!(observed, Observed::Stopped { .. })
+                    && crate::autonomy::unattended(&events).is_some();
+                if matches!(observed, Observed::Edited(_)) || stopping {
                     bound.ready = super::graph::ready_ids(tx.as_ref(), run)?;
                 }
+                bound.autonomy = Box::new(super::autonomy::facts(
+                    tx.as_ref(),
+                    run,
+                    observer,
+                    &bound.ready,
+                    stopping,
+                    cwd,
+                )?);
                 Binding::Bound(bound)
             }
             None if place.ambiguous => Binding::Ambiguous,
@@ -411,8 +429,17 @@ pub(super) fn observe(
     if place.run.is_none() && !hooks_enabled(repositories, cwd) {
         return Ok(HookVerdict::Allow);
     }
+    // A stop that is held says nothing of why it would pass: that is said at
+    // the stop that does pass.
+    if verdicts
+        .iter()
+        .any(|verdict| matches!(verdict.decision, Decision::BlockOnce(_)))
+    {
+        verdicts.retain(|verdict| !matches!(verdict.decision, Decision::Release(_)));
+    }
     let mut blocks = Vec::new();
     let mut injects = Vec::new();
+    let mut releases = Vec::new();
     for verdict in verdicts {
         if !verdict.scope.is_empty() {
             filing.file(
@@ -429,6 +456,7 @@ pub(super) fn observe(
         }
         match verdict.decision {
             Decision::BlockOnce(text) => blocks.push(text),
+            Decision::Release(text) => releases.push(text),
             Decision::Inject(text) if !matches!(observed, Observed::Stopped { .. }) => {
                 injects.push(text);
             }
@@ -441,6 +469,9 @@ pub(super) fn observe(
         HookVerdict::Block(blocks.join("\n"))
     } else if !injects.is_empty() {
         HookVerdict::Advise(injects.join("\n"))
+    } else if !releases.is_empty() {
+        // A stop that passes, with what the user is waited for.
+        HookVerdict::Release(releases.join("\n"))
     } else {
         HookVerdict::Allow
     })

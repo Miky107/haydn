@@ -48,6 +48,8 @@ pub enum HookVerdict {
     Block(String),
     /// Let the event through and tell the agent this.
     Advise(String),
+    /// Let a stop through, and say why: the next step is the user's.
+    Release(String),
     /// Let the user decide; a host that cannot ask denies.
     Ask(String),
 }
