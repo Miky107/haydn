@@ -23,6 +23,7 @@ pub mod gates;
 pub mod generated;
 pub mod graph;
 pub mod home;
+pub mod honest;
 pub mod hooks;
 pub mod independence;
 pub mod isolation;
