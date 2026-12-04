@@ -87,7 +87,15 @@ pub fn hook(
     if let HookEvent::Observe(observed) = event {
         return observe::observe(store, repositories, clock, cwd, observed, observer);
     }
-    let verdict = enforce(store, repositories, runner, clock, store_path, cwd, event)?;
+    let verdict = enforce(
+        store,
+        repositories,
+        runner,
+        observer,
+        store_path,
+        cwd,
+        event,
+    )?;
     match (event, verdict) {
         (
             HookEvent::Stop {
@@ -157,11 +165,12 @@ fn enforce(
     store: &dyn RunStore,
     repositories: &dyn RepositoryProvider,
     runner: &dyn RunnerOptions,
-    clock: &dyn Clock,
+    observer: &Observer<'_>,
     store_path: Option<&Path>,
     cwd: &Path,
     event: &HookEvent,
 ) -> Result<HookVerdict> {
+    let clock = observer.clock;
     if let HookEvent::SessionStart { compacted } = event {
         return session_start(
             store,
@@ -184,15 +193,17 @@ fn enforce(
             path.display()
         )));
     }
+    // The guard for commands that destroy work needs no run (ADR 0095).
+    let alone = || guard_alone(repositories, cwd, event);
     if !store.exists() {
-        return Ok(HookVerdict::Allow);
+        return Ok(alone());
     }
     let records = store.read()?;
     let Some(run) = active_run(records.as_ref(), cwd)? else {
         let sibling = bound_elsewhere(records.as_ref(), repositories, cwd)?;
         return Ok(sibling
             .and_then(|run| worktree_block(repositories, &run, cwd, event))
-            .map_or(HookVerdict::Allow, HookVerdict::Block));
+            .map_or_else(alone, HookVerdict::Block));
     };
     if !run.hooks.enabled {
         return Ok(HookVerdict::Allow);
@@ -207,12 +218,33 @@ fn enforce(
         if let Some(reason) = shell_block(repositories, &run, cwd, command) {
             return Ok(HookVerdict::Block(reason));
         }
-        if run.hooks.destructive_commands
-            && let Some((what, why)) = super::shell::consequential(command)
-        {
-            return Ok(HookVerdict::Ask(format!(
-                "haydn run {id}: {what}. {why} The user confirms it."
-            )));
+        let unattended = run_is_unattended(records.as_ref(), &run);
+        let asked = if !run.hooks.destructive_commands {
+            None
+        } else if let Some(finding) = super::guard::assess(
+            repositories,
+            cwd,
+            command,
+            &super::guard::Scratch::from_environment(),
+        ) {
+            let bound =
+                checkout_of(repositories, cwd).is_some_and(|here| session::binds(&run, &here));
+            if unattended {
+                record_refusal(store, observer, &run, &finding)?;
+            }
+            Some(super::guard::verdict(&finding, Some(id), bound, unattended))
+        } else {
+            super::shell::consequential(command).map(|(what, why)| {
+                super::guard::unattended_denies(
+                    HookVerdict::Ask(format!(
+                        "haydn run {id}: {what}. {why} The user confirms it."
+                    )),
+                    unattended,
+                )
+            })
+        };
+        if let Some(verdict) = asked {
+            return Ok(verdict);
         }
     }
     Ok(match event {
@@ -287,6 +319,67 @@ fn enforce(
         }
         _ => HookVerdict::Allow,
     })
+}
+
+/// Whether the run's user has handed it over and left (ADR 0089). The one
+/// place that reads it: until the autonomy rulings are recorded, no run is.
+fn run_is_unattended(_records: &dyn Records, _run: &Run) -> bool {
+    false
+}
+
+/// The guard for a session no run governs: it asks about what would be
+/// destroyed, and says nothing about the rest.
+fn guard_alone(
+    repositories: &dyn RepositoryProvider,
+    cwd: &Path,
+    event: &HookEvent,
+) -> HookVerdict {
+    let HookEvent::Shell { command } = event else {
+        return HookVerdict::Allow;
+    };
+    super::guard::assess(
+        repositories,
+        cwd,
+        command,
+        &super::guard::Scratch::from_environment(),
+    )
+    .map_or(HookVerdict::Allow, |finding| {
+        super::guard::verdict(&finding, None, false, false)
+    })
+}
+
+/// Keep in the run's trail that an unattended run was refused.
+fn record_refusal(
+    store: &dyn RunStore,
+    observer: &Observer<'_>,
+    run: &Run,
+    finding: &super::guard::Finding,
+) -> Result<()> {
+    let now = observer.clock.now_ms();
+    let session = observer
+        .session
+        .map_or_else(|| format!("run:{}", run.id), str::to_owned);
+    let tx = store.begin()?;
+    tx.save_session_event(&super::ports::SessionRecord {
+        key: format!(
+            "guard:{}",
+            observer.call.map_or_else(|| now.to_string(), str::to_owned)
+        ),
+        session,
+        run_id: Some(run.id.clone()),
+        event: crate::detect::Event {
+            observation: crate::detect::Observation::Guard {
+                what: finding.what.to_owned(),
+                lost: finding.lost.clone(),
+                instead: finding.instead.to_owned(),
+            },
+            repo: Some(run.repository.to_string_lossy().into_owned()),
+            tree: None,
+            at_ms: now,
+        },
+    })?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Deny a command that discards work, or publishes what was not admitted,

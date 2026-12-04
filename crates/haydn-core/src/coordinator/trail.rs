@@ -266,6 +266,17 @@ fn event_row(
             tree(&event.tree).into_iter().collect(),
             String::new(),
         ),
+        Observation::Guard {
+            what,
+            lost,
+            instead,
+        } if own => row(
+            "guard",
+            format!("refused {what}: it would destroy {lost}"),
+            "the run is unattended and no one can confirm it".to_owned(),
+            Vec::new(),
+            format!("instead: {instead}"),
+        ),
         Observation::Journal {
             entry,
             text,

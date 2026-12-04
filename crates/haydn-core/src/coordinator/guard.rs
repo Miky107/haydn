@@ -1,0 +1,534 @@
+//! The guard for commands that destroy work (ADR 0095). It is on in every
+//! Git checkout and decides from what the checkout holds: a command that
+//! discards nothing is allowed, one that would discard work is put to the
+//! user, and unattended nothing waits for the user, so it is refused with a
+//! safe alternative.
+//!
+//! It reads Git's plumbing through the repository port and the shell's
+//! grammar, never a language. A path it cannot resolve to a place is not
+//! excused.
+
+use std::path::{Component, Path, PathBuf};
+
+use super::hook::HookVerdict;
+use super::shell::{Discard, Intent, discards, scratch_variables};
+use crate::repository::{AtRisk, RepositoryProvider};
+
+/// Where a removal may happen without anyone losing work.
+pub(super) struct Scratch {
+    /// The system temporary directories.
+    pub directories: Vec<PathBuf>,
+    /// What `~` means.
+    pub home: Option<PathBuf>,
+}
+
+impl Scratch {
+    /// The host's temporary directories and home, read once.
+    pub(super) fn from_environment() -> Self {
+        let mut directories = vec![
+            std::env::temp_dir(),
+            PathBuf::from("/tmp"),
+            PathBuf::from("/var/tmp"),
+        ];
+        directories.extend(std::env::var_os("TMPDIR").map(PathBuf::from));
+        Self {
+            directories,
+            home: std::env::var_os("HOME").map(PathBuf::from),
+        }
+    }
+}
+
+/// A command that would destroy work, and what.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Finding {
+    pub what: &'static str,
+    pub lost: String,
+    pub instead: &'static str,
+    /// An agent was denied this outright before the tree decided.
+    pub was_denied: bool,
+}
+
+/// The first thing `command` would destroy in `cwd`'s checkout or the one it
+/// names, or `None` when it destroys nothing there.
+pub(super) fn assess(
+    repositories: &dyn RepositoryProvider,
+    cwd: &Path,
+    command: &str,
+    scratch: &Scratch,
+) -> Option<Finding> {
+    let variables = scratch_variables(command);
+    discards(command).into_iter().find_map(|discard| {
+        let finding = |lost: String| Finding {
+            what: discard.intent.name(),
+            lost,
+            instead: discard.intent.instead(),
+            was_denied: discard.intent.was_denied(),
+        };
+        lost(repositories, cwd, &discard, &variables, scratch).map(finding)
+    })
+}
+
+/// What one discarding command would destroy.
+fn lost(
+    repositories: &dyn RepositoryProvider,
+    cwd: &Path,
+    discard: &Discard,
+    variables: &[String],
+    scratch: &Scratch,
+) -> Option<String> {
+    let mut directory = cwd.to_path_buf();
+    for moved in &discard.directories {
+        match resolve(moved, &directory, scratch.home.as_deref()) {
+            Resolved::Path(path) => directory = path,
+            Resolved::Unresolved => return Some("a directory Haydn cannot resolve".to_owned()),
+        }
+    }
+    if let Intent::Remove { paths } = &discard.intent {
+        return paths
+            .iter()
+            .find_map(|path| removal(repositories, cwd, path, variables, scratch));
+    }
+    let root = root_of(repositories, &directory)?;
+    let relative = |paths: &[String]| -> Vec<String> {
+        paths
+            .iter()
+            .filter_map(
+                |path| match resolve(path, &directory, scratch.home.as_deref()) {
+                    Resolved::Path(path) => path.strip_prefix(&root).ok().map(slash),
+                    Resolved::Unresolved => Some(String::new()),
+                },
+            )
+            .collect()
+    };
+    let risks: Vec<AtRisk> = match &discard.intent {
+        Intent::Reset { target } => {
+            let mut risks = vec![AtRisk::Uncommitted { paths: Vec::new() }];
+            risks.extend(
+                target
+                    .iter()
+                    .filter(|target| target.as_str() != "HEAD")
+                    .map(|target| AtRisk::Rewound {
+                        target: target.clone(),
+                    }),
+            );
+            risks
+        }
+        Intent::Clean { paths, ignored } => vec![AtRisk::Untracked {
+            paths: relative(paths),
+            ignored: *ignored,
+        }],
+        Intent::Restore { paths } => vec![AtRisk::Uncommitted {
+            paths: relative(paths),
+        }],
+        Intent::StashDrop | Intent::StashClear => vec![AtRisk::Stash],
+        Intent::BranchDelete { names } => names
+            .iter()
+            .map(|branch| AtRisk::Unmerged {
+                branch: branch.clone(),
+            })
+            .collect(),
+        Intent::Remove { .. } => return None,
+    };
+    let view = repositories.open(&root).ok()?;
+    ask(view.as_ref(), &risks)
+}
+
+/// The first loss among `risks`. A checkout that cannot say loses.
+fn ask(view: &dyn crate::repository::RepositoryView, risks: &[AtRisk]) -> Option<String> {
+    risks.iter().find_map(|risk| match view.work_at_risk(risk) {
+        Ok(lost) => lost,
+        Err(error) => Some(format!("work Haydn could not read ({error})")),
+    })
+}
+
+/// What removing `path` would destroy.
+fn removal(
+    repositories: &dyn RepositoryProvider,
+    cwd: &Path,
+    path: &str,
+    variables: &[String],
+    scratch: &Scratch,
+) -> Option<String> {
+    if from_mktemp(path, variables) {
+        return None;
+    }
+    let resolved = match resolve(path, cwd, scratch.home.as_deref()) {
+        Resolved::Path(resolved) => resolved,
+        Resolved::Unresolved => {
+            return Some(format!(
+                "`{path}`, which Haydn cannot resolve to a place: a variable it cannot read"
+            ));
+        }
+    };
+    let here = root_of(repositories, cwd);
+    let inside = here
+        .as_deref()
+        .is_some_and(|root| resolved.starts_with(root));
+    if !inside
+        && scratch
+            .directories
+            .iter()
+            .any(|temporary| resolved.starts_with(real(temporary)))
+    {
+        return None;
+    }
+    let root = root_of(repositories, &resolved)?;
+    let relative = resolved.strip_prefix(&root).map(slash).unwrap_or_default();
+    let view = repositories.open(&root).ok()?;
+    ask(
+        view.as_ref(),
+        &[
+            AtRisk::Uncommitted {
+                paths: vec![relative.clone()],
+            },
+            AtRisk::Untracked {
+                paths: vec![relative],
+                ignored: false,
+            },
+        ],
+    )
+}
+
+/// Whether `path` starts at a directory `mktemp` made in the same command.
+fn from_mktemp(path: &str, variables: &[String]) -> bool {
+    if path.starts_with("$(mktemp") || path.starts_with("`mktemp") {
+        return !path.contains("..");
+    }
+    let Some(name) = path.strip_prefix('$') else {
+        return false;
+    };
+    let (name, rest) = match name.strip_prefix('{') {
+        Some(braced) => match braced.split_once('}') {
+            Some(split) => split,
+            None => return false,
+        },
+        None => {
+            let end = name
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(name.len());
+            name.split_at(end)
+        }
+    };
+    variables.iter().any(|variable| variable == name)
+        && (rest.is_empty() || rest.starts_with('/'))
+        && !rest.contains("..")
+}
+
+enum Resolved {
+    Path(PathBuf),
+    /// The word holds a variable or substitution it cannot read.
+    Unresolved,
+}
+
+/// The place a path word names, as the command line states it: `~`, `.`
+/// and `..` resolved, a glob cut back to the directory before it, links
+/// followed for the part that exists.
+fn resolve(word: &str, cwd: &Path, home: Option<&Path>) -> Resolved {
+    if word.contains(['$', '`']) {
+        return Resolved::Unresolved;
+    }
+    let joined = match word.strip_prefix('~') {
+        Some("") => home.map(Path::to_path_buf),
+        Some(rest) if rest.starts_with('/') => home.map(|home| home.join(&rest[1..])),
+        Some(_) => None,
+        None => Some(cwd.join(word)),
+    };
+    let Some(joined) = joined else {
+        return Resolved::Unresolved;
+    };
+    let mut path = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::ParentDir => {
+                path.pop();
+            }
+            Component::CurDir => {}
+            Component::Normal(name) if name.to_string_lossy().contains(['*', '?', '[']) => break,
+            other => path.push(other),
+        }
+    }
+    Resolved::Path(real(&path))
+}
+
+/// `path` with the links of its existing part followed.
+fn real(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut head = path;
+    loop {
+        if let Ok(found) = std::fs::canonicalize(head) {
+            return rest
+                .iter()
+                .rev()
+                .fold(found, |built, name| built.join(name));
+        }
+        match (head.parent(), head.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                head = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+fn slash(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// The root of the checkout holding `path`, from its nearest existing
+/// directory; `None` outside every checkout.
+fn root_of(repositories: &dyn RepositoryProvider, path: &Path) -> Option<PathBuf> {
+    let directory = path.ancestors().find(|directory| directory.is_dir())?;
+    if let Some(located) = repositories.locate(directory) {
+        return Some(real(&located.root));
+    }
+    repositories
+        .open(directory)
+        .ok()
+        .map(|view| real(view.root()))
+}
+
+/// The verdict for `finding`: a hard denial where a bound run denied it
+/// before, an ask otherwise, a denial when nobody can confirm.
+pub(super) fn verdict(
+    finding: &Finding,
+    run: Option<&str>,
+    bound: bool,
+    unattended: bool,
+) -> HookVerdict {
+    let prefix = run.map_or_else(String::new, |id| format!("haydn run {id}: "));
+    let said = format!("{prefix}{} would destroy {}.", finding.what, finding.lost);
+    if unattended {
+        return HookVerdict::Block(format!(
+            "{said} Nothing is waiting for the user to confirm it. {}",
+            finding.instead
+        ));
+    }
+    if bound && finding.was_denied {
+        return HookVerdict::Block(format!(
+            "{said} This can lose work. {} The user can run it themselves.",
+            finding.instead
+        ));
+    }
+    HookVerdict::Ask(format!("{said} The user confirms it."))
+}
+
+/// What an unattended run does with a question for the user: it cannot
+/// wait, so it is a denial that says why.
+pub(super) fn unattended_denies(verdict: HookVerdict, unattended: bool) -> HookVerdict {
+    match verdict {
+        HookVerdict::Ask(said) if unattended => HookVerdict::Block(format!(
+            "{said} The run is unattended and no one can confirm it, so it is refused. Take a different route, or stop and say what needs the user."
+        )),
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository::{RepositoryView, SnapshotReader};
+
+    #[test]
+    fn a_mktemp_variable_is_scratch_and_an_unknown_one_is_not() {
+        let variables = scratch_variables("D=$(mktemp -d) && rm -rf \"$D/x\"");
+        assert_eq!(variables, ["D"]);
+        for scratch in ["$D", "${D}", "$D/build", "${D}/a/b", "$(mktemp -d)"] {
+            assert!(from_mktemp(scratch, &variables), "{scratch}");
+        }
+        for other in ["$E", "$D/../x", "${D}x", "$DD", "build"] {
+            assert!(!from_mktemp(other, &variables), "{other}");
+        }
+        assert!(scratch_variables("rm -rf $D").is_empty());
+    }
+
+    #[test]
+    fn paths_resolve_as_the_line_states_them() {
+        let home = Path::new("/nowhere-home/a");
+        let at = |word| match resolve(word, Path::new("/w/r"), Some(home)) {
+            Resolved::Path(path) => Some(path),
+            Resolved::Unresolved => None,
+        };
+        assert_eq!(at("x/../y"), Some(PathBuf::from("/w/r/y")));
+        assert_eq!(at("~/q"), Some(PathBuf::from("/nowhere-home/a/q")));
+        assert_eq!(at("out/*.o"), Some(PathBuf::from("/w/r/out")));
+        assert_eq!(at("$HOME/x"), None);
+        assert_eq!(at("\"`pwd`\""), None);
+        assert_eq!(at("~other/x"), None);
+    }
+
+    #[test]
+    fn unattended_turns_a_question_into_a_denial_and_leaves_the_rest() {
+        let asked = HookVerdict::Ask("publish".into());
+        assert!(matches!(
+            unattended_denies(HookVerdict::Ask("publish".into()), true),
+            HookVerdict::Block(said) if said.contains("publish") && said.contains("unattended")
+        ));
+        assert_eq!(
+            unattended_denies(asked, false),
+            HookVerdict::Ask("publish".into())
+        );
+        assert_eq!(
+            unattended_denies(HookVerdict::Allow, true),
+            HookVerdict::Allow
+        );
+    }
+
+    #[test]
+    fn the_verdict_follows_the_run_and_whether_anyone_can_confirm() {
+        let finding = Finding {
+            what: "git reset --hard",
+            lost: "2 tracked files with uncommitted changes".into(),
+            instead: "Keep the work first: `git stash push -u`.",
+            was_denied: true,
+        };
+        assert!(matches!(
+            verdict(&finding, Some("r1"), true, false),
+            HookVerdict::Block(said) if said.contains("can lose work")
+        ));
+        assert!(matches!(
+            verdict(&finding, None, false, false),
+            HookVerdict::Ask(_)
+        ));
+        let loss = Finding {
+            was_denied: false,
+            ..finding
+        };
+        assert!(matches!(
+            verdict(&loss, Some("r1"), true, false),
+            HookVerdict::Ask(_)
+        ));
+        assert!(matches!(
+            verdict(&loss, Some("r1"), true, true),
+            HookVerdict::Block(said) if said.contains("git stash push -u")
+        ));
+    }
+
+    /// A checkout whose answers a test sets.
+    struct Checkout {
+        root: PathBuf,
+        loses: Vec<AtRisk>,
+    }
+
+    impl SnapshotReader for Checkout {
+        fn text_sources(
+            &self,
+            _: &str,
+            _: &[&str],
+        ) -> crate::Result<Vec<(String, Option<String>)>> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl RepositoryView for Checkout {
+        fn root(&self) -> &Path {
+            &self.root
+        }
+        fn tree(&self, _: &str) -> crate::Result<String> {
+            Err("x".into())
+        }
+        fn entries(&self, _: &str) -> crate::Result<Vec<crate::repository::TreeEntry>> {
+            Ok(Vec::new())
+        }
+        fn blob(&self, _: &str, _: usize) -> crate::Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
+        fn check_ref_name(&self, _: &str) -> crate::Result<()> {
+            Ok(())
+        }
+        fn changes(&self, _: &str, _: &str) -> crate::Result<Vec<crate::repository::Change>> {
+            Ok(Vec::new())
+        }
+        fn materialize(&self, _: &str, _: &Path) -> crate::Result<()> {
+            Ok(())
+        }
+        fn work_at_risk(&self, risk: &AtRisk) -> crate::Result<Option<String>> {
+            Ok(self.loses.contains(risk).then(|| "something".to_owned()))
+        }
+    }
+
+    struct Provider {
+        root: PathBuf,
+        loses: Vec<AtRisk>,
+    }
+
+    impl RepositoryProvider for Provider {
+        fn open(&self, path: &Path) -> crate::Result<Box<dyn RepositoryView>> {
+            if path.starts_with(&self.root) {
+                Ok(Box::new(Checkout {
+                    root: self.root.clone(),
+                    loses: self.loses.clone(),
+                }))
+            } else {
+                Err("not a checkout".into())
+            }
+        }
+    }
+
+    fn judge(loses: Vec<AtRisk>, command: &str) -> Option<Finding> {
+        let root = real(Path::new("/tmp/haydn-guard-unit/repo"));
+        let provider = Provider {
+            root: root.clone(),
+            loses,
+        };
+        let scratch = Scratch {
+            directories: vec![PathBuf::from("/tmp/haydn-guard-unit/scratch")],
+            home: Some(PathBuf::from("/home/a")),
+        };
+        // The checkout directory exists only for the nearest-directory search.
+        std::fs::create_dir_all(root.join("dist")).unwrap();
+        assess(&provider, &root, command, &scratch)
+    }
+
+    #[test]
+    fn the_tree_state_decides_a_command_that_discards_work() {
+        let dirty = vec![AtRisk::Uncommitted { paths: Vec::new() }];
+        assert!(judge(Vec::new(), "git reset --hard").is_none());
+        assert!(judge(dirty.clone(), "git reset --hard").is_some());
+        assert!(judge(Vec::new(), "sudo git reset --hard HEAD").is_none());
+        assert!(judge(dirty, "sudo env X=1 git reset --hard HEAD").is_some());
+        let stash = vec![AtRisk::Stash];
+        assert!(judge(Vec::new(), "git stash drop").is_none());
+        assert!(judge(stash, "git stash clear").is_some());
+        let unmerged = vec![AtRisk::Unmerged {
+            branch: "topic".into(),
+        }];
+        assert!(judge(unmerged.clone(), "git branch -D other").is_none());
+        assert!(judge(unmerged, "git branch -D topic").is_some());
+        let rewound = vec![AtRisk::Rewound {
+            target: "origin/main".into(),
+        }];
+        assert!(judge(rewound, "git reset --hard origin/main").is_some());
+        let untracked = vec![AtRisk::Untracked {
+            paths: Vec::new(),
+            ignored: false,
+        }];
+        assert!(judge(untracked.clone(), "git clean -fd").is_some());
+        assert!(judge(untracked.clone(), "git clean -n").is_none());
+        assert!(
+            judge(untracked, "git clean -fdx").is_none(),
+            "-x also asks about ignored files"
+        );
+    }
+
+    #[test]
+    fn a_removal_is_excused_in_scratch_and_asked_about_where_it_loses() {
+        let untracked = vec![AtRisk::Untracked {
+            paths: vec!["dist".into()],
+            ignored: false,
+        }];
+        let finding = judge(untracked.clone(), "rm -rf dist").unwrap();
+        assert!(finding.lost.contains("something"));
+        assert!(judge(Vec::new(), "rm -rf dist").is_none());
+        // Resolved scratch, outside the checkout.
+        let outside = "rm -rf /tmp/haydn-guard-unit/scratch/work";
+        assert!(judge(untracked.clone(), outside).is_none());
+        // Made by mktemp in the same command.
+        assert!(judge(untracked.clone(), "D=$(mktemp -d) && rm -rf \"$D/dist\"").is_none());
+        // A variable it cannot read is not excused.
+        assert!(judge(Vec::new(), "rm -rf \"$OUT/dist\"").is_some());
+        assert!(judge(Vec::new(), "D=$(mktemp -d); rm -rf \"$E\"").is_some());
+        // Outside every checkout.
+        assert!(judge(untracked, "rm -rf /var/elsewhere/x").is_none());
+    }
+}

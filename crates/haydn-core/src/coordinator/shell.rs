@@ -73,18 +73,29 @@ fn program(command: &[String]) -> &str {
 
 /// Each `git` invocation as its subcommand and the words after it.
 fn git(line: &str) -> Vec<(String, Vec<String>)> {
+    git_in(line)
+        .into_iter()
+        .map(|(_, subcommand, arguments)| (subcommand, arguments))
+        .collect()
+}
+
+/// Each `git` invocation with the directory its `-C` options name, in
+/// order, as the line states them.
+fn git_in(line: &str) -> Vec<(Vec<String>, String, Vec<String>)> {
     commands(line)
         .into_iter()
         .filter(|command| program(command) == "git")
         .filter_map(|command| {
             let mut words = command.into_iter().skip(1);
+            let mut directories = Vec::new();
             while let Some(word) = words.next() {
                 match word.as_str() {
-                    "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+                    "-C" => directories.extend(words.next()),
+                    "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
                         words.next();
                     }
                     option if option.starts_with('-') => {}
-                    _ => return Some((word, words.collect())),
+                    _ => return Some((directories, word, words.collect())),
                 }
             }
             None
@@ -178,7 +189,8 @@ pub(super) fn starts_with(line: &str, words: &str) -> bool {
 /// Places a recursive removal must never reach.
 const PRECIOUS: [&str; 9] = [".", "./", "..", "/", "~", "~/", "*", "$HOME", "${HOME}"];
 
-/// The first command that discards work, and what to do instead.
+/// The first command that discards work whatever the tree holds, and what
+/// to do instead. What a tree state can excuse is in `discards`.
 pub(super) fn destructive(line: &str) -> Option<(&'static str, &'static str)> {
     let removal = commands(line).into_iter().any(|command| {
         let arguments = &command[1.min(command.len())..];
@@ -194,17 +206,9 @@ pub(super) fn destructive(line: &str) -> Option<(&'static str, &'static str)> {
             "Remove only the files you created, by name.",
         ));
     }
-    git(line).into_iter().find_map(|(subcommand, arguments)| {
-        let everything = arguments.iter().any(|argument| argument == ".");
-        match subcommand.as_str() {
-            "reset" if long(&arguments, "--hard") => Some((
-                "git reset --hard",
-                "Keep the changes: `git stash`, or `git reset --keep`.",
-            )),
-            "clean" if short(&arguments, 'f') || long(&arguments, "--force") => Some((
-                "git clean -f",
-                "List them with `git clean -n` and remove only files you created.",
-            )),
+    git(line)
+        .into_iter()
+        .find_map(|(subcommand, arguments)| match subcommand.as_str() {
             "push"
                 if short(&arguments, 'f')
                     || long(&arguments, "--force")
@@ -221,12 +225,6 @@ pub(super) fn destructive(line: &str) -> Option<(&'static str, &'static str)> {
             {
                 Some(("deleting a remote branch", "Ask the user to delete it."))
             }
-            "branch"
-                if short(&arguments, 'D')
-                    || (long(&arguments, "--delete") && long(&arguments, "--force")) =>
-            {
-                Some(("git branch -D", "`git branch -d` refuses unmerged work."))
-            }
             "worktree"
                 if arguments.first().is_some_and(|word| word == "remove")
                     && (short(&arguments, 'f') || long(&arguments, "--force")) =>
@@ -236,13 +234,203 @@ pub(super) fn destructive(line: &str) -> Option<(&'static str, &'static str)> {
                     "Commit or move its changes, then remove it without force.",
                 ))
             }
-            "checkout" | "restore" if everything && !long(&arguments, "--staged") => Some((
-                "discarding every change",
-                "Name only the files you changed, or `git stash`.",
-            )),
             _ => None,
+        })
+}
+
+/// What a command would throw away, before the tree says whether that is
+/// anything.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Intent {
+    /// `reset --hard`, to `target` when it names one.
+    Reset {
+        target: Option<String>,
+    },
+    /// `clean -f`, over `paths`, with the ignored files when `ignored`.
+    Clean {
+        paths: Vec<String>,
+        ignored: bool,
+    },
+    /// Overwriting the working files at `paths` from the index or a commit.
+    Restore {
+        paths: Vec<String>,
+    },
+    StashDrop,
+    StashClear,
+    BranchDelete {
+        names: Vec<String>,
+    },
+    /// A recursive removal of `paths`.
+    Remove {
+        paths: Vec<String>,
+    },
+}
+
+impl Intent {
+    /// Whether an agent was denied this outright in a bound run before the
+    /// tree state decided.
+    pub(super) fn was_denied(&self) -> bool {
+        matches!(
+            self,
+            Self::Reset { .. } | Self::Clean { .. } | Self::BranchDelete { .. }
+        ) || matches!(self, Self::Restore { paths } if paths.iter().any(|path| path == "."))
+    }
+
+    /// What to do instead, in unattended mode and otherwise.
+    pub(super) fn instead(&self) -> &'static str {
+        match self {
+            Self::Reset { .. } | Self::Clean { .. } | Self::Restore { .. } => {
+                "Keep the work first: `git stash push -u`, then run it again."
+            }
+            Self::StashDrop | Self::StashClear => {
+                "Apply what the stash holds and commit it, then drop it."
+            }
+            Self::BranchDelete { .. } => "Name a backup first: `git branch BACKUP`.",
+            Self::Remove { .. } => {
+                "Move it to the session's scratch directory, such as `mv PATH \"$TMPDIR\"`, instead of removing it."
+            }
         }
-    })
+    }
+
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::Reset { .. } => "git reset --hard",
+            Self::Clean { .. } => "git clean -f",
+            Self::Restore { .. } => "discarding changes to files",
+            Self::StashDrop => "git stash drop",
+            Self::StashClear => "git stash clear",
+            Self::BranchDelete { .. } => "git branch -D",
+            Self::Remove { .. } => "a recursive removal",
+        }
+    }
+}
+
+/// An intent with the directories `git -C` moved it to.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Discard {
+    pub directories: Vec<String>,
+    pub intent: Intent,
+}
+
+fn after_double_dash(arguments: &[String]) -> Option<Vec<String>> {
+    let at = arguments.iter().position(|argument| argument == "--")?;
+    Some(arguments[at + 1..].to_vec())
+}
+
+fn operands(arguments: &[String]) -> Vec<String> {
+    arguments
+        .iter()
+        .filter(|argument| !argument.starts_with('-'))
+        .cloned()
+        .collect()
+}
+
+/// The commands of `line` that discard work in a checkout, if the tree
+/// holds any. Removals name their paths as the line states them.
+pub(super) fn discards(line: &str) -> Vec<Discard> {
+    let mut found: Vec<Discard> = git_in(line)
+        .into_iter()
+        .filter_map(|(directories, subcommand, arguments)| {
+            let intent = match subcommand.as_str() {
+                "reset" if long(&arguments, "--hard") => Intent::Reset {
+                    target: operands(&arguments).into_iter().next(),
+                },
+                "clean"
+                    if (short(&arguments, 'f') || long(&arguments, "--force"))
+                        && !short(&arguments, 'n')
+                        && !long(&arguments, "--dry-run") =>
+                {
+                    Intent::Clean {
+                        paths: after_double_dash(&arguments)
+                            .unwrap_or_else(|| operands(&arguments)),
+                        ignored: short(&arguments, 'x'),
+                    }
+                }
+                "checkout" | "switch"
+                    if short(&arguments, 'f')
+                        || long(&arguments, "--force")
+                        || long(&arguments, "--discard-changes") =>
+                {
+                    Intent::Restore { paths: Vec::new() }
+                }
+                "checkout" => {
+                    let paths = after_double_dash(&arguments).or_else(|| {
+                        operands(&arguments)
+                            .contains(&".".to_owned())
+                            .then(|| vec![".".to_owned()])
+                    })?;
+                    Intent::Restore { paths }
+                }
+                "restore" if !long(&arguments, "--staged") || long(&arguments, "--worktree") => {
+                    Intent::Restore {
+                        paths: after_double_dash(&arguments)
+                            .unwrap_or_else(|| operands(&arguments)),
+                    }
+                }
+                "stash" => match arguments.first().map(String::as_str) {
+                    Some("drop") => Intent::StashDrop,
+                    Some("clear") => Intent::StashClear,
+                    _ => return None,
+                },
+                "branch"
+                    if short(&arguments, 'D')
+                        || ((long(&arguments, "--delete") || short(&arguments, 'd'))
+                            && (long(&arguments, "--force") || short(&arguments, 'f'))) =>
+                {
+                    Intent::BranchDelete {
+                        names: operands(&arguments),
+                    }
+                }
+                _ => return None,
+            };
+            Some(Discard {
+                directories,
+                intent,
+            })
+        })
+        .collect();
+    for command in commands(line) {
+        let arguments = &command[1.min(command.len())..];
+        if program(&command) == "rm"
+            && (short(arguments, 'r') || short(arguments, 'R') || long(arguments, "--recursive"))
+        {
+            let paths = match after_double_dash(arguments) {
+                Some(paths) => paths,
+                None => operands(arguments),
+            };
+            found.push(Discard {
+                directories: Vec::new(),
+                intent: Intent::Remove { paths },
+            });
+        }
+    }
+    found
+}
+
+/// The variables `line` sets from `mktemp`, such as `D=$(mktemp -d)`.
+pub(super) fn scratch_variables(line: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = line;
+    while let Some(at) = rest.find("mktemp") {
+        let before = rest[..at].trim_end_matches(['(', '`', '$', '"']);
+        let name: String = before
+            .strip_suffix('=')
+            .map(|head| {
+                head.chars()
+                    .rev()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !name.is_empty() {
+            names.push(name);
+        }
+        rest = &rest[at + "mktemp".len()..];
+    }
+    names
 }
 
 /// Commands that reach beyond the checkout: data deletion, infrastructure
@@ -449,17 +637,11 @@ mod tests {
     #[test]
     fn commands_that_discard_work_are_named() {
         for command in [
-            "git reset --hard HEAD~1",
-            "git clean -fd",
             "git push -f",
             "git push origin +main",
             "git push --force-with-lease",
             "git push origin :old",
-            "git branch -D old",
             "git worktree remove --force ../x",
-            "git checkout -- .",
-            "git restore .",
-            "true && git -C a reset --hard",
             "rm -rf .",
             "rm -fr ~",
             "sudo rm -r -f /",
@@ -468,17 +650,87 @@ mod tests {
         }
         for command in [
             "git reset --keep HEAD~1",
-            "git clean -n",
             "git push -u origin task/x",
-            "git branch -d old",
             "git checkout main",
-            "git restore --staged .",
-            "git restore src/a.rs",
             "git commit -m 'never git reset --hard'",
             "rm -r build",
             "rm -rf ./build",
         ] {
             assert!(destructive(command).is_none(), "{command}");
+        }
+    }
+
+    #[test]
+    fn the_commands_whose_harm_depends_on_the_tree_are_found_with_their_paths() {
+        let one = |command: &str| {
+            let mut found = discards(command);
+            assert_eq!(found.len(), 1, "{command}: {found:?}");
+            found.remove(0).intent
+        };
+        let paths = |list: &[&str]| list.iter().map(|path| (*path).to_owned()).collect();
+        assert_eq!(
+            one("git reset --hard HEAD~1"),
+            Intent::Reset {
+                target: Some("HEAD~1".into())
+            }
+        );
+        assert_eq!(one("git reset --hard"), Intent::Reset { target: None });
+        assert_eq!(
+            one("git clean -fdx -- cfg"),
+            Intent::Clean {
+                paths: paths(&["cfg"]),
+                ignored: true
+            }
+        );
+        assert_eq!(
+            one("git checkout -- a b"),
+            Intent::Restore {
+                paths: paths(&["a", "b"])
+            }
+        );
+        assert_eq!(
+            one("git checkout ."),
+            Intent::Restore {
+                paths: paths(&["."])
+            }
+        );
+        assert_eq!(
+            one("git restore src/a.rs"),
+            Intent::Restore {
+                paths: paths(&["src/a.rs"])
+            }
+        );
+        assert_eq!(one("git stash drop"), Intent::StashDrop);
+        assert_eq!(one("sudo git stash clear"), Intent::StashClear);
+        assert_eq!(
+            one("git branch -D a b"),
+            Intent::BranchDelete {
+                names: paths(&["a", "b"])
+            }
+        );
+        assert_eq!(
+            one("env X=1 rm -rf -- out cache"),
+            Intent::Remove {
+                paths: paths(&["out", "cache"])
+            }
+        );
+        let moved = discards("git -C ../other reset --hard");
+        assert_eq!(moved[0].directories, ["../other"]);
+        for command in [
+            "git clean -n",
+            "git clean -fdn",
+            "git reset --keep HEAD~1",
+            "git branch -d old",
+            "git branch old",
+            "git checkout main",
+            "git restore --staged .",
+            "git stash list",
+            "git stash push -u",
+            "rm file",
+            "git commit -m 'git reset --hard'",
+            "echo rm -rf x",
+        ] {
+            assert!(discards(command).is_empty(), "{command}");
         }
     }
 

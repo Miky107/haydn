@@ -301,6 +301,16 @@ pub enum Observation {
         owner: String,
         via: String,
     },
+    /// The guard refused a command because the run is unattended and the
+    /// command would destroy work (ADR 0095).
+    Guard {
+        /// What the command was, in words.
+        what: String,
+        /// What it would have destroyed.
+        lost: String,
+        /// The safe alternative it was given.
+        instead: String,
+    },
     /// A host announced at a session start that it reports the user's
     /// replies, so an approval can be asked for in the chat (ADR 0083).
     Answers,
@@ -335,6 +345,7 @@ impl Observation {
             Self::Correction { .. } => "correction",
             Self::Decision { .. } => "decision",
             Self::Answers => "answers",
+            Self::Guard { .. } => "guard",
             Self::Model { .. } => "model",
             Self::Recall => "recall",
             Self::Savepoint { .. } => "savepoint",

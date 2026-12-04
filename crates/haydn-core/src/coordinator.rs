@@ -21,6 +21,7 @@ mod findings;
 mod generation;
 mod graph;
 mod honest_gate;
+mod guard;
 mod hook;
 mod hypotheses;
 mod interrogation;
