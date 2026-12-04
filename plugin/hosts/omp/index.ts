@@ -120,7 +120,12 @@ export default function (pi: ExtensionAPI) {
       once(id, () => {
         const verdict = decide("pre-tool-use", {
           cwd: ctx.cwd, hook_event_name: "PreToolUse", session_id: sessionOf(ctx), tool_name: "Agent", tool_use_id: event.toolCallId,
-          tool_input: { subagent_type: typeof input.agent === "string" ? input.agent : undefined, description: detail },
+          // The task's own text is the subagent prompt: Haydn reads its packet hash and lints it, and keeps neither the text nor the model.
+          tool_input: {
+            subagent_type: typeof input.agent === "string" ? input.agent : undefined, description: detail,
+            prompt: typeof input.task === "string" ? input.task : undefined,
+            model: typeof input.model === "string" ? input.model : undefined,
+          },
         });
         tell(verdict?.context);
         return verdict;

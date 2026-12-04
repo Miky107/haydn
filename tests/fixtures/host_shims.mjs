@@ -149,7 +149,7 @@ async function omp() {
   });
   await scenario("a delegation", async () => {
     answer("pre-tool-use", "detect");
-    const results = await fire("tool_call", call("task", "k1", { agent: "task", name: "Review it", task: "x".repeat(500) }), agent("main", "s9"));
+    const results = await fire("tool_call", call("task", "k1", { agent: "task", name: "Review it", model: "opus", task: "Review the packet. haydn-packet sha256:" + "a".repeat(64) }), agent("main", "s9"));
     return { results, calls: asked(), sent: sent() };
   });
   await scenario("the user types", async () => {
@@ -261,7 +261,7 @@ async function opencode() {
     await finished({ sessionID: main, tool: "read", id: "f3", input: { filePath: "src/b.rs" } });
     await registered.tool["execute.after"]({ status: "error", sessionID: main, tool: "write", id: "f4", input: { path: "x" } });
     const recorded = { calls: asked(), said: said() };
-    await attempt({ sessionID: main, tool: "task", id: "f5", input: { subagent_type: "general", description: "Review it" } });
+    await attempt({ sessionID: main, tool: "task", id: "f5", input: { subagent_type: "general", description: "Review it", model: "opus", prompt: "haydn-packet sha256:" + "b".repeat(64) } });
     return { recorded, delegated: { calls: asked(), said: said() } };
   });
   await scenario("first prompt starts a session", async () => {

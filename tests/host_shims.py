@@ -154,6 +154,9 @@ class OmpShimTests(unittest.TestCase):
         self.assertEqual(call["payload"]["tool_name"], "Agent")
         self.assertEqual(call["payload"]["tool_input"]["subagent_type"], "task")
         self.assertEqual(call["payload"]["tool_input"]["description"], "Review it")
+        # The task's text is the subagent prompt: the packet hash and the model reach haydn (ADR 0098).
+        self.assertEqual(call["payload"]["tool_input"]["prompt"], "Review the packet. haydn-packet sha256:" + "a" * 64)
+        self.assertEqual(call["payload"]["tool_input"]["model"], "opus")
         self.assertEqual(seen["results"], [None, None])
         self.assertEqual(seen["sent"], [{
             "message": {"customType": "haydn-detect", "content": "Open a run.", "display": True},
@@ -210,7 +213,8 @@ class OpencodeShimTests(unittest.TestCase):
         self.assertEqual([item["text"] for item in seen["recorded"]["said"]], [DETECT] * 2)
         [call] = seen["delegated"]["calls"]
         self.assertEqual((call["payload"]["tool_name"], call["payload"]["tool_input"]),
-                         ("Agent", {"subagent_type": "general", "description": "Review it"}))
+                         ("Agent", {"subagent_type": "general", "description": "Review it", "model": "opus",
+                          "prompt": "haydn-packet sha256:" + "b" * 64}))
         self.assertEqual([item["text"] for item in seen["delegated"]["said"]], [DETECT])
 
     def test_the_first_generation_records_finished_edits_and_skill_loads(self):

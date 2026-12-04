@@ -73,7 +73,12 @@ function behaviour(host: Host) {
         const { directory } = await host.session(sessionID);
         const { verdict, fresh } = once(id && `agent:${id}`, () => decide("pre-tool-use", {
           cwd: directory, hook_event_name: "PreToolUse", session_id: sessionID, tool_name: "Agent", tool_use_id: id,
-          tool_input: { subagent_type: args.subagent_type, description: args.description },
+          // The task's prompt carries the packet hash Haydn looks for, and the model it was asked to run on, when named.
+          tool_input: {
+            subagent_type: args.subagent_type, description: args.description,
+            prompt: typeof args.prompt === "string" ? args.prompt : undefined,
+            model: typeof args.model === "string" ? args.model : undefined,
+          },
         }));
         if (fresh && verdict?.context) await host.say(sessionID, verdict.context, false);
         return undefined;
