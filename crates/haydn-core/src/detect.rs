@@ -291,6 +291,13 @@ pub enum Observation {
     Framed,
     /// A detector spoke for `scope`.
     Decision { detector: Detector, scope: String },
+    /// The agent that owns a lease did something in the run (ADR 0097). `subject`
+    /// is `node:ID` or `slot:TARGET`; `via` names the event that renewed it.
+    Heartbeat {
+        subject: String,
+        owner: String,
+        via: String,
+    },
     /// A host announced at a session start that it reports the user's
     /// replies, so an approval can be asked for in the chat (ADR 0083).
     Answers,
@@ -328,6 +335,7 @@ impl Observation {
             Self::Model { .. } => "model",
             Self::Recall => "recall",
             Self::Savepoint { .. } => "savepoint",
+            Self::Heartbeat { .. } => "heartbeat",
         }
     }
 }

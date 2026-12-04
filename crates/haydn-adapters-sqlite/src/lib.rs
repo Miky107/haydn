@@ -28,7 +28,7 @@ use haydn_core::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 16;
+pub const FORMAT: u32 = 17;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -116,6 +116,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 15,
         to: 16,
         apply: format_16,
+    },
+    Step {
+        from: 16,
+        to: 17,
+        apply: format_17,
     },
 ];
 
@@ -297,6 +302,14 @@ fn format_16(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
              flaky INTEGER NOT NULL, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL,
              PRIMARY KEY(verifier, case_name));",
     )
+}
+
+/// Leases on fired graph nodes and integration slots live in the run state, and the owner's
+/// renewals are `heartbeat` session events (ADR 0097). Their tables are unchanged, but an older
+/// release would drop a lease when it next records the run, and would read a heartbeat as an
+/// unknown record, so the format marks stores that may hold them.
+fn format_17(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    Ok(())
 }
 
 mod archive;
@@ -2060,7 +2073,7 @@ mod tests {
     fn a_format_14_store_upgrades_and_keeps_its_approvals_table() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = format_1(directory.path())?;
-        let steps = &MIGRATIONS[..MIGRATIONS.len() - 2];
+        let steps = &MIGRATIONS[..MIGRATIONS.len() - 3];
         let held = upgrade_with(&path, steps)?;
         assert_eq!(held.to_format, 14);
         assert_eq!(status(&path)?.format, Some(14));
@@ -2077,13 +2090,27 @@ mod tests {
     fn a_format_15_store_upgrades_to_16_with_an_empty_flaky_ledger() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = format_1(directory.path())?;
-        let steps = &MIGRATIONS[..MIGRATIONS.len() - 1];
+        let steps = &MIGRATIONS[..MIGRATIONS.len() - 2];
         assert_eq!(upgrade_with(&path, steps)?.to_format, 15);
         let upgraded = upgrade(&path)?;
-        assert_eq!((upgraded.from_format, upgraded.to_format), (15, 16));
+        assert_eq!((upgraded.from_format, upgraded.to_format), (15, FORMAT));
         let store = SqliteRunStore::new(path);
         assert!(store.ledger()?.is_empty());
         assert_eq!(store.record_flaky("unit", "case", 1)?.flaky, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_format_16_store_upgrades_to_17_and_keeps_its_flaky_ledger() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = format_1(directory.path())?;
+        let steps = &MIGRATIONS[..MIGRATIONS.len() - 1];
+        assert_eq!(upgrade_with(&path, steps)?.to_format, 16);
+        let store = SqliteRunStore::new(path.clone());
+        assert_eq!(store.record_flaky("unit", "case", 1)?.flaky, 1);
+        let upgraded = upgrade(&path)?;
+        assert_eq!((upgraded.from_format, upgraded.to_format), (16, 17));
+        assert_eq!(SqliteRunStore::new(path).ledger()?.len(), 1);
         Ok(())
     }
 
