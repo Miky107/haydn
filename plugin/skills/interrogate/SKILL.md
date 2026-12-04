@@ -1,16 +1,17 @@
 ---
 name: interrogate
-description: Use for a consequential change, a disputed design or a claim you doubt, even if not asked. Adversaries try to break it; only a failing probe counts.
+description: Use for a consequential change, disputed design, arena base or a claim you doubt. Adversaries try to break it; Haydn reruns each break and the run judges it.
 ---
 
 # Interrogate a candidate
 
-A concern counts only when a run shows it. `scripts/haydn` is in this skill's directory.
+A break counts when Haydn reruns it and fails again, and the run's promises judge it. Required before an arena base is integrated. `scripts/haydn` is in this skill's directory.
 
-1. **Build the packet**: the candidate (the working copy or a commit), the criteria, the verifier to run and the paths in scope. Leave out your reasoning and the implementer's report.
-2. **Send two `haydn-adversary` subagents** with the same packet, on different models when the host lets you choose. Each tries to break the candidate and proves each break with a probe.
-3. **A probe** is a failing test in a temporary file, run with `scripts/haydn check VERIFIER --probe-file LOCAL=PATH`. It runs on the candidate plus that file, leaves the checkout alone, and is recorded as a probe, never as evidence about the change.
-4. **Weigh the returns**: a break counts only when its probe fails on the candidate. Two models agreeing proves nothing; one proven break outweighs both. An unproved concern is a hypothesis with the check that would settle it.
-5. **Act**: fix a proven break at its cause (`haydn:bugfix`) and keep its probe as a regression test. Report refuted attacks and untested hypotheses.
+1. **Release the packet**: `scripts/haydn interrogate prepare` (`--request FILE` holds the user's own words when the run records no task). Haydn builds it from the request, the run's criteria, the documents they cite and the candidate. You add nothing: no reasoning, report, log or notes.
+2. **Send two `haydn-adversary` subagents** the packet in a fresh context, each told its slot number. The same model family or another: what makes them independent is the context, not the model.
+3. **Record each return**: `scripts/haydn interrogate record < return.json`. Haydn reruns every claimed break in an isolated snapshot. One that does not fail again is dropped as "did not reproduce"; the adversary's own output never counts.
+4. **Judge**: `scripts/haydn interrogate judge` prints the packet with each reproduced break and its receipt. Give it to a fresh `haydn-reviewer`, then `interrogate verdict < verdicts.json`. A break stays when it breaks a promise quoted from the packet; a real failure that breaks none is a note; one root cause is merged.
+5. **Act**: each kept break is a red criterion. Fix its cause (`haydn:bugfix`), then `interrogate verify`. Only the operator waives one, with `dispose-finding`. Interrogating fixes nothing.
+6. **Report** dropped breaks and notes with their reasons from `scripts/haydn report`.
 
-On a host without subagents, run the attack yourself and say that independence is missing.
+Without subagents, say that independence is missing.

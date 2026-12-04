@@ -62,7 +62,8 @@ Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [per
 | Brief, launch, finish or withdraw a node | `graph packet NODE`; `graph fire NODE --agent ID [--family F]`; `graph done NODE [--commit COMMIT]`; `graph fail NODE REASON`; `graph retire NODE REASON` |
 | Where does a run stand, and what runs next? | `status [--store PATH] [--run RUN_UUID]` |
 | Take a run's own launch and reconcile steps, up to N | `continue [--store PATH] [--run RUN_UUID] [--request-id ID] [--max-transitions N]` |
-| Which review findings does a run hold, and how was each settled? | `findings [--store PATH] --run RUN_UUID` |
+| Which review findings does a run hold, and how was each settled? Includes each interrogation's claims, drops and verdicts | `findings [--store PATH] --run RUN_UUID` |
+| Break a candidate with adversaries: release their packet, record a return and rerun its claims, release the judge's packet, record the verdicts, run the kept repros, report | `interrogate prepare`, `interrogate record`, `interrogate judge`, `interrogate verdict`, `interrogate verify` (`haydn:interrogate`); `interrogate reproduce` reruns what is still pending, and `interrogate status --subject TREE` says whether a tree may be integrated |
 | Which changes fall outside the run's scope, and how can each be resolved? | `scope-review [--store PATH] --run RUN_UUID [--subject TREE_ID]` |
 | Propose a restriction that would prevent a recurring error | `propose-restriction [--store PATH] --run RUN_UUID --revision REV --request-id UUID < proposal.json` |
 | Which restrictions were proposed, here and in other runs of the repository, and was each adopted? | `restrictions [--store PATH] --run RUN_UUID` |
@@ -159,6 +160,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 | Refute or defer a review finding | `dispose-finding --run RUN_UUID --finding FINDING_ID --criterion PATH --revision REV --request-id UUID (refute --reason TEXT (--attempt ATTEMPT_UUID \| --evaluation EVALUATION_UUID) \| defer --reason TEXT --scope TEXT --revisit TEXT)` |
 | Release a review packet | `evaluate prepare --run RUN_UUID --subject TREE_ID --request-id UUID` |
 | Attest an independent review | `evaluate record ... --draft FILE --reviewer-session ID --reviewer-evidence LOCATOR` |
+| Attest that an adversary's or judge's return came from a fresh context | `interrogate record` or `verdict` with `--reviewer-session ID --reviewer-evidence LOCATOR` |
 | Record delivery of a candidate | `deliver --run RUN_UUID --subject TREE_ID --request-id UUID` |
 | Approve the exact body of an outward write | `external approve --run RUN_UUID --draft DRAFT_UUID --digest SHA256 --request-id UUID` |
 | Hand a run to another store | `transfer export --run RUN_UUID --to-store STORE_ID --to NEW_PATH` |

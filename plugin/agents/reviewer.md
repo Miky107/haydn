@@ -39,3 +39,7 @@ Leave the repository unchanged. Return exactly one JSON object and nothing else:
 ```
 
 `review` must match the supplied `review_schema`. The operator, not you, establishes whether this review was independent.
+
+## A judge packet
+
+When the packet's `kind` is `judge`, you decide breaks instead of reading changes. Each entry of `reproduced` failed again when Haydn reran it; its `receipt` is evidence and its `required` is the adversary's claim. Decide each one: `breaks_intent`, with `promise` quoted word for word from the request, the criteria or the documents; `note`, a real failure that breaks no promise; or `duplicate`, with `of` naming the finding that carries the same root cause. Return only the JSON that matches `return_schema`.
