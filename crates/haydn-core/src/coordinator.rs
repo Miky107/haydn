@@ -64,7 +64,12 @@ mod scope_review;
 mod session;
 mod shell;
 pub use shell::commit_messages;
+mod planning;
 mod signals;
+pub use planning::{
+    DesignState, Handoff as ColdReadHandoff, Prepared as ColdReadPacket, ReadRecorded, Ruled,
+    cold_read_handoff, prepare_cold_read, record_cold_read, record_design, rule_on_difference,
+};
 mod standing;
 mod status;
 mod task;

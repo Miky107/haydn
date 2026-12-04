@@ -6,16 +6,19 @@
 //! which adapter implements each port.
 
 pub mod agent_text;
+pub mod architecture;
 pub mod artifacts;
 pub mod automation;
 pub mod autonomy;
 pub mod cases;
 pub mod checkpoint;
+pub mod coldread;
 pub mod commands;
 pub mod concise;
 pub mod contract;
 pub mod coordinator;
 pub mod coupling;
+pub mod design;
 pub mod detect;
 pub mod doctor;
 pub mod egress;

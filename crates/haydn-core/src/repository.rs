@@ -533,6 +533,8 @@ struct Bindings {
     graph: Option<crate::graph::GraphPolicy>,
     /// `[output]`: how much a command prints before it keeps the rest (ADR 0081).
     output: Option<crate::concise::OutputPolicy>,
+    /// `[architecture]`: the levels the dependency rule judges (ADR 0100).
+    architecture: Option<crate::architecture::Architecture>,
 }
 
 /// What `discover` reports.
@@ -619,6 +621,7 @@ fn discover_tree(
         handoff: crate::relay::HandoffPolicy::default(),
         graph: crate::graph::GraphPolicy::default(),
         output: crate::concise::OutputPolicy::default(),
+        architecture: crate::architecture::Architecture::default(),
         diagnostics: Vec::new(),
         warnings: Vec::new(),
     };
@@ -912,6 +915,12 @@ fn merge_policies(
                     Err(error) => discovery.diagnostics.push(format!("{source}: {error}")),
                 }
             }
+            match bindings.architecture.unwrap_or_default() {
+                levels if levels.check().is_ok() => discovery.architecture = levels,
+                levels => discovery
+                    .diagnostics
+                    .push(levels.check().err().unwrap_or_default()),
+            }
             if let Some(delivery) = bindings.delivery {
                 match validate_delivery(repository, &delivery) {
                     Ok(()) => discovery.delivery = Some(delivery),
@@ -1030,6 +1039,7 @@ fn read_bindings(
             || config.handoff.is_some()
             || config.graph.is_some()
             || config.output.is_some()
+            || config.architecture.is_some()
             || !config.budgets.is_empty()
             || !config.generated.is_empty()
             || config.playbooks.is_some()
@@ -1037,7 +1047,7 @@ fn read_bindings(
             return Err(
                 "a nested policy declares only verifications, a workflow and \
                  tighter gates; delivery, retention, report bars, mutants, quality, verification, hooks, outbound, egress, redact, \
-                 handoff, graph, output, budgets, generated outputs and playbooks \
+                 handoff, graph, output, architecture, budgets, generated outputs and playbooks \
                  belong to the root policy"
                     .into(),
             );
@@ -1330,6 +1340,9 @@ pub struct RepositoryPolicy {
     /// What `[output]` sets; the defaults when unset.
     #[serde(skip_serializing_if = "crate::concise::OutputPolicy::is_default")]
     pub output: crate::concise::OutputPolicy,
+    /// The levels of `[architecture]`, for the dependency rule.
+    #[serde(skip_serializing_if = "crate::architecture::Architecture::is_default")]
+    pub architecture: crate::architecture::Architecture,
     pub diagnostics: Vec<String>,
     /// Policy gaps; a `blocking` one holds delivery whatever the verifiers report.
     #[serde(skip_serializing_if = "Vec::is_empty")]

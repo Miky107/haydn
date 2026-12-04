@@ -165,6 +165,9 @@ pub(super) fn add(
             ),
         ));
     }
+    if let Some(reason) = super::planning::seams_refusal(tx, run)? {
+        return Ok(reject(reason));
+    }
     if run.criteria.iter().any(|criterion| criterion.id == id) {
         return Ok(refuse(
             Disposition::Conflict,

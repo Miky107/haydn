@@ -163,6 +163,20 @@ enum Command {
         #[command(subcommand)]
         action: GlossaryAction,
     },
+    /// The design record of a run: whether it moves a boundary and where
+    /// the tests attach, and the dependency rule over the edges a design
+    /// proposes or a tool emitted.
+    Design {
+        #[command(subcommand)]
+        action: DesignAction,
+    },
+    /// The cold read of a ticket or specification before it is handed off:
+    /// a packet for a fresh reader, the comparison of what it found with the
+    /// run's criteria, and the gate on the handoff.
+    Coldread {
+        #[command(subcommand)]
+        action: ColdreadAction,
+    },
     /// Classify generated outputs a change touches and compare recorded regenerations.
     Generated {
         #[arg(long, default_value = ".")]
@@ -1364,6 +1378,8 @@ enum PublishAction {
     },
 }
 
+// `Add` carries every flag of a node; the enum is parsed once and dropped.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum SlotAction {
     /// Take the slot of a target branch with a lease. Another holder, live or
@@ -1610,6 +1626,90 @@ enum GraphAction {
     },
     /// The rules that create nodes from the run's events.
     Rules,
+}
+
+#[derive(Subcommand)]
+enum DesignAction {
+    /// Record the design: whether it moves a boundary, and its seams, where
+    /// the tests attach. A feature or refactor that moves a boundary refuses
+    /// its first criterion until the seams are named.
+    Record {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        /// The design moves a boundary.
+        #[arg(long, conflicts_with = "keeps_boundaries")]
+        moves_boundary: bool,
+        /// The design keeps every boundary where it is.
+        #[arg(long)]
+        keeps_boundaries: bool,
+        /// Where the tests attach.
+        #[arg(long)]
+        seams: Option<String>,
+    },
+    /// Flag every edge that runs from a higher level to a lower one, over
+    /// the levels of `[architecture]` in the policy. Exits 1 on a violation.
+    Check {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = "HEAD")]
+        policy_ref: String,
+        /// The edges a design proposes, as JSON: `components` and `edges`.
+        #[arg(long, conflicts_with = "emitted", required_unless_present = "emitted")]
+        proposed: Option<PathBuf>,
+        /// The edges a tool emitted, as JSON: the `tool` and its `edges`.
+        #[arg(long)]
+        emitted: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ColdreadAction {
+    /// The packet for a fresh reader: only the document, with its hash.
+    Prepare {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        /// The document is a specification, not a ticket.
+        #[arg(long)]
+        spec: bool,
+        file: PathBuf,
+    },
+    /// Compare what the reader returned with the run's criteria and keep the
+    /// differences against the document's hash.
+    Record {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        file: PathBuf,
+        /// The reader's JSON: `build` and `criteria`.
+        returned: PathBuf,
+    },
+    /// Whether the document may be handed off. Exits 1 while it may not.
+    Handoff {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        spec: bool,
+        file: PathBuf,
+    },
+    /// Accept one difference on the user's ruling, quoted by the host and
+    /// recorded since the read.
+    Rule {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        /// The difference's number in the read, from 1.
+        #[arg(long)]
+        difference: usize,
+        file: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -5203,6 +5303,116 @@ fn run(cli: Cli) -> Result<()> {
                 },
                 action,
             )
+        }
+        Command::Design {
+            action:
+                DesignAction::Record {
+                    store,
+                    run,
+                    moves_boundary,
+                    keeps_boundaries,
+                    seams,
+                },
+        } => {
+            let records = run_store(store)?;
+            let context = run_context(&records)?;
+            let here = std::env::current_dir()?;
+            let run = coordinator::current_run(context, &here, run)?;
+            if let Some(seams) = &seams {
+                warn_glossary(&here, &[seams]);
+            }
+            let moves = match (moves_boundary, keeps_boundaries) {
+                (true, _) => Some(true),
+                (_, true) => Some(false),
+                _ => None,
+            };
+            emit(&coordinator::record_design(context, &run, moves, seams)?)
+        }
+        Command::Design {
+            action:
+                DesignAction::Check {
+                    repo,
+                    policy_ref,
+                    proposed,
+                    emitted,
+                },
+        } => {
+            let discovery = repository::discover(
+                &git::Repository::open(&repo)?,
+                &policy_ref,
+                &[],
+                commands::Query::new(None, Vec::new(), Vec::new())?,
+            )?;
+            let levels = &discovery.policy.architecture;
+            let report = match (proposed, emitted) {
+                (Some(file), _) => haydn_core::architecture::check_proposed(
+                    levels,
+                    &serde_json::from_slice(&std::fs::read(file)?)?,
+                ),
+                (None, Some(file)) => haydn_core::architecture::check_emitted(
+                    levels,
+                    &serde_json::from_slice(&std::fs::read(file)?)?,
+                ),
+                (None, None) => return Err("give --proposed FILE or --emitted FILE".into()),
+            }?;
+            let ok = report.violations.is_empty();
+            emit(&report)?;
+            if ok { Ok(()) } else { std::process::exit(1) }
+        }
+        Command::Coldread { action } => {
+            let (store, run) = match &action {
+                ColdreadAction::Prepare { store, run, .. }
+                | ColdreadAction::Record { store, run, .. }
+                | ColdreadAction::Handoff { store, run, .. }
+                | ColdreadAction::Rule { store, run, .. } => (store.clone(), run.clone()),
+            };
+            let records = run_store(store)?;
+            let context = run_context(&records)?;
+            let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
+            let document = |spec: bool| {
+                if spec {
+                    haydn_core::coldread::Document::Spec
+                } else {
+                    haydn_core::coldread::Document::Ticket
+                }
+            };
+            match action {
+                ColdreadAction::Prepare { spec, file, .. } => {
+                    emit(&coordinator::prepare_cold_read(
+                        context,
+                        &run,
+                        &std::fs::read_to_string(file)?,
+                        document(spec),
+                    )?)
+                }
+                ColdreadAction::Record { file, returned, .. } => {
+                    emit(&coordinator::record_cold_read(
+                        context,
+                        &run,
+                        &std::fs::read_to_string(file)?,
+                        &serde_json::from_slice(&std::fs::read(returned)?)?,
+                    )?)
+                }
+                ColdreadAction::Handoff { spec, file, .. } => {
+                    let handoff = coordinator::cold_read_handoff(
+                        context,
+                        &run,
+                        &std::fs::read_to_string(file)?,
+                        document(spec),
+                    )?;
+                    let ok = handoff.ok;
+                    emit(&handoff)?;
+                    if ok { Ok(()) } else { std::process::exit(1) }
+                }
+                ColdreadAction::Rule {
+                    difference, file, ..
+                } => emit(&coordinator::rule_on_difference(
+                    context,
+                    &run,
+                    &std::fs::read_to_string(file)?,
+                    difference,
+                )?),
+            }
         }
         Command::Glossary {
             action:
