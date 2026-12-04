@@ -29,6 +29,9 @@ MODEL = r"""set -eu
 format=$1
 dir=$(dirname "$0")
 model="$dir/model.txt"
+# A fault is a patch to the repository, and the model lives in Haydn's home:
+# a model the patch adds to the repository is the one the fault changes.
+if [ -f spec/model.txt ]; then model=spec/model.txt; fi
 broken=$(awk '$2 == "broken" { print $1 }' "$model")
 case "$format" in
 junit)
@@ -118,6 +121,18 @@ class FormalCase(ReportCase):
         # Host processes: nothing here needs a container.
         self.env = {**self.env, "PATH": "/usr/bin:/bin"}
 
+    def write(self, name, text):
+        """The lever's files live in the project's home; the run sees them under `.haydn/`."""
+        if name.startswith(".haydn/"):
+            self.fixture.write_home(name[len(".haydn/"):], text)
+        else:
+            super().write(name, text)
+
+    def read(self, name):
+        if name.startswith(".haydn/"):
+            return (self.fixture.home() / name[len(".haydn/"):]).read_text(encoding="utf-8")
+        return super().read(name)
+
     def approved(self, argv):
         """Run `check ARGV`, approving each host process it asks the operator for.
 
@@ -141,12 +156,24 @@ class FormalCase(ReportCase):
         return self.approved(("check", "--store", self.fixture.store, verifier, *extra))[1]
 
     def fault(self, verifier, path, new, name="fault.patch"):
-        text = patch(path, self.read(path), new)
+        if path.startswith(".haydn/"):
+            text = self.added_file("spec/model.txt", new)
+        else:
+            text = patch(path, self.read(path), new)
         (self.folder / name).write_text(text, encoding="utf-8")
         done, _ = self.approved((
             "check", "--store", self.fixture.store, verifier, "--fault",
             str(self.folder / name)))
         return done
+
+    def added_file(self, path, text):
+        """The patch that adds PATH with TEXT, leaving the checkout as it was."""
+        self.write(path, text)
+        self.fixture.git("add", "--", path)
+        added = self.fixture.git("diff", "--cached", "--", path) + "\n"
+        self.fixture.git("rm", "-q", "-f", "--cached", "--", path)
+        (self.fixture.repo / path).unlink()
+        return added
 
     def open(self, toml=None, model=FOUND):
         self.commit(toml or policy(), files=files(model), branch="task/formal")
@@ -212,6 +239,8 @@ class DeclarationTests(FormalCase):
                 self.assertIn(fragment, " ".join(found["diagnostics"]))
                 self.fixture.git("switch", "-q", "main")
                 self.fixture.git("branch", "-q", "-D", "task/formal")
+                # Each declaration is a new project: its policy goes to the home of its own root.
+                self.fixture.git("update-ref", "-d", "refs/heads/main")
 
 
 class StatusTests(FormalCase):
