@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::artifacts::RetentionPolicy;
 use crate::gates::{GateModes, HookPolicy};
 use crate::isolation::{RuntimeReadiness, VerificationPolicy};
-use crate::{Result, cases, catalog, commands, generated, limits};
+use crate::{Result, cases, catalog, commands, generated, limits, reports};
 
 mod workflow;
 pub use workflow::{BoundWorkflow, Stage, Workflow};
@@ -837,6 +837,11 @@ pub struct Binding {
     pub criterion: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_report: Option<Box<cases::Binding>>,
+    /// The report format the verifier's stdout carries (ADR 0069). `check`
+    /// compares its report on the candidate with the one on the run's base
+    /// tree. The declaration is part of the verifier a receipt records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<reports::Binding>,
     /// Set only on the verifier synthesized from a `[[generated]]` declaration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regeneration: Option<Box<generated::Regeneration>>,
@@ -1049,13 +1054,22 @@ impl Binding {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if [self.case_report.is_some(), self.regeneration.is_some()]
-            .into_iter()
-            .filter(|present| *present)
-            .count()
+        if [
+            self.case_report.is_some(),
+            self.report.is_some(),
+            self.regeneration.is_some(),
+        ]
+        .into_iter()
+        .filter(|present| *present)
+        .count()
             > 1
         {
-            return Err("a verifier stdout can declare one report format".into());
+            return Err(format!(
+                "verifier {} declares more than one of case_report, report and regeneration, \
+                 but its stdout carries one report: keep one in [[verifications]] of {POLICY}",
+                self.id
+            )
+            .into());
         }
         if let Some(report) = &self.case_report {
             report.validate()?;
