@@ -108,6 +108,12 @@ class GraphCase(unittest.TestCase):
     # The graph
 
     def graph(self, *argv, check=True):
+        # The fence lets only a leased node's owner finish, fail or retire it.
+        owners = self.__dict__.setdefault("owners", {})
+        if argv[0] == "fire":
+            owners[argv[1]] = argv[argv.index("--agent") + 1]
+        elif argv[0] in ("done", "fail", "retire") and argv[1] in owners and "--agent" not in argv:
+            argv = (*argv, "--agent", owners[argv[1]])
         result = self.fixture.cli("graph", argv[0], "--store", self.fixture.store, "--run", self.run,
                                   *argv[1:], check=False)
         if check:

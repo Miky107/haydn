@@ -618,8 +618,8 @@ pub(super) fn done(
     };
     let seen = Seen::gather(tx, run)?;
     match &run.graph[at].progress {
-        Progress::Fired { lease, .. } => {
-            if let Some(held) = fenced(run, node, "done", lease.as_ref(), agent.as_deref()) {
+        Progress::Fired { .. } => {
+            if let Some(held) = fenced(context, run, &seen, node, "done", agent.as_deref()) {
                 return Ok(held);
             }
         }
@@ -707,9 +707,14 @@ pub(super) fn fail(
     if !text(&reason, 500) {
         return Ok(reject("a failure reason is 1 to 500 printable characters"));
     }
-    if let Progress::Fired { lease, .. } = &run.graph[at].progress
-        && let Some(held) = fenced(run, node, "failure", lease.as_ref(), agent.as_deref())
-    {
+    if let Some(held) = fenced(
+        context,
+        run,
+        &Seen::gather(tx, run)?,
+        node,
+        "failure",
+        agent.as_deref(),
+    ) {
         return Ok(held);
     }
     if !matches!(
@@ -743,6 +748,7 @@ pub(super) fn retire(
     run: &mut Run,
     node: &str,
     reason: String,
+    agent: Option<String>,
 ) -> Result<Response> {
     let at = match node_at(run, node) {
         Ok(at) => at,
@@ -763,6 +769,16 @@ pub(super) fn retire(
             format!("node {node} is done or retired already"),
             Vec::new(),
         ));
+    }
+    if let Some(held) = fenced(
+        context,
+        run,
+        &Seen::gather(tx, run)?,
+        node,
+        "retirement",
+        agent.as_deref(),
+    ) {
+        return Ok(held);
     }
     let waiting = graph::dependents(&run.graph, node);
     if !waiting.is_empty() {
@@ -909,23 +925,32 @@ fn refire(
     }
 }
 
-/// The anti-steal fence: `done` or a failure by an agent that does not hold
-/// the node is refused.
+/// The anti-steal fence: `done`, a failure or a retirement of a node whose
+/// lease is live or in grace is refused unless `--agent` names its owner.
 fn fenced(
+    context: RunContext<'_>,
     run: &Run,
+    seen: &Seen<'_>,
     node: &str,
     what: &str,
-    lease: Option<&Lease>,
     agent: Option<&str>,
 ) -> Option<Response> {
-    let lease = lease?;
-    lease::fence(lease, agent).err().map(|fenced| {
+    let Some(Progress::Fired {
+        lease: Some(lease), ..
+    }) = graph::index_of(&run.graph, node).map(|at| &run.graph[at].progress)
+    else {
+        return None;
+    };
+    let reading = seen
+        .activity
+        .read(&node_subject(node), lease, context.clock.now_ms());
+    lease::fence(&reading, agent).err().map(|fenced| {
         refused(
             run,
             node,
             format!(
-                "node {node} is held by {}, so {what} by {} is refused",
-                fenced.owner, fenced.agent
+                "node {node} is held by {} ({}), so {what} by {} is refused",
+                fenced.owner, reading.label, fenced.agent
             ),
             Vec::new(),
         )
@@ -1215,13 +1240,17 @@ pub(super) fn slot_release(
             format!("the slot of {target} is not held"),
         ));
     };
-    if let Err(fenced) = lease::fence(&lock.lease, agent.as_deref()) {
+    let seen = Seen::gather(tx, run)?;
+    let reading = seen
+        .activity
+        .read(&slot_subject(target), &lock.lease, context.clock.now_ms());
+    if let Err(fenced) = lease::fence(&reading, agent.as_deref()) {
         return Ok(refused(
             run,
             target,
             format!(
-                "the slot of {target} is held by {}, so a release by {} is refused",
-                fenced.owner, fenced.agent
+                "the slot of {target} is held by {} ({}), so a release by {} is refused",
+                fenced.owner, reading.label, fenced.agent
             ),
             Vec::new(),
         ));
@@ -1696,8 +1725,17 @@ pub fn retire_node(
     run_id: &str,
     node: String,
     reason: String,
+    agent: Option<String>,
 ) -> Result<Response> {
-    super::porcelain::submit_now(context, run_id, Input::GraphRetire { node, reason })
+    super::porcelain::submit_now(
+        context,
+        run_id,
+        Input::GraphRetire {
+            node,
+            reason,
+            agent,
+        },
+    )
 }
 
 /// Reclaim one orphaned node or slot (`slot:TARGET`), or every one.

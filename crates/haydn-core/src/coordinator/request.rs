@@ -457,6 +457,9 @@ pub(super) enum Input {
     GraphRetire {
         node: String,
         reason: String,
+        /// A node whose lease is live or in grace is retired by its owner only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     /// Draft an outward write; haydn records it and never publishes it.
     DraftExternal {

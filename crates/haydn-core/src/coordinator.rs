@@ -1791,9 +1791,11 @@ fn submit(
                     Input::SlotRelease { target, agent } => {
                         graph::slot_release(context, tx.as_ref(), &mut run, &target, agent)?
                     }
-                    Input::GraphRetire { node, reason } => {
-                        graph::retire(context, tx.as_ref(), &mut run, &node, reason)?
-                    }
+                    Input::GraphRetire {
+                        node,
+                        reason,
+                        agent,
+                    } => graph::retire(context, tx.as_ref(), &mut run, &node, reason, agent)?,
                     Input::RetireAssignment {
                         assignment_id,
                         reason,

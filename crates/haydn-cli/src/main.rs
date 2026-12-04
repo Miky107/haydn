@@ -1472,6 +1472,10 @@ enum GraphAction {
         store: Option<PathBuf>,
         #[arg(long)]
         run: Option<String>,
+        /// The agent retiring it; a node held by a live or in-grace lease is
+        /// retired by its owner only.
+        #[arg(long)]
+        agent: Option<String>,
         node: String,
         reason: String,
     },
@@ -5294,9 +5298,14 @@ fn run(cli: Cli) -> Result<()> {
                     agent,
                     ..
                 } => emit_transition(&coordinator::fail_node(context, &run, node, reason, agent)?),
-                GraphAction::Retire { node, reason, .. } => {
-                    emit_transition(&coordinator::retire_node(context, &run, node, reason)?)
-                }
+                GraphAction::Retire {
+                    node,
+                    reason,
+                    agent,
+                    ..
+                } => emit_transition(&coordinator::retire_node(
+                    context, &run, node, reason, agent,
+                )?),
                 GraphAction::Rules => Ok(()),
             }
         }

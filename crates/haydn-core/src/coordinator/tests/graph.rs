@@ -47,6 +47,18 @@ fn fire(world: &World, run: &str, node: &str, agent: &str) -> Response {
     )
 }
 
+/// Whoever holds a fired node: the fence lets only it finish, fail or retire the node.
+fn owner(world: &World, run: &str, node: &str) -> Option<String> {
+    match &nodes(world, run)
+        .iter()
+        .find(|found| found.id == node)?
+        .progress
+    {
+        crate::graph::Progress::Fired { agent, .. } => Some(agent.clone()),
+        _ => None,
+    }
+}
+
 fn done(world: &World, run: &str, node: &str) -> Response {
     step(
         world,
@@ -55,7 +67,7 @@ fn done(world: &World, run: &str, node: &str) -> Response {
         Input::GraphDone {
             node: node.into(),
             commit: None,
-            agent: None,
+            agent: owner(world, run, node),
         },
     )
 }
@@ -189,7 +201,7 @@ fn the_concurrency_limit_stops_a_fourth_launch() {
         Input::GraphFail {
             node: "a".into(),
             reason: "the agent gave up".into(),
-            agent: None,
+            agent: owner(&world, &run, "a"),
         },
     );
     assert_eq!(
@@ -270,6 +282,7 @@ fn a_node_with_dependents_is_replaced_not_retired_and_the_replacement_owes_the_s
             Input::GraphRetire {
                 node: node.into(),
                 reason: "not needed".into(),
+                agent: None,
             },
         )
     };
@@ -285,7 +298,7 @@ fn a_node_with_dependents_is_replaced_not_retired_and_the_replacement_owes_the_s
         Input::GraphFail {
             node: "a".into(),
             reason: "wrong approach".into(),
-            agent: None,
+            agent: owner(&world, &run, "a"),
         },
     );
     // Replanning adds a node; it cannot owe less.
@@ -598,6 +611,29 @@ fn only_the_owner_finishes_or_gives_up_a_fired_node() {
         },
     );
     assert!(refusal(&done_by).0.contains("held by a1"));
+    // Leaving --agent out is no way around the fence while the lease is live.
+    let anonymous = step(
+        &world,
+        &run,
+        "fail",
+        Input::GraphFail {
+            node: "a".into(),
+            reason: "stuck".into(),
+            agent: None,
+        },
+    );
+    assert!(refusal(&anonymous).0.contains("refused"));
+    let retired = step(
+        &world,
+        &run,
+        "retire",
+        Input::GraphRetire {
+            node: "a".into(),
+            reason: "no longer needed".into(),
+            agent: None,
+        },
+    );
+    assert!(refusal(&retired).0.contains("retirement by no agent"));
     assert_eq!(changed(&by("a1")).0, crate::graph::State::Failed);
 }
 
@@ -664,6 +700,7 @@ fn the_slot_has_one_holder_and_the_same_lease_rules() {
     assert!(matches!(take("i1").disposition, Disposition::Unchanged(_)));
     assert!(refusal(&take("i2")).0.contains("held by i1"));
     assert!(refusal(&release(Some("i2"))).0.contains("refused"));
+    assert!(refusal(&release(None)).0.contains("refused"));
     // Past grace, a take still waits for a reclaim, which frees the slot.
     world.set_clock(100 * MINUTE);
     assert!(
