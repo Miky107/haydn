@@ -505,7 +505,6 @@ mod tests {
                     },
                     tag: None,
                     hypothesis: None,
-                    source: None,
                 },
             ),
             // Not part of the trail: a detector's note, another run's entry.
@@ -529,7 +528,6 @@ mod tests {
                     attached: Attached::default(),
                     tag: None,
                     hypothesis: None,
-                    source: None,
                 },
             ),
             record(90, Some("r"), Observation::Report),
@@ -643,7 +641,6 @@ mod tests {
                 attached: Attached::default(),
                 tag: None,
                 hypothesis: None,
-                source: None,
             },
         ));
         let text = render(&rows("r", &records, &[]), TrailFormat::Markdown);

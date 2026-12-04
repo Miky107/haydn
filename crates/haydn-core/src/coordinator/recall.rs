@@ -684,6 +684,7 @@ fn note_kind(kind: Option<notes::Kind>) -> Option<&'static str> {
         notes::Kind::Decision => "decision",
         notes::Kind::Trap => "trap",
         notes::Kind::Correction => "correction",
+        notes::Kind::Lesson => "lesson",
     })
 }
 

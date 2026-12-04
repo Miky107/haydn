@@ -1499,7 +1499,6 @@ mod tests {
                 attached: Attached::default(),
                 tag: None,
                 hypothesis: None,
-                source: None,
             }),
         ];
         assert!(unrecorded_choice(&situation, &recorded, reply).allows());
@@ -1515,7 +1514,6 @@ mod tests {
                 attached: Attached::default(),
                 tag: None,
                 hypothesis: None,
-                source: None,
             }),
         ];
         assert!(!unrecorded_choice(&situation, &noted, reply).allows());
@@ -1546,7 +1544,6 @@ mod tests {
                 attached: Attached::default(),
                 tag: None,
                 hypothesis: None,
-                source: None,
             }),
         ];
         assert!(pending_reminders(&answered).iter().all(Verdict::allows));
@@ -1819,7 +1816,6 @@ mod tests {
                 },
                 tag: None,
                 hypothesis: None,
-                source: None,
             },
             Observation::Check {
                 verifier: "unit".to_owned(),
