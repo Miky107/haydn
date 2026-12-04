@@ -1,7 +1,13 @@
 //! Secret redaction for text haydn keeps: command output in receipts,
-//! handoff views and outward-write drafts. Well-known credential shapes are
-//! replaced by `[redacted:<kind>]` and counted; the text around them is
-//! kept. Redacting already redacted text changes nothing.
+//! handoff views, outward-write drafts and every record the store writes
+//! (ADR 0101). Well-known credential shapes, the values of environment
+//! variables named like secrets and a project's own patterns are replaced
+//! by `[redacted:<kind>]` and counted; the text around them is kept.
+//! Redacting already redacted text changes nothing.
+//!
+//! The built-in shapes are the floor. A project's patterns and the
+//! environment values only add to what is found: no rule removes or
+//! softens a built-in finding.
 
 use std::collections::BTreeMap;
 
@@ -27,6 +33,13 @@ pub enum SecretKind {
     /// A high-entropy value assigned to a key named like a secret, token,
     /// password or API key.
     GenericSecret,
+    /// The password of a URL's user information, unless the host is one
+    /// reserved for documentation or testing.
+    UrlPassword,
+    /// The literal value of an environment variable named like a secret.
+    EnvValue,
+    /// A shape a project declared in `[redact] patterns`.
+    Project,
 }
 
 impl SecretKind {
@@ -38,6 +51,9 @@ impl SecretKind {
             Self::BearerToken => "bearer_token",
             Self::PrivateKey => "private_key",
             Self::GenericSecret => "generic_secret",
+            Self::UrlPassword => "url_password",
+            Self::EnvValue => "env_value",
+            Self::Project => "project",
         }
     }
 }
@@ -63,41 +79,169 @@ pub fn merge(counts: &mut Vec<Redaction>, more: Vec<Redaction>) {
     );
 }
 
+/// A project pattern: a prefix and how long the whole token is.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Pattern {
+    /// Names the kind in a finding.
+    pub name: String,
+    /// The ASCII prefix that starts a token.
+    pub prefix: String,
+    /// The fewest characters the token has, prefix included; 16 by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<usize>,
+}
+
+impl Pattern {
+    pub fn check(&self) -> Result<(), String> {
+        let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+        if self.name.is_empty() || !self.name.chars().all(word) {
+            return Err("a redact pattern names its kind with letters, digits, `_` and `-`".into());
+        }
+        if self.prefix.len() < 3 || !self.prefix.chars().all(|c| c.is_ascii_graphic()) {
+            return Err(format!(
+                "redact pattern {}: the prefix has at least 3 printable ASCII characters",
+                self.name
+            ));
+        }
+        Ok(())
+    }
+
+    fn min(&self) -> usize {
+        self.min_length.unwrap_or(16).max(self.prefix.len() + 1)
+    }
+}
+
+/// The project's `[redact]` table (root policy or operator config). Patterns
+/// add kinds; there is no way to name one that removes or softens a
+/// built-in one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RedactPolicy {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patterns: Vec<Pattern>,
+}
+
+/// What is looked for beyond the built-in shapes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rules {
+    /// Literal values, longest first.
+    pub env_values: Vec<String>,
+    pub patterns: Vec<Pattern>,
+}
+
+/// Whether an environment variable's name looks secret: it holds `TOKEN`,
+/// `KEY`, `SECRET`, `PASSWORD`, `PASSWD` or `CREDENTIAL`, in any case.
+pub fn secret_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    ["TOKEN", "KEY", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"]
+        .iter()
+        .any(|word| upper.contains(word))
+}
+
+/// The shortest environment value that counts as a secret.
+const MIN_ENV_VALUE: usize = 8;
+
+impl Rules {
+    /// The values of the variables among `vars` whose names look secret.
+    pub fn from_environment(vars: impl IntoIterator<Item = (String, String)>) -> Self {
+        let mut values: Vec<String> = vars
+            .into_iter()
+            .filter(|(name, value)| secret_name(name) && value.len() >= MIN_ENV_VALUE)
+            .map(|(_, value)| value)
+            .collect();
+        values.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        values.dedup();
+        Self {
+            env_values: values,
+            patterns: Vec::new(),
+        }
+    }
+
+    /// These rules and `patterns` as well.
+    pub fn with_patterns(mut self, patterns: impl IntoIterator<Item = Pattern>) -> Self {
+        for pattern in patterns {
+            if pattern.check().is_ok() && !self.patterns.contains(&pattern) {
+                self.patterns.push(pattern);
+            }
+        }
+        self
+    }
+
+    /// Haydn's own environment, read once.
+    pub fn ambient() -> &'static Rules {
+        static AMBIENT: std::sync::OnceLock<Rules> = std::sync::OnceLock::new();
+        AMBIENT.get_or_init(|| Rules::from_environment(std::env::vars()))
+    }
+}
+
+/// A secret found in text: its kind, the pattern's name for a project
+/// kind, and where it stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub kind: SecretKind,
+    pub name: Option<String>,
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Hit {
+    /// The kind as a finding names it: `github_token`, `project:acme`.
+    pub fn label(&self) -> String {
+        match &self.name {
+            Some(name) => format!("{}:{name}", self.kind.as_str()),
+            None => self.kind.as_str().to_owned(),
+        }
+    }
+}
+
 /// The kinds of secret `text` contains, without changing it.
 pub fn secrets(text: &str) -> Vec<Redaction> {
     redact(text).1
 }
 
 /// `text` with every recognised secret replaced by `[redacted:<kind>]`,
-/// and how many of each kind were replaced.
+/// and how many of each kind were replaced. Haydn's environment applies.
 pub fn redact(text: &str) -> (String, Vec<Redaction>) {
-    let bytes = text.as_bytes();
+    redact_with(text, Rules::ambient())
+}
+
+/// Replace every recognised secret in every string of `value`.
+pub fn scrub_value(value: &mut serde_json::Value) -> Vec<Redaction> {
+    let mut counts = Vec::new();
+    scrub_into(value, &mut counts);
+    counts
+}
+
+fn scrub_into(value: &mut serde_json::Value, counts: &mut Vec<Redaction>) {
+    match value {
+        serde_json::Value::String(text) => {
+            let (clean, found) = redact(text);
+            if !found.is_empty() {
+                *text = clean;
+                merge(counts, found);
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| scrub_into(v, counts)),
+        serde_json::Value::Object(map) => map.values_mut().for_each(|v| scrub_into(v, counts)),
+        _ => {}
+    }
+}
+
+/// `text` with every secret `rules` and the built-in shapes find replaced.
+pub fn redact_with(text: &str, rules: &Rules) -> (String, Vec<Redaction>) {
     let mut out = String::with_capacity(text.len());
     let mut counts: BTreeMap<SecretKind, u32> = BTreeMap::new();
     let mut copied = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        let after_word = i > 0 && word(bytes[i - 1]);
-        let after_key = i > 0 && key_char(bytes[i - 1]);
-        let found = if after_word {
-            None
-        } else {
-            specific(bytes, i).or_else(|| (!after_key).then(|| generic(bytes, i)).flatten())
-        };
-        match found {
-            Some(Found { kind, start, end }) => {
-                // Matches start and end on ASCII bytes, so the slices are
-                // on character boundaries.
-                out.push_str(&text[copied..start]);
-                out.push_str("[redacted:");
-                out.push_str(kind.as_str());
-                out.push(']');
-                *counts.entry(kind).or_default() += 1;
-                copied = end;
-                i = end;
-            }
-            None => i += 1,
-        }
+    for hit in locate(text, rules) {
+        // Hits start and end on ASCII bytes or on a literal's own edges, so
+        // the slices are on character boundaries.
+        out.push_str(&text[copied..hit.start]);
+        out.push_str("[redacted:");
+        out.push_str(hit.kind.as_str());
+        out.push(']');
+        *counts.entry(hit.kind).or_default() += 1;
+        copied = hit.end;
     }
     out.push_str(&text[copied..]);
     let counts = counts
@@ -107,11 +251,130 @@ pub fn redact(text: &str) -> (String, Vec<Redaction>) {
     (out, counts)
 }
 
+/// Every secret in `text`, in order and without overlap. The built-in
+/// shapes are found first and never depend on `rules`; a literal or project
+/// hit that overlaps one is dropped, so rules only add.
+pub fn locate(text: &str, rules: &Rules) -> Vec<Hit> {
+    let bytes = text.as_bytes();
+    let mut hits = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let after_word = i > 0 && word(bytes[i - 1]);
+        let after_key = i > 0 && key_char(bytes[i - 1]);
+        let found = if let Some(found) = url_password(bytes, i) {
+            Some(found)
+        } else if after_word {
+            None
+        } else {
+            specific(bytes, i).or_else(|| (!after_key).then(|| generic(bytes, i)).flatten())
+        };
+        match found {
+            Some(Found { kind, start, end }) => {
+                hits.push(Hit {
+                    kind,
+                    name: None,
+                    start,
+                    end,
+                });
+                i = end.max(i + 1);
+            }
+            None => i += 1,
+        }
+    }
+    let mut more = Vec::new();
+    for value in &rules.env_values {
+        more.extend(text.match_indices(value.as_str()).map(|(start, _)| Hit {
+            kind: SecretKind::EnvValue,
+            name: None,
+            start,
+            end: start + value.len(),
+        }));
+    }
+    for pattern in &rules.patterns {
+        let prefix = pattern.prefix.as_bytes();
+        for (start, _) in text.match_indices(pattern.prefix.as_str()) {
+            if start > 0 && word(bytes[start - 1]) {
+                continue;
+            }
+            let end = run(bytes, start + prefix.len(), |byte| {
+                word(byte) || byte == b'-'
+            });
+            if end - start >= pattern.min() {
+                more.push(Hit {
+                    kind: SecretKind::Project,
+                    name: Some(pattern.name.clone()),
+                    start,
+                    end,
+                });
+            }
+        }
+    }
+    more.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    for hit in more {
+        let clear = hits
+            .iter()
+            .all(|other| hit.end <= other.start || other.end <= hit.start);
+        if clear {
+            hits.push(hit);
+        }
+    }
+    hits.sort_by_key(|hit| (hit.start, hit.end));
+    hits
+}
+
 /// A secret at `start..end`; text before `start` is kept.
 struct Found {
     kind: SecretKind,
     start: usize,
     end: usize,
+}
+
+/// The password of `scheme://user:password@host`, unless `host` is one
+/// reserved for documentation or testing, or the value is a placeholder.
+fn url_password(bytes: &[u8], i: usize) -> Option<Found> {
+    if i == 0 || !bytes[i - 1].is_ascii_alphanumeric() || !starts(bytes, i, b"://") {
+        return None;
+    }
+    let stop = |byte: u8| {
+        byte.is_ascii_whitespace() || matches!(byte, b'/' | b'?' | b'#' | b'"' | b'\'' | b'`')
+    };
+    let from = i + 3;
+    let at = run(bytes, from, |byte| !stop(byte) && byte != b'@');
+    if bytes.get(at) != Some(&b'@') {
+        return None;
+    }
+    let colon = bytes[from..at].iter().position(|&byte| byte == b':')?;
+    let start = from + colon + 1;
+    let password = &bytes[start..at];
+    if password.len() < 3 || b"$%{[<*(".contains(&password[0]) {
+        return None;
+    }
+    let host_end = run(bytes, at + 1, |byte| !stop(byte) && byte != b'@');
+    let host = String::from_utf8_lossy(&bytes[at + 1..host_end]);
+    (!documentation_host(&host)).then_some(Found {
+        kind: SecretKind::UrlPassword,
+        start,
+        end: at,
+    })
+}
+
+/// Whether `host` is reserved for documentation or testing: `example.com`,
+/// `example.org` and `example.net` (RFC 2606), the `.test`, `.example`,
+/// `.invalid` and `.localhost` names, `localhost` (RFC 6761), and what
+/// stands under them.
+pub fn documentation_host(host: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    let host = host.rsplit('@').next().unwrap_or_default();
+    let host = match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    let host = host.trim_end_matches('.');
+    let under = |name: &str| host == name || host.ends_with(&format!(".{name}"));
+    ["example.com", "example.org", "example.net"]
+        .into_iter()
+        .chain(["test", "example", "invalid", "localhost"])
+        .any(under)
 }
 
 fn word(byte: u8) -> bool {
@@ -386,5 +649,126 @@ mod tests {
         );
         let unterminated = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1r";
         assert_eq!(redact(unterminated).0, "[redacted:private_key]");
+    }
+
+    fn synthetic_token() -> String {
+        // Assembled at run time: no source line holds a token.
+        format!("{}{}", "ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6")
+    }
+
+    #[test]
+    fn a_url_password_is_a_secret_unless_the_host_is_for_documentation() {
+        let secret = |url: &str| redact_with(url, &Rules::default()).1;
+        let found = secret("postgres://admin:hunter2hunter2@db.internal.corp:5432/app");
+        assert_eq!(found[0].kind, SecretKind::UrlPassword);
+        assert_eq!(
+            redact_with("see https://u:pw-pw-pw@db.corp/x", &Rules::default()).0,
+            "see https://u:[redacted:url_password]@db.corp/x"
+        );
+        for host in [
+            "api.example.com",
+            "example.org",
+            "a.b.example.net:8080",
+            "svc.test",
+            "box.example",
+            "x.invalid",
+            "localhost:5432",
+            "db.localhost",
+        ] {
+            let url = format!("https://admin:hunter2hunter2@{host}/path");
+            assert!(secret(&url).is_empty(), "{url}");
+        }
+        for host in ["example.com.evil.io", "notexample.com", "testing.dev"] {
+            let url = format!("https://admin:hunter2hunter2@{host}/path");
+            assert!(!secret(&url).is_empty(), "{url}");
+        }
+        for text in [
+            "git@github.com:org/repo.git",
+            "ssh://git@github.com/org/repo",
+            "https://user:${PASSWORD}@host.corp/",
+            "https://user:@host.corp/",
+            "https://user:[redacted:url_password]@host.corp/",
+        ] {
+            assert!(secret(text).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn environment_values_of_secret_names_are_found_literally() {
+        let vars = [
+            ("MY_API_TOKEN", "zq81-literal-value"),
+            ("db_password", "pw-with-spaces ok"),
+            ("Service_Credential", "cred-123456"),
+            ("SHORT_SECRET", "short"),
+            ("EDITOR", "vim-the-long-editor"),
+            ("PASSWD_FILE", "/etc/pw/file"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let rules = Rules::from_environment(vars);
+        assert!(secret_name("x_KeY_y") && !secret_name("EDITOR"));
+        let (text, found) = redact_with(
+            "a zq81-literal-value b pw-with-spaces ok c cred-123456 d short e vim-the-long-editor",
+            &rules,
+        );
+        assert_eq!(
+            text,
+            "a [redacted:env_value] b [redacted:env_value] c [redacted:env_value] d short e vim-the-long-editor"
+        );
+        assert_eq!(found[0].count, 3);
+        assert_eq!(redact_with(&text, &rules).0, text);
+        assert_eq!(rules.env_values.iter().filter(|v| v.len() < 8).count(), 0);
+    }
+
+    #[test]
+    fn project_patterns_add_kinds_and_never_remove_a_built_in_one() {
+        let sample = format!(
+            "{} AKIAIOSFODNN7EXAMPLE Bearer abcdefghijklmnop0123 acme_tok-0123456789abcdef",
+            synthetic_token()
+        );
+        let bare = locate(&sample, &Rules::default());
+        let pattern = |name: &str, prefix: &str, min: Option<usize>| Pattern {
+            name: name.into(),
+            prefix: prefix.into(),
+            min_length: min,
+        };
+        let rules = Rules::default().with_patterns([
+            pattern("acme", "acme_tok-", None),
+            // Patterns that try to cover or shadow built-in shapes.
+            pattern("github_token", "ghp_", Some(10_000)),
+            pattern("shadow", "ghp_", Some(5)),
+            pattern("wide", "AKIA", Some(5)),
+            pattern("bad", "ab", None),
+        ]);
+        let with = locate(&sample, &rules);
+        for hit in &bare {
+            assert!(with.contains(hit), "built-in {hit:?} lost");
+        }
+        assert!(
+            with.iter()
+                .any(|hit| hit.kind == SecretKind::Project && hit.label() == "project:acme")
+        );
+        assert_eq!(with.len(), bare.len() + 1, "{with:?}");
+        assert!(
+            redact_with("acme_tok-0123456789abcdef", &Rules::default())
+                .1
+                .is_empty()
+        );
+        // A policy cannot even spell a removal.
+        assert!(toml::from_str::<RedactPolicy>("allow = [\"ghp_\"]").is_err());
+        assert!(
+            toml::from_str::<RedactPolicy>(
+                "[[patterns]]\nname=\"a\"\nprefix=\"abc_\"\nignore=true"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_json_value_is_scrubbed_in_every_string() {
+        let token = synthetic_token();
+        let mut value = serde_json::json!({"a": [format!("x {token}")], "b": {"c": token}, "n": 1});
+        let counts = scrub_value(&mut value);
+        assert!(!value.to_string().contains(&token));
+        assert_eq!(counts[0].count, 2);
     }
 }
