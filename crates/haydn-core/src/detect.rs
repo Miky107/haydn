@@ -286,7 +286,6 @@ impl Observation {
             Self::Stop => "stop",
             Self::Report => "report",
             Self::Journal { .. } => "journal",
-            Self::Correction { .. } => "correction",
             Self::Check { .. } => "check",
             Self::Hypothesis { .. } => "hypothesis",
             Self::UserTurn { .. } => "user_turn",

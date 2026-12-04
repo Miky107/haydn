@@ -4,9 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::ports::SessionRecord;
 use super::*;
-use crate::detect::{Event, Observation};
 use crate::notes::Correction;
 use crate::reflect::{Facts, Recorded};
 
@@ -56,42 +54,3 @@ pub fn reflect_facts(
     })
 }
 
-/// File that a correction note was written, under the run bound to
-/// `directory`, or the checkout when none is. Nothing is filed, and no
-/// store is made, when there is no store yet. Returns the run it belongs to.
-pub fn record_correction(
-    context: RunContext<'_>,
-    directory: &Path,
-    note: &str,
-    repeats: &[String],
-) -> Result<Option<String>> {
-    if !context.store.exists() {
-        return Ok(None);
-    }
-    let repo = context
-        .repositories
-        .open(directory)
-        .ok()
-        .map(|repository| repository.root().to_string_lossy().into_owned());
-    let run = super::porcelain::current_run(context, directory, None).ok();
-    let tx = context.store.begin()?;
-    tx.save_session_event(&SessionRecord {
-        key: format!(
-            "correction:{}:{note}",
-            run.as_deref().or(repo.as_deref()).unwrap_or_default()
-        ),
-        session: String::new(),
-        run_id: run.clone(),
-        event: Event {
-            observation: Observation::Correction {
-                note: note.to_owned(),
-                repeats: repeats.to_vec(),
-            },
-            repo,
-            tree: None,
-            at_ms: context.clock.now_ms(),
-        },
-    })?;
-    tx.commit()?;
-    Ok(run)
-}

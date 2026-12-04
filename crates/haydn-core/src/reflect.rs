@@ -268,7 +268,7 @@ pub fn extract(facts: &Facts) -> Vec<Candidate> {
 
 fn corrections(facts: &Facts, found: &mut Vec<Candidate>) {
     for record in &facts.events {
-        let Observation::Correction { note, repeats } = &record.event.observation else {
+        let Observation::Correction { note, repeats, .. } = &record.event.observation else {
             continue;
         };
         let held = facts.notes.iter().find(|held| &held.id == note);

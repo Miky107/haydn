@@ -20,6 +20,8 @@ fn correction(key: &str, note: &str, repeats: &[&str]) -> Recorded {
         Observation::Correction {
             note: note.to_owned(),
             repeats: repeats.iter().map(|id| (*id).to_owned()).collect(),
+            doc_rule: None,
+            step: None,
         },
         None,
     )
@@ -55,6 +57,8 @@ fn journal(key: &str, entry: EntryKind, text: &str, tree: &str) -> Recorded {
             instead: None,
             attached: Attached::default(),
             tag: None,
+            hypothesis: None,
+            source: None,
         },
         Some(tree),
     )
