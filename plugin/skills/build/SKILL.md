@@ -18,7 +18,7 @@ Trigger → the skill to load before acting.
 - Claiming nothing uses something, or changing a signature, default or output → `haydn:impact`.
 - A claim about complexity, analyzer findings, tests or coverage cites a recorded `scripts/haydn check VERIFIER` of a declared tool → `haydn:measure`.
 - A runtime value is observed (debugger in batch mode, logpoint, test) and recorded as a `check`, never deduced → `haydn:why`.
-- Two fixes sharing a premise failed: observe the premise next → `haydn:principle-new-fact-per-attempt`.
+- Two fixes sharing a premise failed: observe it next → `haydn:principle-new-fact-per-attempt`.
 - The user corrects you, or a mistake recurs → `haydn:prevent`.
 - A criterion about an endpoint, command or screen, or `no_runner` → `haydn:environment`.
 - You think you are done → `haydn:evaluate`.

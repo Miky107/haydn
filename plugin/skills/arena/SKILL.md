@@ -12,7 +12,7 @@ Done when one arm is the base, integrated, with both rankings and the reason on 
 A fork that running something can settle (a layout, a behavior, a timing) gets a throwaway prototype, not a question and not an arena. Build the variants in a scratch directory outside the repository, with no run, gates or tests, and observe them: output, timings, screenshots. Keep only the decision, then delete the directory:
 
 ```
-$ haydn log --kind decision "chose X" --because "observed ..." --instead "Y"
+scripts/haydn log --kind decision "chose X" --because "observed ..." --instead "Y"
 ```
 
 ## Arena
