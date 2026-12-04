@@ -5,7 +5,9 @@ decision from a fixture run, and `[gates]` modes change what holds.
 """
 
 import json
+import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 import uuid
@@ -57,7 +59,8 @@ class HookTests(unittest.TestCase):
         self.assertEqual(schema_errors(reply, self.schema), [], reply)
         if reply.get("decision") == "block":
             return "hold", reply["reason"]
-        if reply.get("hookSpecificOutput", {}).get("hookEventName") == "SessionStart":
+        if reply.get("hookSpecificOutput", {}).get("hookEventName") in ("SessionStart", "PostToolUse") or (
+                "additionalContext" in reply.get("hookSpecificOutput", {})):
             return "advise", reply["hookSpecificOutput"]["additionalContext"]
         if "hookSpecificOutput" in reply:
             self.assertEqual(reply["hookSpecificOutput"]["permissionDecision"], "deny")
@@ -119,6 +122,9 @@ class HookTests(unittest.TestCase):
         cases = self.cases("claude")
         missing = str(self.fixture.repo.parent / "missing" / "runs.sqlite3")
         for case in cases:
+            # An event that is recorded makes the store; the rest leave it alone.
+            if case.get("records"):
+                continue
             # The repository has no commit yet, so there is nothing to advise.
             expected = "proceed" if case["event"] == "stop" else "silent"
             self.assertEqual(self.hook(case["event"], case["payload"], missing)[0], expected)
@@ -175,6 +181,360 @@ class HookTests(unittest.TestCase):
         self.open(policy(), {"src/.haydn.toml": nested})
         self.assertEqual(self.stop()[0], "hold")
         self.assertNotIn("gate_warnings", self.status())
+
+
+NO_CONTAINERS = {**os.environ, "PATH": "/usr/bin:/bin"}
+ROLES = Path(__file__).parent.parent / "plugin" / "agents"
+
+
+class DetectorTests(unittest.TestCase):
+    """The events hooks record and the detectors that judge them (ADR 0070)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-detect-")
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.fixture = Fixture(folder.name)
+        self.repo = str(self.fixture.repo.resolve())
+        self.session = "session-" + uuid.uuid4().hex[:8]
+        self.calls = 0
+        self.plugin = self.folder / "plugin"
+        for skill in ("build", "review", "haydn"):
+            (self.plugin / "skills" / skill).mkdir(parents=True)
+            (self.plugin / "skills" / skill / "SKILL.md").write_text("---\nname: x\n---\n")
+        self.env = {"CLAUDE_PLUGIN_ROOT": str(self.plugin)}
+
+    # A repository with one commit on `main`, a policy declaring `unit`, and
+    # optionally a task branch with an open run.
+    def commit(self, script="true\n", gates=""):
+        git = self.fixture.git
+        git("symbolic-ref", "HEAD", "refs/heads/main")
+        self.fixture.tree({
+            ".haydn.toml": policy(gates), "CONTRIBUTING.md": "Run /bin/sh test.sh before delivery.\n",
+            "test.sh": script, "src/lib.rs": "fn a() {}\n",
+        })
+        commit = git("commit-tree", git("write-tree"), "-m", "baseline")
+        git("update-ref", "HEAD", commit)
+        git("update-ref", TARGET, commit)
+
+    def open_run(self, branch="task/detect"):
+        # The run's own gates are off, so a stop reaches the detectors.
+        self.commit(gates='[gates]\nverification = "off"\ncriteria = "off"\n')
+        self.fixture.git("switch", "-q", "-c", branch)
+        opened = opening("HEAD")
+        opened["input"]["scope"] = []
+        self.run = self.fixture.request(opened)["run_id"]
+        return self.run
+
+    def hook(self, event, payload, extra=(), env=None):
+        result = self.fixture.cli("hook", event, "--store", self.fixture.store, *extra,
+                                  payload=json.dumps(payload), env={**self.env, **(env or {})})
+        if not result.stdout.strip():
+            return "silent", None
+        reply = json.loads(result.stdout)
+        if reply.get("decision") == "block":
+            return "hold", reply["reason"]
+        if reply == {"continue": True}:
+            return "proceed", None
+        return "advise", reply["hookSpecificOutput"]["additionalContext"]
+
+    def payload(self, name, **fields):
+        self.calls += 1
+        return {"session_id": self.session, "cwd": self.repo, "hook_event_name": name,
+                "tool_use_id": f"call-{self.calls}", **fields}
+
+    def edit(self, path, content="SECRET-CONTENT"):
+        return self.hook("post-tool-use", self.payload(
+            "PostToolUse", tool_name="Edit",
+            tool_input={"file_path": f"{self.repo}/{path}", "old_string": content, "new_string": content}))
+
+    def stop(self, reply="Done.", **fields):
+        return self.hook("stop", self.payload("Stop", stop_hook_active=False,
+                                              last_assistant_message=reply, **fields), ("--skills",))
+
+    def delegate(self, **tool_input):
+        return self.hook("pre-tool-use", self.payload("PreToolUse", tool_name="Agent", tool_input=tool_input))
+
+    def rows(self, kind=None):
+        with sqlite3.connect(self.fixture.store) as database:
+            query = "SELECT session, key, run_id, repo, kind, detail, tree FROM session_events"
+            return database.execute(query + (" WHERE kind=? ORDER BY seq" if kind else " ORDER BY seq"),
+                                    (kind,) if kind else ()).fetchall()
+
+    def check(self, subject, script_exit):
+        """Reserve, approve and run the `unit` check on a tree with a host process."""
+        inspect = request("inspect", run_id=self.run)
+        reserved = self.fixture.request(request(
+            "submit", run_id=self.run, expected_revision=self.fixture.request(inspect)["revision"],
+            input={"kind": "reserve", "verifier": "unit", "subject": subject}))
+        attempt = reserved["attempt_id"]
+        self.fixture.confirm(("approve", "--store", self.fixture.store, "--run", self.run,
+                              "--attempt", attempt), "approve", env=NO_CONTAINERS)
+        launched = json.loads(self.fixture.cli(
+            "coordinator", "--store", self.fixture.store, "--runtime", "process",
+            payload=json.dumps(request("launch", run_id=self.run, attempt_id=attempt)),
+            env=NO_CONTAINERS).stdout)
+        self.assertEqual(launched["disposition"], "launch_claimed", launched)
+        return attempt
+
+    def criterion(self, name, existing=False):
+        revision = self.fixture.request(request("inspect", run_id=self.run))["revision"]
+        reply = self.fixture.request(request(
+            "submit", run_id=self.run, expected_revision=revision,
+            input={"kind": "add_criterion", "criterion_id": name, "statement": f"behavior {name}",
+                   "proof": {"kind": "check", "verifier": "unit"}, "existing_behavior": existing}))
+        self.assertEqual(reply["disposition"], "criterion_recorded", reply)
+
+    # Events
+
+    def test_an_edit_records_its_paths_once_and_never_its_content(self):
+        self.commit()
+        payload = self.payload("PostToolUse", tool_name="Write", tool_input={
+            "file_path": f"{self.repo}/src/lib.rs", "content": "SECRET-CONTENT"})
+        for _ in range(2):
+            self.assertEqual(self.hook("post-tool-use", payload)[0], "silent")
+        [row] = self.rows("edit")
+        self.assertEqual((row[0], row[2], row[3]), (self.session, None, self.repo))
+        self.assertEqual(json.loads(row[5]), {"kind": "edit", "paths": ["src/lib.rs"]})
+        dump = "\n".join(sqlite3.connect(self.fixture.store).iterdump())
+        self.assertNotIn("SECRET-CONTENT", dump)
+        # A path outside the repository is not recorded.
+        outside = self.payload("PostToolUse", tool_name="Edit", tool_input={"file_path": "/tmp/elsewhere.txt"})
+        self.hook("post-tool-use", outside)
+        self.assertEqual(len(self.rows("edit")), 1)
+
+    def test_a_multi_edit_and_a_patch_record_every_path(self):
+        self.commit()
+        patch = "*** Begin Patch\n*** Update File: src/lib.rs\n*** Add File: docs/new.md\n*** End Patch\n"
+        self.hook("post-tool-use", self.payload("PostToolUse", tool_name="apply_patch",
+                                                tool_input={"command": patch}))
+        self.assertEqual(json.loads(self.rows("edit")[0][5])["paths"], ["src/lib.rs", "docs/new.md"])
+
+    def test_a_loaded_skill_is_recorded_by_name(self):
+        self.commit()
+        self.hook("post-tool-use", self.payload("PostToolUse", tool_name="Skill",
+                                                tool_input={"skill": "haydn:build", "args": "SECRET-ARGS"}))
+        [row] = self.rows("skill")
+        self.assertEqual(json.loads(row[5]), {"kind": "skill", "name": "haydn:build"})
+        self.assertNotIn("SECRET-ARGS", json.dumps(self.rows()))
+
+    def test_a_delegated_agent_is_recorded_by_type_without_its_prompt(self):
+        self.commit()
+        self.delegate(subagent_type="Explore", description="look", prompt="SECRET-PROMPT")
+        self.delegate(description="no type", prompt="SECRET-PROMPT")
+        details = [json.loads(row[5]) for row in self.rows("agent")]
+        self.assertEqual(details, [{"kind": "agent", "subagent_type": "Explore"}, {"kind": "agent"}])
+        self.assertNotIn("SECRET-PROMPT", json.dumps(self.rows()))
+
+    def test_a_stop_is_recorded_with_the_tree_and_never_the_reply(self):
+        self.commit()
+        self.edit("src/lib.rs")
+        self.assertEqual(self.stop("SECRET-REPLY")[0], "proceed")
+        [row] = self.rows("stop")
+        self.assertEqual(row[6], self.fixture.git("rev-parse", "HEAD^{tree}"))
+        self.assertNotIn("SECRET-REPLY", json.dumps(self.rows()))
+
+    def test_a_subagent_stop_is_not_recorded_or_judged(self):
+        self.commit()
+        self.edit("src/lib.rs")
+        self.hook("stop", self.payload("SubagentStop", stop_hook_active=False, agent_id="a1",
+                                       last_assistant_message="Used haydn:build."), ("--skills",))
+        self.assertEqual(self.rows("stop"), [])
+
+    def test_a_report_records_the_tree_it_was_produced_for(self):
+        self.open_run()
+        self.fixture.cli("report", "--store", self.fixture.store)
+        [row] = self.rows("report")
+        self.assertEqual((row[0], row[2]), ("", self.run))
+        self.assertEqual(row[6], self.fixture.git("rev-parse", "HEAD^{tree}"))
+
+    def test_recording_never_fails_the_host(self):
+        self.commit()
+        blocked = self.folder / "file"
+        blocked.write_text("not a directory")
+        for store in (blocked / "runs.sqlite3", self.folder / "missing" / "dir" / "store"):
+            result = self.fixture.cli("hook", "post-tool-use", "--store", store, check=False,
+                                      payload=json.dumps(self.payload("PostToolUse", tool_name="Edit",
+                                                         tool_input={"file_path": f"{self.repo}/a.rs"})))
+            self.assertEqual((result.returncode, result.stdout.strip()), (0, ""), result.stderr)
+        result = self.fixture.cli("hook", "post-tool-use", "--store", self.fixture.store,
+                                  payload="not json", check=False)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, ""), result.stderr)
+
+    # Detectors
+
+    def test_edits_to_two_files_without_a_run_ask_for_one_once(self):
+        self.commit()
+        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+        decision, text = self.edit("README.md")
+        self.assertEqual(decision, "advise")
+        self.assertIn("haydn start", text)
+        self.assertIn("haydn criterion add", text)
+        self.assertEqual(self.edit("docs/more.md")[0], "silent")
+
+    def test_edits_under_a_run_or_outside_a_repository_do_not_ask_for_one(self):
+        self.open_run()
+        self.assertEqual([self.edit("src/lib.rs")[0], self.edit("README.md")[0]], ["silent", "silent"])
+        elsewhere = self.folder / "plain"
+        elsewhere.mkdir()
+        for name in ("a.txt", "b.txt"):
+            payload = self.payload("PostToolUse", cwd=str(elsewhere), tool_name="Edit",
+                                   tool_input={"file_path": str(elsewhere / name)})
+            self.assertEqual(self.hook("post-tool-use", payload)[0], "silent")
+
+    def test_a_policy_that_turns_hooks_off_keeps_the_detector_quiet(self):
+        self.commit()
+        self.fixture.tree({".haydn.toml": policy("[hooks]\nenabled = false\n")})
+        git = self.fixture.git
+        git("update-ref", "HEAD", git("commit-tree", git("write-tree"), "-p", "HEAD", "-m", "off"))
+        self.edit("src/lib.rs")
+        self.assertEqual(self.edit("README.md")[0], "silent")
+
+    def test_a_third_edit_after_two_failures_with_edits_between_attacks_the_premise(self):
+        self.open_run()
+        self.criterion("C1")
+        # Failing script: the check fails every time.
+        self.fixture.tree({"test.sh": "exit 1\n"})
+        failing = self.fixture.git("write-tree")
+        first = self.check(failing, 1)
+        self.edit("src/lib.rs")
+        second_tree = self.fixture.tree({"src/lib.rs": "fn b() {}\n"})
+        second = self.check(second_tree, 1)
+        decision, text = self.edit("src/lib.rs")
+        self.assertEqual(decision, "advise")
+        self.assertIn(first, text)
+        self.assertIn(second, text)
+        self.assertIn("C1", text)
+        self.assertIn("assumed", text)
+        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+
+    def test_one_failure_or_edits_that_all_follow_it_do_not_attack_the_premise(self):
+        self.open_run()
+        self.criterion("C1")
+        self.fixture.tree({"test.sh": "exit 1\n"})
+        self.check(self.fixture.git("write-tree"), 1)
+        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+
+    def met_run(self):
+        """A run whose only criterion is met on the candidate, with no evaluation."""
+        self.open_run()
+        self.criterion("C1", existing=True)
+        self.check(self.fixture.git("rev-parse", "HEAD^{tree}"), 0)
+        self.fixture.cli("report", "--store", self.fixture.store)
+
+    def test_a_stop_with_every_criterion_met_and_no_evaluation_holds_once(self):
+        self.met_run()
+        self.edit("src/lib.rs")
+        decision, reason = self.stop()
+        self.assertEqual(decision, "hold", reason)
+        self.assertIn("haydn evaluate prepare --run " + self.run, reason)
+        self.assertIn("haydn-evaluator", reason)
+        self.assertEqual(self.stop()[0], "proceed")
+
+    def test_a_stop_without_a_report_for_the_current_tree_holds_once(self):
+        self.open_run()
+        self.criterion("C1")
+        (self.fixture.repo / "src" / "lib.rs").write_text("fn changed() {}\n")
+        decision, reason = self.stop()
+        self.assertEqual(decision, "hold", reason)
+        self.assertIn("haydn report --run " + self.run, reason)
+        self.assertEqual(self.stop()[0], "proceed")
+
+    def test_a_report_for_the_current_tree_lets_a_stop_through(self):
+        self.open_run()
+        self.criterion("C1")
+        (self.fixture.repo / "src" / "lib.rs").write_text("fn changed() {}\n")
+        self.fixture.cli("report", "--store", self.fixture.store)
+        self.assertEqual(self.stop()[0], "proceed")
+        (self.fixture.repo / "src" / "lib.rs").write_text("fn changed_again() {}\n")
+        self.assertEqual(self.stop()[0], "hold")
+
+    def test_a_reply_citing_a_skill_never_loaded_holds_once_and_lists_it(self):
+        self.commit()
+        self.edit("src/lib.rs")
+        reply = "I followed `haydn:build` and haydn-review; see crates/haydn-core and haydn-nothing."
+        decision, reason = self.stop(reply)
+        self.assertEqual(decision, "hold", reason)
+        self.assertIn("`haydn:build`", reason)
+        self.assertIn("`haydn-review`", reason)
+        self.assertNotIn("haydn-core", reason)
+        self.assertNotIn("haydn-nothing", reason)
+        self.assertEqual(self.stop(reply)[0], "proceed")
+
+    def test_a_loaded_skill_may_be_cited_under_either_spelling(self):
+        self.commit()
+        self.hook("post-tool-use", self.payload("PostToolUse", tool_name="Skill",
+                                                tool_input={"skill": "haydn:build"}))
+        self.hook("post-tool-use", self.payload("PostToolUse", tool_name="Skill",
+                                                tool_input={"skill": "review"}))
+        self.assertEqual(self.stop("I used haydn-build and haydn:review.")[0], "proceed")
+
+    def test_without_the_skills_flag_nothing_is_said_about_skills(self):
+        self.commit()
+        self.edit("src/lib.rs")
+        decision, _ = self.hook("stop", self.payload("Stop", stop_hook_active=False,
+                                                     last_assistant_message="Used haydn:build."))
+        self.assertEqual(decision, "proceed")
+
+    def test_a_delegation_without_a_haydn_role_under_a_run_names_the_role(self):
+        self.open_run()
+        decision, text = self.delegate(subagent_type="general-purpose", description="Review the diff")
+        self.assertEqual(decision, "advise")
+        self.assertIn("`haydn-reviewer`", text)
+        self.assertEqual(self.delegate(description="Fix the parser")[1].count("`haydn-implementer`"), 1)
+        self.assertEqual(self.delegate(subagent_type="haydn-reviewer", description="Review")[0], "silent")
+        self.assertEqual(self.delegate(subagent_type="Explore", description="Find")[0], "silent")
+        for role in ("haydn-reviewer", "haydn-implementer", "haydn-investigator",
+                     "haydn-designer", "haydn-evaluator", "haydn-adversary"):
+            self.assertTrue((ROLES / f"{role.removeprefix('haydn-')}.md").is_file(), role)
+
+    def test_a_delegation_without_a_run_is_not_judged(self):
+        self.commit()
+        self.assertEqual(self.delegate(description="Review the diff")[0], "silent")
+
+    def test_an_unrecorded_choice_reminds_at_the_next_hook_and_never_holds(self):
+        self.commit()
+        self.edit("src/lib.rs")
+        self.assertEqual(self.stop("I chose the smaller option.")[0], "proceed")
+        decision, text = self.edit("src/lib.rs")
+        self.assertEqual(decision, "advise")
+        self.assertIn("haydn assumption add", text)
+        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+
+    def test_a_recorded_assumption_answers_the_choice_and_the_report_lists_it(self):
+        self.open_run()
+        self.edit("src/lib.rs")
+        added = json.loads(self.fixture.cli(
+            "assumption", "add", "keep the old flag", "--because", "callers still use it",
+            "--instead", "remove it", "--store", self.fixture.store).stdout)
+        self.assertEqual((added["filed_under"], added["run_id"]), ("run", self.run))
+        self.assertEqual(self.stop("I chose to keep the old flag.")[0], "proceed")
+        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+        report = self.fixture.cli("report", "--store", self.fixture.store).stdout
+        self.assertIn("## Decided without asking", report)
+        self.assertIn("- keep the old flag — because callers still use it. Instead of: remove it.", report)
+
+    def test_an_assumption_without_a_run_is_filed_under_the_checkout(self):
+        self.commit()
+        added = json.loads(self.fixture.cli(
+            "assumption", "add", "UTC", "--because", "the data has no zone",
+            "--store", self.fixture.store).stdout)
+        self.assertEqual((added["filed_under"], added["run_id"]), ("checkout", None))
+        self.edit("src/lib.rs")
+        self.assertEqual(self.stop("I assumed UTC.")[0], "proceed")
+        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+
+    def test_a_session_start_after_a_stop_delivers_the_reminder_once(self):
+        self.commit()
+        self.edit("src/lib.rs")
+        self.stop("We decided to keep it.")
+        start = {"session_id": self.session, "cwd": self.repo, "hook_event_name": "SessionStart", "source": "resume"}
+        decision, text = self.hook("session-start", start)
+        self.assertEqual(decision, "advise")
+        self.assertIn("haydn assumption add", text)
+        self.assertNotIn("haydn assumption add", self.hook("session-start", start)[1] or "")
 
 
 if __name__ == "__main__":

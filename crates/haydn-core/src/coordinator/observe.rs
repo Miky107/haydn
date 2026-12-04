@@ -22,6 +22,9 @@ use crate::worktree::Checkout;
 
 /// Unbound observations older than this are forgotten.
 const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// An assumption recorded this long before a session's first event still
+/// counts for the session: a choice is often recorded before the first edit.
+const LOOKBACK_MS: u64 = 60 * 60 * 1000;
 /// Hook deliveries of one event closer together than this are one event
 /// when the host names no identifier.
 const WINDOW_MS: u64 = 2_000;
@@ -48,7 +51,7 @@ pub enum Observed {
     Skill(String),
     /// An agent is about to be delegated work.
     Delegate {
-        agent_type: Option<String>,
+        subagent_type: Option<String>,
         description: String,
     },
     /// The agent claims to be done.
@@ -221,7 +224,7 @@ fn session_events(
         .filter(|record| {
             record.session == session
                 || !matches!(record.event.observation, Observation::Assumption { .. })
-                || record.event.at_ms >= since
+                || record.event.at_ms.saturating_add(LOOKBACK_MS) >= since
         })
         .map(|record| record.event)
         .collect())
@@ -279,10 +282,10 @@ pub(super) fn observe(
             call("skill", name),
             Observation::Skill { name: name.clone() },
         ),
-        Observed::Delegate { agent_type, .. } => (
-            call("agent", agent_type.as_deref().unwrap_or_default()),
+        Observed::Delegate { subagent_type, .. } => (
+            call("agent", subagent_type.as_deref().unwrap_or_default()),
             Observation::Agent {
-                agent_type: agent_type.clone(),
+                subagent_type: subagent_type.clone(),
             },
         ),
         Observed::Stopped { .. } => (
@@ -322,13 +325,17 @@ pub(super) fn observe(
     let mut verdicts = match observed {
         Observed::Edited(_) => detect::after_edit(&situation, &events),
         Observed::Delegate {
-            agent_type,
+            subagent_type,
             description,
         } => vec![detect::generic_delegate(
             &situation,
-            agent_type.as_deref(),
+            subagent_type.as_deref(),
             description,
         )],
+        // A run whose policy does not hold stops holds none here either.
+        Observed::Stopped { .. } if place.run.as_ref().is_some_and(|run| !run.hooks.stop) => {
+            Vec::new()
+        }
         Observed::Stopped { reply } => {
             let shipped = (observer.shipped_skills)();
             detect::at_stop(&situation, &events, reply.as_deref(), shipped.as_deref())

@@ -86,7 +86,7 @@ pub struct ToolInput {
     skill: Option<String>,
     /// The kind of agent an `Agent` call launches.
     #[serde(default)]
-    agent_type: Option<String>,
+    subagent_type: Option<String>,
     #[serde(default)]
     description: Option<String>,
 }
@@ -146,7 +146,7 @@ impl HookInput {
             }
             "Agent" | "Task" if !after => {
                 return Some(HookEvent::Observe(Observed::Delegate {
-                    agent_type: input.agent_type.clone(),
+                    subagent_type: input.subagent_type.clone(),
                     description: input.description.clone().unwrap_or_default(),
                 }));
             }

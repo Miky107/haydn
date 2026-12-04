@@ -15,5 +15,14 @@
   {"name": "session starts", "event": "session-start", "expect": "advise",
    "payload": {"cwd": "$REPO", "hook_event_name": "SessionStart", "session_id": "ses_1", "source": "startup"}},
   {"name": "session continues after a compaction", "event": "session-start", "expect": "advise",
-   "payload": {"cwd": "$REPO", "hook_event_name": "SessionStart", "session_id": "ses_1", "source": "compact"}}
+   "payload": {"cwd": "$REPO", "hook_event_name": "SessionStart", "session_id": "ses_1", "source": "compact"}},
+  {"name": "a finished edit is recorded", "records": true, "event": "post-tool-use", "expect": "silent",
+   "payload": {"cwd": "$REPO", "hook_event_name": "PostToolUse", "session_id": "oc-1", "tool_name": "Edit",
+               "tool_use_id": "p1", "tool_input": {"file_path": "src/lib.rs"}}},
+  {"name": "a skill load is recorded", "records": true, "event": "post-tool-use", "expect": "silent",
+   "payload": {"cwd": "$REPO", "hook_event_name": "PostToolUse", "session_id": "oc-1", "tool_name": "Skill",
+               "tool_use_id": "p2", "tool_input": {"skill": "haydn-build"}}},
+  {"name": "a delegated agent is recorded", "records": true, "event": "pre-tool-use", "expect": "silent",
+   "payload": {"cwd": "$REPO", "hook_event_name": "PreToolUse", "session_id": "oc-1", "tool_name": "Agent",
+               "tool_use_id": "p3", "tool_input": {"subagent_type": "explore", "description": "look"}}}
 ]

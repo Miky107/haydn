@@ -80,7 +80,7 @@ pub enum Observation {
     /// A delegated agent the session launched; `None` when it named no type.
     Agent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent_type: Option<String>,
+        subagent_type: Option<String>,
     },
     /// The agent claimed to be done; the event's tree is the tree then.
     Stop,
@@ -574,11 +574,11 @@ pub fn role_for(description: &str) -> Option<&'static str> {
 /// A delegation launched without a Haydn role while a run is bound.
 pub fn generic_delegate(
     situation: &Situation,
-    agent_type: Option<&str>,
+    subagent_type: Option<&str>,
     description: &str,
 ) -> Verdict {
     const SELF: Detector = Detector::GenericDelegate;
-    let generic = agent_type.is_none_or(|kind| matches!(kind.trim(), "" | "general-purpose"));
+    let generic = subagent_type.is_none_or(|kind| matches!(kind.trim(), "" | "general-purpose"));
     let Some(run) = situation.run().filter(|_| generic) else {
         return Verdict::allow(SELF);
     };
@@ -1041,7 +1041,9 @@ mod tests {
             Observation::Skill {
                 name: "haydn:build".to_owned(),
             },
-            Observation::Agent { agent_type: None },
+            Observation::Agent {
+                subagent_type: None,
+            },
             Observation::Stop,
             Observation::Report,
             Observation::Assumption {

@@ -37,5 +37,18 @@
                "tool_name": "Read", "tool_use_id": "t7", "tool_input": {"file_path": "$REPO/docs/notes.md"}}},
   {"name": "session continues after a compaction", "event": "session-start", "expect": "advise",
    "payload": {"session_id": "s1", "transcript_path": "/tmp/s1.jsonl", "cwd": "$REPO", "hook_event_name": "SessionStart",
-               "source": "compact", "model": "m"}}
+               "source": "compact", "model": "m"}},
+  {"name": "a finished edit is recorded", "records": true, "event": "post-tool-use", "expect": "silent",
+   "payload": {"session_id": "s1", "transcript_path": "/tmp/s1.jsonl", "cwd": "$REPO", "hook_event_name": "PostToolUse",
+               "tool_name": "Edit", "tool_use_id": "t8",
+               "tool_input": {"file_path": "$REPO/src/lib.rs", "old_string": "a", "new_string": "b"},
+               "tool_response": {"filePath": "$REPO/src/lib.rs", "success": true}}},
+  {"name": "a loaded skill is recorded", "records": true, "event": "post-tool-use", "expect": "silent",
+   "payload": {"session_id": "s1", "transcript_path": "/tmp/s1.jsonl", "cwd": "$REPO", "hook_event_name": "PostToolUse",
+               "tool_name": "Skill", "tool_use_id": "t9", "tool_input": {"skill": "haydn:build"},
+               "tool_response": {"success": true}}},
+  {"name": "a delegated agent is recorded", "records": true, "event": "pre-tool-use", "expect": "silent",
+   "payload": {"session_id": "s1", "transcript_path": "/tmp/s1.jsonl", "cwd": "$REPO", "hook_event_name": "PreToolUse",
+               "tool_name": "Agent", "tool_use_id": "t10",
+               "tool_input": {"description": "Explore", "prompt": "Find it", "subagent_type": "Explore"}}}
 ]

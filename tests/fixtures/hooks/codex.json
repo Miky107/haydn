@@ -18,5 +18,10 @@
                "model": "m", "tool_name": "Bash", "tool_use_id": "c3", "tool_input": {"command": "git push origin HEAD"}}},
   {"name": "session starts", "event": "session-start", "expect": "advise",
    "payload": {"session_id": "s1", "transcript_path": null, "cwd": "$REPO", "hook_event_name": "SessionStart",
-               "model": "m", "permission_mode": "default", "source": "startup"}}
+               "model": "m", "permission_mode": "default", "source": "startup"}},
+  {"name": "a finished patch is recorded", "records": true, "event": "post-tool-use", "expect": "silent",
+   "payload": {"session_id": "s1", "turn_id": "u1", "transcript_path": null, "cwd": "$REPO", "hook_event_name": "PostToolUse",
+               "model": "m", "tool_name": "apply_patch", "tool_use_id": "c4",
+               "tool_input": {"command": "*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-a\n+b\n*** End Patch\n"},
+               "tool_response": {"success": true}}}
 ]
