@@ -47,24 +47,16 @@ impl Default for Policy {
 
 // ---------------------------------------------------------------- ids
 
-/// A note's text as it is compared: lowercase, whitespace collapsed, no
-/// final full stop. The same rule the operator's memory and research-first
-/// compare lessons with, so one text is one note everywhere.
-pub fn normalize(text: &str) -> String {
-    let lowered = text.to_lowercase();
-    let words: Vec<&str> = lowered.split_whitespace().collect();
-    words.join(" ").trim_end_matches('.').to_owned()
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The id of a note: the sha256 of its normalized text and its sorted,
+/// The id of a note: the sha256 of its text, normalized as the operator's
+/// memory normalizes a lesson, and its sorted,
 /// distinct locus paths. Recording the same note again gives the same id.
 pub fn note_id(text: &str, locus: &[String]) -> String {
     let paths: BTreeSet<&str> = locus.iter().map(String::as_str).collect();
-    let mut input = normalize(text);
+    let mut input = crate::operator::normalize(text);
     for path in paths {
         input.push('\n');
         input.push_str(path);
