@@ -386,6 +386,56 @@ pub fn median(history: &[CommitFiles], kind: Option<&str>, thresholds: &Threshol
     }
 }
 
+/// What `haydn quality coupling PATH` prints.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct Partners {
+    pub schema_version: u32,
+    pub path: String,
+    pub reference: String,
+    /// Commits counted after the bulk filter, and commits dropped by it.
+    pub commits: usize,
+    pub bulk_skipped: usize,
+    /// Commits in which the path changed.
+    pub changes: u32,
+    pub partners: Vec<PartnerLine>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct PartnerLine {
+    #[serde(flatten)]
+    pub partner: Partner,
+    /// Support and confidence both reach the policy's thresholds.
+    pub strong: bool,
+}
+
+/// The partners of `path`, at most `limit`, strongest first.
+pub fn partners_of(
+    coupling: &Coupling,
+    path: &str,
+    reference: &str,
+    thresholds: &Thresholds,
+    limit: usize,
+) -> Partners {
+    let floor = f64::from(thresholds.min_confidence_milli) / 1000.0;
+    Partners {
+        schema_version: 1,
+        path: path.to_owned(),
+        reference: reference.to_owned(),
+        commits: coupling.commits,
+        bulk_skipped: coupling.bulk_skipped,
+        changes: coupling.changes_of(path),
+        partners: coupling
+            .partners(path, 1)
+            .into_iter()
+            .take(limit)
+            .map(|partner| PartnerLine {
+                strong: partner.support >= thresholds.min_support && partner.confidence >= floor,
+                partner,
+            })
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

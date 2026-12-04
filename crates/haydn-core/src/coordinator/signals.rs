@@ -104,14 +104,28 @@ pub fn signals_for_run(
             .map(str::to_owned)
             .ok_or("nothing was checked in this run yet; name the candidate with --candidate")?,
     };
+    // The commits that make the change are named by the caller, or are
+    // HEAD's when HEAD holds the checked tree.
+    let head = repository
+        .tree("HEAD")
+        .is_ok_and(|head| head == tree)
+        .then_some("HEAD");
     of_subject(
         records.as_ref(),
         repository.as_ref(),
         &run,
         &tree,
         base_ref,
-        candidate_ref,
+        candidate_ref.or(head),
     )
+}
+
+/// The `[design]` thresholds a run was opened with.
+pub fn design_policy(context: RunContext<'_>, run_id: &str) -> Result<crate::signals::Policy> {
+    let records = context.store.read()?;
+    Ok(load_run(records.as_ref(), run_id)?
+        .ok_or("unknown run")?
+        .design)
 }
 
 /// `haydn quality signals` without a run: git facts only, default thresholds.

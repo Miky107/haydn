@@ -178,7 +178,7 @@ pub use runs::{
 pub use scope::revise_scope;
 use scope::{ScopeRevision, apply_scope_change, in_scope, scope_exclusions};
 pub use scope_review::{ChangeGroup, GroupingRequest, ScopeReviewPacket, scope_review};
-pub use signals::{signals_for_run, signals_standalone};
+pub use signals::{design_policy, signals_for_run, signals_standalone};
 use standing::StandingApproval;
 pub use standing::{Revocation, revoke_standing};
 pub use status::{NextAction, StatusReport, status};

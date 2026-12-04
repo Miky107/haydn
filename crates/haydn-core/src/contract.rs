@@ -28,7 +28,7 @@ pub const SCHEMAS: [(&str, &str); 4] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 78] = [
+pub const OUTPUTS: [(&str, &str); 84] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("validate-review-output", "validate-review"),
@@ -110,6 +110,12 @@ pub const OUTPUTS: [(&str, &str); 78] = [
     ("external-approvals-output", "external approvals"),
     ("doctor-output", "doctor"),
     ("text-check-output", "text check"),
+    ("quality-signals-output", "quality signals"),
+    ("quality-coupling-output", "quality coupling"),
+    ("taste-judge-prepare-output", "taste judge prepare"),
+    ("taste-judge-record-output", "taste judge record"),
+    ("taste-calibrate-output", "taste calibrate"),
+    ("taste-promote-output", "taste promote"),
 ];
 
 /// The commands whose concise result has its own schema, `NAME-summary`,
@@ -220,6 +226,12 @@ pub fn schema(name: &str) -> Result<Schema> {
         "external-approvals-output" => output::<coordinator::Response>(),
         "doctor-output" => output::<crate::doctor::DoctorReport>(),
         "text-check-output" => output::<crate::outbound::TextReport>(),
+        "quality-signals-output" => output::<crate::signals::Signals>(),
+        "quality-coupling-output" => output::<crate::coupling::Partners>(),
+        "taste-judge-prepare-output" => output::<coordinator::JudoPackets>(),
+        "taste-judge-record-output" => output::<coordinator::Response>(),
+        "taste-calibrate-output" => output::<crate::taste::Calibrate>(),
+        "taste-promote-output" => output::<Vec<crate::taste::Promoted>>(),
         _ => return Err(format!("unknown schema {name}; see haydn version").into()),
     })
 }

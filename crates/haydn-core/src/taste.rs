@@ -648,6 +648,91 @@ pub fn standing(
     }
 }
 
+// -------------------------------------------------------- what commands print
+
+/// One side of a pair as a judge reads it: where it lives and a window of
+/// the code there.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct Shown {
+    pub reference: String,
+    /// A few lines around the reference; `None` when the commit or the path
+    /// is not in this repository.
+    pub text: Option<String>,
+}
+
+/// One corpus pair in one order, for `haydn taste calibrate`. The recorded
+/// verdict and reason are never in it.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct PairPacket {
+    pub entry: String,
+    pub order: Order,
+    pub principle: String,
+    pub question: String,
+    pub first: Shown,
+    pub second: Shown,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct CalibrationPackets {
+    pub schema_version: u32,
+    pub judge: String,
+    pub standard_version: u32,
+    pub entries: usize,
+    /// The fewest entries the project's policy asks for.
+    pub minimum_entries: usize,
+    pub instructions: String,
+    pub packets: Vec<PairPacket>,
+    /// Entries whose code this repository cannot show, and are left out.
+    pub unavailable: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct CalibrationResult {
+    pub schema_version: u32,
+    pub scored: Scored,
+    pub standing: Standing,
+}
+
+/// What `haydn taste calibrate` prints: the packets to judge, then, given
+/// the verdicts, the score.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum Calibrate {
+    Packets(CalibrationPackets),
+    Scored(CalibrationResult),
+}
+
+/// Globs that say where a change happened: one directory glob for each
+/// directory a path is in, the path itself for a file at the top. More than
+/// sixteen collapse to the top-level directories.
+pub fn globs_for(paths: &[String]) -> Vec<String> {
+    let glob = |path: &str, depth: usize| -> String {
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts.len() <= 1 {
+            return path.to_owned();
+        }
+        let keep = depth.min(parts.len() - 1);
+        format!("{}/**", parts[..keep].join("/"))
+    };
+    let all = |depth: usize| -> Vec<String> {
+        paths
+            .iter()
+            .map(|path| {
+                let parts: Vec<&str> = path.split('/').collect();
+                if depth == usize::MAX && parts.len() > 1 {
+                    format!("{}/**", parts[..parts.len() - 1].join("/"))
+                } else {
+                    glob(path, depth)
+                }
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    };
+    let exact = all(usize::MAX);
+    if exact.len() <= GLOBS { exact } else { all(1) }
+}
+
 // -------------------------------------------------------------- promotion
 
 /// The words of an entry's reason with paths, identifiers, numbers and
@@ -906,6 +991,16 @@ mod tests {
         let mut bad = base;
         bad.applies.kinds = vec!["chore".into()];
         assert!(Entry::new(&standard, bad).is_err());
+    }
+
+    #[test]
+    fn globs_say_where_a_change_happened() {
+        assert_eq!(
+            globs_for(&["core/a/x.rs".into(), "core/a/y.rs".into(), "README.md".into()]),
+            vec!["README.md".to_owned(), "core/a/**".to_owned()]
+        );
+        let many: Vec<String> = (0..20).map(|n| format!("top/d{n}/f")).collect();
+        assert_eq!(globs_for(&many), vec!["top/**".to_owned()]);
     }
 
     #[test]
