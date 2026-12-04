@@ -40,6 +40,7 @@ mod properties;
 mod publish;
 mod recall;
 mod receipt;
+mod reflect;
 mod report_gate;
 mod request;
 mod response;
@@ -164,6 +165,7 @@ pub use recall::{
 };
 pub use receipt::Outcome;
 use receipt::Receipt;
+pub use reflect::{record_correction, reflect_facts};
 pub use report_gate::{
     DebtLine, FaultOrigin, Section as ReportSection, SectionOutcome, WaivedLine, base_needed,
     compare_report, declares_report, qualify_instrument, section as report_section, waive_debt,
