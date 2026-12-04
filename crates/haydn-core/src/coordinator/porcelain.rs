@@ -419,7 +419,10 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
     let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
     let mut out = String::new();
     let Some(subject) = super::unmet::latest_subject(&run).map(str::to_owned) else {
-        return Ok("Nothing was checked in this run yet.\n".to_owned());
+        return Ok(format!(
+            "Nothing was checked in this run yet.\n{}",
+            super::observe::decided_without_asking(records.as_ref(), &run.id)?
+        ));
     };
     let short = |tree: &str| tree.chars().take(12).collect::<String>();
     out.push_str(&super::report_gate::improved_text(&run, &subject));
@@ -519,6 +522,10 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
             )?;
         }
     }
+    out.push_str(&super::observe::decided_without_asking(
+        records.as_ref(),
+        &run.id,
+    )?);
     if super::unmet::delivered(&run) {
         writeln!(out, "\nDelivery of this tree is recorded.")?;
     }

@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use super::observe::{self, Observed, Observer};
 use super::ports::{Clock, RunnerOptions};
 use super::shell::{commits_or_pushes, destructive};
 use super::status::{Actor, handoff_advice, next_action};
@@ -19,8 +20,16 @@ const COMPACTION_DEBOUNCE_MS: u64 = 5_000;
 /// A host hook event, reduced to what a decision needs.
 pub enum HookEvent {
     /// The agent is about to stop; `active` when a stop hook already
-    /// held it once in this turn.
-    Stop { active: bool },
+    /// held it once in this turn. `delegated` is a delegated agent's stop,
+    /// whose reply is a report to its caller, and `reply` is the reply
+    /// text the host passed, which is read and never kept.
+    Stop {
+        active: bool,
+        delegated: bool,
+        reply: Option<String>,
+    },
+    /// Something to record and judge, not to enforce (ADR 0070).
+    Observe(Observed),
     /// A tool is about to write these absolute paths.
     Edit { paths: Vec<PathBuf> },
     /// A tool is about to run this shell command.
@@ -41,7 +50,59 @@ pub enum HookVerdict {
     Ask(String),
 }
 
+/// The decision for `event`: the run's own enforcement first, then, where
+/// that allows, the detectors over what the session recorded.
 pub fn hook(
+    store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
+    runner: &dyn RunnerOptions,
+    store_path: Option<&Path>,
+    cwd: &Path,
+    event: &HookEvent,
+    observer: &Observer<'_>,
+) -> Result<HookVerdict> {
+    let clock = observer.clock;
+    if let HookEvent::Observe(observed) = event {
+        return observe::observe(store, repositories, clock, cwd, observed, observer);
+    }
+    let verdict = enforce(store, repositories, runner, clock, store_path, cwd, event)?;
+    match (event, verdict) {
+        (
+            HookEvent::Stop {
+                delegated: false,
+                reply,
+                ..
+            },
+            HookVerdict::Allow,
+        ) if store.exists() => observe::observe(
+            store,
+            repositories,
+            clock,
+            cwd,
+            &Observed::Stopped {
+                reply: reply.clone(),
+            },
+            observer,
+        ),
+        (HookEvent::SessionStart { .. }, verdict) => {
+            let reminders = if store.exists() {
+                observe::start_reminders(store, repositories, clock, cwd, observer.session)?
+            } else {
+                Vec::new()
+            };
+            Ok(match (verdict, reminders.is_empty()) {
+                (verdict, true) => verdict,
+                (HookVerdict::Advise(said), false) => {
+                    HookVerdict::Advise(format!("{said}\n{}", reminders.join("\n")))
+                }
+                (_, false) => HookVerdict::Advise(reminders.join("\n")),
+            })
+        }
+        (_, verdict) => Ok(verdict),
+    }
+}
+
+fn enforce(
     store: &dyn RunStore,
     repositories: &dyn RepositoryProvider,
     runner: &dyn RunnerOptions,
@@ -91,7 +152,7 @@ pub fn hook(
         }
     }
     Ok(match event {
-        HookEvent::Stop { active } => {
+        HookEvent::Stop { active, .. } => {
             let holding = unmet::holding(&run);
             if *active || !run.hooks.stop || holding.is_empty() {
                 return Ok(HookVerdict::Allow);

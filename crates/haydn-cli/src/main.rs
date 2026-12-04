@@ -286,6 +286,10 @@ enum Command {
         /// command to confirm is denied.
         #[arg(long)]
         ask: bool,
+        /// The host reports every skill load to `post-tool-use`, so a stop
+        /// can say which skills a reply names without loading them.
+        #[arg(long)]
+        skills: bool,
         /// The run store; defaults to $HAYDN_RUN_STORE, then the usual path.
         #[arg(long)]
         store: Option<PathBuf>,
@@ -453,6 +457,11 @@ enum Command {
         store: Option<PathBuf>,
         #[arg(long)]
         run: Option<String>,
+    },
+    /// Record a choice made without asking the user, so the report lists it.
+    Assumption {
+        #[command(subcommand)]
+        action: AssumptionAction,
     },
     /// Write the files a check printed between evidence markers, such as a
     /// screenshot, into a new directory to look at.
@@ -1175,6 +1184,26 @@ fn run_status(value: &str) -> std::result::Result<coordinator::RunStatus, String
     use serde::de::{Deserialize, IntoDeserializer, value::Error};
     coordinator::RunStatus::deserialize(IntoDeserializer::<Error>::into_deserializer(value))
         .map_err(|error| error.to_string())
+}
+
+#[derive(Subcommand)]
+enum AssumptionAction {
+    /// Record a reversible choice made instead of asking, under the run
+    /// bound to this checkout and branch, else under the checkout.
+    Add {
+        /// What was chosen or assumed.
+        choice: String,
+        /// Why.
+        #[arg(long)]
+        because: String,
+        /// The alternative not taken.
+        #[arg(long)]
+        instead: Option<String>,
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2899,9 +2928,14 @@ fn run(cli: Cli) -> Result<()> {
             )?)
         }
         Command::Doctor { repo, store, host } => doctor(&repo, store, &host),
-        Command::Hook { event, store, ask } => {
+        Command::Hook {
+            event,
+            store,
+            ask,
+            skills,
+        } => {
             // A hook that fails must not stop the host: allow, and say why.
-            hook(event, store, ask).or_else(|error| {
+            hook(event, store, ask, skills).or_else(|error| {
                 eprintln!("haydn hook: {error}; allowing");
                 match haydn_core::hooks::reply(event, coordinator::HookVerdict::Allow) {
                     Some(output) => emit(&output),
@@ -3058,9 +3092,42 @@ fn run(cli: Cli) -> Result<()> {
         Command::Report { store, run } => {
             let records = run_store(store)?;
             let context = run_context(&records)?;
-            let run = coordinator::latest_run(context, &std::env::current_dir()?, run)?;
+            let here = std::env::current_dir()?;
+            let run = coordinator::latest_run(context, &here, run)?;
             print!("{}", coordinator::report(context, &run)?);
+            // The report is now one a stop can point to: file the tree it
+            // was produced for. A failure to file it never fails the report.
+            let checkout = coordinator::working_checkout(context, &run, &here)?;
+            let tree = git::snapshot_working_tree(&checkout).ok();
+            let repo = checkout.to_string_lossy().into_owned();
+            if let Err(error) =
+                coordinator::record_report(context, &run, Some(&repo), tree.as_deref())
+            {
+                eprintln!("haydn report: could not record it: {error}");
+            }
             Ok(())
+        }
+        Command::Assumption {
+            action:
+                AssumptionAction::Add {
+                    choice,
+                    because,
+                    instead,
+                    store,
+                    run,
+                },
+        } => {
+            let records = run_store(store)?;
+            emit(&coordinator::record_assumption(
+                run_context(&records)?,
+                &std::env::current_dir()?,
+                run,
+                coordinator::Assumption {
+                    choice,
+                    because,
+                    instead,
+                },
+            )?)
         }
         Command::Change {
             action:
@@ -4026,6 +4093,23 @@ fn read_input() -> Result<Vec<u8>> {
     read_bounded(io::stdin().lock())
 }
 
+/// The skills the plugin ships, read from its directory: the host names
+/// the plugin's root in `HAYDN_PLUGIN_ROOT`, and the plugin hooks of
+/// some hosts in `CLAUDE_PLUGIN_ROOT`.
+fn shipped_skills() -> Option<Vec<String>> {
+    let root = std::env::var_os("HAYDN_PLUGIN_ROOT")
+        .or_else(|| std::env::var_os("CLAUDE_PLUGIN_ROOT"))
+        .map(PathBuf::from)?;
+    let mut names: Vec<String> = std::fs::read_dir(root.join("skills"))
+        .ok()?
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.path().join("SKILL.md").is_file())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    (!names.is_empty()).then_some(names)
+}
+
 fn read_patch(reader: impl Read) -> Result<Vec<u8>> {
     let limit = haydn_core::artifacts::LIMIT;
     let mut input = Vec::new();
@@ -4046,7 +4130,12 @@ fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
     Ok(input)
 }
 
-fn hook(event: haydn_core::hooks::HookPoint, store: Option<PathBuf>, ask: bool) -> Result<()> {
+fn hook(
+    event: haydn_core::hooks::HookPoint,
+    store: Option<PathBuf>,
+    ask: bool,
+    skills: bool,
+) -> Result<()> {
     let mut input: haydn_core::hooks::HookInput = serde_json::from_slice(&read_input()?)?;
     let cwd = match &input.cwd {
         Some(cwd) => cwd.clone(),
@@ -4056,21 +4145,33 @@ fn hook(event: haydn_core::hooks::HookPoint, store: Option<PathBuf>, ask: bool) 
     let Some(mut decision) = input.event(event) else {
         return Ok(());
     };
-    if let coordinator::HookEvent::Edit { paths } = &mut decision {
-        for path in paths.iter_mut() {
-            *path = resolved(path);
+    match &mut decision {
+        coordinator::HookEvent::Edit { paths }
+        | coordinator::HookEvent::Observe(coordinator::Observed::Edited(paths)) => {
+            for path in paths.iter_mut() {
+                *path = resolved(path);
+            }
         }
+        _ => {}
     }
     let store = store.or_else(|| std::env::var_os("HAYDN_RUN_STORE").map(PathBuf::from));
     let records = run_store(store.clone())?;
+    let working_tree = |directory: &Path| git::snapshot_working_tree(directory).ok();
+    let observer = coordinator::Observer {
+        clock: clock()?,
+        session: input.session_id.as_deref(),
+        call: input.tool_use_id.as_deref(),
+        working_tree: &working_tree,
+        shipped_skills: &|| skills.then(shipped_skills).flatten(),
+    };
     let verdict = coordinator::hook(
         &records,
         &git::GitRepositories,
         &OciRunnerOptions,
-        clock()?,
         store.as_deref(),
         &resolved(&cwd),
         &decision,
+        &observer,
     )?;
     match haydn_core::hooks::reply_for(event, verdict, ask) {
         Some(output) => emit(&output),

@@ -1,0 +1,605 @@
+//! What a session's hooks observe, recorded and judged (ADR 0070): the
+//! files an edit tool wrote, the skills loaded, the delegated agents launched and
+//! the stops, filed under the run bound to the checkout or, without one,
+//! under the session. The detectors in [`crate::detect`] decide from those
+//! records and the run; this module gathers their input and keeps what
+//! they said, so each speaks once.
+//!
+//! Recording never fails the host's tool call: the caller turns an error
+//! into an allow. Records hold names and paths, never file content,
+//! prompts or replies.
+
+use std::path::Path;
+
+use super::ports::{Clock, SessionRecord};
+use super::session::binds;
+use super::*;
+use crate::detect::{
+    self, Binding, CriterionFacts, Decision, Detector, Event, FailedAttempt, Observation, RunFacts,
+    Situation, Verdict,
+};
+use crate::worktree::Checkout;
+
+/// Unbound observations older than this are forgotten.
+const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// Hook deliveries of one event closer together than this are one event
+/// when the host names no identifier.
+const WINDOW_MS: u64 = 2_000;
+
+/// What the host and the machine tell a hook besides the event itself.
+pub struct Observer<'a> {
+    pub clock: &'a dyn Clock,
+    /// The host's session identifier.
+    pub session: Option<&'a str>,
+    /// The host's identifier of this tool call, which makes a repeated
+    /// delivery record once.
+    pub call: Option<&'a str>,
+    /// The tree of the working copy in a directory, when it can be taken.
+    pub working_tree: &'a dyn Fn(&Path) -> Option<String>,
+    /// The skills the plugin ships, when its location is known.
+    pub shipped_skills: &'a dyn Fn() -> Option<Vec<String>>,
+}
+
+/// A hook event that is recorded rather than enforced.
+pub enum Observed {
+    /// An edit tool wrote these absolute paths.
+    Edited(Vec<PathBuf>),
+    /// A skill was loaded.
+    Skill(String),
+    /// An agent is about to be delegated work.
+    Delegate {
+        agent_type: Option<String>,
+        description: String,
+    },
+    /// The agent claims to be done.
+    Stopped { reply: Option<String> },
+}
+
+/// The place a session works in, and the run it works under.
+struct Place {
+    repo: Option<String>,
+    /// The one open run bound to this checkout and branch.
+    run: Option<Run>,
+    /// Several open runs are bound here, so none is picked.
+    ambiguous: bool,
+}
+
+/// Locate the session, or `None` when hooks are turned off for it.
+fn place(
+    records: &dyn Records,
+    repositories: &dyn RepositoryProvider,
+    cwd: &Path,
+) -> Result<Option<Place>> {
+    let Ok(repository) = repositories.open(cwd) else {
+        return Ok(Some(Place {
+            repo: None,
+            run: None,
+            ambiguous: false,
+        }));
+    };
+    let repo = Some(repository.root().to_string_lossy().into_owned());
+    let open: Vec<Run> = super::hook::eligible_runs(records)?
+        .into_iter()
+        .filter(|run| !unmet::delivered(run))
+        .collect();
+    // Without an open run there is nothing to bind, so the checkout's
+    // branch is not read.
+    let here: Option<Checkout> = if open.is_empty() {
+        None
+    } else {
+        repository.checkout().ok().flatten()
+    };
+    let mut bound: Vec<Run> = open
+        .into_iter()
+        .filter(|run| here.as_ref().is_some_and(|here| binds(run, here)))
+        .collect();
+    if bound.iter().any(|run| !run.hooks.enabled) {
+        return Ok(None);
+    }
+    let ambiguous = bound.len() > 1;
+    Ok(Some(Place {
+        repo,
+        run: (bound.len() == 1).then(|| bound.remove(0)),
+        ambiguous,
+    }))
+}
+
+/// A run's facts as the detectors read them.
+fn facts(run: &Run, baseline: String) -> Result<RunFacts> {
+    let mut criteria = Vec::new();
+    for state in criteria::states(run) {
+        let value = serde_json::to_value(&state)?;
+        let state = value["state"].as_str().unwrap_or_default();
+        if state == "dropped" {
+            continue;
+        }
+        let id = value["id"].as_str().unwrap_or_default().to_owned();
+        let proof = &value["proof"];
+        let failed = match proof["kind"].as_str() {
+            Some("check") => {
+                let verifier = proof["verifier"].as_str().unwrap_or_default();
+                let case = proof["case"].as_str();
+                run.attempts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, attempt)| failed_check(attempt, verifier, case))
+                    .map(|(ordinal, attempt)| FailedAttempt {
+                        ordinal: ordinal as u32,
+                        id: attempt.id.clone(),
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        criteria.push(CriterionFacts {
+            id,
+            met: state == "met",
+            failed,
+        });
+    }
+    let latest = unmet::latest_subject(run);
+    Ok(RunFacts {
+        id: run.id.clone(),
+        baseline,
+        criteria,
+        evaluated: run
+            .evaluations
+            .iter()
+            .any(|evaluation| Some(evaluation.subject.as_str()) == latest),
+    })
+}
+
+/// Whether a finished attempt reported the criterion's check as failed,
+/// the way `criteria` reads an attempt (a probe or a kept-input replay
+/// says nothing about the change).
+fn failed_check(attempt: &Attempt, verifier: &str, case: Option<&str>) -> bool {
+    if attempt.binding.id != verifier
+        || attempt.disposition != AttemptState::Finished
+        || attempt.input.is_some()
+        || attempt.probe
+    {
+        return false;
+    }
+    let Some(receipt) = attempt.receipt.as_ref() else {
+        return false;
+    };
+    match case {
+        None => receipt.outcome == Outcome::CommandFailed,
+        Some(name) => receipt
+            .exit()
+            .and_then(|exit| exit.case_report.as_ref())
+            .and_then(|report| report.cases.iter().find(|found| found.name == name))
+            .is_some_and(|found| found.disposition == crate::cases::CaseState::Failed),
+    }
+}
+
+/// Where one hook's observations are filed.
+struct Filing<'a> {
+    tx: &'a dyn Transaction,
+    session: &'a str,
+    run: Option<&'a Run>,
+    repo: Option<&'a str>,
+    tree: Option<&'a str>,
+    at_ms: u64,
+}
+
+impl Filing<'_> {
+    fn file(&self, key: String, observation: Observation) -> Result<()> {
+        self.tx.save_session_event(&SessionRecord {
+            key,
+            session: self.session.to_owned(),
+            run_id: self.run.map(|run| run.id.clone()),
+            event: Event {
+                observation,
+                repo: self.repo.map(str::to_owned),
+                tree: self.tree.map(str::to_owned),
+                at_ms: self.at_ms,
+            },
+        })?;
+        Ok(())
+    }
+}
+
+/// The events of this session, with its run's reports, and the assumptions
+/// recorded since the session began: a choice an earlier session made is
+/// not this session's.
+fn session_events(
+    records: &dyn Records,
+    session: &str,
+    run: Option<&str>,
+    repo: Option<&str>,
+) -> Result<Vec<Event>> {
+    let all = records.session_events(Some(session), run, repo)?;
+    let since = all
+        .iter()
+        .filter(|record| record.session == session)
+        .map(|record| record.event.at_ms)
+        .min()
+        .unwrap_or(u64::MAX);
+    Ok(all
+        .into_iter()
+        .filter(|record| {
+            record.session == session
+                || !matches!(record.event.observation, Observation::Assumption { .. })
+                || record.event.at_ms >= since
+        })
+        .map(|record| record.event)
+        .collect())
+}
+
+/// Record `observed` and say what a detector has to say about it.
+pub(super) fn observe(
+    store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
+    clock: &dyn Clock,
+    cwd: &Path,
+    observed: &Observed,
+    observer: &Observer<'_>,
+) -> Result<HookVerdict> {
+    let now = clock.now_ms();
+    let tx = store.begin()?;
+    let Some(place) = place(tx.as_ref(), repositories, cwd)? else {
+        return Ok(HookVerdict::Allow);
+    };
+    let session = observer.session.map_or_else(
+        || format!("cwd:{}", place.repo.as_deref().unwrap_or_default()),
+        str::to_owned,
+    );
+    let run = place.run.as_ref();
+    let repo = place.repo.as_deref();
+    let call = |kind: &str, subject: &str| match observer.call {
+        Some(call) => format!("{kind}:{call}"),
+        None => format!("{kind}:{subject}:{}", now / WINDOW_MS),
+    };
+    let tree = match observed {
+        Observed::Stopped { .. } => (observer.working_tree)(cwd),
+        _ => None,
+    };
+    let observation = match observed {
+        Observed::Edited(paths) => {
+            let root = repo.map(Path::new);
+            let relative: Vec<String> = paths
+                .iter()
+                .filter_map(|path| path.strip_prefix(root?).ok())
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect();
+            if relative.is_empty() {
+                return Ok(HookVerdict::Allow);
+            }
+            let key = call("edit", &relative.join(","));
+            (
+                key,
+                Observation::Edit {
+                    paths: relative,
+                    attempts: run.map(|run| run.attempts.len() as u32),
+                },
+            )
+        }
+        Observed::Skill(name) => (
+            call("skill", name),
+            Observation::Skill { name: name.clone() },
+        ),
+        Observed::Delegate { agent_type, .. } => (
+            call("agent", agent_type.as_deref().unwrap_or_default()),
+            Observation::Agent {
+                agent_type: agent_type.clone(),
+            },
+        ),
+        Observed::Stopped { .. } => (
+            format!("stop:{}", tree.as_deref().unwrap_or_default()),
+            Observation::Stop,
+        ),
+    };
+    let (key, observation) = observation;
+    let filing = Filing {
+        tx: tx.as_ref(),
+        session: &session,
+        run,
+        repo,
+        tree: tree.as_deref(),
+        at_ms: now,
+    };
+    filing.file(key, observation)?;
+    tx.prune_session_events(now.saturating_sub(RETENTION_MS))?;
+
+    let events = session_events(tx.as_ref(), &session, run.map(|run| run.id.as_str()), repo)?;
+    let baseline = match (&place.run, repo) {
+        (Some(run), Some(_)) => repositories
+            .open(cwd)
+            .and_then(|repository| repository.tree(&run.baseline))
+            .unwrap_or_else(|_| run.baseline.clone()),
+        _ => String::new(),
+    };
+    let situation = Situation {
+        repo: place.repo.clone(),
+        tree: tree.clone(),
+        binding: match &place.run {
+            Some(run) => Binding::Bound(facts(run, baseline)?),
+            None if place.ambiguous => Binding::Ambiguous,
+            None => Binding::None,
+        },
+    };
+    let mut verdicts = match observed {
+        Observed::Edited(_) => detect::after_edit(&situation, &events),
+        Observed::Delegate {
+            agent_type,
+            description,
+        } => vec![detect::generic_delegate(
+            &situation,
+            agent_type.as_deref(),
+            description,
+        )],
+        Observed::Stopped { reply } => {
+            let shipped = (observer.shipped_skills)();
+            detect::at_stop(&situation, &events, reply.as_deref(), shipped.as_deref())
+        }
+        Observed::Skill(_) => Vec::new(),
+    };
+    // What a stop could not say is said at the next hook that reaches the model.
+    if !matches!(observed, Observed::Stopped { .. }) {
+        verdicts.extend(detect::pending_reminders(&events));
+    }
+    verdicts.retain(|verdict| !verdict.allows() || verdict.scope.starts_with("delivered:"));
+    if verdicts.is_empty() {
+        tx.commit()?;
+        return Ok(HookVerdict::Allow);
+    }
+
+    // The detectors read a policy that turns hooks off: a repository
+    // without a run says so in its committed policy.
+    if place.run.is_none() && !hooks_enabled(repositories, cwd) {
+        return Ok(HookVerdict::Allow);
+    }
+    let mut blocks = Vec::new();
+    let mut injects = Vec::new();
+    for verdict in verdicts {
+        if !verdict.scope.is_empty() {
+            filing.file(
+                format!(
+                    "decision:{}:{}",
+                    detector_name(verdict.detector),
+                    verdict.scope
+                ),
+                Observation::Decision {
+                    detector: verdict.detector,
+                    scope: verdict.scope.clone(),
+                },
+            )?;
+        }
+        match verdict.decision {
+            Decision::BlockOnce(text) => blocks.push(text),
+            Decision::Inject(text) if !matches!(observed, Observed::Stopped { .. }) => {
+                injects.push(text);
+            }
+            Decision::Inject(_) | Decision::Allow => {}
+        }
+    }
+    tx.commit()?;
+    Ok(if !blocks.is_empty() {
+        HookVerdict::Block(blocks.join("\n"))
+    } else if !injects.is_empty() {
+        HookVerdict::Advise(injects.join("\n"))
+    } else {
+        HookVerdict::Allow
+    })
+}
+
+fn detector_name(detector: Detector) -> String {
+    serde_json::to_value(detector)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// The committed policy of the checkout in `cwd` leaves hooks on, or says
+/// nothing.
+fn hooks_enabled(repositories: &dyn RepositoryProvider, cwd: &Path) -> bool {
+    let Ok(repository) = repositories.open(cwd) else {
+        return true;
+    };
+    let Ok(tree) = repository.tree("HEAD") else {
+        return true;
+    };
+    crate::repository::policy_on_tree(repository.as_ref(), &tree, &[], &[])
+        .map_or(true, |policy| policy.hooks.enabled)
+}
+
+/// What `haydn report` produced: record the tree it was produced for.
+pub fn record_report(
+    context: RunContext<'_>,
+    run: &str,
+    repo: Option<&str>,
+    tree: Option<&str>,
+) -> Result<()> {
+    let tx = context.store.begin()?;
+    let now = context.clock.now_ms();
+    tx.save_session_event(&SessionRecord {
+        key: format!("report:{now}"),
+        session: String::new(),
+        run_id: Some(run.to_owned()),
+        event: Event {
+            observation: Observation::Report,
+            repo: repo.map(str::to_owned),
+            tree: tree.map(str::to_owned),
+            at_ms: now,
+        },
+    })?;
+    tx.commit()
+}
+
+/// A choice the agent made without asking.
+pub struct Assumption {
+    pub choice: String,
+    pub because: String,
+    pub instead: Option<String>,
+}
+
+/// Where an assumption was filed.
+#[derive(Debug, Serialize)]
+pub struct Assumed {
+    pub recorded: bool,
+    /// `run` when a run is bound, else `checkout`.
+    pub filed_under: &'static str,
+    pub run_id: Option<String>,
+}
+
+fn clean(text: &str, limit: usize) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control))
+        .then(|| text.to_owned())
+}
+
+/// Record a choice under the run bound to `directory` or named, else
+/// under the checkout, where the session's stop detector reads it.
+pub fn record_assumption(
+    context: RunContext<'_>,
+    directory: &Path,
+    named: Option<String>,
+    assumption: Assumption,
+) -> Result<Assumed> {
+    let (Some(choice), Some(because)) = (
+        clean(&assumption.choice, 500),
+        clean(&assumption.because, 500),
+    ) else {
+        return Err(
+            "the choice and its reason each take 1 to 500 characters, without control characters"
+                .into(),
+        );
+    };
+    let instead = match assumption.instead.as_deref() {
+        None => None,
+        Some(text) => Some(
+            clean(text, 500)
+                .ok_or("the alternative takes 1 to 500 characters, without control characters")?,
+        ),
+    };
+    let repository = context.repositories.open(directory).ok();
+    let repo = repository
+        .as_ref()
+        .map(|repository| repository.root().to_string_lossy().into_owned());
+    let run = match named {
+        Some(run) => Some(run),
+        None if context.store.exists() => {
+            super::porcelain::current_run(context, directory, None).ok()
+        }
+        None => None,
+    };
+    let tx = context.store.begin()?;
+    if let Some(id) = &run
+        && tx.run_state(id)?.is_none()
+    {
+        return Err("unknown run".into());
+    }
+    let now = context.clock.now_ms();
+    tx.save_session_event(&SessionRecord {
+        key: format!(
+            "assumption:{}:{choice}",
+            run.as_deref().or(repo.as_deref()).unwrap_or_default()
+        ),
+        session: String::new(),
+        run_id: run.clone(),
+        event: Event {
+            observation: Observation::Assumption {
+                choice,
+                because,
+                instead,
+            },
+            repo,
+            tree: None,
+            at_ms: now,
+        },
+    })?;
+    tx.commit()?;
+    Ok(Assumed {
+        recorded: true,
+        filed_under: if run.is_some() { "run" } else { "checkout" },
+        run_id: run,
+    })
+}
+
+/// The report's section of choices made without asking, empty when there
+/// are none: the choice, why, and the alternative not taken.
+pub(super) fn decided_without_asking(records: &dyn Records, run: &str) -> Result<String> {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for record in records.session_events(None, Some(run), None)? {
+        let Observation::Assumption {
+            choice,
+            because,
+            instead,
+        } = record.event.observation
+        else {
+            continue;
+        };
+        if record.run_id.as_deref() != Some(run) {
+            continue;
+        }
+        if out.is_empty() {
+            out.push_str("\n## Decided without asking\n\n");
+        }
+        let instead = instead.map_or_else(String::new, |other| format!(" Instead of: {other}."));
+        writeln!(
+            out,
+            "- {choice} — because {}.{instead}",
+            because.trim_end_matches('.')
+        )?;
+    }
+    Ok(out)
+}
+
+/// What a starting session still owes: reminders a stop left behind, each
+/// delivered once.
+pub(super) fn start_reminders(
+    store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
+    clock: &dyn Clock,
+    cwd: &Path,
+    session: Option<&str>,
+) -> Result<Vec<String>> {
+    let Some(session) = session else {
+        return Ok(Vec::new());
+    };
+    let repo = repositories
+        .open(cwd)
+        .ok()
+        .map(|repository| repository.root().to_string_lossy().into_owned());
+    let pending = |records: &dyn Records| -> Result<Vec<Verdict>> {
+        Ok(detect::pending_reminders(&session_events(
+            records,
+            session,
+            None,
+            repo.as_deref(),
+        )?))
+    };
+    if pending(store.read()?.as_ref())?.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tx = store.begin()?;
+    let filing = Filing {
+        tx: tx.as_ref(),
+        session,
+        run: None,
+        repo: repo.as_deref(),
+        tree: None,
+        at_ms: clock.now_ms(),
+    };
+    let mut said = Vec::new();
+    for verdict in pending(tx.as_ref())? {
+        filing.file(
+            format!(
+                "decision:{}:{}",
+                detector_name(verdict.detector),
+                verdict.scope
+            ),
+            Observation::Decision {
+                detector: verdict.detector,
+                scope: verdict.scope.clone(),
+            },
+        )?;
+        if let Decision::Inject(text) = verdict.decision {
+            said.push(text);
+        }
+    }
+    tx.commit()?;
+    Ok(said)
+}

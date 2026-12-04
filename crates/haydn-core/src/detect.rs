@@ -36,7 +36,7 @@ pub enum Detector {
     MissingEvaluation,
     CitedWithoutLoading,
     StaleReport,
-    GenericSubagent,
+    GenericDelegate,
     UnrecordedChoice,
 }
 
@@ -77,10 +77,10 @@ pub enum Observation {
     },
     /// A skill the session loaded.
     Skill { name: String },
-    /// A subagent the session launched; `None` when it named no type.
+    /// A delegated agent the session launched; `None` when it named no type.
     Agent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        subagent_type: Option<String>,
+        agent_type: Option<String>,
     },
     /// The agent claimed to be done; the event's tree is the tree then.
     Stop,
@@ -557,7 +557,7 @@ const ROLES: [(&str, &[&str]); 6] = [
     ),
 ];
 
-/// The names of every role [`generic_subagent`] can point to.
+/// The names of every role [`generic_delegate`] can point to.
 pub fn role_names() -> impl Iterator<Item = &'static str> {
     ROLES.iter().map(|(name, _)| *name)
 }
@@ -571,14 +571,14 @@ pub fn role_for(description: &str) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
-/// A subagent launched without a Haydn role while a run is bound.
-pub fn generic_subagent(
+/// A delegation launched without a Haydn role while a run is bound.
+pub fn generic_delegate(
     situation: &Situation,
-    subagent_type: Option<&str>,
+    agent_type: Option<&str>,
     description: &str,
 ) -> Verdict {
-    const SELF: Detector = Detector::GenericSubagent;
-    let generic = subagent_type.is_none_or(|kind| matches!(kind.trim(), "" | "general-purpose"));
+    const SELF: Detector = Detector::GenericDelegate;
+    let generic = agent_type.is_none_or(|kind| matches!(kind.trim(), "" | "general-purpose"));
     let Some(run) = situation.run().filter(|_| generic) else {
         return Verdict::allow(SELF);
     };
@@ -588,14 +588,14 @@ pub fn generic_subagent(
         .collect::<Vec<_>>()
         .join(", ");
     let advice = match role_for(description) {
-        Some(role) => format!("this work fits `{role}`; launch it with that subagent type"),
+        Some(role) => format!("this work fits `{role}`; launch it with that agent type"),
         None => format!("launch it with the Haydn role that fits: {roles}"),
     };
     Verdict {
         detector: SELF,
         scope: String::new(),
         decision: Decision::Inject(format!(
-            "Haydn run {} is open, and this subagent has no Haydn role: {advice}, so it works within the run's criteria and scope.",
+            "Haydn run {} is open, and this delegated agent has no Haydn role: {advice}, so it works within the run's criteria and scope.",
             run.id
         )),
     }
@@ -915,25 +915,25 @@ mod tests {
     }
 
     #[test]
-    fn a_generic_subagent_under_a_run_is_pointed_to_a_role() {
+    fn a_generic_delegate_under_a_run_is_pointed_to_a_role() {
         let situation = bound(vec![], false, "t");
         for kind in [None, Some("general-purpose"), Some("")] {
-            let verdict = generic_subagent(&situation, kind, "Review the diff for regressions");
+            let verdict = generic_delegate(&situation, kind, "Review the diff for regressions");
             assert!(message(&verdict).contains("`haydn-reviewer`"), "{kind:?}");
             assert!(matches!(verdict.decision, Decision::Inject(_)));
             assert_eq!(verdict.scope, "");
         }
         assert!(
-            message(&generic_subagent(&situation, None, "Fix the parser"))
+            message(&generic_delegate(&situation, None, "Fix the parser"))
                 .contains("`haydn-implementer`")
         );
         assert!(
-            message(&generic_subagent(&situation, None, "hello")).contains("`haydn-investigator`")
+            message(&generic_delegate(&situation, None, "hello")).contains("`haydn-investigator`")
         );
-        assert!(generic_subagent(&situation, Some("haydn-reviewer"), "review").allows());
-        assert!(generic_subagent(&situation, Some("Explore"), "find files").allows());
-        assert!(generic_subagent(&with(Binding::None, None), None, "review").allows());
-        assert!(generic_subagent(&with(Binding::Ambiguous, None), None, "review").allows());
+        assert!(generic_delegate(&situation, Some("haydn-reviewer"), "review").allows());
+        assert!(generic_delegate(&situation, Some("Explore"), "find files").allows());
+        assert!(generic_delegate(&with(Binding::None, None), None, "review").allows());
+        assert!(generic_delegate(&with(Binding::Ambiguous, None), None, "review").allows());
     }
 
     #[test]
@@ -1041,9 +1041,7 @@ mod tests {
             Observation::Skill {
                 name: "haydn:build".to_owned(),
             },
-            Observation::Agent {
-                subagent_type: None,
-            },
+            Observation::Agent { agent_type: None },
             Observation::Stop,
             Observation::Report,
             Observation::Assumption {

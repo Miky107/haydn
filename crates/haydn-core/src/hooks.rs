@@ -2,6 +2,7 @@
 //! and its decision on stdout. Unknown payload fields are ignored, so a
 //! host that adds fields keeps working; an allow prints nothing, except
 //! at a stop, where hosts that require a reply get `{"continue":true}`.
+//! A tool call that finished (`post-tool-use`) is recorded, never refused.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -9,7 +10,7 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::coordinator::{HookEvent, HookVerdict};
+use crate::coordinator::{HookEvent, HookVerdict, Observed};
 
 /// The hook point a host calls `haydn hook` from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +19,8 @@ pub enum HookPoint {
     Stop,
     /// A tool call is about to run.
     PreToolUse,
+    /// A tool call has run.
+    PostToolUse,
     /// A session starts, resumes, or continues after a compaction.
     SessionStart,
 }
@@ -29,9 +32,10 @@ impl FromStr for HookPoint {
         match name {
             "stop" => Ok(Self::Stop),
             "pre-tool-use" => Ok(Self::PreToolUse),
+            "post-tool-use" => Ok(Self::PostToolUse),
             "session-start" => Ok(Self::SessionStart),
             _ => Err(format!(
-                "unknown hook event `{name}`; use stop, pre-tool-use or session-start"
+                "unknown hook event `{name}`; use stop, pre-tool-use, post-tool-use or session-start"
             )),
         }
     }
@@ -52,6 +56,21 @@ pub struct HookInput {
     /// Why a session starts: `compact` after a context compaction.
     #[serde(default)]
     pub source: Option<String>,
+    /// The host's session identifier.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// The host's identifier of the tool call, the same at its pre and post hooks.
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+    /// `SubagentStop` when a delegated agent stops.
+    #[serde(default)]
+    pub hook_event_name: Option<String>,
+    /// Present in the payloads of a delegated agent.
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    /// The agent's final reply, which a detector reads and nothing keeps.
+    #[serde(default)]
+    pub last_assistant_message: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,6 +81,14 @@ pub struct ToolInput {
     notebook_path: Option<PathBuf>,
     #[serde(default)]
     command: Option<CommandLine>,
+    /// The skill a `Skill` call loads.
+    #[serde(default)]
+    skill: Option<String>,
+    /// The kind of agent an `Agent` call launches.
+    #[serde(default)]
+    agent_type: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,6 +115,9 @@ impl HookInput {
             HookPoint::Stop => {
                 return Some(HookEvent::Stop {
                     active: self.stop_hook_active,
+                    delegated: self.hook_event_name.as_deref() == Some("SubagentStop")
+                        || self.agent_id.is_some(),
+                    reply: self.last_assistant_message.clone(),
                 });
             }
             HookPoint::SessionStart => {
@@ -95,10 +125,11 @@ impl HookInput {
                     compacted: self.source.as_deref() == Some("compact"),
                 });
             }
-            HookPoint::PreToolUse => {}
+            HookPoint::PreToolUse | HookPoint::PostToolUse => {}
         }
         let input = self.tool_input.as_ref()?;
         let command = input.command.as_ref().map(CommandLine::text);
+        let after = point == HookPoint::PostToolUse;
         let paths: Vec<PathBuf> = match self.tool_name.as_deref()? {
             "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => input
                 .file_path
@@ -107,12 +138,26 @@ impl HookInput {
                 .cloned()
                 .collect(),
             "apply_patch" => patch_paths(&command?),
-            "Bash" => return Some(HookEvent::Shell { command: command? }),
+            "Bash" if !after => return Some(HookEvent::Shell { command: command? }),
+            "Skill" if after => {
+                let name = input.skill.as_deref()?.trim();
+                return (!name.is_empty())
+                    .then(|| HookEvent::Observe(Observed::Skill(name.to_owned())));
+            }
+            "Agent" | "Task" if !after => {
+                return Some(HookEvent::Observe(Observed::Delegate {
+                    agent_type: input.agent_type.clone(),
+                    description: input.description.clone().unwrap_or_default(),
+                }));
+            }
             _ => return None,
         };
         let cwd = self.cwd.as_deref().unwrap_or(Path::new("."));
-        Some(HookEvent::Edit {
-            paths: paths.iter().map(|path| cwd.join(path)).collect(),
+        let paths = paths.iter().map(|path| cwd.join(path)).collect();
+        Some(if after {
+            HookEvent::Observe(Observed::Edited(paths))
+        } else {
+            HookEvent::Edit { paths }
         })
     }
 }
@@ -205,13 +250,15 @@ pub struct Advise {
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionContext {
-    pub hook_event_name: SessionHook,
+    pub hook_event_name: ContextHook,
     pub additional_context: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
-pub enum SessionHook {
+pub enum ContextHook {
     SessionStart,
+    PreToolUse,
+    PostToolUse,
 }
 
 /// The reply for a verdict at `point`; `None` prints nothing.
@@ -250,18 +297,23 @@ pub fn reply_for(point: HookPoint, verdict: HookVerdict, can_ask: bool) -> Optio
                 permission_decision_reason: reason,
             },
         })),
-        (HookPoint::SessionStart, HookVerdict::Advise(context)) => {
-            Some(HookOutput::Advise(Advise {
-                hook_specific_output: SessionContext {
-                    hook_event_name: SessionHook::SessionStart,
-                    additional_context: context,
+        (
+            point @ (HookPoint::SessionStart | HookPoint::PreToolUse | HookPoint::PostToolUse),
+            HookVerdict::Advise(context),
+        ) => Some(HookOutput::Advise(Advise {
+            hook_specific_output: SessionContext {
+                hook_event_name: match point {
+                    HookPoint::SessionStart => ContextHook::SessionStart,
+                    HookPoint::PreToolUse => ContextHook::PreToolUse,
+                    _ => ContextHook::PostToolUse,
                 },
-            }))
-        }
+                additional_context: context,
+            },
+        })),
         (HookPoint::Stop, HookVerdict::Advise(_) | HookVerdict::Ask(_)) => {
             Some(HookOutput::Proceed(Proceed { proceed: true }))
         }
-        (HookPoint::PreToolUse | HookPoint::SessionStart, _) => None,
+        (HookPoint::PreToolUse | HookPoint::PostToolUse | HookPoint::SessionStart, _) => None,
     }
 }
 
@@ -306,7 +358,14 @@ mod tests {
             "stop",
             r#"{"cwd":"/r","stop_hook_active":true,"session_id":"s"}"#,
         );
-        assert!(matches!(stop, Some(HookEvent::Stop { active: true })));
+        assert!(matches!(
+            stop,
+            Some(HookEvent::Stop {
+                active: true,
+                delegated: false,
+                reply: None
+            })
+        ));
         assert!("Stop".parse::<HookPoint>().is_err());
     }
 
