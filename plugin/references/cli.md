@@ -191,7 +191,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 | Attest that an adversary's or judge's return came from a fresh context, when no recorded launch of the role answers for it | `interrogate record` or `interrogate verdict` with `--file FILE --reviewer-session ID --reviewer-evidence LOCATOR` |
 | Record delivery of a candidate | `deliver --run RUN_UUID --subject TREE_ID --request-id UUID` |
 | Approve the exact body of an outward write | `external approve --run RUN_UUID --draft DRAFT_UUID --digest SHA256 --request-id UUID` |
-| Approve every drafted reply in one confirmation, all or some, each by its own text | `external approve-group --run RUN_UUID` |
+| Put every drafted reply to the user in one confirmation and record a verdict on each (approved, or rejected and kept as a draft), each by its own text | `external approve-group --run RUN_UUID` |
 | Hand a run to another store | `transfer export --run RUN_UUID --to-store STORE_ID --to NEW_PATH` |
 | Take a run handed to this store | `transfer import --from BUNDLE_PATH` |
 | Close a settled run and clean up its containers | `run archive --run RUN_UUID [--container-client PATH --container-socket PATH]` |
