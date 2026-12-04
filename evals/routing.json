@@ -126,6 +126,11 @@
   "work these three tickets in parallel",
   "split this into slices and run them unattended"
  ],
+ "arena": [
+  "compete two whole implementations as arms and have an independent judge choose",
+  "this design fork is costly: compete arms judged by receipts",
+  "prototype the options, since running something settles the fork"
+ ],
  "ship": [
   "open a pull request and fix the failing CI",
   "answer the review threads on my PR"

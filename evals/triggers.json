@@ -599,6 +599,30 @@
    "how many bytes in a kilobyte"
   ]
  },
+ "arena": {
+  "should": [
+   "we can't pick between two designs for the parser; compete them and let a judge decide",
+   "build two whole implementations of the cache and compare them",
+   "prototype both layouts and see which one works",
+   "I'm torn between two shapes for this module, try both",
+   "race two approaches to the retry logic and keep the better one",
+   "should the list be virtualized? just try it and measure",
+   "have another model judge which implementation is cleaner",
+   "dos diseños completos para el exportador, compáralos y elige uno",
+   "which loading animation timing feels right: prototype a few"
+  ],
+  "should_not": [
+   "which of these two libraries should we use, compare their documentation",
+   "run the tests for both branches",
+   "what is a design pattern",
+   "review this pull request",
+   "work these three tickets in parallel",
+   "write tickets for the epic",
+   "summarize this paragraph",
+   "translate 'good morning' to French",
+   "how many bytes in a kilobyte"
+  ]
+ },
  "ship": {
   "should": [
    "open a pull request and fix the failing CI",

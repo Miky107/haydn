@@ -45,6 +45,7 @@ measure                          = { type = "technique" }
 prevent                          = { type = "technique" }
 recall                           = { type = "technique" }
 parallel                         = { type = "technique" }
+arena                            = { type = "technique" }
 ship                             = { type = "technique" }
 environment                      = { type = "technique" }
 principle-explain-the-number     = { type = "principle" }

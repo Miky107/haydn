@@ -95,6 +95,20 @@ Open an experiment only when an unresolved observation can change a design choic
 
 Send each input in a `submit` request. Run an attempt only after `experiment_attempt_admitted`. Outcomes are `satisfied`, `violated`, `setup_failure`, `stopped` or `inconclusive`; report a missing dependency as `setup_failure`, not as a violation. Record every observation, including those after `experiment_stopped`. A write outside the grant or a met stop condition stops further admissions. Reconcile every live effect before concluding. A `preferred_arm` needs a qualifying satisfied attempt or a finished attempt of a `reused_checks` verifier in the basis. Read the comparison with `scripts/haydn experiments --run RUN_UUID`. Integration stays `pending_approval`: apply a prototype only through the normal approval, review and verification.
 
+## Competing arms
+
+An arena is a design experiment whose arms are whole implementations, each an assignment with its own worktree. The `arena` commands send these inputs; use `schema coordinator-request` for every field and `haydn experiments --run RUN_UUID` for the comparison.
+
+```json
+{"kind":"open_arena","spec":{"decision":"DECISION","task":"TASK","arms":[{"id":"ARM_ID","description":"APPROACH"},{"id":"OTHER_ID","description":"APPROACH"}],"author_family":"FAMILY","judgment":[{"id":"ID","statement":"STATEMENT"}]}}
+{"kind":"assign","target_ref":"refs/heads/TARGET","writes":["PATH"],"work_branch":"BRANCH","arm":{"experiment_id":"EXPERIMENT_UUID","arm":"ARM_ID"}}
+{"kind":"report_arena_arm","experiment_id":"EXPERIMENT_UUID","arm":"ARM_ID","commit":"COMMIT"}
+{"kind":"record_arena_judgment","experiment_id":"EXPERIMENT_UUID","judge":{"family":"FAMILY","session":"SESSION","evidence":"LOCATOR"},"scores":[{"label":"A","item":"criterion:ID","score":4,"reason":"WHY"}]}
+{"kind":"decide_arena","experiment_id":"EXPERIMENT_UUID","arm":"ARM_ID","reason":"WHY"}
+```
+
+Two arms are the default; a third needs `third_arm_reason`, more need the user's words in `user_request`. The rubric is the run's recorded criteria, the reports its verifiers declare and up to four `judgment` items; it is fixed when the first arm reports, and `add_criterion` is refused until the arena decides or concludes. An arm's report snapshots the hard filter (every recorded criterion met on its own tree) and each report verifier's delta against the base. The judge scores every arm by neutral label on every item from 1 to 5, and its `family` must differ from `author_family`. `verdict` is `awaiting_arms`, `awaiting_judgment`, `choose`, `no_arm_passes`, `reframe`, `decided` or `abandoned`. A `decide_arena` that is not the top of every ranking needs a `reason`; the arena concludes its experiment and retires the other arms, and only the chosen arm's assignment integrates.
+
 ## Settle scope and review findings
 
 Delivery stays pending while the candidate changes a path outside the run's scope (`candidate_outside_run_scope`) or a path whose owner is unclear (`ownership_unresolved`). Changes already in the working tree when the run opened belong to the user: pass their tree as `"existing_work":"EXISTING_TREE"` in `open` so Haydn keeps them apart. Record the scope check of a candidate, then follow `status`; it names the paths and the commands:
