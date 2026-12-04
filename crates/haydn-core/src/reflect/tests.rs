@@ -225,6 +225,8 @@ fn a_generic_delegation_is_read_from_the_launch() {
                 subagent_type: subagent_type.map(str::to_owned),
                 model: None,
                 call: None,
+                packet_hashes: Vec::new(),
+                prompt_reported: false,
             },
             None,
         )
