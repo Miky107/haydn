@@ -304,7 +304,9 @@ class SignalTests(Repository):
         self.assertEqual(coupling["changes"], 6)
 
     def test_signals_without_a_run_need_the_history_to_read(self):
-        candidate = self.candidate({"src/rule.txt": "rule 6\n"})
+        self.candidate({"src/rule.txt": "rule 6\n"})
+        # The snapshot tree is the project's tree with the home's policy commit.
+        candidate = self.cli("home", "tree", "--ref", "HEAD").stdout.strip()
         refused = self.cli("quality", "signals", check=False)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("--base", refused.stderr)
@@ -680,23 +682,21 @@ class CorpusTests(Repository):
         reason = "Collapsing the `legacy_flag` branch into the common case in src/x/a.rs"
         self.record(reason, words="resume:a")
         # A second project on this device decides the same shape in other words.
-        other = self.folder / "other"
-        project = self.state / "haydn" / "taste" / "other-project"
+        repos = self.fixture.data / "haydn" / "repos"
+        first = next(path for path in repos.iterdir() if (path / "taste" / "corpus.toml").exists())
+        text = (first / "taste" / "corpus.toml").read_text(encoding="utf-8")
+        project = repos / "other-project" / "taste"
         project.mkdir(parents=True)
-        same = (self.state / "haydn" / "taste")
-        first = next(path for path in same.iterdir() if path.name != "other-project")
-        text = (first / "corpus.toml").read_text(encoding="utf-8")
         (project / "corpus.toml").write_text(
             text.replace("legacy_flag", "old_switch").replace("src/x/a.rs", "lib/y/b.c"),
             encoding="utf-8")
-        del other
         promoted = self.json("taste", "promote")
         self.assertEqual(len(promoted), 1, promoted)
         self.assertEqual(promoted[0]["projects"], 2)
         self.assertEqual(promoted[0]["principle"], "special-cases")
         self.assertNotIn("legacy_flag", json.dumps(promoted))
         self.assertNotIn("src/", json.dumps(promoted))
-        self.assertTrue((self.state / "haydn" / "taste" / "operator.toml").exists())
+        self.assertTrue((self.fixture.data / "haydn" / "operator" / "taste.toml").exists())
 
     def test_nothing_is_written_inside_the_repository(self):
         self.record("plainer for tariffs", words="resume:turn-1")
@@ -708,7 +708,7 @@ class CorpusTests(Repository):
             ["/usr/bin/git", "-C", str(self.fixture.repo), "status", "--porcelain", "--ignored",
              "--untracked-files=all"], capture_output=True, text=True, check=True).stdout
         self.assertEqual(status.strip(), "", status)
-        stored = sorted(path.name for path in (self.state / "haydn" / "taste").rglob("*.toml"))
+        stored = sorted(path.name for path in (self.fixture.data / "haydn" / "repos").rglob("taste/*.toml"))
         self.assertIn("corpus.toml", stored)
 
 

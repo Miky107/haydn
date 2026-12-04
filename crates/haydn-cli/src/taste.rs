@@ -170,19 +170,32 @@ pub(crate) enum SourceArg {
 
 // ------------------------------------------------------------------ files
 
-/// This project's directory of taste records, beside the run store and
-/// outside every checkout. The one function every reader and writer goes
-/// through.
-pub(crate) fn directory(view: &dyn RepositoryView) -> Result<PathBuf> {
-    let checkout = view
-        .checkout()?
-        .ok_or("this repository has no checkout to keep taste records for")?;
-    Ok(taste_root()?.join(notes::private_directory(&checkout.common_dir)))
+/// This project's directory of taste records: the `taste` directory of its
+/// home, beside its policy and notes and outside every checkout. The one
+/// function every reader and writer goes through.
+pub(crate) fn directory(repo: &Path) -> Result<PathBuf> {
+    Ok(git::Repository::open(repo)?.home()?.directory.join("taste"))
 }
 
-/// The directory that holds every project's taste records on this device.
-fn taste_root() -> Result<PathBuf> {
-    Ok(default_path()?.with_file_name("taste"))
+/// The operator's memory file for the shapes projects share.
+fn promoted_file() -> Result<PathBuf> {
+    Ok(git::operator::directory()?.join("taste.toml"))
+}
+
+/// The corpus of every project that has a home on this device.
+fn corpora() -> Result<Vec<(String, Vec<Entry>)>> {
+    let repos = haydn_adapters_system::config::data_dir()?.join("repos");
+    let mut projects = Vec::new();
+    if let Ok(listing) = std::fs::read_dir(&repos) {
+        for project in listing.flatten() {
+            let key = project.file_name().to_string_lossy().into_owned();
+            if let Some(text) = read_text(&project.path().join("taste").join("corpus.toml"))? {
+                projects.push((key, Corpus::parse(&text)?.entries));
+            }
+        }
+    }
+    projects.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(projects)
 }
 
 fn read_text(file: &Path) -> Result<Option<String>> {
@@ -371,8 +384,7 @@ pub(crate) fn taste(action: TasteAction) -> Result<()> {
     let standard = Standard::seeded()?;
     match action {
         TasteAction::List { repo } => {
-            let view = git::GitRepositories.open(&repo)?;
-            let dir = directory(view.as_ref())?;
+            let dir = directory(&repo)?;
             let entries = corpus(&dir)?;
             emit(&serde_json::json!({
                 "schema_version": 1,
@@ -403,8 +415,7 @@ pub(crate) fn taste(action: TasteAction) -> Result<()> {
             path,
             kind,
         } => {
-            let view = git::GitRepositories.open(&repo)?;
-            let corpus = corpus(&directory(view.as_ref())?)?;
+            let corpus = corpus(&directory(&repo)?)?;
             if let Some(entry) = corpus.get(&id) {
                 return emit(entry);
             }
@@ -433,7 +444,7 @@ pub(crate) fn taste(action: TasteAction) -> Result<()> {
             kinds,
         } => {
             let view = git::GitRepositories.open(&repo)?;
-            let dir = directory(view.as_ref())?;
+            let dir = directory(&repo)?;
             let (before, after) = (
                 reference_of(&before, "before")?,
                 reference_of(&after, "after")?,
@@ -495,7 +506,7 @@ pub(crate) fn taste(action: TasteAction) -> Result<()> {
             let repo = repo.canonicalize()?;
             let policy = policy_of(&bound_run(store, run, &repo));
             let view = git::GitRepositories.open(&repo)?;
-            let dir = directory(view.as_ref())?;
+            let dir = directory(&repo)?;
             let all = corpus(&dir)?;
             let Some(verdicts) = verdicts else {
                 return emit(&Calibrate::Packets(packets(
@@ -559,8 +570,7 @@ pub(crate) fn taste(action: TasteAction) -> Result<()> {
                 let records = run_store(store)?;
                 let context = run_context(&records)?;
                 let run = coordinator::latest_run(context, &here, run)?;
-                let view = git::GitRepositories.open(&here)?;
-                let all = corpus(&directory(view.as_ref())?)?;
+                let all = corpus(&directory(&here)?)?;
                 emit(&coordinator::judo_packet(
                     context,
                     &run,
@@ -582,8 +592,7 @@ pub(crate) fn taste(action: TasteAction) -> Result<()> {
                 let returned: coordinator::PairwiseReturn = serde_json::from_slice(&input)?;
                 principle_error(&standard, &returned.principle)?;
                 let policy = coordinator::design_policy(context, &run)?;
-                let view = git::GitRepositories.open(&here)?;
-                let stored = calibrations(&directory(view.as_ref())?)?;
+                let stored = calibrations(&directory(&here)?)?;
                 let standing = taste::standing(
                     &returned.model,
                     stored.get(&returned.model),
@@ -596,23 +605,9 @@ pub(crate) fn taste(action: TasteAction) -> Result<()> {
             }
         },
         TasteAction::Promote => {
-            let root = taste_root()?;
-            let mut projects: Vec<(String, Vec<Entry>)> = Vec::new();
-            if let Ok(listing) = std::fs::read_dir(&root) {
-                for project in listing.flatten() {
-                    let key = project.file_name().to_string_lossy().into_owned();
-                    if let Some(text) = read_text(&project.path().join("corpus.toml"))? {
-                        projects.push((key, Corpus::parse(&text)?.entries));
-                    }
-                }
-            }
-            projects.sort_by(|left, right| left.0.cmp(&right.0));
             // The operator's memory: shapes with no path and no identifier.
-            let promoted = taste::promotions(&projects, 2);
-            write_text(
-                &root.join("operator.toml"),
-                &taste::render_promoted(&promoted)?,
-            )?;
+            let promoted = taste::promotions(&corpora()?, 2);
+            write_text(&promoted_file()?, &taste::render_promoted(&promoted)?)?;
             emit(&promoted)
         }
     }
@@ -679,8 +674,7 @@ pub(crate) fn record_judo_outcome(
         return Ok(None);
     };
     let standard = Standard::seeded()?;
-    let view = git::GitRepositories.open(here)?;
-    let dir = directory(view.as_ref())?;
+    let dir = directory(here)?;
     let changed: Vec<String> = facts.paths.iter().map(|(path, _)| path.clone()).collect();
     let entry = Entry::new(
         &standard,

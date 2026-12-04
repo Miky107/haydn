@@ -739,7 +739,7 @@ pub fn globs_for(paths: &[String]) -> Vec<String> {
 /// quoted code removed, lowercase, spaces collapsed, no final full stop:
 /// what two projects can share without sharing their code.
 pub fn normalized_reason(reason: &str) -> String {
-    let mut kept: Vec<String> = Vec::new();
+    let mut kept: Vec<&str> = Vec::new();
     let mut quoted = false;
     for raw in reason.split_whitespace() {
         let ticks = raw.matches('`').count();
@@ -754,9 +754,9 @@ pub fn normalized_reason(reason: &str) -> String {
         if word.is_empty() || identifier(raw) {
             continue;
         }
-        kept.push(word.to_lowercase());
+        kept.push(word);
     }
-    kept.join(" ")
+    crate::operator::normalize(&kept.join(" "))
 }
 
 /// A token that names something in one project: a path, a call, a
