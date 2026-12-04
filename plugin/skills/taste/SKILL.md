@@ -21,6 +21,8 @@ Taste is a standard, signals and a calibrated judge. Quality findings never bloc
 
 A size crossing holds delivery until `scripts/haydn log --kind decision "PATH stays whole" --because "..."` names the path. The rest are findings, not verdicts.
 
+CRAP is judgment only: a flat dispatch is not the complexity it penalizes, and an extracted function owns its inputs.
+
 ## The standard
 
 `scripts/haydn taste show PRINCIPLE --path P --kind K` prints a principle as it holds for those paths: special-cases, deep-modules, simple-design, not-complected, fits-codebase, no-trash, right-place. A project entry overrides the standard inside its applicability and nowhere else. Read it before you write.

@@ -15,7 +15,7 @@ Trigger → the skill to load before acting.
 - The bar is the run's recorded criteria (`scripts/haydn status`); with none, a touched unit that ends above its bar and no better than on base, by checks with declared reports, is a finding.
 - Tests, snapshots, expected outputs, CI or lint settings changed → `haydn:principle-never-weaken-checks`, their diff first.
 - A finding is only suspected: prove it with `scripts/haydn check VERIFIER --probe-file LOCAL=PATH`, or report it as a hypothesis → `haydn:interrogate`.
-- A claim about complexity, analyzer findings, tests or coverage cites a recorded `scripts/haydn check VERIFIER` run of a tool the repository declares → `haydn:measure`.
+- A claim about complexity, analyzer findings, tests or coverage cites a recorded `scripts/haydn check VERIFIER` run of a tool the repository declares → `haydn:measure`. A pass labeled `weak: N sites`, or an open survivor in `scripts/haydn report`, is not strength.
 - A claim that consumers are unaffected → `haydn:impact`.
 - Design quality or taste is in question, or working code looks heavier than needed → `haydn:taste`, then `haydn:judo` to compete a simpler formulation.
 - The diff edits AGENTS.md, rules, skills or spec docs, or prose states a checkable rule → `haydn:enforce-not-prose`.

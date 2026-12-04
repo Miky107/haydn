@@ -234,6 +234,32 @@ An existing verifier that emits the versioned metric JSON report can declare the
 
 For a discovered command, submit the same proposal ID, source, and binding for the exact baseline and candidate trees, and use the usual approval path for each attempt. Compare the metric reports the two receipts carry, read from each attempt's `inspect`. Cite both attempt IDs and the provider identity. Applicable declared metric bindings govern their scopes.
 
+## Duplicate pairs
+
+A verifier whose tool finds duplicated code declares `report = { format = "duplicates" }` and prints this JSON. Haydn detects nothing itself.
+
+```json
+{"schema_version":1,"tool":{"name":"TOOL","version":"VERSION"},"pairs":[{"id":"OPTIONAL_STABLE_ID","a":{"path":"src/x","start_line":3,"end_line":20},"b":{"path":"src/y","start_line":8,"end_line":25},"size":{"unit":"lines","value":18}}]}
+```
+
+`unit` is `lines` or `tokens`. A pair is the same pair on the base and candidate trees by its `id`, else by the tool, the two paths and the size, never by line numbers. A pair absent on the base is new; the gate fails only for a new pair with a region on added lines. Old pairs are listed and never block. Reports from different tools do not compare.
+
+## Test strength
+
+`mutants` keeps one history per project in Haydn's state, never in the repository. A survivor is keyed by path, the text of the mutated line and the operator, so it stays the same survivor when its line moves, and stays open across runs until it closes:
+
+- `killed`: a later `mutants` fails the check on it.
+- `equivalent`: a `haydn log --kind decision "SURVIVOR_ID why" --because "reason"` names its id.
+- `deleted`: its region no longer exists on the candidate.
+
+`mutants` and `haydn report` list the open survivors that touch the change. `[report.bars] mutation_survivors = N` makes more than N unwaived open survivors block delivery; the operator may waive one under verifier `mutants`. `[mutants] min_sites` (default 5) is the least number of killed plus survived sites that counts as evidence.
+
+`[quality] adapters = ["glob"]` names the thin shell around the logic. Adapters are exempt from mutation and from coverage-derived bars, and a change to an adapter path needs a criterion proved by an application check (a verifier with `lever = { kind = "driver", ... }`); delivery names the missing one as `application_check`.
+
+`criterion add --examples FILE --examples-format gherkin|csv|json --expect COLUMN` declares the acceptance examples a check reads. `mutants --examples CRITERION` changes each example's expected value in the copy the check reads; a row the check still passes on checks nothing, and is reported against the criterion.
+
+When a graph node fails or retires with `--branch`, or an arena branch loses, Haydn saves `git bundle create` of the attempt's commits against its base in its state, linked from the node or arm (`graph show`, `experiments`). The repository's refs do not change. Restore with `git fetch BUNDLE HEAD:BRANCH`; Haydn does not run it.
+
 ## Verifier checkpoints
 
 Arm a one-shot checkpoint for the next eligible launch of a selected verifier. Omit `verifier` to match any verifier in this run. Include a concrete reason when Haydn proposes the checkpoint.
