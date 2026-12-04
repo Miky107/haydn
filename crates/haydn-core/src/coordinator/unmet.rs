@@ -124,6 +124,9 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
                 .bindings
                 .iter()
                 .any(|binding| binding.id == *required && binding.report.is_some());
+            if let Some(reason) = super::honest_gate::shortfall(run, required, subject) {
+                push(GateClass::Verification, required, reason, true);
+            }
             if declares_report
                 && let Some(reason) = super::report_gate::shortfall(
                     run,

@@ -512,6 +512,15 @@ fn acceptance(
                 }
                 _ => None,
             };
+            // A pass that proves nothing (zero cases, a flaky case) or that
+            // could not run is not a pass (ADR 0092).
+            if attempt.is_some()
+                && detail.is_some()
+                && let Some(reason) =
+                    super::honest_gate::shortfall(run, required, Some(&evidence.subject))
+            {
+                evidence.block(required, reason);
+            }
             // A verifier that declares a report also owes its comparison with
             // the base: the boy-scout gate, the default of ADR 0069.
             if binding.report.is_some()

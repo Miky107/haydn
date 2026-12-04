@@ -370,6 +370,9 @@ pub(super) fn observed(attempt: &Attempt, verifier: &str, case: Option<&str>) ->
     if attempt.binding.id != verifier
         || attempt.disposition != AttemptState::Finished
         || attempt.input.is_some()
+        // A run narrowed to some cases or files says nothing about the
+        // verifier as declared (ADR 0092).
+        || !attempt.selection.is_empty()
     {
         return None;
     }
@@ -523,6 +526,18 @@ pub(super) fn verifiers(run: &Run) -> Vec<&str> {
     found
 }
 
+/// Why a check has no pass on `subject`: it ran narrowed, hung, could not
+/// run, or plainly did not pass.
+fn unverified(run: &Run, verifier: &str, subject: Option<&str>) -> &'static str {
+    if super::honest_gate::narrowed_only(run, verifier, subject) {
+        return super::honest_gate::NARROWED;
+    }
+    match super::honest_gate::shortfall(run, verifier, subject) {
+        Some(reason @ (super::honest_gate::HUNG | super::honest_gate::ENVIRONMENT)) => reason,
+        _ => UNVERIFIED,
+    }
+}
+
 /// Why `criterion` is unmet on `subject`, or `None` when it is met.
 pub(super) fn shortfall(
     run: &Run,
@@ -569,11 +584,12 @@ pub(super) fn shortfall(
                     && observed(attempt, verifier, None) == Some(true)
             });
             if !passed {
-                return Some(UNVERIFIED);
+                return Some(unverified(run, verifier, subject));
             }
             // The comparison with the base is the control: the check need
             // not have failed first.
-            super::report_gate::shortfall(run, verifier, subject, *condition)
+            super::honest_gate::shortfall(run, verifier, subject)
+                .or_else(|| super::report_gate::shortfall(run, verifier, subject, *condition))
                 .or_else(|| super::lever_gate::shortfall(run, verifier, subject))
         }
         Proof::Check { verifier, case, .. } => {
@@ -634,8 +650,11 @@ fn check_shortfall(
             && observed(attempt, verifier, case) == Some(true)
     });
     let Some(first) = passed.next() else {
-        return Some(UNVERIFIED);
+        return Some(unverified(run, verifier, subject));
     };
+    if let Some(reason) = super::honest_gate::shortfall(run, verifier, subject) {
+        return Some(reason);
+    }
     if let Some(reason) = super::lever_gate::shortfall(run, verifier, subject) {
         return Some(reason);
     }

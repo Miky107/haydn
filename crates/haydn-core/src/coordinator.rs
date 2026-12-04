@@ -20,6 +20,7 @@ mod external;
 mod findings;
 mod generation;
 mod graph;
+mod honest_gate;
 mod hook;
 mod hypotheses;
 mod interrogation;
@@ -128,6 +129,7 @@ pub use graph::{
     GraphView, NextReport, PlanReport, add_node, fail_node, finish_node, fire_node, next, packet,
     plan, prescribe, retire_node, show as show_graph,
 };
+pub use honest_gate::{Section as HonestSection, section as honest_section};
 pub use hook::{HookEvent, HookVerdict, hook};
 pub use interrogation::{
     Claim, Interrogated, Judgment, PlanItem, Replay, Stage, Submission, drop_claim,

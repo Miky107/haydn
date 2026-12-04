@@ -32,6 +32,7 @@ pub(super) fn shortfalls(run: &Run, subject: Option<&str>) -> Vec<(String, &'sta
             if !super::criteria::fixes_a_defect(run, subject) {
                 unmet.push(("kind:bugfix".to_owned(), BUGFIX));
             }
+            vacuous(run, subject, &mut unmet);
         }
         WorkKind::Feature => {
             if !super::criteria::any_open(run) {
@@ -40,6 +41,7 @@ pub(super) fn shortfalls(run: &Run, subject: Option<&str>) -> Vec<(String, &'sta
             for id in super::criteria::passed_without_failing_first(run, subject) {
                 unmet.push((format!("kind:feature:{id}"), FEATURE));
             }
+            vacuous(run, subject, &mut unmet);
         }
         WorkKind::Refactor => refactor(run, subject, &mut unmet),
         WorkKind::Perf => {
@@ -52,6 +54,27 @@ pub(super) fn shortfalls(run: &Run, subject: Option<&str>) -> Vec<(String, &'sta
         WorkKind::Oneliner => {}
     }
     unmet
+}
+
+/// A new case must fail under a null-implementation fault: a patch that makes
+/// the unit under test do nothing, applied with `check VERIFIER --fault`. The
+/// agent writes the patch; Haydn judges only whether each added case failed.
+/// Only features and bug fixes owe it, and only for verifiers that report
+/// cases.
+fn vacuous(run: &Run, subject: &str, unmet: &mut Vec<(String, &'static str)>) {
+    let mut checks: Vec<&str> = run
+        .delivery_policy
+        .iter()
+        .flat_map(|policy| policy.required_verifiers.iter().map(String::as_str))
+        .chain(super::criteria::verifiers(run))
+        .collect();
+    checks.sort_unstable();
+    checks.dedup();
+    for verifier in checks {
+        if let Some(reason) = super::honest_gate::vacuous_gate(run, verifier, subject) {
+            unmet.push((format!("kind:vacuous:{verifier}"), reason));
+        }
+    }
 }
 
 /// A run of this kind needs no independent evaluation: the size limit and

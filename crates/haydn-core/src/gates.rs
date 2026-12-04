@@ -304,6 +304,27 @@ pub fn hint(reason: &str) -> &'static str {
         "rule_unqualified" => {
             "The check that enforces the raised rule was never shown to catch the mistake: run `haydn check VERIFIER --fault-from COMMIT` with the commit that made it, then add the rule again."
         }
+        "no_evidence" => {
+            "No case ran, or fewer than on the base tree: a result that proves nothing is not a pass. Make the verifier run its cases, then `haydn check VERIFIER`."
+        }
+        "flaky_case" => {
+            "A case failed and then passed on the very same tree: it is flaky, not green. Fix its nondeterminism and change the tree; rerunning does not help."
+        }
+        "environment_cause" => {
+            "The check could not run here (a missing binary, the network, quota or disk), which says nothing about the change. Fix the environment, or confirm it on another runner when the cause was only inferred."
+        }
+        "check_hung" => {
+            "The check stood silent while its processes idled and was killed as hung. Find what it waits for; this is not a timeout."
+        }
+        "criterion_narrowed" => {
+            "Only a narrowed run (some cases or files) passed. A criterion needs its verifier run as declared on the candidate: `haydn check VERIFIER`."
+        }
+        "vacuous_new_test" => {
+            "A new case still passes with the unit under test doing nothing. Make it assert behavior, then show it fails under a null-implementation fault: `haydn check VERIFIER --fault PATCH`."
+        }
+        "new_test_unproven" => {
+            "New cases were not shown to fail under a null-implementation fault. Write a patch that makes the unit under test do nothing and run `haydn check VERIFIER --fault PATCH`."
+        }
         "report_not_compared" => {
             "The verifier's receipt has not been compared with the base's; run `haydn check VERIFIER`."
         }
