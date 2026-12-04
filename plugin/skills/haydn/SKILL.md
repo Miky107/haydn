@@ -49,7 +49,6 @@ Trigger → the skill to load before acting.
 - Never call a candidate passing without naming its tree and command or receipt.
 - Never sleep or poll; `check` waits, and `continue` or `status` resume.
 - A refusal or coverage gap is a fact to report.
-- The guard asks only when a command would destroy work that exists; unattended it refuses instead, and you take the safe alternative it names.
 
 ## Report
 
