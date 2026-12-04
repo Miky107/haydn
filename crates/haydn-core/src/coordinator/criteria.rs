@@ -249,11 +249,15 @@ fn red_to_green(
     on: Option<&str>,
     ordered: bool,
 ) -> bool {
+    // The run on the base that a report check makes is flagged as a probe
+    // so it never becomes the candidate; it is still a run on the base.
     let counts = |attempt: &Attempt| {
-        !attempt.probe && (attempt.source == ".haydn.toml" || run.bindings.is_empty())
+        (!attempt.probe || attempt.subject == run.baseline)
+            && (attempt.source == ".haydn.toml" || run.bindings.is_empty())
     };
     run.attempts.iter().enumerate().any(|(late, green)| {
-        counts(green)
+        !green.probe
+            && counts(green)
             && green.subject == subject
             && observed(green, verifier, case) == Some(true)
             && run.attempts.iter().enumerate().any(|(early, red)| {
@@ -350,7 +354,14 @@ fn shortfall(run: &Run, criterion: &Criterion, subject: Option<&str>) -> Option<
             let Some(first) = passed.next() else {
                 return Some(UNVERIFIED);
             };
-            if criterion.existing_behavior || run.kind == Some(crate::kinds::WorkKind::Oneliner) {
+            // A refactor keeps behavior and a oneliner is too small to show a
+            // defect: neither needs its check to have failed first.
+            if criterion.existing_behavior
+                || matches!(
+                    run.kind,
+                    Some(crate::kinds::WorkKind::Oneliner | crate::kinds::WorkKind::Refactor)
+                )
+            {
                 return None;
             }
             // A check that never failed shows nothing about new behavior, and

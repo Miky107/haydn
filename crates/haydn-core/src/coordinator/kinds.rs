@@ -60,12 +60,14 @@ pub(super) fn waives_review(run: &Run) -> bool {
     run.kind == Some(WorkKind::Oneliner)
 }
 
-/// The finished passes of `verifier` on `tree`, as the run's policy declares it.
+/// The finished passes of `verifier` on `tree`, as the run's policy declares
+/// it. The run on the base that a report check makes is flagged as a probe so
+/// it never becomes the candidate; it is still a run on the base.
 fn passes<'a>(run: &'a Run, verifier: &str, tree: &str) -> Vec<&'a Attempt> {
     run.attempts
         .iter()
         .filter(|attempt| {
-            !attempt.probe
+            (!attempt.probe || tree == run.baseline)
                 && attempt.input.is_none()
                 && attempt.subject == tree
                 && attempt.binding.id == verifier
