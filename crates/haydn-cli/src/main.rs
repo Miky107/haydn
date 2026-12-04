@@ -35,12 +35,13 @@ use haydn_core::coordinator::{
 use serde::Serialize;
 
 mod authority;
+mod gates;
 mod reflect;
 use authority::authorized;
 
 use haydn_core::environment;
 use haydn_core::receipts::{self, Signer, SignerTrust, Trust};
-use haydn_core::repository::{self, RepositoryProvider as _, RepositoryView};
+use haydn_core::repository::{self, RepositoryProvider, RepositoryView};
 use haydn_core::subject::Selection;
 use haydn_core::user_config::{RepositoryRunner, RunnerChoice, RunnerSettings, UserConfig};
 use haydn_core::{Result, checkpoint, commands, contract, coordinator, isolation, review};
@@ -198,6 +199,12 @@ enum Command {
         subject: String,
         #[arg(long)]
         request_id: String,
+    },
+    /// Find, measure and approve changes to the checks and gates of a change
+    /// (ADR 0093).
+    Gates {
+        #[command(subcommand)]
+        action: gates::Action,
     },
     /// Move an assignment's target ref to a commit with a compare-and-swap.
     Integrate {
@@ -4368,10 +4375,23 @@ fn trials() -> Result<Box<dyn TrialRunner>> {
     })
 }
 
+/// The repositories, whose views also read the gate files in Haydn's home
+/// (ADR 0093). A process serves one store, so the first one names the home.
+fn repositories(store: Option<&SqliteRunStore>) -> Result<&'static dyn RepositoryProvider> {
+    static PROVIDER: OnceLock<haydn_adapters_system::gates::WithGates<git::GitRepositories>> =
+        OnceLock::new();
+    let root = match store {
+        Some(store) => gates::home_root(store),
+        None => default_path()?.with_file_name("gates"),
+    };
+    Ok(PROVIDER
+        .get_or_init(|| haydn_adapters_system::gates::WithGates::new(git::GitRepositories, root)))
+}
+
 fn run_context(store: &SqliteRunStore) -> Result<RunContext<'_>> {
     Ok(RunContext {
         store,
-        repositories: &git::GitRepositories,
+        repositories: repositories(Some(store))?,
         ids: &system::RandomIds,
         clock: clock()?,
         if_revision: IF_REVISION.get().and_then(|revision| revision.as_deref()),
@@ -4673,6 +4693,7 @@ fn run(cli: Cli) -> Result<()> {
                 coordinator::deliver(run_context(&store)?, operator, &run, &subject, &request_id)
             })?)
         }
+        Command::Gates { action } => gates::run(action),
         Command::Integrate {
             store,
             run,

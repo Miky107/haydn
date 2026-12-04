@@ -412,6 +412,12 @@ pub fn hint(reason: &str) -> &'static str {
         "verifier_inputs_changed" => {
             "The candidate edits the verifier's own inputs; revert them or have the operator revise the policy."
         }
+        "gate_change_unapproved" => {
+            "The change weakens a gate or adds a bypass; only the user can accept it, with `haydn gates approve`."
+        }
+        "gate_policy_unreadable" => {
+            "The gate policy or its approvals in Haydn's home do not parse; fix or remove the file."
+        }
         "isolation_below_required" => {
             "The passing attempt ran with weaker isolation than the policy requires; run it on a stronger runner."
         }
@@ -597,6 +603,8 @@ mod tests {
             "verifier_inputs_unavailable",
             "verifier_inputs_changed",
             "isolation_below_required",
+            "gate_change_unapproved",
+            "gate_policy_unreadable",
             "required_verifier_unavailable",
             "review_missing",
             "review_pending",

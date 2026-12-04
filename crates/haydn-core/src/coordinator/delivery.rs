@@ -79,6 +79,9 @@ pub(super) struct DeliveryBlocker {
 }
 
 /// The reason a passing receipt below the required isolation level leaves its requirement unmet.
+/// A gate changed in a way only the user can accept (ADR 0093).
+pub(super) const GATE_CHANGE_UNAPPROVED: &str = "gate_change_unapproved";
+
 pub(super) const ISOLATION_BELOW_REQUIRED: &str = "isolation_below_required";
 
 impl DeliveryEvidence {
@@ -180,6 +183,7 @@ pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
         "delivery_policy" | "target" | "policy" | "task_revision" => None,
         // A recorded decision settles a design hold, not a mode.
         _ if requirement.starts_with("design:") => None,
+        _ if requirement.starts_with("gate:") => None,
         _ if requirement.starts_with("finding:") => Some(GateClass::Findings),
         _ if requirement.starts_with("cannot_verify:") => Some(GateClass::Review),
         _ if requirement.starts_with("criterion:")
@@ -503,6 +507,25 @@ fn acceptance(
             hint,
             isolation: None,
         });
+    }
+    // A weakened gate holds delivery until the user confirms the change (ADR 0093).
+    match crate::gate_integrity::holds(repository, &run.baseline, &evidence.subject) {
+        Ok(held) => {
+            for (requirement, hint) in held {
+                evidence.blockers.push(DeliveryBlocker {
+                    requirement,
+                    reason: GATE_CHANGE_UNAPPROVED.to_owned(),
+                    hint,
+                    isolation: None,
+                });
+            }
+        }
+        Err(error) => evidence.blockers.push(DeliveryBlocker {
+            requirement: "gate:policy".to_owned(),
+            reason: "gate_policy_unreadable".to_owned(),
+            hint: format!("the gate policy or its approvals cannot be read: {error}"),
+            isolation: None,
+        }),
     }
     if super::task::pending(run) {
         evidence.block("task_revision", "operator_decision_pending");
