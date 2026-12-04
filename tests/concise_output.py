@@ -288,6 +288,7 @@ class InjectionTests(ConciseCase):
         payload = {"session_id": session, "cwd": str(self.fixture.repo),
                    "hook_event_name": "PreToolUse", "tool_name": "Agent",
                    "tool_input": {"subagent_type": "general-purpose",
+                                  "model": "opus",
                                   "description": description}}
         out = self.cli("hook", "pre-tool-use", "--store", self.store, payload=json.dumps(payload))
         if not out.strip():
