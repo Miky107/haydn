@@ -647,7 +647,7 @@ impl RepositoryView for Repository {
                         "-n1",
                         &name,
                         "--not",
-                        &format!("--exclude={name}"),
+                        &format!("--exclude={branch}"),
                         "--branches",
                         "--remotes",
                         "--tags",
@@ -666,7 +666,11 @@ impl RepositoryView for Repository {
                     Some(1),
                 )?
                 .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned());
-                let exclude = current.map(|name| format!("--exclude={name}"));
+                // `--exclude` names a branch without its `refs/heads/` prefix.
+                let exclude = current
+                    .as_deref()
+                    .and_then(|name| name.strip_prefix("refs/heads/"))
+                    .map(|name| format!("--exclude={name}"));
                 let mut args = vec!["rev-list", "-n1", "HEAD", "--not", target.as_str()];
                 args.extend(exclude.as_deref());
                 args.extend(["--branches", "--remotes", "--tags"]);
@@ -1186,6 +1190,130 @@ impl NulRecords for [u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sh(root: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .current_dir(root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn what_a_command_would_discard_is_read_from_the_checkout() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        sh(&root, &["init", "-q", "-b", "main"]);
+        fs::write(root.join(".gitignore"), "out/\n").unwrap();
+        fs::write(root.join("a.txt"), "1\n").unwrap();
+        sh(&root, &["add", "."]);
+        sh(&root, &["commit", "-q", "-m", "one"]);
+        let view = Repository::open(&root).unwrap();
+        let risk = |risk: AtRisk| view.work_at_risk(&risk).unwrap();
+        let nothing = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+        assert!(risk(AtRisk::Uncommitted { paths: vec![] }).is_none());
+        assert!(
+            risk(AtRisk::Untracked {
+                paths: vec![],
+                ignored: true
+            })
+            .is_none()
+        );
+        assert!(risk(AtRisk::Stash).is_none());
+        assert!(
+            risk(AtRisk::Rewound {
+                target: "HEAD".into()
+            })
+            .is_none()
+        );
+        // An edit, an untracked file and an ignored one.
+        fs::write(root.join("a.txt"), "2\n").unwrap();
+        fs::write(root.join("new.txt"), "x\n").unwrap();
+        fs::create_dir(root.join("out")).unwrap();
+        fs::write(root.join("out/o"), "x\n").unwrap();
+        assert!(risk(AtRisk::Uncommitted { paths: vec![] }).is_some());
+        assert!(
+            risk(AtRisk::Uncommitted {
+                paths: nothing(&["other"])
+            })
+            .is_none()
+        );
+        assert!(
+            risk(AtRisk::Untracked {
+                paths: nothing(&["new.txt"]),
+                ignored: false
+            })
+            .is_some()
+        );
+        assert!(
+            risk(AtRisk::Untracked {
+                paths: nothing(&["out"]),
+                ignored: false
+            })
+            .is_none()
+        );
+        assert!(
+            risk(AtRisk::Untracked {
+                paths: nothing(&["out"]),
+                ignored: true
+            })
+            .is_some()
+        );
+        // Commits only the branch has, and the stash.
+        sh(&root, &["stash", "push", "-q", "-u"]);
+        assert!(risk(AtRisk::Stash).is_some());
+        sh(&root, &["switch", "-q", "-c", "topic"]);
+        fs::write(root.join("b.txt"), "b\n").unwrap();
+        sh(&root, &["add", "."]);
+        sh(&root, &["commit", "-q", "-m", "two"]);
+        sh(&root, &["switch", "-q", "main"]);
+        assert!(
+            risk(AtRisk::Unmerged {
+                branch: "topic".into()
+            })
+            .is_some()
+        );
+        assert!(
+            risk(AtRisk::Unmerged {
+                branch: "absent".into()
+            })
+            .is_none()
+        );
+        sh(&root, &["branch", "backup", "topic"]);
+        assert!(
+            risk(AtRisk::Unmerged {
+                branch: "topic".into()
+            })
+            .is_none()
+        );
+        sh(&root, &["merge", "-q", "--ff-only", "topic"]);
+        assert!(
+            risk(AtRisk::Rewound {
+                target: "HEAD~1".into()
+            })
+            .is_none(),
+            "backup keeps it"
+        );
+        sh(&root, &["branch", "-D", "backup"]);
+        sh(&root, &["branch", "-D", "topic"]);
+        assert!(
+            risk(AtRisk::Rewound {
+                target: "HEAD~1".into()
+            })
+            .is_some()
+        );
+        assert!(
+            view.work_at_risk(&AtRisk::Rewound {
+                target: "--all".into()
+            })
+            .is_err()
+        );
+    }
 
     #[test]
     fn a_checkout_and_its_branch_are_read_without_running_git() {
