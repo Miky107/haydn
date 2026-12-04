@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|apply_patch",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|apply_patch|Agent|Task",
         "hooks": [
           {
             "type": "command",
@@ -12,12 +12,24 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|apply_patch|Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook post-tool-use",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook stop",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook stop --skills",
             "timeout": 30
           }
         ]

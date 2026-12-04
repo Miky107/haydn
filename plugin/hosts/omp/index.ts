@@ -51,6 +51,16 @@ function once(key: string | undefined, work: () => Verdict | undefined, window =
   return verdict;
 }
 
+// The text of the last assistant message, which a detector reads and nothing keeps.
+function replyOf(messages: unknown): string | undefined {
+  const last = (messages as { role?: string; content?: unknown }[] | undefined)?.at(-1);
+  if (last?.role !== "assistant") return undefined;
+  if (typeof last.content === "string") return last.content;
+  if (!Array.isArray(last.content)) return undefined;
+  const text = last.content.filter((part: { type?: string }) => part?.type === "text").map((part: { text?: string }) => part.text ?? "").join("\n");
+  return text || undefined;
+}
+
 export default function (pi: ExtensionAPI) {
   const executable = fileURLToPath(new URL("./skills/haydn/scripts/haydn", import.meta.url));
   pi.registerCommand("haydn", {
@@ -72,10 +82,15 @@ export default function (pi: ExtensionAPI) {
 
   // `haydn hook` reads the payload in tests/fixtures/hooks/omp.json.
   const tools: Record<string, string> = { edit: "Edit", write: "Write", bash: "Bash" };
-  const decide = (event: "stop" | "pre-tool-use" | "session-start", payload: Record<string, unknown>): Verdict | undefined => {
+  // `skills`: this host reports skill loads (a `read` of `skill://NAME`), so
+  // a stop can say which skills a reply names without loading them.
+  const root = fileURLToPath(new URL(".", import.meta.url));
+  const decide = (event: "stop" | "pre-tool-use" | "post-tool-use" | "session-start", payload: Record<string, unknown>): Verdict | undefined => {
     const store = process.env.HAYDN_RUN_STORE;
-    const argv = ["hook", event, ...(store ? ["--store", store] : [])];
-    const result = spawnSync(executable, argv, { input: JSON.stringify(payload), encoding: "utf8", timeout: 30000 });
+    const argv = ["hook", event, ...(store ? ["--store", store] : []), ...(event === "stop" ? ["--skills"] : [])];
+    const result = spawnSync(executable, argv, {
+      input: JSON.stringify(payload), encoding: "utf8", timeout: 30000, env: { ...process.env, HAYDN_PLUGIN_ROOT: root },
+    });
     if (result.status !== 0 || !result.stdout.trim()) return undefined;
     try {
       const reply = JSON.parse(result.stdout);
@@ -88,6 +103,11 @@ export default function (pi: ExtensionAPI) {
     }
   };
   const sessionOf = (ctx: Context) => ctx.sessionManager?.getSessionId?.();
+  // What a detector said, for the model's next turn: omp delivers it with the
+  // next prompt, as the session-start advice is.
+  const tell = (text: string | undefined) => {
+    if (text) pi.sendMessage({ customType: "haydn-detect", content: text, display: true }, { deliverAs: "nextTurn" });
+  };
 
   // Every agent's edits and commands are guarded, subagents included.
   pi.on("tool_call", async (event, ctx) => {
@@ -102,6 +122,34 @@ export default function (pi: ExtensionAPI) {
     return verdict?.block ? { block: true, reason: verdict.block } : undefined;
   });
 
+  // A subagent about to launch (`task`): the detector may name a Haydn role.
+  pi.on("tool_call", async (event, ctx) => {
+    if (event.toolName !== "task") return;
+    const input = event.input as Record<string, unknown>;
+    const id = event.toolCallId && `agent:${ctx.agent?.id}:${event.toolCallId}`;
+    const detail = typeof input.name === "string" ? input.name : typeof input.task === "string" ? input.task.slice(0, 200) : "";
+    tell(once(id, () => decide("pre-tool-use", {
+      cwd: ctx.cwd, hook_event_name: "PreToolUse", session_id: sessionOf(ctx), tool_name: "Agent", tool_use_id: event.toolCallId,
+      tool_input: { subagent_type: typeof input.agent === "string" ? input.agent : undefined, description: detail },
+    }))?.context);
+  });
+
+  // A finished edit, or a skill read: recorded, and a detector may speak.
+  pi.on("tool_result", async (event, ctx) => {
+    if (event.isError) return;
+    const input = event.input as Record<string, unknown>;
+    const path = String(input.path ?? input.file_path ?? "");
+    const skill = event.toolName === "read" && path.startsWith("skill://") ? path.slice("skill://".length).split("/")[0] : undefined;
+    const name = skill ? "Skill" : tools[event.toolName] === "Edit" || tools[event.toolName] === "Write" ? tools[event.toolName] : undefined;
+    if (!name) return;
+    const id = event.toolCallId && `post:${ctx.agent?.id}:${event.toolCallId}`;
+    const verdict = once(id, () => decide("post-tool-use", {
+      cwd: ctx.cwd, hook_event_name: "PostToolUse", session_id: sessionOf(ctx), tool_name: name, tool_use_id: event.toolCallId,
+      tool_input: skill ? { skill } : { file_path: path },
+    }));
+    return verdict?.context ? { additionalContext: verdict.context } : undefined;
+  });
+
   // Only the main agent's turn ends, and ends once: `agent_end` also fires
   // for each subagent and after `session_stop`, so it cannot hold a stop.
   pi.on("session_stop", async (event, ctx) => {
@@ -110,6 +158,7 @@ export default function (pi: ExtensionAPI) {
     const id = event.messages && `stop:${event.session_id}:${event.messages.length}:${last?.timestamp}:${event.stop_hook_active}`;
     const verdict = once(id, () => decide("stop", {
       cwd: ctx.cwd, hook_event_name: "Stop", session_id: event.session_id, stop_hook_active: event.stop_hook_active === true,
+      last_assistant_message: replyOf(event.messages),
     }));
     return verdict?.block ? { decision: "block", reason: verdict.block } : undefined;
   });

@@ -6,7 +6,10 @@ import { fileURLToPath } from "node:url";
 // point and `server` the 1.x one; each calls the same `behaviour`.
 
 const executable = fileURLToPath(new URL("../skills/haydn/scripts/haydn", import.meta.url));
+const root = fileURLToPath(new URL("..", import.meta.url));
 const tools: Record<string, string> = { edit: "Edit", write: "Write", patch: "apply_patch", shell: "Bash", bash: "Bash" };
+// What a finished tool call records: an edit, or a skill the `skill` tool loaded.
+const edits = new Set(["edit", "write", "patch"]);
 
 // What `haydn hook` answered: hold or deny with a reason, or advise.
 type Verdict = { block?: string; context?: string };
@@ -32,10 +35,13 @@ function once(key: string | undefined, work: () => Verdict | undefined, window =
   return { verdict, fresh: true };
 }
 
-function decide(event: "stop" | "pre-tool-use" | "session-start", payload: Record<string, unknown>): Verdict | undefined {
+function decide(event: "stop" | "pre-tool-use" | "post-tool-use" | "session-start", payload: Record<string, unknown>): Verdict | undefined {
   const store = process.env.HAYDN_RUN_STORE;
-  const argv = ["hook", event, ...(store ? ["--store", store] : [])];
-  const result = spawnSync(executable, argv, { input: JSON.stringify(payload), encoding: "utf8", timeout: 30000 });
+  // `--skills`: this host reports skill loads, so a stop can say which skills a reply names unloaded.
+  const argv = ["hook", event, ...(store ? ["--store", store] : []), ...(event === "stop" ? ["--skills"] : [])];
+  const result = spawnSync(executable, argv, {
+    input: JSON.stringify(payload), encoding: "utf8", timeout: 30000, env: { ...process.env, HAYDN_PLUGIN_ROOT: root },
+  });
   if (result.status !== 0 || !result.stdout.trim()) return undefined;
   try {
     const reply = JSON.parse(result.stdout);
@@ -59,6 +65,16 @@ function behaviour(host: Host) {
   return {
     // Every session's edits and commands are guarded, subagents' included.
     async guard(sessionID: string, tool: string, id: string | undefined, args: Record<string, any>) {
+      // A subagent about to launch: a detector may name a Haydn role; it never blocks.
+      if (tool === "task") {
+        const { directory } = await host.session(sessionID);
+        const { verdict, fresh } = once(id && `agent:${id}`, () => decide("pre-tool-use", {
+          cwd: directory, hook_event_name: "PreToolUse", session_id: sessionID, tool_name: "Agent", tool_use_id: id,
+          tool_input: { subagent_type: args.subagent_type, description: args.description },
+        }));
+        if (fresh && verdict?.context) await host.say(sessionID, verdict.context, false);
+        return undefined;
+      }
       const name = tools[tool];
       if (!name) return undefined;
       const { directory } = await host.session(sessionID);
@@ -66,6 +82,18 @@ function behaviour(host: Host) {
         cwd: directory, hook_event_name: "PreToolUse", session_id: sessionID, tool_name: name,
         tool_input: { file_path: args.filePath ?? args.path, command: args.command ?? args.patchText },
       })).verdict?.block;
+    },
+    // A finished edit or a loaded skill is recorded, and a detector may speak.
+    async record(sessionID: string, tool: string, id: string | undefined, args: Record<string, any>) {
+      const skill = tool === "skill" && typeof args.name === "string" ? args.name : undefined;
+      const name = skill ? "Skill" : edits.has(tool) ? tools[tool] : undefined;
+      if (!name) return;
+      const { directory } = await host.session(sessionID);
+      const { verdict, fresh } = once(id && `post:${id}`, () => decide("post-tool-use", {
+        cwd: directory, hook_event_name: "PostToolUse", session_id: sessionID, tool_name: name, tool_use_id: id,
+        tool_input: skill ? { skill } : { file_path: args.filePath ?? args.path, command: args.patchText },
+      }));
+      if (fresh && verdict?.context) await host.say(sessionID, verdict.context, false);
     },
     // A main session's start, and its compaction; the advice goes in front of the model.
     async start(sessionID: string, source: "startup" | "compact") {
@@ -113,6 +141,10 @@ async function setup(context: any) {
     const reason = await behave.guard(call.sessionID, call.tool, call.id, call.input ?? {});
     if (reason) throw new Error(reason);
   });
+  await context.tool.hook("execute.after", async (call: any) => {
+    if (call.status !== "completed") return;
+    await behave.record(call.sessionID, call.tool, call.id, call.input ?? {});
+  });
   // A session is new to the plugin at its first prompt, which the advice then joins.
   await context.session.hook("prompt", ({ sessionID }: any) => {
     shared.held.delete(sessionID);
@@ -141,6 +173,9 @@ async function server({ client, directory }: any) {
     "tool.execute.before": async (input: any, output: any) => {
       const reason = await behave.guard(input.sessionID, input.tool, input.callID, output.args ?? {});
       if (reason) throw new Error(reason);
+    },
+    "tool.execute.after": async (input: any) => {
+      await behave.record(input.sessionID, input.tool, input.callID, input.args ?? {});
     },
     event: async ({ event }: any) => {
       if (event.type === "session.created") await behave.start(event.properties.info.id, "startup");
