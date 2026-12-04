@@ -34,8 +34,16 @@ pub enum Action {
         #[arg(long, default_value_t = COMMITS)]
         commits: usize,
     },
-    /// Ask the user to approve the gate changes that have no approval.
-    Approve(Range),
+    /// Ask the user to approve the gate changes that have no approval: all of
+    /// them, or the ones named with `--effect`.
+    Approve {
+        #[command(flatten)]
+        range: Range,
+        /// An effect id from `gates inventory`, or a prefix of at least eight
+        /// characters; repeat for several.
+        #[arg(long)]
+        effect: Vec<String>,
+    },
 }
 
 #[derive(Args)]
@@ -109,7 +117,7 @@ pub fn run(action: Action) -> Result<()> {
                 calibration: counted,
             })
         }
-        Action::Approve(range) => approve(&range),
+        Action::Approve { range, effect } => approve(&range, &effect),
     }
 }
 
@@ -204,9 +212,25 @@ fn inventory(range: &Range) -> Result<()> {
     })
 }
 
-fn approve(range: &Range) -> Result<()> {
+fn approve(range: &Range, named: &[String]) -> Result<()> {
     let found = measure(range)?;
-    let open: Vec<&Effect> = gate::unapproved(&found.approvals, &found.inventory.effects);
+    let mut open: Vec<&Effect> = gate::unapproved(&found.approvals, &found.inventory.effects);
+    if !named.is_empty() {
+        let mut chosen = Vec::new();
+        for name in named {
+            let mut matches = open
+                .iter()
+                .filter(|effect| name.len() >= 8 && effect.id().starts_with(name.as_str()));
+            match (matches.next(), matches.next()) {
+                (Some(effect), None) => chosen.push(*effect),
+                (None, _) => {
+                    return Err(format!("no unapproved gate change has the id {name}").into());
+                }
+                _ => return Err(format!("{name} names more than one gate change").into()),
+            }
+        }
+        open = chosen;
+    }
     if open.is_empty() {
         return emit(&serde_json::json!({
             "approved": [],

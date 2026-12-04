@@ -8,6 +8,7 @@ until the user confirms it.
 import json
 import os
 from pathlib import Path
+import re
 import unittest
 
 from report_gates import ReportCase, policy
@@ -226,6 +227,104 @@ class DeliveryTests(GateCase):
         self.declare()
         self.change({"src/app.txt": "app 2\n"})
         self.assertEqual(self.hold(self.fixture.git("rev-parse", "HEAD^{tree}")), {})
+
+
+class ChatApprovalTests(GateCase):
+    """`gates approve` with no terminal: the user answers in the chat (ADR 0083)."""
+
+    SESSION = "gate-chat-session"
+
+    def setUp(self):
+        super().setUp()
+        self.declare()
+        self.calls = 0
+        self.hook("session-start", "SessionStart", source="startup")
+        self.change({
+            "ci/pipeline.yml": CI.replace("10", "30"),
+            "ci/coverage.toml": COVERAGE.replace("90", "60"),
+        })
+        self.ids = {
+            item["key"]: item["id"] for item in self.inventory()["changes"]}
+        self.assertEqual(len(self.ids), 2, self.ids)
+        self.timeout = self.ids["jobs.test.timeout-minutes"]
+        self.coverage = self.ids["report.fail_under"]
+
+    def hook(self, command, event, **fields):
+        self.calls += 1
+        payload = {
+            "session_id": self.SESSION, "cwd": str(self.fixture.repo),
+            "hook_event_name": event, "tool_use_id": f"call-{self.calls}", **fields}
+        return self.fixture.cli(
+            "hook", command, "--store", self.fixture.store, "--answers",
+            payload=json.dumps(payload), env=self.env).stdout
+
+    def user_says(self, request, summary, answer):
+        question = f"{request}: may I do this? {summary}"
+        return self.hook(
+            "post-tool-use", "PostToolUse", tool_name="AskUserQuestion",
+            tool_input={"questions": [{"question": question}]},
+            tool_response={"questions": [{"question": question}], "answers": {question: answer}})
+
+    def approve_effect(self, effect):
+        return self.cli(
+            "gates", "approve", "--effect", effect, "--run", self.run,
+            "--store", self.fixture.store, check=False)
+
+    def asked(self, result):
+        """The request a refused command printed: its id and the summary it quotes."""
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        found = re.search(r"Request (ap-[0-9a-f]{8})", result.stderr)
+        self.assertTrue(found, result.stderr)
+        return found.group(1), re.search(r"What it authorizes: (.*)", result.stderr).group(1)
+
+    def approved(self):
+        return {
+            item["key"]: item["approved"] for item in self.inventory()["changes"]}
+
+    def test_one_change_is_approved_in_the_chat_and_another_refused(self):
+        request, summary = self.asked(self.approve_effect(self.timeout))
+        self.assertIn("jobs.test.timeout-minutes 10 -> 30", summary)
+        self.assertNotIn("fail_under", summary, "the request names only the change asked about")
+        self.user_says(request, summary, f"Approve {request}")
+        done = self.approve_effect(self.timeout)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(json.loads(done.stdout)["approved"]), 1)
+        self.assertEqual(self.approved(), {
+            "jobs.test.timeout-minutes": True, "report.fail_under": False})
+
+        request, summary = self.asked(self.approve_effect(self.coverage))
+        self.assertIn("report.fail_under 90 -> 60", summary)
+        self.user_says(request, summary, f"Deny {request}")
+        refused = self.approve_effect(self.coverage)
+        self.assertEqual(refused.returncode, 0, refused.stderr)
+        self.assertEqual(json.loads(refused.stdout), {"approved": [], "refused": True})
+        found = self.inventory()
+        self.assertEqual(self.approved(), {
+            "jobs.test.timeout-minutes": True, "report.fail_under": False})
+        self.assertTrue(found["blocks_delivery"])
+
+    def test_a_half_answer_approves_nothing_and_the_question_is_asked_again(self):
+        request, summary = self.asked(self.approve_effect(self.timeout))
+        # Without the request's id, and without its summary: neither counts.
+        self.user_says(request, summary, "Approve")
+        self.hook(
+            "post-tool-use", "PostToolUse", tool_name="AskUserQuestion",
+            tool_input={"questions": [{"question": f"Shall I go ahead with {request}?"}]},
+            tool_response={"answers": {f"Shall I go ahead with {request}?": f"Approve {request}"}})
+        again, repeated = self.asked(self.approve_effect(self.timeout))
+        self.assertEqual((again, repeated), (request, summary), "the same question is asked again")
+        self.assertEqual(self.approved(), {
+            "jobs.test.timeout-minutes": False, "report.fail_under": False})
+        kept = [path.name for path in (Path(self.fixture.store).parent / "gates").rglob("*")]
+        self.assertNotIn("gate-approvals.toml", kept)
+
+    def test_an_answer_for_one_change_does_not_approve_another(self):
+        request, summary = self.asked(self.approve_effect(self.timeout))
+        self.user_says(request, summary, f"Approve {request}")
+        other = self.asked(self.approve_effect(self.coverage))
+        self.assertNotEqual(other[0], request)
+        self.assertEqual(self.approved(), {
+            "jobs.test.timeout-minutes": False, "report.fail_under": False})
 
 
 class RepositoryTests(GateCase):
