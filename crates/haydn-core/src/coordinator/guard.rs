@@ -11,7 +11,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use super::hook::HookVerdict;
-use super::shell::{Discard, Intent, discards, scratch_variables};
+use super::shell::{Discard, Intent, discards, literal_variables, scratch_variables};
 use crate::repository::{AtRisk, RepositoryProvider};
 
 /// Where a removal may happen without anyone losing work: the host's
@@ -19,6 +19,8 @@ use crate::repository::{AtRisk, RepositoryProvider};
 pub(super) struct Scratch {
     pub directories: Vec<PathBuf>,
     pub home: Option<PathBuf>,
+    /// Variables the command line sets to a plain word.
+    pub literals: Vec<(String, String)>,
 }
 
 impl Scratch {
@@ -31,6 +33,7 @@ impl Scratch {
                 .map(|directory| repositories.real_path(directory))
                 .collect(),
             home: places.home,
+            literals: Vec::new(),
         }
     }
 }
@@ -52,7 +55,9 @@ pub(super) fn assess(
     cwd: &Path,
     command: &str,
 ) -> Option<Finding> {
-    let scratch = &Scratch::of(repositories);
+    let mut scratch = Scratch::of(repositories);
+    scratch.literals = literal_variables(command);
+    let scratch = &scratch;
     let variables = scratch_variables(command);
     discards(command).into_iter().find_map(|discard| {
         let finding = |lost: String| Finding {
@@ -75,7 +80,13 @@ fn lost(
 ) -> Option<String> {
     let mut directory = cwd.to_path_buf();
     for moved in &discard.directories {
-        match resolve(repositories, moved, &directory, scratch.home.as_deref()) {
+        match resolve(
+            repositories,
+            moved,
+            &directory,
+            scratch.home.as_deref(),
+            &scratch.literals,
+        ) {
             Resolved::Path(path) => directory = path,
             Resolved::Unresolved => return Some("a directory Haydn cannot resolve".to_owned()),
         }
@@ -90,7 +101,13 @@ fn lost(
         paths
             .iter()
             .filter_map(|path| {
-                match resolve(repositories, path, &directory, scratch.home.as_deref()) {
+                match resolve(
+                    repositories,
+                    path,
+                    &directory,
+                    scratch.home.as_deref(),
+                    &scratch.literals,
+                ) {
                     Resolved::Path(path) => path.strip_prefix(&root).ok().map(slash),
                     Resolved::Unresolved => Some(String::new()),
                 }
@@ -149,11 +166,17 @@ fn removal(
     if from_mktemp(path, variables) {
         return None;
     }
-    let resolved = match resolve(repositories, path, directory, scratch.home.as_deref()) {
+    let resolved = match resolve(
+        repositories,
+        path,
+        directory,
+        scratch.home.as_deref(),
+        &scratch.literals,
+    ) {
         Resolved::Path(resolved) => resolved,
         Resolved::Unresolved => {
             return Some(format!(
-                "what `{path}` names, which Haydn cannot resolve to a place (a variable, a substitution or a pipe)"
+                "what `{path}` names, which Haydn cannot resolve to a place (a variable, a substitution, a pipe or a Windows path)"
             ));
         }
     };
@@ -215,6 +238,30 @@ fn from_mktemp(path: &str, variables: &[String]) -> bool {
         && !rest.contains("..")
 }
 
+/// `word` with the variables the line itself sets to a plain word filled in:
+/// `$R`, `${R}` and `${R:?}`.
+fn expand(word: &str, literals: &[(String, String)]) -> String {
+    let mut word = word.to_owned();
+    for (name, value) in literals {
+        for form in [
+            format!("${{{name}:?}}"),
+            format!("${{{name}}}"),
+            format!("${name}"),
+        ] {
+            let at = word.find(&form);
+            let boundary = at.is_some_and(|at| {
+                !form.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                    || !word[at + form.len()..]
+                        .starts_with(|c: char| c.is_alphanumeric() || c == '_')
+            });
+            if boundary {
+                word = word.replace(&form, value);
+            }
+        }
+    }
+    word
+}
+
 enum Resolved {
     Path(PathBuf),
     /// The word holds a variable or substitution it cannot read.
@@ -229,7 +276,9 @@ fn resolve(
     word: &str,
     cwd: &Path,
     home: Option<&Path>,
+    literals: &[(String, String)],
 ) -> Resolved {
+    let word = &expand(word, literals);
     // `$HOME` is the one variable the hook can read as the shell does.
     let word = &match (word.strip_prefix("${HOME}"), word.strip_prefix("$HOME")) {
         (Some(rest), _) | (_, Some(rest)) if rest.is_empty() || rest.starts_with('/') => {
@@ -237,7 +286,12 @@ fn resolve(
         }
         _ => word.to_owned(),
     };
-    if word.contains(['$', '`']) {
+    // A Windows path (a drive, a backslash) names nothing on this host.
+    let drive = word
+        .as_bytes()
+        .get(..2)
+        .is_some_and(|start| start[0].is_ascii_alphabetic() && start[1] == b':');
+    if word.contains(['$', '`', '\\']) || drive {
         return Resolved::Unresolved;
     }
     let joined = match word.strip_prefix('~') {
@@ -337,7 +391,7 @@ mod tests {
     #[test]
     fn paths_resolve_as_the_line_states_them() {
         let home = Path::new("/nowhere-home/a");
-        let at = |word| match resolve(&Links, word, Path::new("/w/r"), Some(home)) {
+        let at = |word| match resolve(&Links, word, Path::new("/w/r"), Some(home), &[]) {
             Resolved::Path(path) => Some(path),
             Resolved::Unresolved => None,
         };
@@ -348,6 +402,8 @@ mod tests {
         assert_eq!(at("${HOME}"), Some(PathBuf::from("/nowhere-home/a")));
         assert_eq!(at("$HOMEX/x"), None);
         assert_eq!(at("$OTHER/x"), None);
+        assert_eq!(at("D:\\My Documents\\x"), None);
+        assert_eq!(at("C:/Users"), None);
         assert_eq!(at("\"`pwd`\""), None);
         assert_eq!(at("~other/x"), None);
     }
@@ -368,6 +424,21 @@ mod tests {
         // What a project adds is a denial; the built-in switch stays on.
         assert!(added.destructive_commands);
         assert_eq!(added.deny_commands.len(), 1);
+    }
+
+    #[test]
+    fn a_variable_the_line_sets_to_a_plain_word_is_read() {
+        let set = [("R".to_owned(), "build".to_owned())];
+        assert_eq!(expand("\"${R:?}/x\"", &set), "\"build/x\"");
+        assert_eq!(expand("$R/x", &set), "build/x");
+        assert_eq!(expand("$RR/x", &set), "$RR/x");
+        assert_eq!(expand("$Q", &set), "$Q");
+        let untracked = vec![AtRisk::Untracked {
+            paths: vec!["build".into()],
+            ignored: false,
+        }];
+        assert!(judge(untracked.clone(), "R=build; rm -rf \"$R\"").is_some());
+        assert!(judge(untracked, "R=/scratch/w; rm -rf \"$R\"").is_none());
     }
 
     #[test]

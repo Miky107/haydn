@@ -50,6 +50,23 @@ fn commands(line: &str) -> Vec<Vec<String>> {
                 break;
             };
             let name = first.rsplit('/').next().unwrap_or(first);
+            // `wsl -d NAME -- COMMAND` and `cmd /c COMMAND` run the rest.
+            let lower = name.to_ascii_lowercase();
+            let rest = match lower.as_str() {
+                "wsl" | "wsl.exe" => command.iter().position(|word| word == "--"),
+                "cmd" | "cmd.exe" => command.iter().position(|word| {
+                    word.eq_ignore_ascii_case("/c") || word.eq_ignore_ascii_case("/k")
+                }),
+                _ => None,
+            };
+            if let Some(at) = rest {
+                // A script in one word is read as one: it stays a runner's.
+                if command.len() == at + 2 && command[at + 1].contains(char::is_whitespace) {
+                    break;
+                }
+                command.drain(..=at);
+                continue;
+            }
             if !WRAPPERS.contains(&name) {
                 break;
             }
@@ -116,7 +133,20 @@ fn git_call(command: Vec<String>) -> Option<(Vec<String>, String, Vec<String>)> 
 }
 
 /// Programs that run a script given as one word.
-const SCRIPT_RUNNERS: [&str; 7] = ["sh", "bash", "zsh", "dash", "ksh", "fish", "eval"];
+const SCRIPT_RUNNERS: [&str; 12] = [
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "fish",
+    "eval",
+    "cmd",
+    "cmd.exe",
+    "powershell",
+    "powershell.exe",
+    "pwsh",
+];
 
 /// Whether the line runs `haydn hook`, which reports a host's events. It
 /// looks inside a quoted script too, as `sh -c "haydn hook ..."` runs one.
@@ -351,24 +381,15 @@ pub(super) fn discards(line: &str) -> Vec<Discard> {
                 moved.push(command.get(1).cloned().unwrap_or_else(|| "~".to_owned()));
                 continue;
             }
-            "rm" => {
-                let arguments = &command[1..];
-                if short(arguments, 'r') || short(arguments, 'R') || long(arguments, "--recursive")
-                {
-                    let mut paths =
-                        after_double_dash(arguments).unwrap_or_else(|| operands(arguments));
-                    // No operand: a pipe or a substitution names them.
-                    if paths.is_empty() {
-                        paths.push("`".to_owned());
-                    }
+            _ => {
+                if let Some(paths) = removal_paths(&command) {
                     found.push(Discard {
                         directories: moved.clone(),
                         intent: Intent::Remove { paths },
                     });
+                    continue;
                 }
-                continue;
             }
-            _ => {}
         }
         let Some((directories, subcommand, arguments)) = git_call(command) else {
             continue;
@@ -394,14 +415,21 @@ pub(super) fn discards(line: &str) -> Vec<Discard> {
             {
                 Intent::Restore { paths: Vec::new() }
             }
+            "checkout" if arguments.iter().any(|word| is_new_branch(word)) => continue,
             "checkout" => {
-                let Some(paths) = after_double_dash(&arguments).or_else(|| {
-                    operands(&arguments)
-                        .contains(&".".to_owned())
-                        .then(|| vec![".".to_owned()])
-                }) else {
+                // With no `--`, one operand is a branch or a file (the checkout
+                // tells them apart: a branch name matches no path), two or
+                // more are a revision and the files to restore from it.
+                let paths = after_double_dash(&arguments).unwrap_or_else(|| {
+                    let mut operands = operands(&arguments);
+                    if operands.len() > 1 {
+                        operands.remove(0);
+                    }
+                    operands
+                });
+                if paths.is_empty() {
                     continue;
-                };
+                }
                 Intent::Restore { paths }
             }
             "restore" if !long(&arguments, "--staged") || long(&arguments, "--worktree") => {
@@ -431,6 +459,78 @@ pub(super) fn discards(line: &str) -> Vec<Discard> {
         });
     }
     found
+}
+
+/// `-b`, `-B`, `--orphan` or `--track`: a checkout that makes a branch.
+fn is_new_branch(word: &str) -> bool {
+    matches!(word, "--orphan" | "--track" | "-t" | "-b" | "-B") || word.starts_with("-b")
+}
+
+/// The paths a command removes recursively, `None` when it removes none.
+/// A pipe or a substitution that supplies them is the marker "`".
+fn removal_paths(command: &[String]) -> Option<Vec<String>> {
+    let arguments = &command[1..];
+    let has = |flag: &str| {
+        arguments
+            .iter()
+            .any(|argument| argument.eq_ignore_ascii_case(flag))
+    };
+    let paths = match program(command).to_ascii_lowercase().as_str() {
+        "rm" if short(arguments, 'r')
+            || short(arguments, 'R')
+            || long(arguments, "--recursive") =>
+        {
+            after_double_dash(arguments).unwrap_or_else(|| operands(arguments))
+        }
+        // cmd's `rmdir /s` and `rd /s`: switches are one letter after a slash.
+        "rmdir" | "rd" if has("/s") => arguments
+            .iter()
+            .filter(|argument| !(argument.starts_with('/') && argument.len() == 2))
+            .filter(|argument| !argument.starts_with('-'))
+            .cloned()
+            .collect(),
+        // PowerShell, where a switch may be shortened to `-r`.
+        "remove-item" | "ri"
+            if arguments.iter().any(|argument| {
+                let lower = argument.to_ascii_lowercase();
+                lower.len() >= 2 && "-recurse".starts_with(&lower)
+            }) =>
+        {
+            operands(arguments)
+        }
+        // `rsync --delete` removes from the destination, its last operand.
+        "rsync"
+            if arguments
+                .iter()
+                .any(|argument| argument.starts_with("--delete"))
+                && !short(arguments, 'n')
+                && !long(arguments, "--dry-run") =>
+        {
+            operands(arguments).pop().into_iter().collect()
+        }
+        _ => return None,
+    };
+    Some(if paths.is_empty() {
+        vec!["`".to_owned()]
+    } else {
+        paths
+    })
+}
+
+/// Variables the line sets to a plain word: `R=build`, `export D=~/x`.
+pub(super) fn literal_variables(line: &str) -> Vec<(String, String)> {
+    line.split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
+        .map(|word| word.trim_matches(['\'', '"']))
+        .filter_map(|word| {
+            let (name, value) = word.split_once('=')?;
+            let value = value.trim_matches(['\'', '"']);
+            (!name.is_empty()
+                && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && !value.contains(['$', '`', '*', '?', '[', '\\']))
+            .then(|| (name.to_owned(), value.to_owned()))
+        })
+        .collect()
 }
 
 /// The variables `line` sets from `mktemp`, such as `D=$(mktemp -d)`.
@@ -487,7 +587,24 @@ pub(super) fn consequential(line: &str) -> Option<(&'static str, &'static str)> 
                 words.iter().any(|word| {
                     word.starts_with("delete") || word.starts_with("terminate") || *word == "rb"
                 }) || (words.contains(&"rm") && words.contains(&"--recursive"))
+                    || (words.contains(&"sync") && words.contains(&"--delete"))
             }
+            "docker" | "podman" => {
+                matches!(
+                    words.as_slice(),
+                    ["volume", "rm" | "prune", ..] | ["system", "prune", ..]
+                )
+            }
+            "alembic" => words.first().is_some_and(|word| *word == "downgrade"),
+            "supabase" => words.starts_with(&["db", "reset"]),
+            "prisma" => prisma_destroys(&words),
+            "npx" | "pnpx" | "bunx" => words.first() == Some(&"prisma") && prisma_destroys(&words),
+            "dd" => words.iter().any(|word| word.starts_with("of=/dev/")),
+            "wipefs" => true,
+            name if name.starts_with("mkfs") => true,
+            "git" => git_call(command.clone()).is_some_and(|(_, subcommand, _)| {
+                matches!(subcommand.as_str(), "filter-branch" | "filter-repo")
+            }),
             "gcloud" | "az" | "doctl" | "flyctl" | "fly" | "heroku" => words
                 .iter()
                 .any(|word| matches!(*word, "delete" | "destroy" | "remove")),
@@ -529,6 +646,10 @@ pub(super) fn consequential(line: &str) -> Option<(&'static str, &'static str)> 
         ));
     }
     None
+}
+
+fn prisma_destroys(words: &[&str]) -> bool {
+    words.contains(&"--force-reset") || (words.contains(&"migrate") && words.contains(&"reset"))
 }
 
 /// A step that makes a change visible to others.
@@ -751,6 +872,55 @@ mod tests {
                 paths: paths(&["out", "cache"])
             }
         );
+        // One operand is a branch or a file: the tree tells them apart.
+        assert_eq!(
+            one("git checkout main"),
+            Intent::Restore {
+                paths: paths(&["main"])
+            }
+        );
+        assert_eq!(
+            one("git checkout HEAD~1 a b"),
+            Intent::Restore {
+                paths: paths(&["a", "b"])
+            }
+        );
+        // Other shells' removals, and a destination `rsync --delete` empties.
+        assert_eq!(
+            one("cmd /c rmdir /s /q build"),
+            Intent::Remove {
+                paths: paths(&["build"])
+            }
+        );
+        assert_eq!(
+            one("cmd.exe /d /c \"rd /s /q out\""),
+            Intent::Remove {
+                paths: paths(&["out"])
+            }
+        );
+        assert_eq!(
+            one("Remove-Item -Recurse -Force -Path out"),
+            Intent::Remove {
+                paths: paths(&["out"])
+            }
+        );
+        assert_eq!(
+            one("wsl -d Ubuntu -- rsync -a --delete src/ dst/"),
+            Intent::Remove {
+                paths: paths(&["dst/"])
+            }
+        );
+        assert!(discards("rsync -a src/ dst/").is_empty());
+        assert!(discards("rsync -a --delete --dry-run src/ dst/").is_empty());
+        assert!(discards("rmdir build").is_empty());
+        assert!(discards("Remove-Item out").is_empty());
+        assert_eq!(
+            literal_variables("R=build; export D=\"~/x\" && E=$(mktemp -d) F=$G"),
+            [
+                ("R".to_owned(), "build".to_owned()),
+                ("D".to_owned(), "~/x".to_owned())
+            ]
+        );
         // A shell given the script runs it.
         assert_eq!(
             one("bash -lc \"cd x && git stash drop\""),
@@ -764,7 +934,7 @@ mod tests {
             "git reset --keep HEAD~1",
             "git branch -d old",
             "git branch old",
-            "git checkout main",
+            "git checkout -b topic",
             "git restore --staged .",
             "git stash list",
             "git stash push -u",
@@ -782,6 +952,14 @@ mod tests {
             "psql -c 'DROP TABLE users'",
             "kubectl delete pod x",
             "aws s3 rm s3://b --recursive",
+            "npx prisma migrate reset --force",
+            "docker volume rm v",
+            "alembic downgrade base",
+            "supabase db reset",
+            "git filter-branch --all",
+            "dd if=/dev/zero of=/dev/sda",
+            "sudo mkfs.ext4 /dev/sdb1",
+            "aws s3 sync . s3://b --delete",
             "aws ec2 terminate-instances --instance-ids i-1",
             "gcloud sql instances delete db",
             "terraform destroy -auto-approve",
@@ -796,6 +974,11 @@ mod tests {
             "aws s3 rm s3://b --recursive --dryrun",
             "npm test",
             "terraform plan",
+            "docker volume ls",
+            "alembic current",
+            "supabase status",
+            "git log --all -- node_modules",
+            "dd if=a of=./b.img",
             "git commit -m 'drop'",
         ] {
             assert!(consequential(command).is_none(), "{command}");
