@@ -135,6 +135,16 @@ pub trait RepositoryView: SnapshotReader {
         Ok(None)
     }
 
+    /// Whether `ancestor` is `descendant` or reachable from it.
+    fn is_ancestor(&self, _ancestor: &str, _descendant: &str) -> Result<bool> {
+        Err("this repository cannot tell ancestry".into())
+    }
+
+    /// The checkout of this repository that has `branch` checked out.
+    fn worktree_of(&self, _branch: &str) -> Result<Option<PathBuf>> {
+        Ok(None)
+    }
+
     /// The index entries as staged, read without refreshing or writing the index.
     fn staged(&self) -> Result<Listing> {
         Err("this repository offers no staged view".into())

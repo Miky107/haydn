@@ -20,6 +20,11 @@ pub struct Checkout {
     pub default_branch: Option<String>,
     /// The object store every checkout of the repository shares.
     pub common_dir: PathBuf,
+    /// The commit checked out when the checkout was read; absent on an
+    /// unborn branch. A run keeps the one it opened on, so a renamed branch
+    /// can still be recognised by ancestry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
 }
 
 impl Checkout {
@@ -129,6 +134,7 @@ mod tests {
             branch: branch.map(str::to_owned),
             default_branch: Some("main".into()),
             common_dir: "/r/.git".into(),
+            head: None,
         }
     }
 

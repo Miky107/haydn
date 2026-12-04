@@ -354,12 +354,54 @@ impl RepositoryView for Repository {
                 }
             }
         }
+        let head = git_unless(
+            &self.root,
+            &["rev-parse", "-q", "--verify", "HEAD^{commit}"],
+            1024,
+            Some(1),
+        )?
+        .map(line)
+        .transpose()?;
         Ok(Some(Checkout {
             path: self.root.clone(),
             branch,
             default_branch,
             common_dir,
+            head,
         }))
+    }
+
+    fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool> {
+        let valid = |name: &str| {
+            !name.is_empty()
+                && name.len() <= 512
+                && !name.starts_with('-')
+                && !name.chars().any(char::is_control)
+        };
+        if !valid(ancestor) || !valid(descendant) {
+            return Err("not a commit name".into());
+        }
+        Ok(git_unless(
+            &self.root,
+            &["merge-base", "--is-ancestor", ancestor, descendant],
+            1024,
+            Some(1),
+        )?
+        .is_some())
+    }
+
+    fn worktree_of(&self, branch: &str) -> Result<Option<PathBuf>> {
+        let listing = git(&self.root, &["worktree", "list", "--porcelain"], 1 << 20)?;
+        let wanted = format!("branch refs/heads/{branch}");
+        let mut path = None;
+        for line in String::from_utf8(listing)?.lines() {
+            if let Some(found) = line.strip_prefix("worktree ") {
+                path = Some(PathBuf::from(found));
+            } else if line == wanted {
+                return Ok(path);
+            }
+        }
+        Ok(None)
     }
 
     fn staged(&self) -> Result<Listing> {
