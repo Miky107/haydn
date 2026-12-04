@@ -458,10 +458,25 @@ enum Command {
         #[arg(long)]
         run: Option<String>,
     },
-    /// Record a choice made without asking the user, so the report lists it.
-    Assumption {
-        #[command(subcommand)]
-        action: AssumptionAction,
+    /// Write an entry to the run's journal, which the report shows. A
+    /// decision is a reversible choice made instead of asking the user.
+    Log {
+        /// The entry.
+        text: String,
+        #[arg(long, value_enum, default_value_t = LogKind::Note)]
+        kind: LogKind,
+        /// Why the choice was made; for a decision.
+        #[arg(long)]
+        because: Option<String>,
+        /// The alternative not taken; for a decision.
+        #[arg(long)]
+        instead: Option<String>,
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// The run; the open one bound to this checkout and branch when
+        /// omitted, else the entry goes to the checkout's journal.
+        #[arg(long)]
+        run: Option<String>,
     },
     /// Write the files a check printed between evidence markers, such as a
     /// screenshot, into a new directory to look at.
@@ -1186,24 +1201,21 @@ fn run_status(value: &str) -> std::result::Result<coordinator::RunStatus, String
         .map_err(|error| error.to_string())
 }
 
-#[derive(Subcommand)]
-enum AssumptionAction {
-    /// Record a reversible choice made instead of asking, under the run
-    /// bound to this checkout and branch, else under the checkout.
-    Add {
-        /// What was chosen or assumed.
-        choice: String,
-        /// Why.
-        #[arg(long)]
-        because: String,
-        /// The alternative not taken.
-        #[arg(long)]
-        instead: Option<String>,
-        #[arg(long)]
-        store: Option<PathBuf>,
-        #[arg(long)]
-        run: Option<String>,
-    },
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum LogKind {
+    Note,
+    Decision,
+    Finding,
+}
+
+impl From<LogKind> for haydn_core::detect::EntryKind {
+    fn from(kind: LogKind) -> Self {
+        match kind {
+            LogKind::Note => Self::Note,
+            LogKind::Decision => Self::Decision,
+            LogKind::Finding => Self::Finding,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -3107,23 +3119,22 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Assumption {
-            action:
-                AssumptionAction::Add {
-                    choice,
-                    because,
-                    instead,
-                    store,
-                    run,
-                },
+        Command::Log {
+            text,
+            kind,
+            because,
+            instead,
+            store,
+            run,
         } => {
             let records = run_store(store)?;
-            emit(&coordinator::record_assumption(
+            emit(&coordinator::record_log(
                 run_context(&records)?,
                 &std::env::current_dir()?,
                 run,
-                coordinator::Assumption {
-                    choice,
+                coordinator::LogEntry {
+                    kind: kind.into(),
+                    text,
                     because,
                     instead,
                 },

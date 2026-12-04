@@ -111,27 +111,29 @@ export default function (pi: ExtensionAPI) {
 
   // Every agent's edits and commands are guarded, subagents included.
   pi.on("tool_call", async (event, ctx) => {
+    const input = event.input as Record<string, unknown>;
+    // A subagent about to launch (`task`): a detector may name a Haydn role; it never blocks.
+    if (event.toolName === "task") {
+      const id = event.toolCallId && `agent:${ctx.agent?.id}:${event.toolCallId}`;
+      const detail = typeof input.name === "string" ? input.name : typeof input.task === "string" ? input.task.slice(0, 200) : "";
+      once(id, () => {
+        const verdict = decide("pre-tool-use", {
+          cwd: ctx.cwd, hook_event_name: "PreToolUse", session_id: sessionOf(ctx), tool_name: "Agent", tool_use_id: event.toolCallId,
+          tool_input: { subagent_type: typeof input.agent === "string" ? input.agent : undefined, description: detail },
+        });
+        tell(verdict?.context);
+        return verdict;
+      });
+      return;
+    }
     const name = tools[event.toolName];
     if (!name) return;
-    const input = event.input as Record<string, unknown>;
     const id = event.toolCallId && `tool:${ctx.agent?.id}:${event.toolCallId}`;
     const verdict = once(id, () => decide("pre-tool-use", {
       cwd: ctx.cwd, hook_event_name: "PreToolUse", session_id: sessionOf(ctx), tool_name: name,
       tool_input: { file_path: input.path ?? input.file_path, command: input.command },
     }));
     return verdict?.block ? { block: true, reason: verdict.block } : undefined;
-  });
-
-  // A subagent about to launch (`task`): the detector may name a Haydn role.
-  pi.on("tool_call", async (event, ctx) => {
-    if (event.toolName !== "task") return;
-    const input = event.input as Record<string, unknown>;
-    const id = event.toolCallId && `agent:${ctx.agent?.id}:${event.toolCallId}`;
-    const detail = typeof input.name === "string" ? input.name : typeof input.task === "string" ? input.task.slice(0, 200) : "";
-    tell(once(id, () => decide("pre-tool-use", {
-      cwd: ctx.cwd, hook_event_name: "PreToolUse", session_id: sessionOf(ctx), tool_name: "Agent", tool_use_id: event.toolCallId,
-      tool_input: { subagent_type: typeof input.agent === "string" ? input.agent : undefined, description: detail },
-    }))?.context);
   });
 
   // A finished edit, or a skill read: recorded, and a detector may speak.

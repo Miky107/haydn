@@ -63,6 +63,28 @@ impl Verdict {
     }
 }
 
+/// What a journal entry records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    /// Something worth keeping that is neither of the others.
+    Note,
+    /// A reversible choice made instead of asking the user.
+    Decision,
+    /// Something the agent found out.
+    Finding,
+}
+
+impl EntryKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::Decision => "decision",
+            Self::Finding => "finding",
+        }
+    }
+}
+
 /// What a host hook reported, reduced to names and paths.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -86,10 +108,14 @@ pub enum Observation {
     Stop,
     /// `haydn report` was produced; the event's tree is the tree then.
     Report,
-    /// A choice the agent made without asking the user (ADR 0070).
-    Assumption {
-        choice: String,
-        because: String,
+    /// An entry of the run journal, written with `haydn log` (ADR 0070).
+    Journal {
+        entry: EntryKind,
+        text: String,
+        /// Why, for a decision.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        because: Option<String>,
+        /// The alternative a decision did not take.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instead: Option<String>,
     },
@@ -106,7 +132,7 @@ impl Observation {
             Self::Agent { .. } => "agent",
             Self::Stop => "stop",
             Self::Report => "report",
-            Self::Assumption { .. } => "assumption",
+            Self::Journal { .. } => "journal",
             Self::Decision { .. } => "decision",
         }
     }
@@ -456,16 +482,14 @@ pub fn says_it_chose(reply: &str) -> bool {
 }
 
 /// A stop after edits whose reply says something was chosen, with no
-/// assumption recorded. Matching prose is not exact, so this only reminds.
+/// decision logged. Matching prose is not exact, so this only reminds.
 pub fn unrecorded_choice(situation: &Situation, events: &[Event], reply: &str) -> Verdict {
     const SELF: Detector = Detector::UnrecordedChoice;
     let scope = situation.tree().to_owned();
     let edited = events
         .iter()
         .any(|event| matches!(event.observation, Observation::Edit { .. }));
-    let recorded = events
-        .iter()
-        .any(|event| matches!(event.observation, Observation::Assumption { .. }));
+    let recorded = events.iter().any(|event| is_decision(&event.observation));
     if !edited
         || recorded
         || !says_it_chose(reply)
@@ -480,10 +504,20 @@ pub fn unrecorded_choice(situation: &Situation, events: &[Event], reply: &str) -
     }
 }
 
-const REMINDER: &str = "Haydn: your last reply says you chose or assumed something, and no assumption is recorded. Record each reversible choice you made without asking with `haydn assumption add \"the choice\" --because \"the reason\" [--instead \"the alternative not taken\"]`; `haydn report` lists them for the user.";
+const REMINDER: &str = "Haydn: your last reply says you chose or assumed something, and no decision is logged. Log each reversible choice you made without asking with `haydn log \"the choice\" --kind decision --because \"the reason\" [--instead \"the alternative not taken\"]`; `haydn report` lists them for the user.";
+
+fn is_decision(observation: &Observation) -> bool {
+    matches!(
+        observation,
+        Observation::Journal {
+            entry: EntryKind::Decision,
+            ..
+        }
+    )
+}
 
 /// Reminders a stop left for the next hook that can reach the model: those
-/// still unanswered by an assumption and not yet delivered.
+/// still unanswered by a logged decision and not yet delivered.
 pub fn pending_reminders(events: &[Event]) -> Vec<Verdict> {
     const SELF: Detector = Detector::UnrecordedChoice;
     let delivered = |scope: &str| {
@@ -505,7 +539,7 @@ pub fn pending_reminders(events: &[Event]) -> Vec<Verdict> {
         }
         let answered = events[at..]
             .iter()
-            .any(|later| matches!(later.observation, Observation::Assumption { .. }));
+            .any(|later| is_decision(&later.observation));
         pending.push(Verdict {
             detector: SELF,
             scope: format!("delivered:{scope}"),
@@ -974,19 +1008,32 @@ mod tests {
         let reply = "I chose to keep the old flag.";
         let verdict = unrecorded_choice(&situation, &edits, reply);
         assert!(matches!(verdict.decision, Decision::Inject(_)));
-        assert!(message(&verdict).contains("haydn assumption add"));
+        assert!(message(&verdict).contains("haydn log"));
+        assert!(message(&verdict).contains("--kind decision"));
         assert_eq!(verdict, unrecorded_choice(&situation, &edits, reply));
         assert!(unrecorded_choice(&situation, &[], reply).allows());
         assert!(unrecorded_choice(&situation, &edits, "All done.").allows());
         let recorded = [
             edits[0].clone(),
-            event(Observation::Assumption {
-                choice: "keep the flag".to_owned(),
-                because: "callers use it".to_owned(),
+            event(Observation::Journal {
+                entry: EntryKind::Decision,
+                text: "keep the flag".to_owned(),
+                because: Some("callers use it".to_owned()),
                 instead: None,
             }),
         ];
         assert!(unrecorded_choice(&situation, &recorded, reply).allows());
+        // A note or a finding is not a decision.
+        let noted = [
+            edits[0].clone(),
+            event(Observation::Journal {
+                entry: EntryKind::Note,
+                text: "keep the flag".to_owned(),
+                because: None,
+                instead: None,
+            }),
+        ];
+        assert!(!unrecorded_choice(&situation, &noted, reply).allows());
         let told = [edits[0].clone(), decided(Detector::UnrecordedChoice, "t")];
         assert!(unrecorded_choice(&situation, &told, reply).allows());
     }
@@ -1002,12 +1049,13 @@ mod tests {
             decided(Detector::UnrecordedChoice, "delivered:t"),
         ];
         assert!(pending_reminders(&delivered).is_empty());
-        // An assumption recorded since the stop answers it.
+        // A decision logged since the stop answers it.
         let answered = [
             left[0].clone(),
-            event(Observation::Assumption {
-                choice: "c".to_owned(),
-                because: "b".to_owned(),
+            event(Observation::Journal {
+                entry: EntryKind::Decision,
+                text: "c".to_owned(),
+                because: Some("b".to_owned()),
                 instead: None,
             }),
         ];
@@ -1046,9 +1094,10 @@ mod tests {
             },
             Observation::Stop,
             Observation::Report,
-            Observation::Assumption {
-                choice: "c".to_owned(),
-                because: "b".to_owned(),
+            Observation::Journal {
+                entry: EntryKind::Decision,
+                text: "c".to_owned(),
+                because: Some("b".to_owned()),
                 instead: Some("i".to_owned()),
             },
             Observation::Decision {

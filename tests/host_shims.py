@@ -24,12 +24,14 @@ printf '%s\\t%s\\n' "$*" "$input" >> "$STUB_LOG"
 case "$2" in
   stop) printf '%s' "$STUB_REPLY_STOP" ;;
   pre-tool-use) printf '%s' "$STUB_REPLY_PRE_TOOL_USE" ;;
+  post-tool-use) printf '%s' "$STUB_REPLY_POST_TOOL_USE" ;;
   session-start) printf '%s' "$STUB_REPLY_SESSION_START" ;;
 esac
 """
 DENY = "outside the scope"
 HOLD = "verification test is missing"
 ADVICE = "Hand the run off now."
+DETECT = "Open a run."
 
 
 def strips_types():
@@ -134,6 +136,33 @@ class OmpShimTests(unittest.TestCase):
         self.assertEqual((seen["garbled"], seen["silent"]), ([None, None], [None, None]))
         self.assertEqual(events(seen["calls"]), ["pre-tool-use", "stop"])
 
+    def test_a_finished_edit_or_skill_read_is_recorded_and_the_reply_rides_back(self):
+        seen = self.seen["finished edits and skill reads"]
+        self.assertEqual(events(seen["calls"]), ["post-tool-use"] * 2)
+        edit, skill = payloads(seen["calls"])
+        self.assertEqual((edit["tool_name"], edit["tool_use_id"], edit["tool_input"]), ("Edit", "r1", {"file_path": "src/a.rs"}))
+        self.assertEqual((skill["tool_name"], skill["tool_input"]), ("Skill", {"skill": "haydn-build"}))
+        # Both copies of the extension see each result, and only the first asks haydn.
+        self.assertEqual(seen["results"][:4], [{"additionalContext": DETECT}] * 4)
+        self.assertEqual(seen["results"][4:], [None] * 4)
+
+    def test_a_delegation_is_recorded_and_what_is_said_rides_the_next_turn(self):
+        seen = self.seen["a delegation"]
+        [call] = seen["calls"]
+        self.assertEqual(call["argv"], f"hook pre-tool-use --store {STORE}")
+        self.assertEqual(call["payload"]["tool_name"], "Agent")
+        self.assertEqual(call["payload"]["tool_input"]["subagent_type"], "task")
+        self.assertEqual(call["payload"]["tool_input"]["description"], "Review it")
+        self.assertEqual(seen["results"], [None, None])
+        self.assertEqual(seen["sent"], [{
+            "message": {"customType": "haydn-detect", "content": "Open a run.", "display": True},
+            "options": {"deliverAs": "nextTurn"}}])
+
+    def test_a_stop_says_it_reports_skill_loads_and_passes_the_last_reply(self):
+        [call] = self.seen["a stop carries the reply"]["calls"]
+        self.assertEqual(call["argv"], f"hook stop --store {STORE} --skills")
+        self.assertEqual(call["payload"]["last_assistant_message"], "I used haydn:build.")
+
 
 @unittest.skipUnless(strips_types(), "needs node 24 or later to run the TypeScript shims")
 class OpencodeShimTests(unittest.TestCase):
@@ -158,6 +187,26 @@ class OpencodeShimTests(unittest.TestCase):
         self.assertEqual([(p["tool_name"], p["tool_input"]["file_path"]) for p in payloads(seen["calls"])],
                          [("Edit", "src/a.rs"), ("Write", "src/b.rs")])
         self.assertEqual(seen["results"], ["allowed"] * 3)
+
+    def test_finished_edits_and_skill_loads_are_recorded_and_a_delegation_is_judged(self):
+        seen = self.seen["finished edits, skills and delegations"]
+        self.assertEqual(events(seen["recorded"]["calls"]), ["post-tool-use"] * 2)
+        edit, skill = payloads(seen["recorded"]["calls"])
+        self.assertEqual((edit["tool_name"], edit["tool_use_id"], edit["tool_input"]["file_path"]), ("Edit", "f1", "src/a.rs"))
+        self.assertEqual((skill["tool_name"], skill["tool_input"]), ("Skill", {"skill": "haydn-build"}))
+        self.assertEqual([item["text"] for item in seen["recorded"]["said"]], [DETECT] * 2)
+        [call] = seen["delegated"]["calls"]
+        self.assertEqual((call["payload"]["tool_name"], call["payload"]["tool_input"]),
+                         ("Agent", {"subagent_type": "general", "description": "Review it"}))
+        self.assertEqual([item["text"] for item in seen["delegated"]["said"]], [DETECT])
+
+    def test_the_first_generation_records_finished_edits_and_skill_loads(self):
+        seen = self.seen["v1 finished edits and skills"]
+        self.assertEqual(events(seen["calls"]), ["post-tool-use"] * 2)
+        patch, skill = payloads(seen["calls"])
+        self.assertEqual((patch["tool_name"], patch["tool_use_id"]), ("apply_patch", "v5"))
+        self.assertEqual(skill["tool_input"], {"skill": "haydn-review"})
+        self.assertEqual(len(seen["said"]), 2)
 
     def test_a_child_session_is_guarded_and_an_unknown_one_uses_the_plugin_directory(self):
         self.assertEqual(self.seen["child tool call"]["results"], [DENY])

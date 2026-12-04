@@ -500,31 +500,62 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual(self.stop("I chose the smaller option.")[0], "proceed")
         decision, text = self.edit("src/lib.rs")
         self.assertEqual(decision, "advise")
-        self.assertIn("haydn assumption add", text)
+        self.assertIn("haydn log", text)
         self.assertEqual(self.edit("src/lib.rs")[0], "silent")
 
-    def test_a_recorded_assumption_answers_the_choice_and_the_report_lists_it(self):
+    def test_a_logged_decision_answers_the_choice_and_the_report_lists_it(self):
         self.open_run()
         self.edit("src/lib.rs")
         added = json.loads(self.fixture.cli(
-            "assumption", "add", "keep the old flag", "--because", "callers still use it",
+            "log", "keep the old flag", "--kind", "decision", "--because", "callers still use it",
             "--instead", "remove it", "--store", self.fixture.store).stdout)
-        self.assertEqual((added["filed_under"], added["run_id"]), ("run", self.run))
+        self.assertEqual((added["kind"], added["filed_under"], added["run_id"]),
+                         ("decision", "run", self.run))
         self.assertEqual(self.stop("I chose to keep the old flag.")[0], "proceed")
         self.assertEqual(self.edit("src/lib.rs")[0], "silent")
         report = self.fixture.cli("report", "--store", self.fixture.store).stdout
         self.assertIn("## Decided without asking", report)
         self.assertIn("- keep the old flag — because callers still use it. Instead of: remove it.", report)
 
-    def test_an_assumption_without_a_run_is_filed_under_the_checkout(self):
+    def test_a_decision_without_a_run_is_filed_under_the_checkout(self):
         self.commit()
         added = json.loads(self.fixture.cli(
-            "assumption", "add", "UTC", "--because", "the data has no zone",
+            "log", "UTC", "--kind", "decision", "--because", "the data has no zone",
             "--store", self.fixture.store).stdout)
         self.assertEqual((added["filed_under"], added["run_id"]), ("checkout", None))
         self.edit("src/lib.rs")
         self.assertEqual(self.stop("I assumed UTC.")[0], "proceed")
         self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+
+    def test_a_note_does_not_answer_a_choice_and_a_report_lists_every_kind(self):
+        self.open_run()
+        self.edit("src/lib.rs")
+        for kind in ("note", "finding"):
+            self.fixture.cli("log", f"a {kind} entry", "--kind", kind, "--store", self.fixture.store)
+        self.fixture.cli("log", "default note", "--store", self.fixture.store)
+        self.assertEqual(self.stop("I picked sqlite.")[0], "proceed")
+        self.assertEqual(self.edit("src/lib.rs")[0], "advise")
+        report = self.fixture.cli("report", "--store", self.fixture.store).stdout
+        self.assertIn("## Journal", report)
+        self.assertIn("- note: a note entry", report)
+        self.assertIn("- finding: a finding entry", report)
+        self.assertIn("- note: default note", report)
+        self.assertNotIn("Decided without asking", report)
+        self.assertEqual([json.loads(row[5])["entry"] for row in self.rows("journal")],
+                         ["note", "finding", "note"])
+
+    def test_a_log_entry_keeps_its_arguments_to_its_kind(self):
+        self.commit()
+        for argv in (("--kind", "decision"),
+                     ("--kind", "note", "--because", "why"),
+                     ("--kind", "finding", "--instead", "other")):
+            refused = self.fixture.cli("log", "an entry", *argv, "--store", self.fixture.store, check=False)
+            self.assertNotEqual(refused.returncode, 0, argv)
+        self.assertFalse(self.fixture.store.exists())
+        # The same entry twice records once.
+        for _ in range(2):
+            self.fixture.cli("log", "kept once", "--store", self.fixture.store)
+        self.assertEqual(len(self.rows("journal")), 1)
 
     def test_a_session_start_after_a_stop_delivers_the_reminder_once(self):
         self.commit()
@@ -533,8 +564,8 @@ class DetectorTests(unittest.TestCase):
         start = {"session_id": self.session, "cwd": self.repo, "hook_event_name": "SessionStart", "source": "resume"}
         decision, text = self.hook("session-start", start)
         self.assertEqual(decision, "advise")
-        self.assertIn("haydn assumption add", text)
-        self.assertNotIn("haydn assumption add", self.hook("session-start", start)[1] or "")
+        self.assertIn("haydn log", text)
+        self.assertNotIn("haydn log", self.hook("session-start", start)[1] or "")
 
 
 if __name__ == "__main__":

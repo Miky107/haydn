@@ -15,14 +15,14 @@ use super::ports::{Clock, SessionRecord};
 use super::session::binds;
 use super::*;
 use crate::detect::{
-    self, Binding, CriterionFacts, Decision, Detector, Event, FailedAttempt, Observation, RunFacts,
-    Situation, Verdict,
+    self, Binding, CriterionFacts, Decision, Detector, EntryKind, Event, FailedAttempt,
+    Observation, RunFacts, Situation, Verdict,
 };
 use crate::worktree::Checkout;
 
 /// Unbound observations older than this are forgotten.
 const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
-/// An assumption recorded this long before a session's first event still
+/// A decision logged this long before a session's first event still
 /// counts for the session: a choice is often recorded before the first edit.
 const LOOKBACK_MS: u64 = 60 * 60 * 1000;
 /// Hook deliveries of one event closer together than this are one event
@@ -203,8 +203,8 @@ impl Filing<'_> {
     }
 }
 
-/// The events of this session, with its run's reports, and the assumptions
-/// recorded since the session began: a choice an earlier session made is
+/// The events of this session, with its run's reports, and the decisions
+/// logged since the session began: a decision an earlier session logged is
 /// not this session's.
 fn session_events(
     records: &dyn Records,
@@ -223,7 +223,13 @@ fn session_events(
         .into_iter()
         .filter(|record| {
             record.session == session
-                || !matches!(record.event.observation, Observation::Assumption { .. })
+                || !matches!(
+                    record.event.observation,
+                    Observation::Journal {
+                        entry: EntryKind::Decision,
+                        ..
+                    }
+                )
                 || record.event.at_ms.saturating_add(LOOKBACK_MS) >= since
         })
         .map(|record| record.event)
@@ -434,17 +440,21 @@ pub fn record_report(
     tx.commit()
 }
 
-/// A choice the agent made without asking.
-pub struct Assumption {
-    pub choice: String,
-    pub because: String,
+/// One entry of the run journal.
+pub struct LogEntry {
+    pub kind: EntryKind,
+    pub text: String,
+    /// Why, for a decision.
+    pub because: Option<String>,
+    /// The alternative a decision did not take.
     pub instead: Option<String>,
 }
 
-/// Where an assumption was filed.
+/// Where an entry was filed.
 #[derive(Debug, Serialize)]
-pub struct Assumed {
+pub struct Logged {
     pub recorded: bool,
+    pub kind: &'static str,
     /// `run` when a run is bound, else `checkout`.
     pub filed_under: &'static str,
     pub run_id: Option<String>,
@@ -456,30 +466,30 @@ fn clean(text: &str, limit: usize) -> Option<String> {
         .then(|| text.to_owned())
 }
 
-/// Record a choice under the run bound to `directory` or named, else
-/// under the checkout, where the session's stop detector reads it.
-pub fn record_assumption(
+/// Write `entry` to the journal of the run bound to `directory` or named,
+/// else to the checkout's, where the session's stop detector reads it.
+pub fn record_log(
     context: RunContext<'_>,
     directory: &Path,
     named: Option<String>,
-    assumption: Assumption,
-) -> Result<Assumed> {
-    let (Some(choice), Some(because)) = (
-        clean(&assumption.choice, 500),
-        clean(&assumption.because, 500),
-    ) else {
-        return Err(
-            "the choice and its reason each take 1 to 500 characters, without control characters"
-                .into(),
-        );
+    entry: LogEntry,
+) -> Result<Logged> {
+    const LIMIT: &str = "an entry, its reason and its alternative each take 1 to 500 characters, without control characters";
+    let text = clean(&entry.text, 500).ok_or(LIMIT)?;
+    let optional = |value: Option<&str>| -> Result<Option<String>> {
+        value
+            .map(|value| clean(value, 500).ok_or(LIMIT))
+            .transpose()
+            .map_err(Into::into)
     };
-    let instead = match assumption.instead.as_deref() {
-        None => None,
-        Some(text) => Some(
-            clean(text, 500)
-                .ok_or("the alternative takes 1 to 500 characters, without control characters")?,
-        ),
-    };
+    let because = optional(entry.because.as_deref())?;
+    let instead = optional(entry.instead.as_deref())?;
+    if entry.kind == EntryKind::Decision && because.is_none() {
+        return Err("a decision needs its reason: add `--because \"why\"`".into());
+    }
+    if entry.kind != EntryKind::Decision && (because.is_some() || instead.is_some()) {
+        return Err("`--because` and `--instead` apply to `--kind decision`".into());
+    }
     let repository = context.repositories.open(directory).ok();
     let repo = repository
         .as_ref()
@@ -497,41 +507,45 @@ pub fn record_assumption(
     {
         return Err("unknown run".into());
     }
-    let now = context.clock.now_ms();
     tx.save_session_event(&SessionRecord {
         key: format!(
-            "assumption:{}:{choice}",
+            "journal:{}:{}:{text}",
+            entry.kind.as_str(),
             run.as_deref().or(repo.as_deref()).unwrap_or_default()
         ),
         session: String::new(),
         run_id: run.clone(),
         event: Event {
-            observation: Observation::Assumption {
-                choice,
+            observation: Observation::Journal {
+                entry: entry.kind,
+                text,
                 because,
                 instead,
             },
             repo,
             tree: None,
-            at_ms: now,
+            at_ms: context.clock.now_ms(),
         },
     })?;
     tx.commit()?;
-    Ok(Assumed {
+    Ok(Logged {
         recorded: true,
+        kind: entry.kind.as_str(),
         filed_under: if run.is_some() { "run" } else { "checkout" },
         run_id: run,
     })
 }
 
-/// The report's section of choices made without asking, empty when there
-/// are none: the choice, why, and the alternative not taken.
-pub(super) fn decided_without_asking(records: &dyn Records, run: &str) -> Result<String> {
+/// The report's sections for a run's journal, empty when it has no
+/// entries: decisions made without asking, with their reason and the
+/// alternative not taken, then notes and findings.
+pub(super) fn journal(records: &dyn Records, run: &str) -> Result<String> {
     use std::fmt::Write as _;
-    let mut out = String::new();
+    let (mut decided, mut others) = (String::new(), String::new());
     for record in records.session_events(None, Some(run), None)? {
-        let Observation::Assumption {
-            choice,
+        let Observation::Journal {
+            entry: kind,
+            text,
             because,
             instead,
         } = record.event.observation
@@ -541,15 +555,25 @@ pub(super) fn decided_without_asking(records: &dyn Records, run: &str) -> Result
         if record.run_id.as_deref() != Some(run) {
             continue;
         }
-        if out.is_empty() {
-            out.push_str("\n## Decided without asking\n\n");
+        if kind == EntryKind::Decision {
+            let because = because.unwrap_or_default();
+            let instead =
+                instead.map_or_else(String::new, |other| format!(" Instead of: {other}."));
+            writeln!(
+                decided,
+                "- {text} — because {}.{instead}",
+                because.trim_end_matches('.')
+            )?;
+        } else {
+            writeln!(others, "- {}: {text}", kind.as_str())?;
         }
-        let instead = instead.map_or_else(String::new, |other| format!(" Instead of: {other}."));
-        writeln!(
-            out,
-            "- {choice} — because {}.{instead}",
-            because.trim_end_matches('.')
-        )?;
+    }
+    let mut out = String::new();
+    if !decided.is_empty() {
+        write!(out, "\n## Decided without asking\n\n{decided}")?;
+    }
+    if !others.is_empty() {
+        write!(out, "\n## Journal\n\n{others}")?;
     }
     Ok(out)
 }

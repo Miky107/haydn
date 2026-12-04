@@ -94,7 +94,7 @@ pub use hook::{HookEvent, HookVerdict, hook};
 pub use kept::{InputKind, KeepInput, Keeping, KeptInputReport, keep_input};
 pub use limits::BudgetReport;
 use limits::{Assessment, Boundary, RunLimits};
-pub use observe::{Assumed, Assumption, Observed, Observer, record_assumption, record_report};
+pub use observe::{LogEntry, Logged, Observed, Observer, record_log, record_report};
 pub use performance::{
     MeasurementRecorded, PerformanceReport, ProtocolRecorded, declare_protocol, performance_report,
     record_measurement,

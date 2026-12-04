@@ -16,6 +16,7 @@ const REPLIES = {
   deny: { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "outside the scope" } },
   hold: { decision: "block", reason: "verification test is missing" },
   advise: { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "Hand the run off now." } },
+  detect: { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "Open a run." } },
   proceed: { continue: true },
 };
 // What the stub prints for each hook event: a reply above, raw text or nothing.
@@ -135,6 +136,28 @@ async function omp() {
     await fire("session_compact", { compactionEntry: { id: "e3" } }, agent("sub", "s6"));
     return { first, repeat, second, subagent: asked() };
   });
+  await scenario("finished edits and skill reads", async () => {
+    answer("post-tool-use", "detect");
+    const result = (toolName, toolCallId, input, isError = false) => ({ toolName, toolCallId, input, isError });
+    const results = [
+      ...(await fire("tool_result", result("edit", "r1", { path: "src/a.rs" }), agent("main", "s8"))),
+      ...(await fire("tool_result", result("read", "r2", { path: "skill://haydn-build/SKILL.md" }), agent("main", "s8"))),
+      ...(await fire("tool_result", result("read", "r3", { path: "src/c.rs" }), agent("main", "s8"))),
+      ...(await fire("tool_result", result("write", "r4", { path: "src/d.rs" }, true), agent("main", "s8"))),
+    ];
+    return { results, calls: asked() };
+  });
+  await scenario("a delegation", async () => {
+    answer("pre-tool-use", "detect");
+    const results = await fire("tool_call", call("task", "k1", { agent: "task", name: "Review it", task: "x".repeat(500) }), agent("main", "s9"));
+    return { results, calls: asked(), sent: sent() };
+  });
+  await scenario("a stop carries the reply", async () => {
+    answer("stop", "proceed");
+    const messages = [{ role: "user", content: "hi" }, { role: "assistant", content: [{ type: "text", text: "I used haydn:build." }, { type: "thinking", text: "no" }] }];
+    await fire("session_stop", { session_id: "s10", stop_hook_active: false, messages }, agent("main", "s10"));
+    return { calls: asked() };
+  });
   await scenario("failures allow", async () => {
     answer("pre-tool-use", "not json");
     answer("stop", "");
@@ -214,6 +237,20 @@ async function opencode() {
     answer("pre-tool-use", "");
     await attempt({ sessionID: "ses_gone", tool: "shell", id: "t6", input: { command: "ls" } });
     return { calls: asked() };
+  });
+  const finished = async (call) => registered.tool["execute.after"]({ status: "completed", ...call });
+  await scenario("finished edits, skills and delegations", async () => {
+    answer("post-tool-use", "detect");
+    answer("pre-tool-use", "detect");
+    const main = open("ses_f1");
+    await finished({ sessionID: main, tool: "edit", id: "f1", input: { filePath: "src/a.rs" } });
+    await finished({ sessionID: main, tool: "edit", id: "f1", input: { filePath: "src/a.rs" } });
+    await finished({ sessionID: main, tool: "skill", id: "f2", input: { name: "haydn-build" } });
+    await finished({ sessionID: main, tool: "read", id: "f3", input: { filePath: "src/b.rs" } });
+    await registered.tool["execute.after"]({ status: "error", sessionID: main, tool: "write", id: "f4", input: { path: "x" } });
+    const recorded = { calls: asked(), said: said() };
+    await attempt({ sessionID: main, tool: "task", id: "f5", input: { subagent_type: "general", description: "Review it" } });
+    return { recorded, delegated: { calls: asked(), said: said() } };
   });
   await scenario("first prompt starts a session", async () => {
     answer("session-start", "advise");
@@ -309,6 +346,15 @@ async function opencode() {
     answer("pre-tool-use", "deny");
     const call = { sessionID: open("ses_v1"), tool: "bash", callID: "v1" };
     return { results: [await guard(call, { command: "git push" }), await guard(call, { command: "git push" })], calls: asked() };
+  });
+  await scenario("v1 finished edits and skills", async () => {
+    answer("post-tool-use", "detect");
+    const main = open("ses_v5");
+    const after = (tool, callID, args) => hooks["tool.execute.after"]({ sessionID: main, tool, callID, args });
+    await after("patch", "v5", { patchText: "*** Begin Patch\n*** End Patch" });
+    await after("skill", "v6", { name: "haydn-review" });
+    await after("grep", "v7", {});
+    return { calls: asked(), said: spoke() };
   });
   await scenario("v1 session created", async () => {
     answer("session-start", "advise");
