@@ -220,6 +220,7 @@ impl Records for Session {
             .iter()
             .filter(|record| {
                 Some(record.session.as_str()) == session
+                    || (session.is_none() && record.run_id.as_deref() == run && run.is_some())
                     || (record.session.is_empty()
                         && (record.run_id.as_deref() == run && run.is_some()
                             || record.run_id.is_none()

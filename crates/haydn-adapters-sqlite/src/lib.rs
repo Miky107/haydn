@@ -435,7 +435,7 @@ impl Records for Session {
         }
         let mut statement = self.0.prepare_cached(
             "SELECT key, session, run_id, repo, detail, tree, recorded_ms FROM session_events
-             WHERE session=?1 OR (session='' AND run_id=?2) OR (session='' AND run_id IS NULL AND repo=?3)
+             WHERE session=?1 OR (?1 IS NULL AND run_id=?2) OR (session='' AND run_id=?2) OR (session='' AND run_id IS NULL AND repo=?3)
              ORDER BY seq",
         )?;
         let rows = statement.query_map(params![session, run, repo], |row| {
@@ -1783,6 +1783,8 @@ mod tests {
         assert_eq!(kinds(Some("s1"), Some("run"))?, ["s1:t1", "s1:t2", ":r1"]);
         assert_eq!(kinds(Some("s3"), Some("run"))?, [":r1"]);
         assert!(kinds(Some("s3"), None)?.is_empty());
+        // Without a session, a run's records are those of every session bound to it.
+        assert_eq!(kinds(None, Some("run"))?, ["s1:t2", ":r1"]);
         // Unbound records of a checkout that belong to no session.
         let tx = store.begin()?;
         tx.save_session_event(&record("", "a1", None, Report))?;

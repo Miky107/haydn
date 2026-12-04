@@ -164,6 +164,7 @@ pub trait Records {
     fn last_compaction_ms(&self, run: &str) -> Result<Option<u64>>;
     /// A session's recorded observations, oldest first, with the records
     /// of `run` and the checkout's unbound ones, which belong to no session.
+    /// With no session, the records of every session bound to `run`.
     fn session_events(
         &self,
         session: Option<&str>,
