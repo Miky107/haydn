@@ -1492,12 +1492,19 @@ mod tests {
     #[test]
     fn the_same_delegation_advice_is_given_once_per_session() {
         let situation = bound(vec![], false, "t");
-        let first = generic_delegate(&situation, &[], None, "Review the diff");
+        let launch = Launch {
+            model: Some("opus"),
+            prompt: "",
+        };
+        let said = |events: &[Event], description: &str| {
+            generic_delegate(&situation, events, None, description, &launch, &mut || None)
+        };
+        let first = said(&[], "Review the diff");
         assert!(!first.allows());
         let told = [decided(Detector::GenericDelegate, &first.scope)];
-        assert!(generic_delegate(&situation, &told, None, "Audit the diff").allows());
+        assert!(said(&told, "Audit the diff").allows());
         // Advice for another role is new.
-        assert!(!generic_delegate(&situation, &told, None, "Fix the parser").allows());
+        assert!(!said(&told, "Fix the parser").allows());
     }
 
     #[test]

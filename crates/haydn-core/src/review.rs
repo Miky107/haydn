@@ -396,6 +396,7 @@ impl Packet {
             ],
             features: Vec::new(),
             round: None,
+            playbooks: Vec::new(),
             brief: String::new(),
         }
         .sealed()
