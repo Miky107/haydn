@@ -494,6 +494,9 @@ enum Command {
         /// The alternative not taken; for a decision.
         #[arg(long)]
         instead: Option<String>,
+        /// A label a run graph slot or receipt names, such as `intent:C1`.
+        #[arg(long)]
+        tag: Option<String>,
         #[arg(long)]
         store: Option<PathBuf>,
         /// The run; the open one bound to this checkout and branch when
@@ -3518,6 +3521,7 @@ fn run(cli: Cli) -> Result<()> {
             kind,
             because,
             instead,
+            tag,
             store,
             run,
         } => {
@@ -3531,6 +3535,7 @@ fn run(cli: Cli) -> Result<()> {
                     text,
                     because,
                     instead,
+                    tag,
                 },
                 &|directory| git::snapshot_working_tree(directory).ok(),
             )?)

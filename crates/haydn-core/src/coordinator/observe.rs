@@ -479,6 +479,8 @@ pub struct LogEntry {
     pub because: Option<String>,
     /// The alternative a decision did not take.
     pub instead: Option<String>,
+    /// A label the run graph's slots and receipts name (ADR 0077).
+    pub tag: Option<String>,
 }
 
 /// Where an entry was filed.
@@ -520,6 +522,13 @@ pub fn record_log(
     };
     let because = optional(entry.because.as_deref())?;
     let instead = optional(entry.instead.as_deref())?;
+    let tag = match entry.tag {
+        Some(tag) if crate::graph::valid_tag(&tag) => Some(tag),
+        Some(_) => {
+            return Err("a tag is 1 to 128 letters, digits and . _ : -".into());
+        }
+        None => None,
+    };
     if entry.kind == EntryKind::Decision && because.is_none() {
         return Err("a decision needs its reason: add `--because \"why\"`".into());
     }
@@ -558,9 +567,10 @@ pub fn record_log(
     }
     tx.save_session_event(&SessionRecord {
         key: format!(
-            "journal:{}:{}:{text}",
+            "journal:{}:{}:{}:{text}",
             entry.kind.as_str(),
-            run.as_deref().or(repo.as_deref()).unwrap_or_default()
+            run.as_deref().or(repo.as_deref()).unwrap_or_default(),
+            tag.as_deref().unwrap_or_default()
         ),
         session: String::new(),
         run_id: run.clone(),
@@ -571,6 +581,7 @@ pub fn record_log(
                 because,
                 instead,
                 attached,
+                tag,
             },
             repo,
             tree,

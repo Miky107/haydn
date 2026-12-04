@@ -174,6 +174,9 @@ pub enum Observation {
         /// is the working tree then.
         #[serde(default)]
         attached: Attached,
+        /// A label the run graph's slots and receipts name (ADR 0077).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
     },
     /// A check finished on the event's tree. The attempt holds the receipt
     /// and the result; the event puts it in time for the trail.
@@ -1087,6 +1090,7 @@ mod tests {
                 because: Some("callers use it".to_owned()),
                 instead: None,
                 attached: Attached::default(),
+                tag: None,
             }),
         ];
         assert!(unrecorded_choice(&situation, &recorded, reply).allows());
@@ -1099,6 +1103,7 @@ mod tests {
                 because: None,
                 instead: None,
                 attached: Attached::default(),
+                tag: None,
             }),
         ];
         assert!(!unrecorded_choice(&situation, &noted, reply).allows());
@@ -1126,6 +1131,7 @@ mod tests {
                 because: Some("b".to_owned()),
                 instead: None,
                 attached: Attached::default(),
+                tag: None,
             }),
         ];
         assert!(pending_reminders(&answered).iter().all(Verdict::allows));
@@ -1184,6 +1190,7 @@ mod tests {
                     receipt: Some("a1".to_owned()),
                     result: Some(CheckResult::Passed),
                 },
+                tag: None,
             },
             Observation::Check {
                 verifier: "unit".to_owned(),
