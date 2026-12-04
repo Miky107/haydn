@@ -330,7 +330,7 @@ pub fn record_review(
             ));
         }
         Independence::OperatorAttested { attestation }
-    } else if identity.is_some() && !brief_sent {
+    } else if identity.as_ref().is_some_and(|held| held.reviewer.is_some()) && !brief_sent {
         Independence::Altered {
             reason: "not independent: brief altered or missing".to_owned(),
         }

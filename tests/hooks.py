@@ -645,7 +645,7 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual(decision, "advise")
         self.assertIn("`haydn-reviewer`", text)
         self.assertEqual(self.delegate(description="Fix the parser")[1].count("`haydn-implementer`"), 1)
-        self.assertEqual(self.delegate(subagent_type="haydn-reviewer", description="Review")[0], "silent")
+        self.assertEqual(self.delegate(subagent_type="haydn-reviewer", model="opus", description="Review")[0], "silent")
         self.assertEqual(self.delegate(subagent_type="Explore", description="Find")[0], "silent")
         for role in ("haydn-reviewer", "haydn-implementer", "haydn-investigator",
                      "haydn-designer", "haydn-evaluator", "haydn-adversary", "haydn-integrator"):
@@ -1088,12 +1088,14 @@ class DetectorTests(unittest.TestCase):
             self.hook("session-start", self.payload("SessionStart", source="startup", model=model))
             if edits:
                 self.edit("src/lib.rs")
-            if reviewer:
-                self.delegate(subagent_type=reviewer[0], model=reviewer[1], description="Evaluate it")
         candidate = self.fixture.tree({"src/lib.rs": "fn b() {}\n"})
         store, run = self.fixture.store, self.run
         released = self.fixture.confirm(
             (*review_args(self.fixture, "prepare", run), "--subject", candidate), "review")
+        if events and reviewer:
+            # The reviewer is launched with the packet verbatim (ADR 0098).
+            self.delegate(subagent_type=reviewer[0], model=reviewer[1], description="Evaluate it",
+                          prompt=released["assignment"]["packet"]["brief"])
         submission = {"schema_version": 1, "assignment_id": released["evaluation_id"],
                       "review": {"findings": [], "coverage_gaps": []}}
         recorded = json.loads(self.fixture.cli(
