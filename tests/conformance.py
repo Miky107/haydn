@@ -214,7 +214,7 @@ class Fixture:
         master, slave = pty.openpty()
         try:
             with subprocess.Popen(
-                [BINARY, *arguments],
+                [BINARY, "--full", *arguments],
                 cwd=self.repo, stdin=slave, stderr=slave, stdout=subprocess.PIPE, text=True,
                 env=env,
             ) as process:

@@ -36,7 +36,7 @@ class ResumeCase(ReportCase):
 
     def run_in(self, cwd, *argv, payload=None, check=True):
         done = subprocess.run(
-            [BINARY, *argv], cwd=cwd, input=payload, text=True, capture_output=True,
+            [BINARY, "--full", *argv], cwd=cwd, input=payload, text=True, capture_output=True,
             timeout=90, env=self.env)
         if check and done.returncode:
             self.fail(f"{argv[:3]} exited {done.returncode}: {done.stderr}\n{done.stdout[:2000]}")

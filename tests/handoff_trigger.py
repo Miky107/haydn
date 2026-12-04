@@ -78,7 +78,8 @@ class HandoffTriggerTests(unittest.TestCase):
         self.assertIn(self.run, advice)
         self.assertIn("2 context compactions", advice)
         self.assertEqual(self.status(), {"reason": "compactions", "count": 2, "limit": 2})
-        self.assertIsNotNone(self.session("resume"))
+        # A session that resumes is not told again what it was told at the compaction.
+        self.assertIsNone(self.session("resume"))
         self.reserve()
         argv = self.status()["argv"]
         self.assertEqual(argv[:2], ["haydn", "handoff"])
