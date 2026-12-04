@@ -87,6 +87,8 @@ Contents: [output size](#output-size) · [read-only facts](#read-only-facts) · 
 | Break a candidate with adversaries: release their packet, record a return and rerun its claims, release the judge's packet, record the verdicts, run the kept repros, report | `interrogate prepare`, `interrogate record`, `interrogate judge`, `interrogate verdict`, `interrogate verify` (`haydn:interrogate`); `interrogate reproduce` reruns what is still pending, and `interrogate status --subject TREE` says whether a tree may be integrated |
 | Which changes fall outside the run's scope, and how can each be resolved? | `scope-review [--store PATH] --run RUN_UUID [--subject TREE_ID]` |
 | Propose a restriction that would prevent a recurring error | `propose-restriction [--store PATH] --run RUN_UUID --revision REV --request-id UUID < proposal.json` |
+| Which gate changes (relaxed values, bypass markers, project rule hits) does a change make, how much of it was inspected, and which are approved? | `gates inventory [--store PATH] [--run RUN_UUID] [--base REF] [--candidate REF]` |
+| How many hunks would each gate rule have flagged in the last commits? | `gates calibrate [--store PATH] [--commits N]` |
 | Which restrictions were proposed, here and in other runs of the repository, and was each adopted? | `restrictions [--store PATH] --run RUN_UUID` |
 | Which identity must a transfer bundle name to enter this store? | `transfer identity [--store PATH]` |
 | What does a catalogued artifact hold, and is its payload intact? | `artifact show [--store PATH] --digest sha256:HEX` |
@@ -196,6 +198,8 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 | Answer a decision on held work | `decide --run RUN_UUID --decision DECISION_UUID --digest SHA256 --option N --request-id UUID` |
 | Continue a pause or control a held checkpoint | `checkpoint --run RUN_UUID --hold HOLD_UUID --revision REV --request-id UUID (continue \| withdraw \| step --attempt ATTEMPT_UUID)` |
 | Refute or defer a review finding | `dispose-finding --run RUN_UUID --finding FINDING_ID --criterion PATH --revision REV --request-id UUID (refute --reason TEXT (--attempt ATTEMPT_UUID \| --evaluation EVALUATION_UUID) \| defer --reason TEXT --scope TEXT --revisit TEXT)` |
+| Adopt a gate class, a project skip rule or a key direction | `gates propose (--class C --glob G... \| --rule ID --class C --pattern RE --reason TEXT --seed LINE \| --direction NAME=up\|down\|truthy) [--run RUN_UUID] [--commits N]` |
+| Approve the gate changes that have no approval | `gates approve [--run RUN_UUID] [--base REF] [--candidate REF]` |
 | Release a review packet | `evaluate prepare --run RUN_UUID --subject TREE_ID --request-id UUID` |
 | Qualify a reviewer on a seeded defect | `evaluate qualify-prepare`, then `evaluate qualify-record --run RUN_UUID --request-id UUID --role ROLE --model MODEL --fixture NAME` (exit 1: missed) |
 | Attest an independent review | `evaluate record ... --draft FILE --reviewer-session ID --reviewer-evidence LOCATOR` |
