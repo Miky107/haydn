@@ -207,6 +207,9 @@
  ],
  "formal": [
   "model the retry state machine and check one property",
-  "the lock logic touches concurrency, is a formal model worth it"
+  "the lock logic touches concurrency, is a formal model worth it",
+  "draw the states of this checkout flow and mark where it can go wrong",
+  "make a statechart of the retry logic",
+  "model this flow and check the rules we agreed on"
  ]
 }
