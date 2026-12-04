@@ -32,6 +32,9 @@ pub enum Proof {
     /// every one of them; a protocol that is only a rough estimate may rely
     /// on sets the agent published (ADR 0078).
     Comparison { comparison: String },
+    /// An interrogation proved a break; its repro, run on the candidate with
+    /// the repro files in place, passes (ADR 0076). Only a verdict adds it.
+    Repro { finding: String },
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -52,6 +55,12 @@ pub(super) struct Criterion {
     pub(super) dropped: Option<String>,
 }
 
+impl Criterion {
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+}
+
 /// An operator's decision about a criterion.
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
@@ -65,6 +74,8 @@ pub(super) const NEVER_FAILED: &str = "criterion_never_failed";
 pub(super) const UNATTESTED: &str = "criterion_unattested";
 pub(super) const UNMEASURED: &str = "comparison_unmeasured";
 pub(super) const AGENT_MEASURED: &str = "comparison_agent_executed";
+/// The repro of a proven break ran on the candidate and still fails.
+pub(super) const REPRO_FAILING: &str = "criterion_repro_failing";
 
 fn text(value: &str, limit: usize) -> bool {
     !value.trim().is_empty()
@@ -154,6 +165,11 @@ pub(super) fn add(
                 )));
             }
         }
+        Proof::Repro { .. } => {
+            return Ok(reject(
+                "a repro criterion comes from an interrogation verdict, not from a request",
+            ));
+        }
     }
     run.criteria.push(Criterion {
         id: id.clone(),
@@ -170,6 +186,44 @@ pub(super) fn add(
         decided_revision: run.revision.to_string(),
     }
     .into())
+}
+
+/// Add the criterion a verdict makes of a proven break. Refuses when the
+/// run holds no more criteria.
+pub(super) fn add_repro(
+    run: &mut Run,
+    id: String,
+    statement: String,
+    finding: String,
+) -> std::result::Result<(), &'static str> {
+    if run.criteria.len() >= LIMIT {
+        return Err("a run holds at most 50 criteria");
+    }
+    run.criteria.push(Criterion {
+        id,
+        statement,
+        proof: Proof::Repro { finding },
+        existing_behavior: false,
+        attested: Vec::new(),
+        dropped: None,
+    });
+    Ok(())
+}
+
+/// The run's open criteria as the packet of an interrogation states them:
+/// identifier, statement and what proves each.
+pub(super) fn open_statements(run: &Run) -> Vec<(String, String, Proof)> {
+    run.criteria
+        .iter()
+        .filter(|criterion| criterion.dropped.is_none())
+        .map(|criterion| {
+            (
+                criterion.id.clone(),
+                criterion.statement.clone(),
+                criterion.proof.clone(),
+            )
+        })
+        .collect()
 }
 
 pub(super) fn settle(
@@ -375,6 +429,7 @@ pub(super) fn shortfall(
                 }))
             .then_some(AGENT_MEASURED)
         }
+        Proof::Repro { finding } => super::interrogation::repro_shortfall(run, finding, subject),
         Proof::Check {
             verifier,
             require: Some(condition),

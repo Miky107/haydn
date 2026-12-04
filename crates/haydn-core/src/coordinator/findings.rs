@@ -109,6 +109,13 @@ pub(super) fn dispose(
     if let Err(reason) = disposition.check_text() {
         return Ok(reject(reason));
     }
+    if matches!(disposition, FindingDisposition::Corrected { .. })
+        && super::interrogation::owns(run, &finding_id)
+    {
+        return Ok(reject(
+            "a proven break is corrected when its criterion is met on a later candidate",
+        ));
+    }
     let finding_subject = found.subject.to_owned();
     let disposition = match disposition {
         FindingDisposition::Corrected {
@@ -224,6 +231,11 @@ fn distinguishes(
     Ok(())
 }
 
+/// The latest disposition of a finding, whoever settled it.
+pub(super) fn disposition<'a>(run: &'a Run, finding_id: &str) -> Option<&'a FindingDisposition> {
+    latest(run, finding_id).map(|recorded| &recorded.disposition)
+}
+
 /// The latest disposition of each finding.
 fn latest<'a>(run: &'a Run, finding_id: &str) -> Option<&'a RecordedDisposition> {
     run.finding_dispositions
@@ -236,6 +248,7 @@ fn latest<'a>(run: &'a Run, finding_id: &str) -> Option<&'a RecordedDisposition>
 pub(super) fn open_findings(run: &Run) -> Vec<(RecordedFinding<'_>, bool)> {
     recorded_findings(run)
         .into_iter()
+        .filter(|found| !found.by_criterion)
         .filter_map(
             |found| match latest(run, &found.id).map(|recorded| &recorded.disposition) {
                 None => Some((found, false)),
@@ -264,6 +277,9 @@ pub(super) fn finding_blockers(
     };
     let mut blockers = Vec::new();
     for found in recorded_findings(run) {
+        if found.by_criterion {
+            continue;
+        }
         let path = found.finding.path();
         let reason = match latest(run, &found.id).map(|recorded| &recorded.disposition) {
             None => Some("finding_undisposed"),
@@ -371,6 +387,10 @@ pub struct FindingReport {
     run_id: String,
     revision: String,
     findings: Vec<FindingEntry>,
+    /// Every break an adversary claimed, what Haydn's rerun showed and what
+    /// the judge decided (ADR 0076).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    interrogations: Vec<super::interrogation::Summary>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -391,6 +411,7 @@ pub(super) fn report(run: &Run) -> FindingReport {
         schema_version: 1,
         run_id: run.id.clone(),
         revision: run.revision.to_string(),
+        interrogations: super::interrogation::summaries(run),
         findings: recorded_findings(run)
             .into_iter()
             .map(|found| FindingEntry {

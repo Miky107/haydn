@@ -49,6 +49,10 @@ impl TaskRevision {
     pub(super) fn initial_outcome(&self) -> Option<&str> {
         self.previous_outcome.as_deref()
     }
+
+    pub(super) fn criteria_text(&self) -> &[String] {
+        &self.criteria
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]

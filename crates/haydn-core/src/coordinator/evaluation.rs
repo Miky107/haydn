@@ -294,7 +294,7 @@ pub fn record_review(
     Ok(result)
 }
 
-fn prepare_packet(context: RunContext<'_>, run: &Run, subject: &str) -> Result<Packet> {
+pub(super) fn prepare_packet(context: RunContext<'_>, run: &Run, subject: &str) -> Result<Packet> {
     let repo = repository_for_run(context.repositories, run)?;
     let paths = review_criteria_paths(run).into_iter().collect::<Vec<_>>();
     let packet = Packet::prepare(
@@ -312,7 +312,7 @@ fn prepare_packet(context: RunContext<'_>, run: &Run, subject: &str) -> Result<P
     Ok(packet)
 }
 
-fn review_criteria_paths(run: &Run) -> BTreeSet<&str> {
+pub(super) fn review_criteria_paths(run: &Run) -> BTreeSet<&str> {
     run.policy_sources
         .iter()
         .map(String::as_str)
@@ -481,6 +481,9 @@ pub(super) struct RecordedFinding<'a> {
     pub(super) finding: &'a Finding,
     /// The criteria of the packet the reviewer judged against.
     pub(super) criteria: Vec<&'a str>,
+    /// An interrogation's break that stays: a criterion holds delivery, not
+    /// the finding's disposition.
+    pub(super) by_criterion: bool,
 }
 
 /// The observed review of an evaluation: its subject and draft.
@@ -502,6 +505,12 @@ pub(super) fn reviewed<'a>(
 }
 
 pub(super) fn recorded_findings(run: &Run) -> Vec<RecordedFinding<'_>> {
+    let mut found = reviewed_findings(run);
+    found.extend(super::interrogation::findings(run));
+    found
+}
+
+fn reviewed_findings(run: &Run) -> Vec<RecordedFinding<'_>> {
     run.evaluations
         .iter()
         .filter_map(|evaluation| {
@@ -523,6 +532,7 @@ pub(super) fn recorded_findings(run: &Run) -> Vec<RecordedFinding<'_>> {
                         .iter()
                         .map(|criterion| criterion.path.as_str())
                         .collect(),
+                    by_criterion: false,
                 })
         })
         .collect()

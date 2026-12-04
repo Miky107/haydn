@@ -56,6 +56,21 @@ pub struct Finding {
 }
 
 impl Finding {
+    /// A finding raised by a run rather than by a reader's draft, such as a
+    /// break an interrogation proved. It stands on the candidate at `path`.
+    pub(crate) fn proved(title: String, impact: String, path: String) -> Self {
+        Self {
+            title,
+            impact,
+            location: Location {
+                side: Side::Candidate,
+                path,
+                start_line: 1,
+                end_line: 1,
+            },
+        }
+    }
+
     pub fn title(&self) -> &str {
         &self.title
     }
@@ -189,6 +204,12 @@ impl Packet {
             sources,
             features,
         })
+    }
+
+    /// The texts the packet puts in front of a reader as the requirements:
+    /// the criteria and policy documents it carries.
+    pub fn requirement_texts(&self) -> impl Iterator<Item = &str> {
+        self.criteria.iter().filter_map(|(_, text)| text.as_deref())
     }
 
     pub fn manifest(&self) -> Manifest {

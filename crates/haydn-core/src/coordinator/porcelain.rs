@@ -638,6 +638,7 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
     if let Some(text) = super::evaluation::independence_text(&run, Some(&subject)) {
         writeln!(out, "\n## Independent review\n\n{text}")?;
     }
+    out.push_str(&super::interrogation::report_text(&run));
     out.push_str(&super::observe::journal(records.as_ref(), &run.id)?);
     if super::unmet::delivered(&run) {
         writeln!(out, "\nDelivery of this tree is recorded.")?;

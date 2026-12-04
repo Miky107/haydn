@@ -17,6 +17,7 @@ mod findings;
 mod generation;
 mod graph;
 mod hook;
+mod interrogation;
 mod kept;
 mod kinds;
 mod lease;
@@ -107,6 +108,11 @@ pub use graph::{
     plan, prescribe, retire_node, show as show_graph,
 };
 pub use hook::{HookEvent, HookVerdict, hook};
+pub use interrogation::{
+    Claim, Interrogated, Judgment, Observed, PlanItem, Stage, Submission, drop_claim,
+    interrogation_status, judge_packet, prepare_interrogation, record_submission, record_verdicts,
+    reproduction_plan, settle_reproduction, verification_plan,
+};
 pub use kept::{InputKind, KeepInput, Keeping, KeptInputReport, keep_input};
 pub use lever_gate::{
     Section as LeverSection, declares_lever, record_lever, section as lever_section,
@@ -194,6 +200,9 @@ struct Run {
     supervision_handoff: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     evaluations: Vec<Evaluation>,
+    /// Adversarial passes over candidates (ADR 0076).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    interrogations: Vec<interrogation::Interrogation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivery_policy: Option<DeliveryPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1249,6 +1258,7 @@ fn submit(
                 checkpoints: Vec::new(),
                 supervision_handoff: None,
                 evaluations: Vec::new(),
+                interrogations: Vec::new(),
                 delivery_policy: discovery.delivery,
                 deliveries: Vec::new(),
                 limits,
