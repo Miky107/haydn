@@ -472,6 +472,7 @@ class ExtensionTests(PlaybookCase):
         for argv in (("list",), ("show", "review"), ("check",), ("list", "--repo", ".", "--policy-ref", "HEAD")):
             done = self.run_cli("extension", *argv, code=1)
             self.assertIn("haydn playbook", done.stderr, argv)
+            self.assertIn("haydn home", done.stderr, argv)
             self.assertIn("gone", done.stderr, argv)
         done = self.fixture.cli("version", "--json", check=False, env=self.env)
         commands = json.loads(done.stdout)["commands"]
@@ -499,7 +500,8 @@ class RemovedPinTests(PlaybookCase):
             'schema_version = 1\npreset = { name = "rust-cli", version = "1.0.0" }\n\n' + self.VERIFIER
         )
         self.assertIn("`preset` is no longer supported", message)
-        self.assertIn("declare them here under [[verifications]]", message)
+        self.assertIn("under [[verifications]] in the policy of the project's home", message)
+        self.assertIn("haydn home", message)
         self.assertNotIn("unknown field", message)
         self.assertEqual(found["verifications"], [])
 
@@ -509,6 +511,7 @@ class RemovedPinTests(PlaybookCase):
         )
         self.assertIn("`extensions` is no longer supported", message)
         self.assertIn(".agents/playbooks/", message)
+        self.assertIn("haydn home", message)
         self.assertNotIn("unknown field", message)
 
     def test_a_policy_without_either_pin_is_read_as_before(self):
@@ -522,7 +525,7 @@ class RemovedPinTests(PlaybookCase):
             done = self.run_cli("catalog", *argv, code=1)
             self.assertIn("gone", done.stderr, argv)
             self.assertIn("Build the project's environment and verifiers", done.stderr, argv)
-            self.assertIn("Haydn policy", done.stderr, argv)
+            self.assertIn("haydn home", done.stderr, argv)
         done = self.fixture.cli("version", "--json", check=False, env=self.env)
         commands = json.loads(done.stdout)["commands"]
         self.assertFalse([c for c in commands if c.startswith("catalog")])

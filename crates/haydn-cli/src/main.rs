@@ -4675,7 +4675,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Catalog { arguments } => Err(format!(
             "`haydn catalog{}` is gone: haydn ships no presets or catalogs. \
              Build the project's environment and verifiers and declare them \
-             in its Haydn policy (`.haydn.toml`)",
+             in its Haydn policy, kept in the project's home (`haydn home`)",
             arguments
                 .first()
                 .map(|word| format!(" {word}"))
@@ -4742,7 +4742,8 @@ fn run(cli: Cli) -> Result<()> {
         },
         Command::Extension { arguments } => Err(format!(
             "`haydn extension{}` is gone: project playbooks replaced extensions. \
-             Use `haydn playbook list`, `haydn playbook show STEM` and `haydn playbook check`",
+             Use `haydn playbook list`, `haydn playbook show STEM` and `haydn playbook check`; \
+             a project's own playbooks live in `.agents/playbooks/` and in its home (`haydn home`)",
             arguments
                 .first()
                 .map(|word| format!(" {word}"))

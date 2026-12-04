@@ -744,13 +744,15 @@ fn removed_pin(config: &Bindings) -> Option<&'static str> {
         return Some(
             "`preset` is no longer supported: haydn ships no presets or catalogs. \
              Remove the pin, build the project's environment and verifiers, and \
-             declare them here under [[verifications]]",
+             declare them under [[verifications]] in the policy of the project's \
+             home (`haydn home`)",
         );
     }
     config.extensions.is_some().then_some(
         "`extensions` is no longer supported: project playbooks replaced extensions. \
          Remove the pin and keep the team's changes as playbooks under \
-         .agents/playbooks/ (see `haydn playbook list`)",
+         .agents/playbooks/ or in the project's home (`haydn home`); see \
+         `haydn playbook list`",
     )
 }
 
