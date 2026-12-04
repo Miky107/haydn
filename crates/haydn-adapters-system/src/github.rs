@@ -1164,4 +1164,23 @@ esac
             ("ana", "why?")
         );
     }
+
+    #[test]
+    fn a_bot_is_told_from_a_person_by_the_account_type() {
+        let answer: ThreadAnswer = serde_json::from_str(
+            r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+              {"isResolved":false,"path":"a","line":1,
+               "comments":{"nodes":[{"author":{"login":"copilot","__typename":"Bot"},"body":"x"}]}},
+              {"isResolved":false,"path":"b","line":2,
+               "comments":{"nodes":[{"author":{"login":"ci[bot]"},"body":"y"}]}},
+              {"isResolved":false,"path":"c","line":3,
+               "comments":{"nodes":[{"author":{"login":"ana","__typename":"User"},"body":"z"}]}}]}}}}}"#,
+        )
+        .unwrap();
+        let kinds: Vec<_> = open_threads(answer)
+            .into_iter()
+            .map(|thread| thread.author_kind)
+            .collect();
+        assert_eq!(kinds, [AuthorKind::Bot, AuthorKind::Bot, AuthorKind::Human]);
+    }
 }

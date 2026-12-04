@@ -553,7 +553,8 @@ pub fn draft_reply(
         lines_on_head: &|path| {
             let object = head_files.get(path)?;
             let bytes = repository.blob(object, 4 * 1024 * 1024).ok()?;
-            Some(bytes.split(|byte| *byte == b'\n').count() as u64)
+            let newlines = bytes.iter().filter(|byte| **byte == b'\n').count();
+            Some((newlines + usize::from(!bytes.is_empty() && !bytes.ends_with(b"\n"))) as u64)
         },
         receipt_exists: &|attempt| {
             run.attempts
