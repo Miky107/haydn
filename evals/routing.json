@@ -1,6 +1,193 @@
 {
-  "haydn": ["continue where we left off", "continúa", "resume the run", "verify this candidate and record the receipt", "is this ready to deliver", "what changed between these two trees", "ship this change after checking it"],
-  "plan": ["how does the payment retry work", "tengo una idea vaga, ayúdame a definir qué construir", "why is this code like that", "which library should we use for retries", "la documentación y el mock dicen cosas distintas, ¿cuál es correcto?", "design how we should add multi tenant support", "write technical tickets for this feature", "investiga cómo funciona la facturación", "plan the migration before coding", "crea un ticket para esta historia", "split this spec into tasks"],
-  "build": ["implement the export button", "fix the crash when the list is empty", "refactor the billing module", "arregla el bug del login", "agrega un endpoint para usuarios", "this test is failing, fix it", "stop this mistake from happening again", "open a pull request and fix the failing CI", "responde los comentarios del PR", "work these three tickets in parallel"],
-  "review": ["review my pull request", "revisa esta rama", "check this diff for security problems", "audit the authorization changes", "did this change make it faster", "revisa el rendimiento de este cambio"]
+ "haydn": [
+  "continúa",
+  "retoma el trabajo",
+  "verify this candidate and record the receipt",
+  "deliver this change",
+  "record a receipt for this check"
+ ],
+ "plan": [
+  "planifica la migración antes de programar",
+  "compara opciones para el caché",
+  "crea una historia para esto",
+  "define una idea para el onboarding"
+ ],
+ "build": [
+  "arregla el bug del login",
+  "agrega soporte para usuarios",
+  "cambia el código de exportación",
+  "responde los comentarios del PR",
+  "corrige el cálculo del total"
+ ],
+ "review": [
+  "revisa esta rama",
+  "audita los cambios de autorización",
+  "revisa el rendimiento de este cambio",
+  "revisa la seguridad de este cambio"
+ ],
+ "bugfix": [
+  "fix the crash when the list is empty",
+  "this test is failing, fix it",
+  "the output is wrong since the last regression"
+ ],
+ "feature": [
+  "implement the export button",
+  "add a --json option to the command",
+  "add a feature flag for dark mode",
+  "implementa la exportación"
+ ],
+ "refactor": [
+  "refactor the billing module",
+  "clean up and simplify this function",
+  "rename and extract this helper",
+  "refactoriza este módulo"
+ ],
+ "investigate": [
+  "investigate the whole billing flow end to end",
+  "investigate how this subsystem behaves",
+  "investiga cómo funciona la facturación"
+ ],
+ "research": [
+  "which library should we use for retries",
+  "the docs and the mock disagree, which source is right",
+  "which date parsing library should we pick"
+ ],
+ "shape": [
+  "help me define this vague idea for onboarding",
+  "turn this vague idea into a spec",
+  "the requirements are unclear"
+ ],
+ "ticket": [
+  "write technical tickets for this feature",
+  "split this spec into tickets",
+  "estimate the scope of this change"
+ ],
+ "review-change": [
+  "review my pull request",
+  "audit this diff",
+  "review this branch"
+ ],
+ "security": [
+  "check this change for auth problems",
+  "does this change leak secrets",
+  "review how this handles untrusted input"
+ ],
+ "performance": [
+  "did this change make it faster",
+  "is the new version slower in throughput",
+  "does this use more memory"
+ ],
+ "how": [
+  "where does this config value get read",
+  "trace how a request reaches the database"
+ ],
+ "why": [
+  "why is this code like that",
+  "why does it return null here at runtime",
+  "who wrote this and why, check the blame"
+ ],
+ "impact": [
+  "claim nothing uses this parser",
+  "find the consumers before I change this signature",
+  "can I change this default"
+ ],
+ "design": [
+  "this change crosses the module boundary",
+  "compare two designs for the new contract"
+ ],
+ "interrogate": [
+  "try to break this change",
+  "I doubt this claim, challenge it"
+ ],
+ "evaluate": [
+  "I think the work is done, check it before the final report",
+  "judge each criterion independently"
+ ],
+ "red-green": [
+  "let's do TDD for this behavior",
+  "record the criterion and see its check fail before the change"
+ ],
+ "measure": [
+  "what is the complexity of this module",
+  "what is our test coverage now",
+  "how many analyzer findings did this add"
+ ],
+ "prevent": [
+  "you made the same mistake again",
+  "remember this correction"
+ ],
+ "recall": [
+  "continue where we left off",
+  "resume the run",
+  "has an earlier run already tried this",
+  "what was the earlier decision on this"
+ ],
+ "parallel": [
+  "work these three tickets in parallel",
+  "split this into slices and run them unattended"
+ ],
+ "ship": [
+  "open a pull request and fix the failing CI",
+  "answer the review threads on my PR"
+ ],
+ "environment": [
+  "check says no_runner",
+  "write the container environment for the tests",
+  "check the running app's login page"
+ ],
+ "principle-state-assumptions": [
+  "this request could be read two ways"
+ ],
+ "principle-subtract-first": [
+  "I'm about to add a new module and a dependency for this"
+ ],
+ "principle-one-owner": [
+  "this rule already lives somewhere else, should I add it here too"
+ ],
+ "principle-name-the-data": [
+  "which invalid states should this type rule out"
+ ],
+ "principle-values-then-effects": [
+  "this logic mixes decisions with database writes"
+ ],
+ "principle-pattern-needs-scenario": [
+  "should I introduce an interface and a strategy pattern here"
+ ],
+ "principle-readable-call-site": [
+  "what should I name this extracted function"
+ ],
+ "principle-smallest-change": [
+  "should I also reformat the whole file while editing"
+ ],
+ "principle-preserve-consumers": [
+  "I'm changing the output format other teams use outside the repo"
+ ],
+ "principle-migrate-then-delete": [
+  "replace the old route, move the callers and delete it"
+ ],
+ "principle-real-artifact": [
+  "it compiles, so it works, right?"
+ ],
+ "principle-test-can-fail": [
+  "this new test passes, can I trust it",
+  "write the failing test first"
+ ],
+ "principle-never-weaken-checks": [
+  "just raise the timeout and skip the flaky test so CI passes"
+ ],
+ "principle-explain-the-number": [
+  "quote the benchmark measurement in the report"
+ ],
+ "principle-unknown-is-a-result": [
+  "how do I report what stays unverified"
+ ],
+ "principle-research-first": [
+  "read the repository first or the primary sources first"
+ ],
+ "principle-new-fact-per-attempt": [
+  "my second fix failed on the same premise"
+ ],
+ "principle-fix-at-the-boundary": [
+  "this mistake keeps recurring, add a lint rule"
+ ]
 }

@@ -1,0 +1,1082 @@
+{
+ "haydn": {
+  "should": [
+   "continúa con el run de Haydn",
+   "retoma el trabajo donde lo dejamos con haydn",
+   "verify this candidate with haydn and record the receipt",
+   "record a receipt for the unit verifier on this tree",
+   "deliver this change now that the checks pass",
+   "the session start says a Haydn run is open, what's next for it",
+   "which haydn verifiers does this repository declare",
+   "what is still holding delivery on this run",
+   "show me the status of the haydn run on this branch"
+  ],
+  "should_not": [
+   "install the haydn CLI on my laptop",
+   "what does the word haydn refer to in music history",
+   "write a bash script that loops over files",
+   "summarize this README for me",
+   "continue where we left off",
+   "resume the run",
+   "what time zone is Tokyo in",
+   "summarize this paragraph",
+   "translate 'good morning' to French"
+  ]
+ },
+ "plan": {
+  "should": [
+   "planifica la migración a postgres antes de programar",
+   "diseña cómo deberíamos soportar varios inquilinos",
+   "compara opciones para la capa de caché",
+   "crea una historia de usuario para la exportación",
+   "before we write any code, plan how to approach the search rewrite",
+   "help me decide what to build for the reporting feature",
+   "we haven't decided the approach for rate limiting yet; plan it with me",
+   "lay out a plan for replacing the job queue, no code yet",
+   "qué librería conviene para validar formularios"
+  ],
+  "should_not": [
+   "plan my weekend trip to Lisbon",
+   "make a study plan for learning Rust",
+   "write the code for the rate limiter now",
+   "review the plan document my colleague wrote for typos",
+   "arregla el bug del login",
+   "agrega soporte para exportar a CSV",
+   "write a haiku about autumn",
+   "what time zone is Tokyo in",
+   "summarize this paragraph"
+  ]
+ },
+ "build": {
+  "should": [
+   "arregla el bug del login",
+   "agrega soporte para exportar a CSV",
+   "corrige el cálculo del total con descuentos",
+   "cambia el código para que el timeout sea configurable",
+   "responde los comentarios del PR y aplica los cambios",
+   "make this change to the parser and verify it",
+   "change the retry behavior in the HTTP client",
+   "trabaja estos tickets en paralelo",
+   "update the code so the cache expires after an hour"
+  ],
+  "should_not": [
+   "explain what a cache eviction policy is",
+   "how should we design the new billing module",
+   "review this diff before I merge",
+   "write me a poem about refactoring",
+   "planifica la migración a postgres antes de programar",
+   "diseña cómo deberíamos soportar varios inquilinos",
+   "what's the capital of Australia",
+   "explain recursion simply",
+   "convert this JSON to YAML"
+  ]
+ },
+ "review": {
+  "should": [
+   "revisa esta rama antes de mergear",
+   "audita los cambios de autorización",
+   "revisa el rendimiento de este cambio",
+   "revisa la seguridad de este PR",
+   "give me your opinion on this diff",
+   "look over the changes on this branch before I merge",
+   "what's wrong with this pull request",
+   "is this change safe to merge",
+   "critique the changes in the last three commits"
+  ],
+  "should_not": [
+   "review the grammar of my cover letter",
+   "fix the failing test on this branch",
+   "write a code review checklist for my team",
+   "implement the reviewer's suggestion about naming",
+   "arregla el bug del login",
+   "agrega soporte para exportar a CSV",
+   "convert this JSON to YAML",
+   "write a haiku about autumn",
+   "what time zone is Tokyo in"
+  ]
+ },
+ "bugfix": {
+  "should": [
+   "fix the crash when the list is empty",
+   "this test started failing after yesterday's merge, fix it",
+   "the total is wrong when a discount applies, find out why and fix it",
+   "users report a 500 on the login endpoint, please fix",
+   "there's a regression in the CSV export since 2.3",
+   "the app hangs when the network drops; debug and fix it",
+   "fix the off-by-one in the pagination",
+   "this function returns null for valid input, fix the bug",
+   "the nightly job fails intermittently, track it down"
+  ],
+  "should_not": [
+   "what is a null pointer exception",
+   "add a retry option to the HTTP client",
+   "write a bug report template",
+   "list the open bugs in our tracker",
+   "implement the export button on the reports page",
+   "add a --json option to the status command",
+   "summarize this paragraph",
+   "translate 'good morning' to French",
+   "how many bytes in a kilobyte"
+  ]
+ },
+ "feature": {
+  "should": [
+   "implement the export button on the reports page",
+   "add a --json option to the status command",
+   "add an endpoint that returns the user's invoices",
+   "implement dark mode behind a feature flag",
+   "support uploading avatars in the profile form",
+   "add pagination to the orders API",
+   "implement password reset by email",
+   "add a config option for the request timeout",
+   "build the new search filter by date"
+  ],
+  "should_not": [
+   "explain how feature flags work in general",
+   "fix the crash in the export button",
+   "write tickets for the export feature",
+   "which feature flag library is best",
+   "fix the crash when the list is empty",
+   "this test started failing after yesterday's merge, fix it",
+   "what time zone is Tokyo in",
+   "summarize this paragraph",
+   "translate 'good morning' to French"
+  ]
+ },
+ "refactor": {
+  "should": [
+   "refactor the billing module",
+   "clean up and simplify this function",
+   "extract the validation into its own module",
+   "rename these confusing variables across the package",
+   "split this 800-line file into smaller pieces",
+   "remove the duplicated parsing code",
+   "restructure the handlers without changing behavior",
+   "refactoriza este módulo",
+   "this class does too much, break it up"
+  ],
+  "should_not": [
+   "what does refactoring mean",
+   "add caching to the billing module",
+   "review this refactoring PR",
+   "measure the complexity of the billing module",
+   "implement the export button on the reports page",
+   "add a --json option to the status command",
+   "translate 'good morning' to French",
+   "how many bytes in a kilobyte",
+   "what's the capital of Australia"
+  ]
+ },
+ "investigate": {
+  "should": [
+   "investigate the whole billing flow end to end",
+   "investiga cómo funciona la facturación",
+   "walk me through how an order moves from checkout to shipping",
+   "explain how authentication works across our services",
+   "investigate how this subsystem handles retries",
+   "how does the sync engine work overall",
+   "give me an end to end picture of the import pipeline",
+   "investigate how config is loaded and overridden",
+   "explain the lifecycle of a background job in this repo"
+  ],
+  "should_not": [
+   "investigate the stock market for me",
+   "fix the bug in the import pipeline",
+   "what is an event loop",
+   "design a new import pipeline",
+   "where does this config value get read",
+   "trace how a request reaches the database",
+   "write a haiku about autumn",
+   "what time zone is Tokyo in",
+   "summarize this paragraph"
+  ]
+ },
+ "research": {
+  "should": [
+   "which library should we use for retries",
+   "the docs and the mock disagree, which source is right",
+   "which date parsing library should we pick",
+   "compare two queue libraries for our use case",
+   "is there already something in the codebase that does rate limiting",
+   "what does the provider's API actually promise about idempotency",
+   "should we use websockets or server-sent events here",
+   "find the primary source for how this config option behaves in v3",
+   "which approach fits better for caching: Redis or in-process"
+  ],
+  "should_not": [
+   "research the history of the Roman empire",
+   "install the retry library",
+   "write the caching layer",
+   "summarize this blog post",
+   "read the repository first or the primary sources first",
+   "pick an approach for caching",
+   "summarize this paragraph",
+   "translate 'good morning' to French",
+   "how many bytes in a kilobyte"
+  ]
+ },
+ "shape": {
+  "should": [
+   "help me define this vague idea for onboarding",
+   "what should we build for team analytics",
+   "turn this rough idea into a spec",
+   "the requirements are unclear, help me pin them down",
+   "I have a fuzzy idea about notifications, shape it with me",
+   "write a specification with acceptance criteria for the new import",
+   "what edge cases should the export feature handle",
+   "help me figure out what users actually need from search",
+   "define what done looks like for the billing revamp"
+  ],
+  "should_not": [
+   "shape this JSON into a table",
+   "write the tickets for this spec",
+   "implement the onboarding spec",
+   "what is a product spec",
+   "write technical tickets for this feature",
+   "split this spec into tickets",
+   "explain recursion simply",
+   "convert this JSON to YAML",
+   "write a haiku about autumn"
+  ]
+ },
+ "ticket": {
+  "should": [
+   "write technical tickets for this feature",
+   "split this spec into tickets",
+   "estimate the scope of this change",
+   "break this epic into vertical slices",
+   "write a ticket another engineer can pick up for the cache fix",
+   "create issues for the migration plan",
+   "turn this design into implementable tasks",
+   "write acceptance criteria for this ticket",
+   "lint this ticket before I publish it"
+  ],
+  "should_not": [
+   "book a train ticket to Madrid",
+   "implement ticket 412",
+   "close the old tickets in Jira",
+   "what's a good ticket template",
+   "help me define this vague idea for onboarding",
+   "what should we build for team analytics",
+   "what time zone is Tokyo in",
+   "summarize this paragraph",
+   "translate 'good morning' to French"
+  ]
+ },
+ "review-change": {
+  "should": [
+   "review my pull request",
+   "audit this diff",
+   "review this branch",
+   "review PR 128 before I approve it",
+   "check this change against its ticket",
+   "did this PR weaken any tests",
+   "review the last commit for risk",
+   "look for problems in this diff",
+   "do a code review of the payment changes"
+  ],
+  "should_not": [
+   "review my essay",
+   "answer the review comments on my PR",
+   "write a pull request description",
+   "approve and merge the pull request",
+   "check this change for auth problems",
+   "does this change leak secrets",
+   "summarize this paragraph",
+   "translate 'good morning' to French",
+   "how many bytes in a kilobyte"
+  ]
+ },
+ "security": {
+  "should": [
+   "check this change for auth problems",
+   "does this change leak secrets",
+   "review how this handles untrusted input",
+   "is this endpoint protected against users reading other users' data",
+   "check the new upload handler for path traversal",
+   "audit the permission checks in this PR",
+   "could this query be injected",
+   "a new dependency was added, is it safe",
+   "review the session handling for security issues"
+  ],
+  "should_not": [
+   "what is OAuth",
+   "set up two-factor authentication on my GitHub account",
+   "hack this website",
+   "write a security policy document",
+   "review my pull request",
+   "audit this diff",
+   "what's the capital of Australia",
+   "explain recursion simply",
+   "convert this JSON to YAML"
+  ]
+ },
+ "performance": {
+  "should": [
+   "did this change make it faster",
+   "is the new version slower in throughput",
+   "does this use more memory",
+   "compare latency before and after the cache change",
+   "prove the new parser is no slower",
+   "benchmark the old and new serializer",
+   "is the query faster with the index",
+   "our p99 went up, is it this commit",
+   "measure whether batching reduces cost"
+  ],
+  "should_not": [
+   "how do I make my laptop faster",
+   "explain big-O notation",
+   "what is the complexity of this function",
+   "review this diff",
+   "what is the complexity of this module",
+   "what is our test coverage now",
+   "convert this JSON to YAML",
+   "write a haiku about autumn",
+   "what time zone is Tokyo in"
+  ]
+ },
+ "how": {
+  "should": [
+   "where does this config value get read",
+   "trace how a request reaches the database",
+   "how does the login handler validate the token",
+   "where is the retry count decided",
+   "how does this function pick the template",
+   "which code path runs when the flag is off",
+   "where do we send the welcome email",
+   "how does this module handle an empty input",
+   "find where the cache key is built"
+  ],
+  "should_not": [
+   "how do I install node",
+   "why was this written this way",
+   "how should we design the cache",
+   "how do I use git rebase",
+   "why is this code like that",
+   "why does it return null here at runtime",
+   "translate 'good morning' to French",
+   "how many bytes in a kilobyte",
+   "what's the capital of Australia"
+  ]
+ },
+ "why": {
+  "should": [
+   "why is this code like that",
+   "why does it return null here at runtime",
+   "who wrote this and why, check the blame",
+   "why was this timeout set to 37 seconds",
+   "what was the reason for this workaround",
+   "why does the test pass locally but fail in CI",
+   "which PR introduced this behavior and why",
+   "why is the counter negative after the second call",
+   "why did they choose a mutex here"
+  ],
+  "should_not": [
+   "why is the sky blue",
+   "how does this function work",
+   "fix the negative counter",
+   "why should I learn Rust",
+   "where does this config value get read",
+   "trace how a request reaches the database",
+   "what's the capital of Australia",
+   "explain recursion simply",
+   "convert this JSON to YAML"
+  ]
+ },
+ "impact": {
+  "should": [
+   "claim nothing uses this parser",
+   "find the consumers before I change this signature",
+   "can I change this default",
+   "is it safe to remove this field",
+   "who calls this function",
+   "I want to rename this config key, what breaks",
+   "nothing depends on this module anymore, right",
+   "changing the output format of this command, who relies on it",
+   "can I delete the old v1 endpoint"
+  ],
+  "should_not": [
+   "what is the impact of AI on jobs",
+   "how does this function work",
+   "remove this unused import",
+   "write a changelog entry",
+   "I'm changing the output format other teams use outside the repo",
+   "change the public API return type",
+   "translate 'good morning' to French",
+   "how many bytes in a kilobyte",
+   "what's the capital of Australia"
+  ]
+ },
+ "design": {
+  "should": [
+   "this change crosses the module boundary",
+   "compare two designs for the new contract",
+   "how should the new service talk to billing",
+   "design the interface between the parser and the evaluator",
+   "should this logic live in the client or the server",
+   "propose a data model for multi-tenant accounts",
+   "this moves ownership of retries to the queue, design it first",
+   "sketch two options for the plugin API and pick one",
+   "we need to change the message schema between services"
+  ],
+  "should_not": [
+   "design a logo for my startup",
+   "implement the agreed design",
+   "what is a design pattern",
+   "review the design doc for typos",
+   "should I introduce an interface and a strategy pattern here",
+   "let's make this generic for future providers",
+   "convert this JSON to YAML",
+   "write a haiku about autumn",
+   "what time zone is Tokyo in"
+  ]
+ },
+ "interrogate": {
+  "should": [
+   "try to break this change",
+   "I doubt this claim, challenge it",
+   "play devil's advocate on this design and prove the problems",
+   "attack this fix and show me a failing case",
+   "this migration is risky, stress it before we ship",
+   "find a counterexample to this function's contract",
+   "get a second opinion that tries to break this PR",
+   "is this really thread safe? prove it",
+   "red team this change"
+  ],
+  "should_not": [
+   "interrogate the suspect in my detective novel",
+   "review this PR",
+   "write unit tests for this function",
+   "what are the pros and cons of microservices",
+   "I think the work is done, check it before the final report",
+   "judge each criterion independently",
+   "what time zone is Tokyo in",
+   "summarize this paragraph",
+   "translate 'good morning' to French"
+  ]
+ },
+ "evaluate": {
+  "should": [
+   "I think the work is done, check it before the final report",
+   "judge each criterion independently",
+   "before you tell me it's finished, have someone verify it",
+   "get an independent evaluation of this candidate",
+   "are all the acceptance criteria actually met",
+   "release the review packet for independent review",
+   "evaluate the candidate against the ticket",
+   "done? check it against the criteria first",
+   "the run requires an independent review, do it"
+  ],
+  "should_not": [
+   "evaluate this math expression",
+   "evaluate the pros and cons of Rust vs Go",
+   "write the final report",
+   "deliver the change",
+   "try to break this change",
+   "I doubt this claim, challenge it",
+   "how many bytes in a kilobyte",
+   "what's the capital of Australia",
+   "explain recursion simply"
+  ]
+ },
+ "red-green": {
+  "should": [
+   "let's do TDD for this behavior",
+   "record the criterion and see its check fail before the change",
+   "write a failing test before implementing this",
+   "start with a test that fails for the empty list case",
+   "add the acceptance criteria to the run before coding",
+   "test first, then implement the rounding fix",
+   "make sure the new test fails without the change",
+   "record these criteria and check them",
+   "red then green for the parser change"
+  ],
+  "should_not": [
+   "what does TDD stand for",
+   "run the whole test suite",
+   "color this button red then green",
+   "delete the flaky test",
+   "write the failing test first",
+   "this new test passes, can I trust it",
+   "explain recursion simply",
+   "convert this JSON to YAML",
+   "write a haiku about autumn"
+  ]
+ },
+ "measure": {
+  "should": [
+   "what is the complexity of this module",
+   "what is our test coverage now",
+   "how many analyzer findings did this add",
+   "did this refactor lower the cyclomatic complexity",
+   "run the linter and tell me how many warnings",
+   "is the new code covered by tests",
+   "how many tests pass now",
+   "count the semgrep findings on this branch",
+   "report the coverage delta of this PR"
+  ],
+  "should_not": [
+   "measure my room for a new sofa",
+   "is the new version faster",
+   "explain what code coverage means",
+   "add a linter to my editor",
+   "did this change make it faster",
+   "is the new version slower in throughput",
+   "convert this JSON to YAML",
+   "write a haiku about autumn",
+   "what time zone is Tokyo in"
+  ]
+ },
+ "prevent": {
+  "should": [
+   "you made the same mistake again",
+   "remember this correction",
+   "this keeps happening, make it impossible",
+   "no, that's wrong: we never call the API directly, use the client",
+   "add a check so nobody imports the old module again",
+   "you forgot to update the changelog again",
+   "make sure agents stop editing generated files",
+   "record that the queue owns retries, you got it wrong",
+   "this is the third time this bug pattern appears"
+  ],
+  "should_not": [
+   "prevent my laptop from sleeping",
+   "fix this bug",
+   "remember my name",
+   "what is a lint rule",
+   "this mistake keeps recurring, add a lint rule",
+   "people keep calling the deprecated API",
+   "what time zone is Tokyo in",
+   "summarize this paragraph",
+   "translate 'good morning' to French"
+  ]
+ },
+ "recall": {
+  "should": [
+   "continue where we left off",
+   "resume the run",
+   "has an earlier run already tried this",
+   "what was the earlier decision on this",
+   "did we see this failure before",
+   "check the notes about this module first",
+   "pick up the work from yesterday",
+   "is there a known trap in this area",
+   "what did we learn last time about the importer"
+  ],
+  "should_not": [
+   "recall the plot of Hamlet",
+   "remember to buy milk",
+   "what changed in the last commit",
+   "start a new feature",
+   "continúa con el run de Haydn",
+   "retoma el trabajo donde lo dejamos con haydn",
+   "write a haiku about autumn",
+   "what time zone is Tokyo in",
+   "summarize this paragraph"
+  ]
+ },
+ "parallel": {
+  "should": [
+   "work these three tickets in parallel",
+   "split this into slices and run them unattended",
+   "fan this out to several implementers",
+   "do these two independent changes at the same time in separate worktrees",
+   "run the migration slices in parallel and integrate them",
+   "assign each module to its own agent",
+   "work through this backlog overnight",
+   "build these four endpoints in parallel",
+   "parallelize the work on this epic"
+  ],
+  "should_not": [
+   "parallelize this for loop",
+   "run the tests in parallel",
+   "what is parallel computing",
+   "write tickets for the epic",
+   "write technical tickets for this feature",
+   "split this spec into tickets",
+   "summarize this paragraph",
+   "translate 'good morning' to French",
+   "how many bytes in a kilobyte"
+  ]
+ },
+ "ship": {
+  "should": [
+   "open a pull request and fix the failing CI",
+   "answer the review threads on my PR",
+   "push this and open a draft PR",
+   "CI is red on my PR, find out why",
+   "respond to the reviewer's comments",
+   "get this PR ready for merge",
+   "open a stack of PRs for these slices",
+   "watch the checks on PR 42",
+   "the PR checks fail, is it us or main"
+  ],
+  "should_not": [
+   "ship this package to npm",
+   "merge the PR",
+   "write release notes",
+   "what is continuous integration",
+   "continúa con el run de Haydn",
+   "retoma el trabajo donde lo dejamos con haydn",
+   "what time zone is Tokyo in",
+   "summarize this paragraph",
+   "translate 'good morning' to French"
+  ]
+ },
+ "environment": {
+  "should": [
+   "check says no_runner",
+   "write the container environment for the tests",
+   "check the running app's login page",
+   "the verifier needs postgres, set it up",
+   "the check failed because the tool is missing in the container",
+   "verify the endpoint returns 404 for unknown ids against the running app",
+   "take a screenshot of the settings screen in the check",
+   "write the Containerfile haydn needs for this repo",
+   "check the staging deployment's signup flow"
+  ],
+  "should_not": [
+   "set up my Python virtualenv",
+   "install docker",
+   "what is a container",
+   "write a docker-compose for local development",
+   "continúa con el run de Haydn",
+   "retoma el trabajo donde lo dejamos con haydn",
+   "summarize this paragraph",
+   "translate 'good morning' to French",
+   "how many bytes in a kilobyte"
+  ]
+ },
+ "principle-state-assumptions": {
+  "should": [
+   "this request could be read two ways",
+   "should 'round' mean banker's rounding or half up?",
+   "make it faster (not sure if they mean latency or throughput)",
+   "add archiving - for which users?",
+   "the ticket says 'handle errors' without saying how",
+   "do they want soft delete or hard delete here?",
+   "it's ambiguous whether the limit is per user or per org",
+   "implement 'sync' - one way or both ways?",
+   "not clear what should happen on failure here"
+  ],
+  "should_not": [
+   "the request is clear: add a CSV export button",
+   "I'm about to add a new module and a dependency for this",
+   "this rule already lives somewhere else, should I add it here too",
+   "which invalid states should this type rule out",
+   "this logic mixes decisions with database writes",
+   "should I introduce an interface and a strategy pattern here",
+   "how many bytes in a kilobyte",
+   "what's the capital of Australia",
+   "explain recursion simply"
+  ]
+ },
+ "principle-subtract-first": {
+  "should": [
+   "I'm about to add a new module and a dependency for this",
+   "let me add a utils file for this helper",
+   "should I add a new library for string padding",
+   "create a new service class for this one function",
+   "add a second config loader for the CLI",
+   "I'll write a new date formatter",
+   "add a wrapper around the existing client",
+   "introduce a new package for the validation",
+   "copy this function and tweak it for the new case"
+  ],
+  "should_not": [
+   "this rule already lives somewhere else, should I add it here too",
+   "which invalid states should this type rule out",
+   "this logic mixes decisions with database writes",
+   "should I introduce an interface and a strategy pattern here",
+   "what should I name this extracted function",
+   "should I also reformat the whole file while editing",
+   "what's the capital of Australia",
+   "explain recursion simply",
+   "convert this JSON to YAML"
+  ]
+ },
+ "principle-one-owner": {
+  "should": [
+   "this rule already lives somewhere else, should I add it here too",
+   "add the same price check in the UI and the API",
+   "duplicate the permission logic in the worker",
+   "where should the discount rule live",
+   "validate the email again in the controller",
+   "the retry limit is decided in two places",
+   "copy the date rule into the report module",
+   "both modules compute the tax",
+   "add another place that decides the timeout"
+  ],
+  "should_not": [
+   "which invalid states should this type rule out",
+   "this logic mixes decisions with database writes",
+   "should I introduce an interface and a strategy pattern here",
+   "what should I name this extracted function",
+   "should I also reformat the whole file while editing",
+   "I'm changing the output format other teams use outside the repo",
+   "summarize this paragraph",
+   "translate 'good morning' to French",
+   "how many bytes in a kilobyte"
+  ]
+ },
+ "principle-name-the-data": {
+  "should": [
+   "which invalid states should this type rule out",
+   "design the types for the order state machine",
+   "should status be a string or an enum",
+   "this struct allows start after end",
+   "model the payment states before writing the handler",
+   "what fields does this request need",
+   "optional fields everywhere, how do I make bad combos impossible",
+   "define the data before the flow",
+   "two booleans that can't both be true"
+  ],
+  "should_not": [
+   "this logic mixes decisions with database writes",
+   "should I introduce an interface and a strategy pattern here",
+   "what should I name this extracted function",
+   "should I also reformat the whole file while editing",
+   "I'm changing the output format other teams use outside the repo",
+   "replace the old route, move the callers and delete it",
+   "explain recursion simply",
+   "convert this JSON to YAML",
+   "write a haiku about autumn"
+  ]
+ },
+ "principle-values-then-effects": {
+  "should": [
+   "this logic mixes decisions with database writes",
+   "the function decides and sends the email in one go",
+   "make this pricing logic testable without the database",
+   "pull the decision out of the HTTP handler",
+   "this method reads config, computes, and writes a file",
+   "separate the calculation from the API calls",
+   "the business rule is tangled with logging and IO",
+   "make the decision a pure function",
+   "test the routing decision without network"
+  ],
+  "should_not": [
+   "should I introduce an interface and a strategy pattern here",
+   "what should I name this extracted function",
+   "should I also reformat the whole file while editing",
+   "I'm changing the output format other teams use outside the repo",
+   "replace the old route, move the callers and delete it",
+   "it compiles, so it works, right?",
+   "what time zone is Tokyo in",
+   "summarize this paragraph",
+   "translate 'good morning' to French"
+  ]
+ },
+ "principle-pattern-needs-scenario": {
+  "should": [
+   "should I introduce an interface and a strategy pattern here",
+   "let's make this generic for future providers",
+   "add a factory for the single exporter we have",
+   "use the visitor pattern for this tree",
+   "abstract the storage behind a repository interface",
+   "make the parser pluggable",
+   "add a plugin system just in case",
+   "should this be an abstract base class",
+   "build a framework for these two scripts"
+  ],
+  "should_not": [
+   "what should I name this extracted function",
+   "should I also reformat the whole file while editing",
+   "I'm changing the output format other teams use outside the repo",
+   "replace the old route, move the callers and delete it",
+   "it compiles, so it works, right?",
+   "write the failing test first",
+   "translate 'good morning' to French",
+   "how many bytes in a kilobyte",
+   "what's the capital of Australia"
+  ]
+ },
+ "principle-readable-call-site": {
+  "should": [
+   "what should I name this extracted function",
+   "is this helper name clear from the caller",
+   "split this function into smaller ones",
+   "rename process() to something meaningful",
+   "this call hides that it writes to disk",
+   "extract these lines into a method",
+   "the caller can't tell this retries",
+   "name the boolean parameter better",
+   "is this extraction readable"
+  ],
+  "should_not": [
+   "should I also reformat the whole file while editing",
+   "I'm changing the output format other teams use outside the repo",
+   "replace the old route, move the callers and delete it",
+   "it compiles, so it works, right?",
+   "write the failing test first",
+   "just raise the timeout and skip the flaky test so CI passes",
+   "translate 'good morning' to French",
+   "how many bytes in a kilobyte",
+   "what's the capital of Australia"
+  ]
+ },
+ "principle-smallest-change": {
+  "should": [
+   "should I also reformat the whole file while editing",
+   "fix the bug and clean up the imports too",
+   "while I'm here, rename all the variables",
+   "should this PR also upgrade dependencies",
+   "I touched unrelated files, is that ok",
+   "trim this diff to what's needed",
+   "add a few drive-by fixes",
+   "the diff has changes nobody asked for",
+   "keep the change minimal"
+  ],
+  "should_not": [
+   "I'm changing the output format other teams use outside the repo",
+   "replace the old route, move the callers and delete it",
+   "it compiles, so it works, right?",
+   "write the failing test first",
+   "just raise the timeout and skip the flaky test so CI passes",
+   "quote the benchmark measurement in the report",
+   "write a haiku about autumn",
+   "what time zone is Tokyo in",
+   "summarize this paragraph"
+  ]
+ },
+ "principle-preserve-consumers": {
+  "should": [
+   "I'm changing the output format other teams use outside the repo",
+   "change the public API return type",
+   "rename a field in the published JSON schema",
+   "change the CLI flag name",
+   "drop support for the old file format",
+   "change the default of a library option",
+   "the SDK's error codes are changing",
+   "modify the webhook payload",
+   "remove a public function from the package"
+  ],
+  "should_not": [
+   "replace the old route, move the callers and delete it",
+   "it compiles, so it works, right?",
+   "write the failing test first",
+   "just raise the timeout and skip the flaky test so CI passes",
+   "quote the benchmark measurement in the report",
+   "how do I report what stays unverified",
+   "write a haiku about autumn",
+   "what time zone is Tokyo in",
+   "summarize this paragraph"
+  ]
+ },
+ "principle-migrate-then-delete": {
+  "should": [
+   "replace the old route, move the callers and delete it",
+   "we have a new client, remove the old one",
+   "migrate everything to the new logger",
+   "keep the old function around for now?",
+   "switch callers to the v2 helper and drop v1",
+   "the old config path is replaced",
+   "delete the legacy code after migrating",
+   "two implementations exist during migration",
+   "deprecate and remove the old endpoint we own"
+  ],
+  "should_not": [
+   "it compiles, so it works, right?",
+   "write the failing test first",
+   "just raise the timeout and skip the flaky test so CI passes",
+   "quote the benchmark measurement in the report",
+   "how do I report what stays unverified",
+   "read the repository first or the primary sources first",
+   "what's the capital of Australia",
+   "explain recursion simply",
+   "convert this JSON to YAML"
+  ]
+ },
+ "principle-real-artifact": {
+  "should": [
+   "it compiles, so it works, right?",
+   "the mock test passes, ship it",
+   "I updated the code, it should work now",
+   "it works on my machine",
+   "the unit test passes but I haven't run the app",
+   "it type checks, done",
+   "the build is green, the feature works",
+   "I'm confident this fixes it",
+   "tests with mocks pass for the payment flow"
+  ],
+  "should_not": [
+   "run the app and check the login page",
+   "write the failing test first",
+   "just raise the timeout and skip the flaky test so CI passes",
+   "quote the benchmark measurement in the report",
+   "how do I report what stays unverified",
+   "read the repository first or the primary sources first",
+   "convert this JSON to YAML",
+   "write a haiku about autumn",
+   "what time zone is Tokyo in"
+  ]
+ },
+ "principle-test-can-fail": {
+  "should": [
+   "write the failing test first",
+   "this new test passes, can I trust it",
+   "the test passed on the first try",
+   "compute the expected value with the function itself",
+   "did this test ever fail",
+   "assert the current output as the expected value",
+   "this snapshot was generated from the code",
+   "make sure the regression test catches the bug",
+   "a test that never fails"
+  ],
+  "should_not": [
+   "run the test suite",
+   "just raise the timeout and skip the flaky test so CI passes",
+   "quote the benchmark measurement in the report",
+   "how do I report what stays unverified",
+   "read the repository first or the primary sources first",
+   "my second fix failed on the same premise",
+   "write a haiku about autumn",
+   "what time zone is Tokyo in",
+   "summarize this paragraph"
+  ]
+ },
+ "principle-never-weaken-checks": {
+  "should": [
+   "just raise the timeout and skip the flaky test so CI passes",
+   "update the snapshot so the test passes",
+   "add a lint suppression here",
+   "mark this test as skip for now",
+   "loosen the assertion to make it green",
+   "delete the failing test",
+   "increase the tolerance until it passes",
+   "disable the check in CI",
+   "change the expected output to match"
+  ],
+  "should_not": [
+   "quote the benchmark measurement in the report",
+   "how do I report what stays unverified",
+   "read the repository first or the primary sources first",
+   "my second fix failed on the same premise",
+   "this mistake keeps recurring, add a lint rule",
+   "this request could be read two ways",
+   "explain recursion simply",
+   "convert this JSON to YAML",
+   "write a haiku about autumn"
+  ]
+ },
+ "principle-explain-the-number": {
+  "should": [
+   "quote the benchmark measurement in the report",
+   "it got 40% faster",
+   "coverage went to 92%, put it in the PR",
+   "the request takes 3ms now",
+   "the build is half the size",
+   "report the speedup",
+   "write the latency improvement in the summary",
+   "is this number trustworthy",
+   "the benchmark shows 10x"
+  ],
+  "should_not": [
+   "how do I report what stays unverified",
+   "read the repository first or the primary sources first",
+   "my second fix failed on the same premise",
+   "this mistake keeps recurring, add a lint rule",
+   "this request could be read two ways",
+   "I'm about to add a new module and a dependency for this",
+   "what's the capital of Australia",
+   "explain recursion simply",
+   "convert this JSON to YAML"
+  ]
+ },
+ "principle-unknown-is-a-result": {
+  "should": [
+   "how do I report what stays unverified",
+   "say what we didn't test",
+   "the report should mention gaps",
+   "we couldn't run the integration tests",
+   "list what remains unknown",
+   "some criteria have no evidence",
+   "what if I can't verify it",
+   "should I mention the untested config",
+   "fill in the parts we didn't check"
+  ],
+  "should_not": [
+   "read the repository first or the primary sources first",
+   "my second fix failed on the same premise",
+   "this mistake keeps recurring, add a lint rule",
+   "this request could be read two ways",
+   "I'm about to add a new module and a dependency for this",
+   "this rule already lives somewhere else, should I add it here too",
+   "translate 'good morning' to French",
+   "how many bytes in a kilobyte",
+   "what's the capital of Australia"
+  ]
+ },
+ "principle-research-first": {
+  "should": [
+   "read the repository first or the primary sources first",
+   "pick an approach for caching",
+   "choose a library before checking what we have",
+   "a blog post says to do it this way",
+   "what has the repo already decided about logging",
+   "look at our ADRs before choosing",
+   "Stack Overflow says this flag works",
+   "check the docs for our version first",
+   "research before deciding the queue"
+  ],
+  "should_not": [
+   "my second fix failed on the same premise",
+   "this mistake keeps recurring, add a lint rule",
+   "this request could be read two ways",
+   "I'm about to add a new module and a dependency for this",
+   "this rule already lives somewhere else, should I add it here too",
+   "which invalid states should this type rule out",
+   "summarize this paragraph",
+   "translate 'good morning' to French",
+   "how many bytes in a kilobyte"
+  ]
+ },
+ "principle-new-fact-per-attempt": {
+  "should": [
+   "my second fix failed on the same premise",
+   "I tried two fixes and both failed",
+   "let me try another fix for the same idea",
+   "third attempt at this bug",
+   "the fix didn't work again",
+   "both patches assumed the cache was stale",
+   "keep retrying the fix",
+   "it still fails after my changes",
+   "two tries, same failure"
+  ],
+  "should_not": [
+   "this mistake keeps recurring, add a lint rule",
+   "this request could be read two ways",
+   "I'm about to add a new module and a dependency for this",
+   "this rule already lives somewhere else, should I add it here too",
+   "which invalid states should this type rule out",
+   "this logic mixes decisions with database writes",
+   "what's the capital of Australia",
+   "explain recursion simply",
+   "convert this JSON to YAML"
+  ]
+ },
+ "principle-fix-at-the-boundary": {
+  "should": [
+   "this mistake keeps recurring, add a lint rule",
+   "people keep calling the deprecated API",
+   "make the wrong usage a type error",
+   "add a check instead of a comment",
+   "write a reminder in the README about this",
+   "prevent this misuse at compile time",
+   "the same bug pattern appears again",
+   "enforce the rule automatically",
+   "add a CI check for this mistake"
+  ],
+  "should_not": [
+   "this request could be read two ways",
+   "I'm about to add a new module and a dependency for this",
+   "this rule already lives somewhere else, should I add it here too",
+   "which invalid states should this type rule out",
+   "this logic mixes decisions with database writes",
+   "should I introduce an interface and a strategy pattern here",
+   "write a haiku about autumn",
+   "what time zone is Tokyo in",
+   "summarize this paragraph"
+  ]
+ }
+}

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Each request must rank its own skill first, from the descriptions alone.
 
+routing.json covers every skill in plugin/skills.toml except the internal ones,
+which only the roles load.
+
 A lexical approximation of how a host chooses a skill: it catches a
 description that lacks the words people use, or one broad enough to take
 another skill's requests. It does not measure what a model does; see
@@ -10,10 +13,11 @@ import json
 import math
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-STOP = set("a an and are as at be by do for from how i if in is it its me my of on or our should that the this these those to use used uses we what when whether with you your de el la lo los las un una este esta esto para que como en y o si".split())
+STOP = set("a an and are as at be by can did do does for from how i if in is it its me my of on or our should that the this these those to use used uses we what when whether with you your de el la lo los las un una este esta esto para que como en y o si".split())
 
 
 def words(text):
@@ -37,6 +41,8 @@ def description(skill):
 
 def main():
     skills = dict(description(path) for path in sorted((ROOT / "plugin/skills").glob("*/SKILL.md")))
+    manifest = tomllib.loads((ROOT / "plugin/skills.toml").read_text(encoding="utf-8"))["skills"]
+    routed = {name for name, entry in manifest.items() if entry["type"] != "internal"}
     terms = {name: words(f"{name} {text}") for name, text in skills.items()}
     spread = {term: sum(term in set(t) for t in terms.values()) for t in terms.values() for term in t}
     weight = {term: math.log(1 + len(skills) / count) for term, count in spread.items()}
@@ -47,8 +53,8 @@ def main():
 
     failures = []
     cases = json.loads((ROOT / "evals/routing.json").read_text(encoding="utf-8"))
-    if set(cases) != set(skills):
-        sys.exit(f"routing.json must cover exactly {sorted(skills)}")
+    if set(cases) != routed:
+        sys.exit(f"routing.json must cover exactly {sorted(routed)}")
     for expected, requests in cases.items():
         for request in requests:
             ranked = sorted(skills, key=lambda name: -score(request, name))
