@@ -8,14 +8,20 @@
 //! ```
 //!
 //! A score is any finite number the meter names; a lower one is better.
-//! Haydn knows no score by name and no language.
+//! Haydn knows no language. It knows two score kinds by name, `cyclomatic`
+//! and `crap`, only to give them a default bar. A unit's `span` says which
+//! lines it covers; without one, a unit counts as touched whenever its file
+//! changed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Listing, Regression};
+use super::{
+    Context, Debt, Delta as AnyDelta, Improvements, Listing, Parts, Regression, Totals, WorstScore,
+    lines,
+};
 use crate::Result;
 use crate::repository::validate_path;
 
@@ -44,18 +50,32 @@ struct WireFile {
 #[derive(Deserialize)]
 struct WireUnit {
     symbol: Vec<String>,
+    #[serde(default)]
+    span: Option<WireSpan>,
     scores: BTreeMap<String, f64>,
+}
+
+#[derive(Deserialize)]
+struct WireSpan {
+    start_line: u32,
+    end_line: u32,
 }
 
 type Scores = BTreeMap<String, f64>;
 
 #[derive(Debug)]
-pub struct Report {
-    provider: Provider,
-    units: BTreeMap<Unit, Scores>,
+struct Measured {
+    scores: Scores,
+    span: Option<(u32, u32)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[derive(Debug)]
+pub struct Report {
+    provider: Provider,
+    units: BTreeMap<Unit, Measured>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema)]
 pub struct Unit {
     pub path: String,
     pub symbol: Vec<String>,
@@ -101,7 +121,17 @@ pub fn parse(text: &str) -> Result<Report> {
                 path: file.path.clone(),
                 symbol: unit.symbol,
             };
-            if units.insert(key.clone(), unit.scores).is_some() {
+            let span = match unit.span {
+                Some(span) if span.start_line > span.end_line || span.start_line == 0 => {
+                    return Err(format!("unit {} has an invalid span", label(&key)).into());
+                }
+                span => span.map(|span| (span.start_line, span.end_line)),
+            };
+            let measured = Measured {
+                scores: unit.scores,
+                span,
+            };
+            if units.insert(key.clone(), measured).is_some() {
                 return Err(format!("duplicate unit {}", label(&key)).into());
             }
         }
@@ -116,7 +146,7 @@ fn label(unit: &Unit) -> String {
     format!("{}::{}", unit.path, unit.symbol.join("::"))
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct Delta {
     /// Units on both sides whose scores differ.
     pub changed: Listing<Changed>,
@@ -128,31 +158,42 @@ pub struct Delta {
     pub base_largest: BTreeMap<String, f64>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct Changed {
     #[serde(flatten)]
     pub unit: Unit,
     pub scores: BTreeMap<String, Change>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct Change {
     pub base: Option<f64>,
     pub candidate: Option<f64>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct Present {
     #[serde(flatten)]
     pub unit: Unit,
     pub scores: Scores,
 }
 
+/// Whether the change touched the unit: its file changed and, when it has a
+/// span, the span meets a changed line.
+fn touched(unit: &Unit, measured: &Measured, changed: &lines::Changed) -> bool {
+    changed.get(&unit.path).is_some_and(|ranges| {
+        measured
+            .span
+            .is_none_or(|(start, end)| lines::intersects(ranges, start, end))
+    })
+}
+
 /// `Err` when the reports come from different meters.
 pub(super) fn compare(
     base: &Report,
     candidate: &Report,
-) -> std::result::Result<(Delta, Vec<Regression>), String> {
+    context: &Context<'_>,
+) -> std::result::Result<Parts, String> {
     if base.provider != candidate.provider {
         return Err(format!(
             "the base report comes from {} {} ({}, {}) and the candidate report from {} {} ({}, {})",
@@ -167,8 +208,8 @@ pub(super) fn compare(
         ));
     }
     let mut base_largest: BTreeMap<String, f64> = BTreeMap::new();
-    for scores in base.units.values() {
-        for (name, score) in scores {
+    for measured in base.units.values() {
+        for (name, score) in &measured.scores {
             let largest = base_largest.entry(name.clone()).or_insert(*score);
             *largest = largest.max(*score);
         }
@@ -176,15 +217,18 @@ pub(super) fn compare(
     let (mut changed, mut added, mut removed, mut unchanged) =
         (Vec::new(), Vec::new(), Vec::new(), 0);
     let mut regressions = Vec::new();
+    let mut units_improved = 0;
     for (unit, before) in &base.units {
         let Some(after) = candidate.units.get(unit) else {
             removed.push(Present {
                 unit: unit.clone(),
-                scores: before.clone(),
+                scores: before.scores.clone(),
             });
             continue;
         };
+        let (before, after) = (&before.scores, &after.scores);
         let mut differences = BTreeMap::new();
+        let mut better = false;
         for name in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
             let (was, now) = (before.get(name), after.get(name));
             if was == now {
@@ -196,6 +240,7 @@ pub(super) fn compare(
                     "score_increased",
                     format!("{name} went from {was} to {now}"),
                 )),
+                (Some(was), Some(now)) if now < was => better = true,
                 (Some(was), None) => regressions.push(Regression::new(
                     label(unit),
                     "score_missing",
@@ -214,17 +259,18 @@ pub(super) fn compare(
         if differences.is_empty() {
             unchanged += 1;
         } else {
+            units_improved += usize::from(better);
             changed.push(Changed {
                 unit: unit.clone(),
                 scores: differences,
             });
         }
     }
-    for (unit, scores) in &candidate.units {
+    for (unit, measured) in &candidate.units {
         if base.units.contains_key(unit) {
             continue;
         }
-        for (name, score) in scores {
+        for (name, score) in &measured.scores {
             if base_largest
                 .get(name)
                 .is_some_and(|largest| score > largest)
@@ -241,23 +287,88 @@ pub(super) fn compare(
         }
         added.push(Present {
             unit: unit.clone(),
-            scores: scores.clone(),
+            scores: measured.scores.clone(),
         });
     }
-    Ok((
-        Delta {
+    // The bar: a touched unit is at or under it, or better than on base.
+    // A score with no bar owes nothing here; the regression rule holds it.
+    let mut debts = Vec::new();
+    let mut worst: BTreeMap<&str, (Option<f64>, f64)> = BTreeMap::new();
+    for (unit, measured) in &candidate.units {
+        if !touched(unit, measured, context.changed) {
+            continue;
+        }
+        let earlier = base.units.get(unit).map(|before| &before.scores);
+        for (name, now) in &measured.scores {
+            let was = earlier.and_then(|scores| scores.get(name)).copied();
+            let slot = worst.entry(name).or_insert((None, f64::MIN));
+            slot.1 = slot.1.max(*now);
+            if let Some(was) = was {
+                slot.0 = Some(slot.0.map_or(was, |seen| seen.max(was)));
+            }
+            let Some(bar) = context.bars.score(name) else {
+                continue;
+            };
+            if *now <= bar || was.is_some_and(|was| *now < was) {
+                continue;
+            }
+            debts.push(Debt {
+                id: format!("metrics:{}::{name}", label(unit)),
+                unit: label(unit),
+                detail: match was {
+                    Some(was) => {
+                        format!("{name} is {now}, above the bar {bar} and not below {was} on base")
+                    }
+                    None => format!("{name} is {now} in a new unit, above the bar {bar}"),
+                },
+                value: now.to_string(),
+            });
+        }
+    }
+    let worst_touched = worst
+        .into_iter()
+        .filter_map(|(name, (before, after))| {
+            before
+                .filter(|before| after < *before)
+                .map(|before| WorstScore {
+                    score: name.to_owned(),
+                    before,
+                    after,
+                })
+        })
+        .collect();
+    let mut totals = Totals::default();
+    for measured in candidate.units.values() {
+        for (name, score) in &measured.scores {
+            let slot = totals
+                .lower
+                .entry(format!("worst {name}"))
+                .or_insert(*score);
+            *slot = slot.max(*score);
+        }
+    }
+    Ok(Parts {
+        delta: AnyDelta::Metrics(Delta {
             changed: Listing::new(changed),
             added: Listing::new(added),
             removed: Listing::new(removed),
             unchanged,
             base_largest,
-        },
+        }),
         regressions,
-    ))
+        debts,
+        improvements: Improvements {
+            worst_touched,
+            units_improved,
+            ..Improvements::default()
+        },
+        totals,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::reports::Bars;
     use serde_json::json;
 
     use super::*;
@@ -280,10 +391,21 @@ mod tests {
         json!({"symbol": [symbol], "scores": {"cyclomatic": cyclomatic}})
     }
 
+    fn run(base: &Report, candidate: &Report, changed: &lines::Changed) -> Parts {
+        compare(
+            base,
+            candidate,
+            &Context {
+                changed,
+                bars: &Default::default(),
+            },
+        )
+        .unwrap()
+    }
+
     fn regressed(base: &Report, candidate: &Report) -> Vec<String> {
-        compare(base, candidate)
-            .unwrap()
-            .1
+        run(base, candidate, &Default::default())
+            .regressions
             .into_iter()
             .map(|regression| regression.reason)
             .collect()
@@ -296,7 +418,15 @@ mod tests {
             regressed(&base, &report(json!([unit("f", 4), unit("g", 2)]))),
             ["score_increased"]
         );
-        let (delta, _) = compare(&base, &report(json!([unit("f", 3), unit("g", 2)]))).unwrap();
+        let AnyDelta::Metrics(delta) = run(
+            &base,
+            &report(json!([unit("f", 3), unit("g", 2)])),
+            &Default::default(),
+        )
+        .delta
+        else {
+            panic!()
+        };
         assert_eq!((delta.changed.count, delta.unchanged), (1, 1));
     }
 
@@ -322,8 +452,11 @@ mod tests {
     #[test]
     fn a_removed_unit_is_no_regression_and_a_dropped_score_is() {
         let base = report(json!([unit("f", 3), unit("g", 5)]));
-        let (delta, regressions) = compare(&base, &report(json!([unit("f", 3)]))).unwrap();
-        assert!((delta.removed.count, regressions.len()) == (1, 0));
+        let parts = run(&base, &report(json!([unit("f", 3)])), &Default::default());
+        let AnyDelta::Metrics(delta) = parts.delta else {
+            panic!()
+        };
+        assert!((delta.removed.count, parts.regressions.len()) == (1, 0));
         let bare = report(json!([{"symbol": ["f"], "scores": {"other": 1}}, unit("g", 5)]));
         assert_eq!(regressed(&base, &bare), ["score_missing"]);
     }
@@ -343,7 +476,17 @@ mod tests {
     #[test]
     fn another_meter_is_not_comparable() {
         let base = report(json!([unit("f", 3)]));
-        assert!(compare(&base, &report_from("other", json!([unit("f", 3)]))).is_err());
+        assert!(
+            compare(
+                &base,
+                &report_from("other", json!([unit("f", 3)])),
+                &Context {
+                    changed: &Default::default(),
+                    bars: &Default::default()
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -359,5 +502,66 @@ mod tests {
             "provider": {"name": "m", "version": "1", "method": "m", "configuration": "c"},
             "files": [{"path": "a", "units": duplicate}]});
         assert!(parse(&wire.to_string()).is_err());
+    }
+
+    fn spanned(symbol: &str, start: u32, end: u32, cyclomatic: u32) -> serde_json::Value {
+        json!({"symbol": [symbol], "span": {"start_line": start, "end_line": end},
+               "scores": {"cyclomatic": cyclomatic, "other": 99}})
+    }
+
+    #[test]
+    fn a_touched_unit_over_the_bar_owes_improvement_unless_it_got_better() {
+        let base = report(json!([spanned("f", 1, 9, 14), spanned("g", 10, 19, 14)]));
+        // f is edited and unchanged at 14: debt. g is untouched: no debt.
+        let changed = lines::Changed::from([("src/a".to_owned(), vec![(3, 3)])]);
+        let parts = run(&base, &base, &changed);
+        assert_eq!(parts.debts.len(), 1);
+        assert_eq!(parts.debts[0].id, "metrics:src/a::f::cyclomatic");
+        // Better than base, though still over the bar: met.
+        let better = report(json!([spanned("f", 1, 9, 12), spanned("g", 10, 19, 14)]));
+        let parts = run(&base, &better, &changed);
+        assert!(parts.debts.is_empty());
+        assert_eq!(parts.improvements.worst_touched[0].before, 14.0);
+        assert_eq!(parts.improvements.worst_touched[0].after, 12.0);
+        // At the bar: met.
+        let low = report(json!([spanned("f", 1, 9, 10), spanned("g", 10, 19, 14)]));
+        assert!(run(&base, &low, &changed).debts.is_empty());
+    }
+
+    #[test]
+    fn a_score_without_a_bar_owes_nothing_beyond_the_regression_rule() {
+        let base = report(json!([spanned("f", 1, 9, 5)]));
+        let changed = lines::Changed::from([("src/a".to_owned(), vec![(1, 9)])]);
+        // `other` is 99 on both sides: no bar, so no debt, and no regression.
+        let parts = run(&base, &base, &changed);
+        assert!(parts.debts.is_empty() && parts.regressions.is_empty());
+    }
+
+    #[test]
+    fn a_new_unit_must_be_under_the_bar() {
+        let base = report(json!([spanned("f", 1, 9, 30)]));
+        let candidate = report(json!([spanned("f", 1, 9, 30), spanned("n", 10, 19, 12)]));
+        let changed = lines::Changed::from([("src/a".to_owned(), vec![(10, 19)])]);
+        let parts = run(&base, &candidate, &changed);
+        assert_eq!(parts.debts.len(), 1);
+        assert!(parts.debts[0].detail.contains("new unit"));
+    }
+
+    #[test]
+    fn a_repository_bar_overrides_the_default() {
+        let candidate = report(json!([spanned("f", 1, 9, 14)]));
+        let changed = lines::Changed::from([("src/a".to_owned(), vec![(1, 9)])]);
+        let lenient = Bars::new(BTreeMap::from([("cyclomatic".to_owned(), 15.0)])).unwrap();
+        let context = Context {
+            changed: &changed,
+            bars: &lenient,
+        };
+        assert!(
+            compare(&candidate, &candidate, &context)
+                .unwrap()
+                .debts
+                .is_empty()
+        );
+        assert!(Bars::new(BTreeMap::from([("x".to_owned(), -1.0)])).is_err());
     }
 }

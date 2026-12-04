@@ -3,13 +3,15 @@
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::xml::{self, Element};
-use super::{Listing, Regression};
+use super::{Context, Debt, Delta as AnyDelta, Improvements, Listing, Parts, Regression, Totals};
 use crate::Result;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Passed,
@@ -95,7 +97,7 @@ fn status_of(case: &Element) -> Status {
     status
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct Delta {
     /// Cases the base report has and the candidate does not.
     pub disappeared: Listing<String>,
@@ -108,20 +110,20 @@ pub struct Delta {
     pub unchanged: usize,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct Worsened {
     pub case: String,
     pub base: Status,
     pub candidate: Status,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct Added {
     pub case: String,
     pub status: Status,
 }
 
-pub(super) fn compare(base: &Report, candidate: &Report) -> (Delta, Vec<Regression>) {
+pub(super) fn compare(base: &Report, candidate: &Report, context: &Context<'_>) -> Parts {
     let (mut disappeared, mut worsened, mut added, mut improved) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut regressions = Vec::new();
@@ -175,14 +177,61 @@ pub(super) fn compare(base: &Report, candidate: &Report) -> (Delta, Vec<Regressi
             });
         }
     }
-    let delta = Delta {
+    // The bar: no case skipped that the base did not skip.
+    let newly_skipped: Vec<Debt> = candidate
+        .cases
+        .iter()
+        .filter(|(key, after)| {
+            after.status == Status::Skipped
+                && base
+                    .cases
+                    .get(key)
+                    .is_none_or(|before| before.status != Status::Skipped)
+        })
+        .map(|(key, _)| Debt {
+            id: format!("junit:{}", key.label()),
+            unit: key.label(),
+            detail: "a case the candidate skips and the base did not".to_owned(),
+            value: "skipped".to_owned(),
+        })
+        .collect();
+    let debts = newly_skipped
+        .into_iter()
+        .skip(context.bars.skipped())
+        .collect();
+    let count = |status: Status| {
+        candidate
+            .cases
+            .values()
+            .filter(|observed| observed.status == status)
+            .count() as f64
+    };
+    let totals = Totals {
+        lower: BTreeMap::from([
+            ("failed".to_owned(), count(Status::Failed)),
+            ("skipped".to_owned(), count(Status::Skipped)),
+        ]),
+        higher: BTreeMap::from([("cases".to_owned(), candidate.cases.len() as f64)]),
+    };
+    let improvements = Improvements {
+        cases_added: added.len(),
+        cases_fixed: improved.len(),
+        ..Improvements::default()
+    };
+    let delta = AnyDelta::Junit(Delta {
         disappeared: Listing::new(disappeared),
         worsened: Listing::new(worsened),
         added: Listing::new(added),
         improved: Listing::new(improved),
         unchanged,
-    };
-    (delta, regressions)
+    });
+    Parts {
+        delta,
+        regressions,
+        debts,
+        improvements,
+        totals,
+    }
 }
 
 fn word(status: Status) -> &'static str {
@@ -204,9 +253,20 @@ mod tests {
         .unwrap()
     }
 
+    fn run(base: &Report, candidate: &Report) -> Parts {
+        compare(
+            base,
+            candidate,
+            &Context {
+                changed: &Default::default(),
+                bars: &Default::default(),
+            },
+        )
+    }
+
     fn reasons(base: &Report, candidate: &Report) -> Vec<(String, String)> {
-        compare(base, candidate)
-            .1
+        run(base, candidate)
+            .regressions
             .into_iter()
             .map(|regression| (regression.key, regression.reason))
             .collect()
@@ -229,8 +289,11 @@ mod tests {
             r#"<testcase classname="a" name="x"><failure/></testcase>
                <testcase classname="a" name="y"><skipped/></testcase>"#,
         );
-        let (delta, regressions) = compare(&base, &candidate);
-        assert_eq!(regressions.len(), 2);
+        let parts = run(&base, &candidate);
+        assert_eq!(parts.regressions.len(), 2);
+        let AnyDelta::Junit(delta) = parts.delta else {
+            panic!()
+        };
         assert_eq!(delta.worsened.count, 2);
     }
 
@@ -241,15 +304,18 @@ mod tests {
         let passing = suite(r#"<testcase name="x"/>"#);
         assert_eq!(reasons(&failing, &skipped).len(), 1);
         assert!(reasons(&failing, &passing).is_empty());
-        assert_eq!(compare(&failing, &passing).0.improved.count, 1);
+        assert_eq!(run(&failing, &passing).improvements.cases_fixed, 1);
     }
 
     #[test]
     fn added_and_unchanged_cases_are_no_regression() {
         let base = suite(r#"<testcase name="x"/>"#);
         let candidate = suite(r#"<testcase name="x"/><testcase name="new"><failure/></testcase>"#);
-        let (delta, regressions) = compare(&base, &candidate);
-        assert!(regressions.is_empty());
+        let parts = run(&base, &candidate);
+        assert!(parts.regressions.is_empty());
+        let AnyDelta::Junit(delta) = parts.delta else {
+            panic!()
+        };
         assert_eq!((delta.added.count, delta.unchanged), (1, 1));
     }
 
@@ -271,5 +337,49 @@ mod tests {
         assert_eq!(nested.cases.len(), 1);
         assert!(parse("<html/>").is_err());
         assert!(parse("<testsuite><testcase/></testsuite>").is_err());
+    }
+}
+
+#[cfg(test)]
+mod bar_tests {
+    use super::*;
+    use crate::reports::Bars;
+
+    fn suite(cases: &str) -> Report {
+        parse(&format!("<testsuite>{cases}</testsuite>")).unwrap()
+    }
+
+    #[test]
+    fn a_newly_skipped_case_is_debt_and_a_waived_bar_allows_it() {
+        let base = suite(r#"<testcase name="a"/><testcase name="s"><skipped/></testcase>"#);
+        let candidate = suite(
+            r#"<testcase name="a"/><testcase name="s"><skipped/></testcase>
+               <testcase name="new"><skipped/></testcase>"#,
+        );
+        let mut context = Context {
+            changed: &Default::default(),
+            bars: &Bars::default(),
+        };
+        let parts = compare(&base, &candidate, &context);
+        assert_eq!(parts.debts.len(), 1);
+        assert_eq!(parts.debts[0].id, "junit:new");
+        let lenient = Bars::new(BTreeMap::from([("junit_skipped".to_owned(), 1.0)])).unwrap();
+        context.bars = &lenient;
+        assert!(compare(&base, &candidate, &context).debts.is_empty());
+    }
+
+    #[test]
+    fn totals_count_the_candidate() {
+        let candidate = suite(r#"<testcase name="a"><failure/></testcase><testcase name="b"/>"#);
+        let parts = compare(
+            &candidate,
+            &candidate,
+            &Context {
+                changed: &Default::default(),
+                bars: &Bars::default(),
+            },
+        );
+        assert_eq!(parts.totals.lower["failed"], 1.0);
+        assert_eq!(parts.totals.higher["cases"], 2.0);
     }
 }

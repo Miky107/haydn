@@ -5,12 +5,15 @@
 //! Everything here is a pure function of report text: nothing reads a file
 //! or runs a process.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
 
 pub mod junit;
+pub mod lines;
 pub mod metrics;
 pub mod sarif;
 mod xml;
@@ -65,17 +68,160 @@ pub fn parse(format: Format, text: &str) -> Result<Report> {
     })
 }
 
+/// The bars a repository may set in `[report.bars]`. A name is a metric
+/// score, or `sarif_results` or `junit_skipped`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(transparent)]
+pub struct Bars(BTreeMap<String, f64>);
+
+/// The default bar of a metric kind. Haydn names no language: the bar
+/// follows the kind of measurement, and a score without one has no bar.
+const SCORE_BARS: [(&str, f64); 2] = [("cyclomatic", 10.0), ("crap", 10.0)];
+
+impl Bars {
+    pub fn new(overrides: BTreeMap<String, f64>) -> Result<Self> {
+        for (name, bar) in &overrides {
+            if name.is_empty() || !bar.is_finite() || *bar < 0.0 {
+                return Err(format!(
+                    "[report.bars] {name:?} takes a number of at least 0; fix it in {}",
+                    crate::repository::POLICY
+                )
+                .into());
+            }
+        }
+        Ok(Self(overrides))
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The most a touched unit's score may be and still need no improvement.
+    pub fn score(&self, name: &str) -> Option<f64> {
+        self.0.get(name).copied().or_else(|| {
+            SCORE_BARS
+                .iter()
+                .find(|(kind, _)| *kind == name)
+                .map(|(_, bar)| *bar)
+        })
+    }
+
+    /// How many results on changed lines SARIF allows.
+    pub fn results(&self) -> usize {
+        self.count("sarif_results")
+    }
+
+    /// How many newly skipped cases JUnit allows.
+    pub fn skipped(&self) -> usize {
+        self.count("junit_skipped")
+    }
+
+    fn count(&self, name: &str) -> usize {
+        self.0.get(name).map_or(0, |bar| *bar as usize)
+    }
+}
+
+/// What a comparison needs besides the two reports.
+pub struct Context<'a> {
+    /// The candidate lines the change touched, by path.
+    pub changed: &'a lines::Changed,
+    pub bars: &'a Bars,
+}
+
+/// Something a touched unit still owes: above the bar and not better than
+/// base. Only the operator waives one, by `id`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Debt {
+    pub id: String,
+    /// The unit, result or case.
+    pub unit: String,
+    pub detail: String,
+    /// What it measures now, as a waiver pins it.
+    pub value: String,
+}
+
+/// What got better, for `haydn report`.
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct Improvements {
+    /// The worst score among the touched units, by score name, that fell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worst_touched: Vec<WorstScore>,
+    #[serde(default)]
+    pub units_improved: usize,
+    #[serde(default)]
+    pub results_fixed: usize,
+    #[serde(default)]
+    pub cases_added: usize,
+    #[serde(default)]
+    pub cases_fixed: usize,
+}
+
+impl Improvements {
+    pub fn any(&self) -> bool {
+        !self.worst_touched.is_empty()
+            || self.units_improved + self.results_fixed + self.cases_added + self.cases_fixed > 0
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct WorstScore {
+    pub score: String,
+    pub before: f64,
+    pub after: f64,
+}
+
+/// What a candidate's report totals, for the repository ratchet: no total
+/// may get worse than the last delivered value.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Totals {
+    /// Measures where a smaller number is better.
+    pub lower: BTreeMap<String, f64>,
+    /// Measures where a larger number is better.
+    pub higher: BTreeMap<String, f64>,
+}
+
+impl Totals {
+    /// The measures that are worse than in `last`, by name.
+    pub fn worse_than(&self, last: &Totals) -> Vec<String> {
+        let mut worse = Vec::new();
+        for (name, was) in &last.lower {
+            if self.lower.get(name).is_some_and(|now| now > was) {
+                worse.push(format!("{name}: {was} -> {}", self.lower[name]));
+            }
+        }
+        for (name, was) in &last.higher {
+            if self.higher.get(name).is_some_and(|now| now < was) {
+                worse.push(format!("{name}: {was} -> {}", self.higher[name]));
+            }
+        }
+        worse
+    }
+}
+
+/// The parts one format contributes to an evaluation.
+pub(crate) struct Parts {
+    pub delta: Delta,
+    pub regressions: Vec<Regression>,
+    pub debts: Vec<Debt>,
+    pub improvements: Improvements,
+    pub totals: Totals,
+}
+
 /// What the candidate's report shows against the base's.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct Comparison {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Evaluation {
     pub delta: Delta,
     /// Whether the candidate is worse than the base by the format's rule.
     pub regression: bool,
     /// What made it worse; empty when `regression` is false.
     pub regressions: Listing<Regression>,
+    /// What touched units still owe against the bars.
+    pub debts: Listing<Debt>,
+    pub improved: Improvements,
+    pub totals: Totals,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "format", rename_all = "snake_case")]
 pub enum Delta {
     Metrics(metrics::Delta),
@@ -84,7 +230,7 @@ pub enum Delta {
 }
 
 /// One reason a candidate is worse than its base.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct Regression {
     /// The unit, finding or case.
     pub key: String,
@@ -107,7 +253,7 @@ impl Regression {
 }
 
 /// A list a result shows in part: `count` is exact, `items` the first few.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct Listing<T> {
     pub count: usize,
     pub items: Vec<T>,
@@ -121,28 +267,39 @@ impl<T> Listing<T> {
     }
 }
 
+impl Evaluation {
+    /// Debts no waiver covers. A list cut short counts the cut entries as
+    /// owed, so a waiver never hides what the result does not show.
+    pub fn unwaived(&self, waived: impl Fn(&Debt) -> bool) -> usize {
+        let covered = self.debts.items.iter().filter(|debt| waived(debt)).count();
+        self.debts.count - covered
+    }
+}
+
 /// Compare the candidate's report with the base's. `Err` says why they
 /// cannot be compared; it is never a quiet "no regression".
-pub fn compare(base: &Report, candidate: &Report) -> std::result::Result<Comparison, String> {
-    let (delta, regressions) = match (base, candidate) {
+pub fn compare(
+    base: &Report,
+    candidate: &Report,
+    context: &Context<'_>,
+) -> std::result::Result<Evaluation, String> {
+    let parts = match (base, candidate) {
         (Report::Metrics(base), Report::Metrics(candidate)) => {
-            let (delta, regressions) = metrics::compare(base, candidate)?;
-            (Delta::Metrics(delta), regressions)
+            metrics::compare(base, candidate, context)?
         }
         (Report::Sarif(base), Report::Sarif(candidate)) => {
-            let (delta, regressions) = sarif::compare(base, candidate)?;
-            (Delta::Sarif(delta), regressions)
+            sarif::compare(base, candidate, context)?
         }
-        (Report::Junit(base), Report::Junit(candidate)) => {
-            let (delta, regressions) = junit::compare(base, candidate);
-            (Delta::Junit(delta), regressions)
-        }
+        (Report::Junit(base), Report::Junit(candidate)) => junit::compare(base, candidate, context),
         _ => return Err("the two reports are in different formats".to_owned()),
     };
-    Ok(Comparison {
-        delta,
-        regression: !regressions.is_empty(),
-        regressions: Listing::new(regressions),
+    Ok(Evaluation {
+        delta: parts.delta,
+        regression: !parts.regressions.is_empty(),
+        regressions: Listing::new(parts.regressions),
+        debts: Listing::new(parts.debts),
+        improved: parts.improvements,
+        totals: parts.totals,
     })
 }
 
@@ -152,7 +309,8 @@ pub fn compare_text(
     format: Format,
     base: &str,
     candidate: &str,
-) -> std::result::Result<Comparison, String> {
+    context: &Context<'_>,
+) -> std::result::Result<Evaluation, String> {
     let base = parse(format, base).map_err(|error| {
         format!(
             "the base receipt does not parse as {}: {error}",
@@ -165,5 +323,5 @@ pub fn compare_text(
             format.as_str()
         )
     })?;
-    compare(&base, &candidate)
+    compare(&base, &candidate, context)
 }
