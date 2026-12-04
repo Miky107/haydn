@@ -52,7 +52,11 @@ class HandoffTriggerTests(unittest.TestCase):
         self.assertEqual(schema_errors(reply, self.hook_schema), [], reply)
         context = reply["hookSpecificOutput"]
         self.assertEqual(context["hookEventName"], "SessionStart")
-        return context["additionalContext"]
+        # The hook also names the open run; these cases look for the handoff advice.
+        notice = f"Haydn run {self.run} is open for this checkout and branch"
+        advice = [line for line in context["additionalContext"].split("\n")
+                  if not line.startswith(notice)]
+        return "\n".join(advice) if advice else None
 
     def status(self, store=None):
         report = json.loads(self.fixture.cli(
