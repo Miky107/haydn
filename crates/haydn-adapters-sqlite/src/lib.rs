@@ -1885,6 +1885,23 @@ mod tests {
     }
 
     #[test]
+    fn a_format_14_store_upgrades_to_15_and_keeps_its_approvals_table() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = format_1(directory.path())?;
+        let steps = &MIGRATIONS[..MIGRATIONS.len() - 1];
+        let held = upgrade_with(&path, steps)?;
+        assert_eq!(held.to_format, 14);
+        assert_eq!(status(&path)?.format, Some(14));
+        let upgraded = upgrade(&path)?;
+        assert_eq!((upgraded.from_format, upgraded.to_format), (14, 15));
+        assert_eq!(status(&path)?.format, Some(FORMAT));
+        let tx = SqliteRunStore::new(path.clone()).begin()?;
+        assert!(tx.chat_approvals()?.is_empty());
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[test]
     fn a_backup_is_an_inspection_only_snapshot() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = format_1(directory.path())?;
