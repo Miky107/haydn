@@ -231,6 +231,30 @@ pub(super) fn commits_or_pushes(line: &str) -> bool {
         .any(|(subcommand, _)| matches!(subcommand.as_str(), "commit" | "push"))
 }
 
+/// The messages of every `git commit` in `line`: what follows `-m` or
+/// `--message`, as a separate word, glued to `-m` or after `=`.
+pub fn commit_messages(line: &str) -> Vec<String> {
+    let mut messages = Vec::new();
+    for (subcommand, words) in git(line) {
+        if subcommand != "commit" {
+            continue;
+        }
+        let mut words = words.into_iter();
+        while let Some(word) = words.next() {
+            if word == "-m" || word == "--message" {
+                messages.extend(words.next());
+            } else if let Some(message) = word.strip_prefix("--message=") {
+                messages.push(message.to_owned());
+            } else if let Some(message) = word.strip_prefix("-m").filter(|rest| !rest.is_empty())
+                && !word.starts_with("--")
+            {
+                messages.push(message.to_owned());
+            }
+        }
+    }
+    messages
+}
+
 /// A short option group such as `-fd` carries `letter`.
 fn short(arguments: &[String], letter: char) -> bool {
     arguments.iter().any(|argument| {
@@ -826,6 +850,20 @@ mod tests {
         ] {
             assert!(!commits_or_pushes(command), "{command}");
         }
+    }
+
+    #[test]
+    fn the_messages_of_a_commit_are_read_from_its_arguments() {
+        assert_eq!(
+            commit_messages("git commit -m 'fix the project' -m \"second\" && git push"),
+            vec!["fix the project", "second"]
+        );
+        assert_eq!(
+            commit_messages("git -C x commit --message=a -mb --amend"),
+            vec!["a", "b"]
+        );
+        assert!(commit_messages("git log -m && echo commit -m x").is_empty());
+        assert!(commit_messages("git commit --amend --no-edit").is_empty());
     }
 
     #[test]

@@ -157,6 +157,12 @@ enum Command {
         #[command(subcommand)]
         action: TicketAction,
     },
+    /// The project's glossary in Haydn's home: terms, and the aliases a run's
+    /// text must avoid. Haydn warns about an avoided alias and never blocks.
+    Glossary {
+        #[command(subcommand)]
+        action: GlossaryAction,
+    },
     /// Classify generated outputs a change touches and compare recorded regenerations.
     Generated {
         #[arg(long, default_value = ".")]
@@ -1604,6 +1610,27 @@ enum GraphAction {
     },
     /// The rules that create nodes from the run's events.
     Rules,
+}
+
+#[derive(Subcommand)]
+enum GlossaryAction {
+    /// Add a term, or replace the one of that name.
+    Add {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// What the term means.
+        #[arg(long)]
+        definition: String,
+        /// A word that means this term and is not to be used; repeat it.
+        #[arg(long)]
+        avoid: Vec<String>,
+        term: String,
+    },
+    /// The terms, their definitions and the aliases to avoid.
+    Show {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -4955,6 +4982,40 @@ fn note_change(repo: &Path, wanted: &str, what: notes::Change<'_>, now_ms: u64) 
     )
 }
 
+/// The glossary of the repository at `repo`, from its home (ADR 0071). A
+/// missing glossary is an empty one.
+fn read_glossary(repo: &Path) -> Result<haydn_core::glossary::Glossary> {
+    let home = git::Repository::open(repo)?.home()?;
+    match home.read(haydn_core::home::GLOSSARY_FILE)? {
+        Some(text) => haydn_core::glossary::Glossary::parse(&text),
+        None => Ok(Default::default()),
+    }
+}
+
+/// The warnings the glossary of the repository at `dir` raises over `texts`.
+/// A missing or unreadable glossary raises none: a warning never blocks.
+fn glossary_warnings(dir: &Path, texts: &[&str]) -> Vec<String> {
+    let Ok(glossary) = read_glossary(dir) else {
+        return Vec::new();
+    };
+    let mut messages: Vec<String> = Vec::new();
+    for text in texts {
+        for warning in glossary.warnings(text) {
+            let message = warning.message();
+            if !messages.contains(&message) {
+                messages.push(message);
+            }
+        }
+    }
+    messages
+}
+
+/// Say on stderr which avoided aliases `texts` use.
+fn warn_glossary(dir: &Path, texts: &[&str]) {
+    for message in glossary_warnings(dir, texts) {
+        eprintln!("haydn: {message}");
+    }
+}
 fn run_store(path: Option<PathBuf>) -> Result<SqliteRunStore> {
     Ok(SqliteRunStore::new(path.map_or_else(default_path, Ok)?))
 }
@@ -5143,6 +5204,36 @@ fn run(cli: Cli) -> Result<()> {
                 action,
             )
         }
+        Command::Glossary {
+            action:
+                GlossaryAction::Add {
+                    repo,
+                    definition,
+                    avoid,
+                    term,
+                },
+        } => {
+            let mut glossary = read_glossary(&repo)?;
+            let name = term.clone();
+            glossary.add(haydn_core::glossary::Term {
+                term,
+                definition,
+                avoid,
+            })?;
+            let home = git::Repository::open(&repo)?.home()?;
+            home.write(
+                haydn_core::home::GLOSSARY_FILE,
+                glossary.to_toml()?.as_bytes(),
+            )?;
+            home.record(
+                haydn_core::home::GLOSSARY_FILE,
+                &format!("docs: glossary {name}"),
+            )?;
+            emit(&glossary)
+        }
+        Command::Glossary {
+            action: GlossaryAction::Show { repo },
+        } => emit(&read_glossary(&repo)?),
         Command::Ticket {
             action:
                 TicketAction::Lint {
@@ -5156,6 +5247,7 @@ fn run(cli: Cli) -> Result<()> {
                 Some(file) => std::fs::read_to_string(file)?,
                 None => std::io::read_to_string(std::io::stdin().take(1 << 20))?,
             };
+            warn_glossary(&repo, &[&text]);
             let view = git::GitRepositories.open(&repo)?;
             let kind = if spec {
                 ticket::Kind::Spec
@@ -6103,6 +6195,7 @@ fn run(cli: Cli) -> Result<()> {
                     title,
                     ..
                 } => {
+                    warn_glossary(&here, &[&title]);
                     let mut after = after;
                     after.extend(parent);
                     output.extend(
@@ -6136,16 +6229,19 @@ fn run(cli: Cli) -> Result<()> {
                     by,
                     reference,
                     ..
-                } => emit(&coordinator::decide_node(
-                    context,
-                    &run,
-                    node,
-                    haydn_core::graph::Answer {
-                        text: answer,
-                        by,
-                        reference,
-                    },
-                )?),
+                } => {
+                    warn_glossary(&here, &[&answer]);
+                    emit(&coordinator::decide_node(
+                        context,
+                        &run,
+                        node,
+                        haydn_core::graph::Answer {
+                            text: answer,
+                            by,
+                            reference,
+                        },
+                    )?)
+                }
                 GraphAction::Show { .. } => {
                     let mut shown = serde_json::to_value(coordinator::show_graph(context, &run)?)?;
                     annotate_bundles(&mut shown, &FsArtifactStore::beside(records.path())?);
@@ -6319,6 +6415,14 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let records = run_store(store)?;
             let here = std::env::current_dir()?;
+            warn_glossary(
+                &here,
+                &[
+                    text.as_deref().unwrap_or_default(),
+                    because.as_deref().unwrap_or_default(),
+                    instead.as_deref().unwrap_or_default(),
+                ],
+            );
             emit(&coordinator::record_log(
                 run_context(&records)?,
                 &here,
@@ -6818,7 +6922,9 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let records = run_store(store)?;
             let context = run_context(&records)?;
-            let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
+            let here = std::env::current_dir()?;
+            let run = coordinator::current_run(context, &here, run)?;
+            warn_glossary(&here, &[&statement]);
             let proof = match (check, attest, comparison) {
                 (None, None, None) if lever.is_some() && property.is_some() => {
                     coordinator::Proof::Property {
@@ -6878,6 +6984,7 @@ fn run(cli: Cli) -> Result<()> {
             let here = std::env::current_dir()?;
             let run = coordinator::current_run(context, &here, run)?;
             let text = std::fs::read_to_string(&file)?;
+            warn_glossary(&here, &[&text]);
             let view = git::GitRepositories.open(&here)?;
             let kind = if spec {
                 ticket::Kind::Spec
@@ -7945,6 +8052,25 @@ fn hook(
     }
     let verdict = home::with_operator_lessons(event, verdict, &resolved(&cwd));
     let verdict = around(event, &input, &decision, verdict, &resolved(&cwd), &records);
+    // The glossary only warns: a commit message that uses an avoided alias
+    // is let through with the term to use.
+    let verdict = match (&decision, verdict) {
+        (coordinator::HookEvent::Shell { command }, verdict) => {
+            let messages = coordinator::commit_messages(command);
+            let texts: Vec<&str> = messages.iter().map(String::as_str).collect();
+            let warnings = glossary_warnings(&cwd, &texts).join("\n");
+            match verdict {
+                coordinator::HookVerdict::Allow if !warnings.is_empty() => {
+                    coordinator::HookVerdict::Advise(warnings)
+                }
+                coordinator::HookVerdict::Advise(advice) if !warnings.is_empty() => {
+                    coordinator::HookVerdict::Advise(format!("{advice}\n{warnings}"))
+                }
+                other => other,
+            }
+        }
+        (_, verdict) => verdict,
+    };
     match haydn_core::hooks::reply_for(event, verdict, ask) {
         Some(output) => emit(&output),
         None => Ok(()),

@@ -17,6 +17,8 @@ use sha2::{Digest, Sha256};
 pub const POLICY_FILE: &str = "policy.toml";
 /// The notes of a project, private and shared alike.
 pub const NOTES_FILE: &str = "notes.toml";
+/// The glossary of a project: terms and the aliases to avoid (ADR 0100).
+pub const GLOSSARY_FILE: &str = "glossary.toml";
 /// The ratchet of a project, owned by `ratchet`.
 pub const RATCHET_FILE: &str = "ratchet.toml";
 /// The user's approvals of gate changes (ADR 0093); state, not policy.
@@ -31,6 +33,7 @@ pub const SCOPES: &str = "scopes";
 /// receipt each time a note is written.
 pub const STATE_FILES: &[&str] = &[
     NOTES_FILE,
+    GLOSSARY_FILE,
     RATCHET_FILE,
     PROJECT_FILE,
     GATE_APPROVALS_FILE,

@@ -24,6 +24,7 @@ pub mod evidence;
 pub mod gate_integrity;
 pub mod gates;
 pub mod generated;
+pub mod glossary;
 pub mod graph;
 pub mod home;
 pub mod honest;

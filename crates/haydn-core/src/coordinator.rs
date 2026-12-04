@@ -63,6 +63,7 @@ mod scope;
 mod scope_review;
 mod session;
 mod shell;
+pub use shell::commit_messages;
 mod signals;
 mod standing;
 mod status;
