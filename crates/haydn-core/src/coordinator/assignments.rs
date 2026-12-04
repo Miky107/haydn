@@ -4,6 +4,7 @@
 //! overlapping writes apart; integration moves the target ref only from
 //! the commit it checked, under the run's writer boundary.
 
+use super::experiments::ArmRef;
 use super::ports::Refs;
 use super::*;
 
@@ -29,6 +30,9 @@ pub(super) struct WorkAssignment {
     /// Active assignments found to change the same paths after admission.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<String>,
+    /// The arena arm this assignment competes as (ADR 0073).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arm: Option<ArmRef>,
     pub state: AssignmentState,
 }
 
@@ -97,6 +101,8 @@ pub(super) struct Slice {
     pub resources: Vec<String>,
     pub prerequisites: Vec<String>,
     pub work_branch: Option<String>,
+    /// Arms of one arena may overlap each other: only the chosen one integrates.
+    pub arm: Option<ArmRef>,
 }
 
 pub(super) fn admit(
@@ -111,6 +117,7 @@ pub(super) fn admit(
         resources,
         prerequisites,
         work_branch,
+        arm,
     } = slice;
     if let Some(held) = control::admission_hold(run) {
         return Ok(held);
@@ -165,6 +172,16 @@ pub(super) fn admit(
             ));
         }
     }
+    if let Some(arm) = &arm {
+        if work_branch.is_none() {
+            return Ok(reject(
+                "an arena arm is worked on its own branch and worktree",
+            ));
+        }
+        if let Some(why) = experiments::arm_admission(run, arm) {
+            return Ok(reject(why));
+        }
+    }
     let mut pending_prerequisites = Vec::new();
     for id in &prerequisites {
         match run
@@ -186,6 +203,10 @@ pub(super) fn admit(
         .assignments
         .iter()
         .filter(|other| other.state == AssignmentState::Active)
+        .filter(|other| {
+            !matches!((&other.arm, &arm), (Some(theirs), Some(ours))
+                if theirs.experiment_id == ours.experiment_id)
+        })
         .filter_map(|other| {
             let paths: Vec<_> = writes
                 .iter()
@@ -222,6 +243,7 @@ pub(super) fn admit(
         resources,
         prerequisites,
         conflicts: Vec::new(),
+        arm,
         state: AssignmentState::Active,
     };
     let decision = |run: &Run| AssignmentDecision {
@@ -339,6 +361,8 @@ pub(super) enum Blocker {
     /// The commit changes paths the assignment or the run scope does not
     /// cover.
     OutsideWrites { paths: Vec<String> },
+    /// The assignment is an arena arm and the arena has not chosen it.
+    ArenaUndecided { experiment_id: String },
     /// The commit's tree has yet to meet the acceptance criteria: open
     /// findings, a pending task decision, or a required verifier or review.
     CriteriaUnmet {
@@ -434,6 +458,14 @@ fn guarded(
         let blocker = Blocker::RevisionHeld {
             task_revision: assignment.task_revision,
             current_revision,
+        };
+        return Ok(blocked(run, assignment_id, blocker));
+    }
+    if let Some(arm) = &assignment.arm
+        && !experiments::chose(run, arm)
+    {
+        let blocker = Blocker::ArenaUndecided {
+            experiment_id: arm.experiment_id.clone(),
         };
         return Ok(blocked(run, assignment_id, blocker));
     }

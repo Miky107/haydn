@@ -85,7 +85,10 @@ use evaluation::{Evaluation, review_for_delivery};
 pub use evaluation::{ReviewerAttestation, prepare_review, record_review};
 pub use execution::supervise;
 use execution::{launch, observe_execution};
-pub use experiments::ExperimentReport;
+pub use experiments::{
+    ArenaArmSpec, ArenaPacket, ArenaSpec, ArmRef, ExperimentReport, JudgeSubmission,
+    JudgmentCriterion,
+};
 pub use export::{Selection, export_receipt};
 pub use external::{TargetKind, approve_external, draft_external, record_publication};
 pub use findings::{Evidence, FindingDisposition, FindingReport, dispose_finding};
@@ -103,9 +106,10 @@ pub use performance::{
 use policy::{PolicyRevision, apply_policy_change, workflow_step};
 pub use policy::{WorkflowStep, revise_policy};
 pub use porcelain::{
-    CheckChoice, add_criterion, assign, current_run, latest_observation, latest_run,
-    printed_evidence, report, reserve_check, retire_assignment, run_baseline, start_run,
-    verified_trees, working_checkout,
+    CheckChoice, add_arena_criterion, add_criterion, assign, current_run, decide_arena,
+    judge_arena, latest_observation, latest_run, open_arena, printed_evidence, report,
+    report_arena_arm, reserve_check, retire_assignment, run_baseline, start_run, verified_trees,
+    working_checkout,
 };
 pub use preview::{PreviewReport, preview};
 pub use publish::{PublishDecision, admit_publication, revoke_publication};
@@ -180,6 +184,9 @@ struct Run {
     lease: Option<Lease>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     experiments: Vec<experiments::Experiment>,
+    /// Competing arms registered as experiments (ADR 0073).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    arenas: Vec<experiments::Arena>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     task_revisions: Vec<TaskRevision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -962,6 +969,21 @@ pub fn experiment_report(context: RunContext<'_>, run_id: &str) -> Result<Experi
     Ok(experiments::report(&run, context.clock))
 }
 
+/// What an independent judge reads for one arena: the arms by neutral label.
+pub fn arena_packet(
+    context: RunContext<'_>,
+    run_id: &str,
+    experiment_id: &str,
+) -> Result<ArenaPacket> {
+    let store = context.store;
+    if !store.exists() {
+        return Err("run store does not exist".into());
+    }
+    let records = store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("run does not exist")?;
+    experiments::packet(&run, experiment_id)
+}
+
 /// Report every finding of one run's observed reviews and its disposition.
 pub fn finding_report(context: RunContext<'_>, run_id: &str) -> Result<FindingReport> {
     let store = context.store;
@@ -1203,6 +1225,7 @@ fn submit(
                 limits,
                 lease: None,
                 experiments: Vec::new(),
+                arenas: Vec::new(),
                 task_revisions: Vec::new(),
                 decisions: Vec::new(),
                 existing_work,
@@ -1412,7 +1435,12 @@ fn submit(
                     | Input::AdmitExperimentAttempt { .. }
                     | Input::RecordExperimentAttempt { .. }
                     | Input::ReconcileExperimentEffect { .. }
-                    | Input::ConcludeExperiment { .. }) => {
+                    | Input::ConcludeExperiment { .. }
+                    | Input::OpenArena { .. }
+                    | Input::AddArenaCriterion { .. }
+                    | Input::ReportArenaArm { .. }
+                    | Input::RecordArenaJudgment { .. }
+                    | Input::DecideArena { .. }) => {
                         experiments::submit(context, tx.as_ref(), &mut run, experiment)?
                     }
                     Input::Open { .. }
@@ -1481,6 +1509,7 @@ fn submit(
                         resources,
                         prerequisites,
                         work_branch,
+                        arm,
                     } => assignments::admit(
                         context,
                         tx.as_ref(),
@@ -1491,6 +1520,7 @@ fn submit(
                             resources,
                             prerequisites,
                             work_branch,
+                            arm,
                         },
                     )?,
                     Input::RetireAssignment {

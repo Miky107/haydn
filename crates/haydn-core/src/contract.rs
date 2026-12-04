@@ -29,7 +29,7 @@ pub const SCHEMAS: [(&str, &str); 4] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 63] = [
+pub const OUTPUTS: [(&str, &str); 69] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("validate-review-output", "validate-review"),
@@ -38,6 +38,12 @@ pub const OUTPUTS: [(&str, &str); 63] = [
     ("handoff-output", "handoff"),
     ("budget-output", "budget"),
     ("experiments-output", "experiments"),
+    ("arena-open-output", "arena open"),
+    ("arena-criterion-output", "arena criterion"),
+    ("arena-report-output", "arena report"),
+    ("arena-packet-output", "arena packet"),
+    ("arena-judge-output", "arena judge"),
+    ("arena-decide-output", "arena decide"),
     ("deliver-output", "deliver"),
     ("integrate-output", "integrate"),
     ("revise-scope-output", "revise-scope"),
@@ -113,6 +119,12 @@ pub fn schema(name: &str) -> Result<Schema> {
         "handoff-output" => output::<coordinator::Response>(),
         "budget-output" => output::<coordinator::BudgetReport>(),
         "experiments-output" => output::<coordinator::ExperimentReport>(),
+        "arena-open-output"
+        | "arena-criterion-output"
+        | "arena-report-output"
+        | "arena-judge-output"
+        | "arena-decide-output" => output::<coordinator::Response>(),
+        "arena-packet-output" => output::<coordinator::ArenaPacket>(),
         "deliver-output" => output::<coordinator::Response>(),
         "integrate-output" => output::<coordinator::Response>(),
         "pause-output" => output::<coordinator::Response>(),

@@ -2,6 +2,7 @@
 //! reports what it observed. Haydn admits attempts under the experiment's
 //! grant, budgets and deadlines, keeps every observation, and compares them.
 
+mod arena;
 mod observation;
 mod report;
 mod validation;
@@ -18,6 +19,11 @@ use super::{record_run, validate_id};
 use crate::Result;
 use crate::limits::{Budget, Deadline, Governs, Kind, Limit, Unit};
 
+pub(super) use arena::{Arena, arena_of, arm_admission, chose, packet, rubric_frozen_by};
+pub use arena::{
+    ArenaArmSpec, ArenaPacket, ArenaScore, ArenaSpec, ArenaStep, ArmRef, JudgeAttestation,
+    JudgeSubmission, JudgmentCriterion,
+};
 pub use observation::{AttemptRecord, EffectOutcome, EffectReconciliation};
 pub use report::ExperimentReport;
 pub(super) use report::report;
@@ -336,6 +342,34 @@ pub(super) fn submit(
 ) -> Result<Response> {
     match input {
         Input::OpenExperiment { protocol } => open(context, tx, run, *protocol),
+        Input::AdmitExperimentAttempt { .. } | Input::RecordExperimentAttempt { .. }
+            if input_arena(run, &input) =>
+        {
+            Ok(refuse(
+                Disposition::Conflict,
+                "an arena takes an arm's attempt only through `haydn arena report`",
+            ))
+        }
+        Input::OpenArena { spec } => arena::open(context, tx, run, *spec),
+        Input::AddArenaCriterion {
+            experiment_id,
+            criterion,
+        } => arena::add_criterion(context, tx, run, &experiment_id, criterion),
+        Input::ReportArenaArm {
+            experiment_id,
+            arm,
+            commit,
+        } => arena::report_arm(context, tx, run, &experiment_id, &arm, &commit),
+        Input::RecordArenaJudgment {
+            experiment_id,
+            judge,
+            scores,
+        } => arena::record_judgment(context, tx, run, &experiment_id, judge, scores),
+        Input::DecideArena {
+            experiment_id,
+            arm,
+            reason,
+        } => arena::decide(context, tx, run, &experiment_id, &arm, reason),
         Input::AdmitExperimentAttempt { experiment_id, arm } => {
             admit(context, tx, run, &experiment_id, &arm)
         }
@@ -361,6 +395,17 @@ pub(super) fn submit(
             conclusion,
         } => observation::conclude(context.clock, tx, run, &experiment_id, conclusion),
         _ => Err("invalid experiment input".into()),
+    }
+}
+
+/// Whether the input names an experiment that is an arena.
+fn input_arena(run: &Run, input: &Input) -> bool {
+    match input {
+        Input::AdmitExperimentAttempt { experiment_id, .. }
+        | Input::RecordExperimentAttempt { experiment_id, .. } => {
+            arena_of(run, experiment_id).is_some()
+        }
+        _ => false,
     }
 }
 

@@ -30,6 +30,7 @@ pub(super) fn assign(
             resources: Vec::new(),
             prerequisites: prerequisites.iter().map(|id| (*id).into()).collect(),
             work_branch: None,
+            arm: None,
         },
     )
 }

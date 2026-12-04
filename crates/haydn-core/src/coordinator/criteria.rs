@@ -80,6 +80,14 @@ pub(super) fn add(
             "a criterion needs an identifier and a statement of 1 to 500 characters",
         ));
     }
+    if let Some(experiment) = super::experiments::rubric_frozen_by(run) {
+        return Ok(refuse(
+            Disposition::Conflict,
+            format!(
+                "arena {experiment} fixed its rubric when an arm reported; a criterion recorded now could be chosen to fit a result. Decide or conclude the arena first"
+            ),
+        ));
+    }
     if run.criteria.iter().any(|criterion| criterion.id == id) {
         return Ok(refuse(
             Disposition::Conflict,
@@ -377,6 +385,15 @@ fn shortfall(run: &Run, criterion: &Criterion, subject: Option<&str>) -> Option<
             (!failed).then_some(NEVER_FAILED)
         }
     }
+}
+
+/// The id and statement of every criterion the operator has not dropped.
+pub(super) fn open_statements(run: &Run) -> Vec<(String, String)> {
+    run.criteria
+        .iter()
+        .filter(|criterion| criterion.dropped.is_none())
+        .map(|criterion| (criterion.id.clone(), criterion.statement.clone()))
+        .collect()
 }
 
 /// Every open criterion `subject` leaves unmet, with the reason.

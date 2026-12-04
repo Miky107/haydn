@@ -14,8 +14,8 @@ use super::control::Stop;
 use super::delivery::{Delivery, DeliveryEvidence};
 use super::evaluation::{Evaluation, Independence};
 use super::experiments::{
-    AttemptAdmission, AttemptRecord, EffectReconciliation, ExperimentDecision, ExperimentRefusal,
-    ExperimentStop,
+    ArenaStep, AttemptAdmission, AttemptRecord, EffectReconciliation, ExperimentDecision,
+    ExperimentRefusal, ExperimentStop,
 };
 use super::external::ExternalDraft;
 use super::findings::RecordedDisposition;
@@ -254,6 +254,8 @@ pub(super) enum Disposition {
     /// A limit, the grant or the stop condition ended admission.
     ExperimentStopped(ExperimentStop),
     ExperimentConcluded(ExperimentDecision),
+    /// An arena step was recorded (ADR 0073); `verdict` says what is left.
+    Arena(ArenaStep),
     AssignmentAdmitted(AssignmentDecision),
     AssignmentNotAdmitted(AssignmentRefusal),
     AssignmentRetired(AssignmentDecision),
@@ -561,6 +563,7 @@ impl Response {
             ExperimentAttemptRecorded(record) => Some(&record.run_id),
             ExperimentEffectReconciled(effect) => Some(&effect.run_id),
             ExperimentStopped(stop) => Some(&stop.run_id),
+            Arena(step) => Some(&step.run_id),
             AssignmentAdmitted(decision) | AssignmentRetired(decision) => Some(&decision.run_id),
             AssignmentNotAdmitted(refusal) => Some(&refusal.run_id),
             Integrated(integration) => Some(&integration.run_id),

@@ -10,7 +10,8 @@ use crate::repository::Binding;
 use super::approvals::ProviderReview;
 use super::evaluation::ReviewerAttestation;
 use super::experiments::{
-    EffectOutcome, ExperimentConclusion, ExperimentObservation, ExperimentProtocol,
+    ArenaScore, ArenaSpec, ArmRef, EffectOutcome, ExperimentConclusion, ExperimentObservation,
+    ExperimentProtocol, JudgeAttestation, JudgmentCriterion,
 };
 use super::external::TargetKind;
 use super::findings::FindingDisposition;
@@ -213,6 +214,35 @@ pub(super) enum Input {
         experiment_id: String,
         conclusion: ExperimentConclusion,
     },
+    /// Open competing arms of one task as an experiment (ADR 0073).
+    OpenArena {
+        spec: Box<ArenaSpec>,
+    },
+    /// Add a judgment criterion before any arm reports.
+    AddArenaCriterion {
+        experiment_id: String,
+        criterion: JudgmentCriterion,
+    },
+    /// An arm is done: record what its own tree shows.
+    ReportArenaArm {
+        experiment_id: String,
+        arm: String,
+        commit: String,
+    },
+    /// An independent judge's score for every arm on every rubric item.
+    RecordArenaJudgment {
+        experiment_id: String,
+        judge: JudgeAttestation,
+        scores: Vec<ArenaScore>,
+    },
+    /// Choose the arm that becomes the base.
+    DecideArena {
+        experiment_id: String,
+        arm: String,
+        /// Why the choice overrides a ranking; required when it does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     /// Attribute a candidate's changes and record which ones the scope
     /// does not cover.
     ReconcileScope {
@@ -279,6 +309,10 @@ pub(super) enum Input {
         /// The branch it is worked on; its worktree may edit `writes`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         work_branch: Option<String>,
+        /// The arena arm it works. Arms of one arena may write the same paths;
+        /// only the chosen one integrates.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arm: Option<ArmRef>,
     },
     /// Retire an active assignment; it can no longer integrate.
     RetireAssignment {

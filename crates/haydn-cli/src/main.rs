@@ -519,6 +519,13 @@ enum Command {
         #[command(subcommand)]
         action: AssignmentAction,
     },
+    /// Competing designs: arms of one task, each verified on its own tree,
+    /// chosen by receipts and an independent judge together. See
+    /// `haydn experiments --run R` for the comparison.
+    Arena {
+        #[command(subcommand)]
+        action: ArenaAction,
+    },
     /// Run one check on the working copy and wait for its result: reserve,
     /// launch and report in one step.
     Check(CheckArguments),
@@ -992,6 +999,10 @@ enum AssignmentAction {
         /// An assignment whose integrated result this one needs.
         #[arg(long)]
         after: Vec<String>,
+        /// Work this arena arm, as EXPERIMENT_ID:ARM. Arms of one arena may
+        /// write the same paths; only the chosen one integrates.
+        #[arg(long)]
+        arm: Option<String>,
     },
     /// Retire an assignment that will not integrate.
     Retire {
@@ -1002,6 +1013,98 @@ enum AssignmentAction {
         #[arg(long)]
         assignment: String,
         reason: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ArenaAction {
+    /// Open an arena: the task, the arms (two by default) and who writes them.
+    Open {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        /// The design decision the arms compete on.
+        #[arg(long)]
+        decision: String,
+        /// The task every arm attempts, as each arm receives it.
+        #[arg(long)]
+        task: String,
+        /// An arm as ID=APPROACH; repeat the flag. Two by default.
+        #[arg(long = "arm", required = true)]
+        arms: Vec<String>,
+        /// The model family that writes the arms; the judge must be another.
+        #[arg(long)]
+        author_family: String,
+        /// A judgment criterion as ID=STATEMENT, for what no instrument
+        /// measures. Up to four; repeat the flag.
+        #[arg(long = "judgment")]
+        judgment: Vec<String>,
+        /// Why a third arm is worth its cost.
+        #[arg(long)]
+        third_arm_reason: Option<String>,
+        /// The user's words asking for more than three arms.
+        #[arg(long)]
+        user_request: Option<String>,
+    },
+    /// Add a judgment criterion. Refused once an arm has reported.
+    Criterion {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        experiment: String,
+        #[arg(long)]
+        id: String,
+        statement: String,
+    },
+    /// An arm is done: record what its tree at a commit shows against the
+    /// recorded criteria and the verifiers' reports.
+    Report {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        experiment: String,
+        #[arg(long)]
+        arm: String,
+        #[arg(long)]
+        commit: String,
+    },
+    /// The arms by neutral label, with their receipts, for the judge.
+    Packet {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        experiment: String,
+    },
+    /// Record the judge's scores, read as JSON from stdin.
+    Judge {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        experiment: String,
+    },
+    /// Choose the arm that becomes the base. When it is not the top of every
+    /// ranking, record `haydn log --kind decision` and pass its reason.
+    Decide {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        experiment: String,
+        #[arg(long)]
+        arm: String,
+        /// Why the choice overrides a ranking.
+        #[arg(long)]
+        because: Option<String>,
     },
 }
 
@@ -3081,12 +3184,23 @@ fn run(cli: Cli) -> Result<()> {
                     branch,
                     writes,
                     after,
+                    arm,
                 } => {
                     let records = run_store(store)?;
                     let context = run_context(&records)?;
                     let run = coordinator::current_run(context, &here, run)?;
+                    let arm = arm
+                        .map(|arm| {
+                            arm.split_once(':')
+                                .map(|(experiment_id, arm)| coordinator::ArmRef {
+                                    experiment_id: experiment_id.to_owned(),
+                                    arm: arm.to_owned(),
+                                })
+                                .ok_or("--arm is EXPERIMENT_ID:ARM")
+                        })
+                        .transpose()?;
                     emit(&coordinator::assign(
-                        context, &run, into, branch, writes, after,
+                        context, &run, into, branch, writes, after, arm,
                     )?)
                 }
                 AssignmentAction::Retire {
@@ -3100,6 +3214,123 @@ fn run(cli: Cli) -> Result<()> {
                     let run = coordinator::current_run(context, &here, run)?;
                     emit(&coordinator::retire_assignment(
                         context, &run, assignment, reason,
+                    )?)
+                }
+            }
+        }
+        Command::Arena { action } => {
+            let here = std::env::current_dir()?;
+            match action {
+                ArenaAction::Open {
+                    store,
+                    run,
+                    decision,
+                    task,
+                    arms,
+                    author_family,
+                    judgment,
+                    third_arm_reason,
+                    user_request,
+                } => {
+                    let records = run_store(store)?;
+                    let context = run_context(&records)?;
+                    let run = coordinator::current_run(context, &here, run)?;
+                    let pair = |what: &str, text: String| -> Result<(String, String)> {
+                        text.split_once('=')
+                            .map(|(id, rest)| (id.to_owned(), rest.to_owned()))
+                            .ok_or_else(|| format!("{what} is ID=TEXT").into())
+                    };
+                    let mut declared = Vec::new();
+                    for arm in arms {
+                        let (id, description) = pair("--arm", arm)?;
+                        declared.push(coordinator::ArenaArmSpec { id, description });
+                    }
+                    let mut criteria = Vec::new();
+                    for item in judgment {
+                        let (id, statement) = pair("--judgment", item)?;
+                        criteria.push(coordinator::JudgmentCriterion { id, statement });
+                    }
+                    emit(&coordinator::open_arena(
+                        context,
+                        &run,
+                        coordinator::ArenaSpec {
+                            decision,
+                            task,
+                            arms: declared,
+                            author_family,
+                            judgment: criteria,
+                            third_arm_reason,
+                            user_request,
+                        },
+                    )?)
+                }
+                ArenaAction::Criterion {
+                    store,
+                    run,
+                    experiment,
+                    id,
+                    statement,
+                } => {
+                    let records = run_store(store)?;
+                    let context = run_context(&records)?;
+                    let run = coordinator::current_run(context, &here, run)?;
+                    emit(&coordinator::add_arena_criterion(
+                        context, &run, experiment, id, statement,
+                    )?)
+                }
+                ArenaAction::Report {
+                    store,
+                    run,
+                    experiment,
+                    arm,
+                    commit,
+                } => {
+                    let records = run_store(store)?;
+                    let context = run_context(&records)?;
+                    let run = coordinator::current_run(context, &here, run)?;
+                    emit(&coordinator::report_arena_arm(
+                        context, &run, experiment, arm, commit,
+                    )?)
+                }
+                ArenaAction::Packet {
+                    store,
+                    run,
+                    experiment,
+                } => {
+                    let records = run_store(store)?;
+                    let context = run_context(&records)?;
+                    let run = coordinator::latest_run(context, &here, run)?;
+                    emit(&coordinator::arena_packet(context, &run, &experiment)?)
+                }
+                ArenaAction::Judge {
+                    store,
+                    run,
+                    experiment,
+                } => {
+                    let records = run_store(store)?;
+                    let context = run_context(&records)?;
+                    let run = coordinator::current_run(context, &here, run)?;
+                    let input = read_input()?;
+                    haydn_core::strict_json::validate(&input)?;
+                    emit(&coordinator::judge_arena(
+                        context,
+                        &run,
+                        experiment,
+                        serde_json::from_slice(&input)?,
+                    )?)
+                }
+                ArenaAction::Decide {
+                    store,
+                    run,
+                    experiment,
+                    arm,
+                    because,
+                } => {
+                    let records = run_store(store)?;
+                    let context = run_context(&records)?;
+                    let run = coordinator::current_run(context, &here, run)?;
+                    emit(&coordinator::decide_arena(
+                        context, &run, experiment, arm, because,
                     )?)
                 }
             }

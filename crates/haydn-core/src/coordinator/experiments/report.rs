@@ -31,6 +31,9 @@ pub struct ExperimentStatus {
     pub deadlines: Vec<ExperimentDeadline>,
     pub comparison: Comparison,
     pub integration: Integration,
+    /// Present when the experiment is an arena of competing arms (ADR 0073).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arena: Option<super::arena::ArenaStatus>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -127,6 +130,8 @@ pub(in crate::coordinator) fn report(run: &Run, clock: &dyn Clock) -> Experiment
                     .collect(),
                 comparison: experiment.comparison(),
                 integration: Integration::PendingApproval,
+                arena: super::arena_of(run, &experiment.id)
+                    .map(|arena| super::arena::status(run, arena, experiment)),
                 experiment: experiment.clone(),
             })
             .collect(),

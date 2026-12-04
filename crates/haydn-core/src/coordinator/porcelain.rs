@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::experiments::ArmRef;
 use super::*;
 use crate::transfer::Ownership;
 
@@ -170,6 +171,7 @@ pub fn assign(
     work_branch: String,
     writes: Vec<String>,
     prerequisites: Vec<String>,
+    arm: Option<ArmRef>,
 ) -> Result<Response> {
     submit_now(
         context,
@@ -180,6 +182,7 @@ pub fn assign(
             resources: Vec::new(),
             prerequisites,
             work_branch: Some(work_branch),
+            arm,
         },
     )
 }
@@ -195,6 +198,95 @@ pub fn retire_assignment(
         run_id,
         Input::RetireAssignment {
             assignment_id,
+            reason,
+        },
+    )
+}
+
+/// Open competing arms of one task as an experiment (ADR 0073).
+pub fn open_arena(
+    context: RunContext<'_>,
+    run_id: &str,
+    spec: experiments::ArenaSpec,
+) -> Result<Response> {
+    submit_now(
+        context,
+        run_id,
+        Input::OpenArena {
+            spec: Box::new(spec),
+        },
+    )
+}
+
+/// Add a judgment criterion to an arena before any arm reports.
+pub fn add_arena_criterion(
+    context: RunContext<'_>,
+    run_id: &str,
+    experiment_id: String,
+    id: String,
+    statement: String,
+) -> Result<Response> {
+    submit_now(
+        context,
+        run_id,
+        Input::AddArenaCriterion {
+            experiment_id,
+            criterion: experiments::JudgmentCriterion { id, statement },
+        },
+    )
+}
+
+/// An arm is done: record what its tree at `commit` shows.
+pub fn report_arena_arm(
+    context: RunContext<'_>,
+    run_id: &str,
+    experiment_id: String,
+    arm: String,
+    commit: String,
+) -> Result<Response> {
+    submit_now(
+        context,
+        run_id,
+        Input::ReportArenaArm {
+            experiment_id,
+            arm,
+            commit,
+        },
+    )
+}
+
+/// Record an independent judge's scores.
+pub fn judge_arena(
+    context: RunContext<'_>,
+    run_id: &str,
+    experiment_id: String,
+    submission: experiments::JudgeSubmission,
+) -> Result<Response> {
+    submit_now(
+        context,
+        run_id,
+        Input::RecordArenaJudgment {
+            experiment_id,
+            judge: submission.judge,
+            scores: submission.scores,
+        },
+    )
+}
+
+/// Choose the arm that becomes the base.
+pub fn decide_arena(
+    context: RunContext<'_>,
+    run_id: &str,
+    experiment_id: String,
+    arm: String,
+    reason: Option<String>,
+) -> Result<Response> {
+    submit_now(
+        context,
+        run_id,
+        Input::DecideArena {
+            experiment_id,
+            arm,
             reason,
         },
     )
