@@ -197,6 +197,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 | Continue a pause or control a held checkpoint | `checkpoint --run RUN_UUID --hold HOLD_UUID --revision REV --request-id UUID (continue \| withdraw \| step --attempt ATTEMPT_UUID)` |
 | Refute or defer a review finding | `dispose-finding --run RUN_UUID --finding FINDING_ID --criterion PATH --revision REV --request-id UUID (refute --reason TEXT (--attempt ATTEMPT_UUID \| --evaluation EVALUATION_UUID) \| defer --reason TEXT --scope TEXT --revisit TEXT)` |
 | Release a review packet | `evaluate prepare --run RUN_UUID --subject TREE_ID --request-id UUID` |
+| Qualify a reviewer on a seeded defect | `evaluate qualify-prepare`, then `evaluate qualify-record --run RUN_UUID --request-id UUID --role ROLE --model MODEL --fixture NAME` (exit 1: missed) |
 | Attest an independent review | `evaluate record ... --draft FILE --reviewer-session ID --reviewer-evidence LOCATOR` |
 | Attest that an adversary's or judge's return came from a fresh context, when no recorded launch of the role answers for it | `interrogate record` or `interrogate verdict` with `--file FILE --reviewer-session ID --reviewer-evidence LOCATOR` |
 | Record delivery of a candidate | `deliver --run RUN_UUID --subject TREE_ID --request-id UUID` |

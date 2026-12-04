@@ -10,6 +10,10 @@ The operator selects the run and the exact candidate tree and releases the packe
 scripts/haydn evaluate prepare --run RUN_UUID --subject CANDIDATE_TREE --request-id REQUEST_UUID
 ```
 
+The packet carries a `brief` line with its sha256. Pass the packet to the reviewer verbatim and set `model` on the launch: `evaluate record` accepts a review whose launch event carries that hash as independent, and marks any other `not independent: brief altered or missing`. A re-review round (`round`, `previous`, `fix_changes`) marks every previous finding; `evaluate record` prints the round's `protocol` with its blocking findings, notes, cannot-verify items and next step. Rounds 4 and 5 need the operator's `continue`.
+
+A reviewer role is qualified once per role, model and role files: `evaluate qualify-prepare` prints a packet with a seeded defect, and `evaluate qualify-record --run RUN_UUID --request-id UUID --role ROLE --model MODEL --fixture NAME < return.json` exits 1 when the reviewer missed it. An unqualified reviewer's empty review is not approval.
+
 The output contains an `assignment` object with an `assignment_id`, the pinned baseline and candidate trees, the scope, the approved criteria, the sources, and a `review_schema`.
 
 When the run has driver levers (`haydn:drive`), the packet also carries `features`: each feature's expected end state, the driver's receipt and its captured evidence with digests. The reviewer returns one `verdicts` entry per feature in `review`. A driver's criterion is met only when its receipt passes and an attested review says `matches` for the very evidence it judged; new evidence needs a new packet.

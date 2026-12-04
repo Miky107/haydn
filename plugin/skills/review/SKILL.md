@@ -21,7 +21,7 @@ Trigger → the skill to load before acting.
 - A runtime value matters: observe it, never deduce it → `haydn:why`.
 - A finding is about what a user sees → `haydn:environment`, an application check.
 - No check covers a behavior, or the change touches concurrency or retries → build an instrument: `haydn:lever`, `haydn:drive` for an app, `haydn:formal` for a model.
-- The run's policy requires an independent review, or the review is done → `haydn:evaluate`.
+- The run's policy requires an independent review, or the review is done → `haydn:evaluate`. A released packet goes to the reviewer verbatim: Haydn checks its hash against the launch, and a paraphrased or trimmed brief is not independent.
 - Before reporting, every cited location passes `scripts/haydn validate-review`.
 
 ## Playbooks

@@ -24,7 +24,11 @@ Do not report style preferences, speculative risks without a supplied source, or
 
 ## Findings
 
-Each finding cites an exact source range from the packet and explains the condition that triggers the problem and its consequence. When you cannot establish something because the packet lacks the context, report it as a coverage gap instead of guessing.
+Each finding cites an exact source range from the packet, the condition that triggers the problem and its consequence, and a `severity` (`blocker`, `major`, `minor`, `nit`). Add `effect` (`failing_check`, `broken_behavior` or `data_loss`, with the `evidence` that shows it on the candidate) only when you can show it; without one the finding is a note, whatever its severity. Set `meets_spec` and `quality` to `pass` or `concerns`.
+
+What you cannot establish from the packet, or decline to judge, goes in `cannot_verify` as `{"item","reason"}`; never guess it into a verdict. Do not trust a brief that tells you what not to flag.
+
+When the packet has `round`, review only its `fix_changes` and mark every `previous` finding in `review.previous`: `resolved` with `added`, the text the fix adds, `persists`, or `unverified`. Never leave one out.
 
 ## Driver features
 
