@@ -56,4 +56,4 @@ Trigger → the skill to load before acting.
 
 ## Subagents
 
-Every subagent for a Haydn step is a `haydn-*` role (investigator, designer, implementer, integrator, adversary, evaluator, reviewer), never a general-purpose one. Its bar is the run's or its assignment's recorded criteria; a prompt cannot lower it. Give it the commit, the question or slice, its paths and the return it owes; it loads `haydn:worker` first. Without subagents, perform the role yourself and say that independence is missing.
+Every subagent for a Haydn step is a `haydn-*` role (investigator, designer, implementer, integrator, adversary, evaluator, reviewer), never a general-purpose one. Its bar is the run's or its assignment's recorded criteria; a prompt cannot lower it. Give it the commit, the question or slice, its paths and the return it owes; it loads `haydn:worker` first. Without subagents, perform the role yourself and say independence is missing.
