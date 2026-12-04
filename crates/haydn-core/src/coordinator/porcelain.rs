@@ -422,6 +422,7 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
         return Ok("Nothing was checked in this run yet.\n".to_owned());
     };
     let short = |tree: &str| tree.chars().take(12).collect::<String>();
+    out.push_str(&super::report_gate::improved_text(&run, &subject));
     writeln!(out, "## Verification\n")?;
     writeln!(out, "Candidate tree `{}`.\n", short(&subject))?;
     // The latest result of each check on this tree.

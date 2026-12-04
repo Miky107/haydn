@@ -262,6 +262,18 @@ pub fn hint(reason: &str) -> &'static str {
         "criterion_never_failed" => {
             "Its check never failed in this run; run it on a tree without the change, or add the criterion as existing behavior."
         }
+        "report_not_compared" => {
+            "The verifier's receipt has not been compared with the base's; run `haydn check VERIFIER`."
+        }
+        "report_incomparable" => {
+            "The report cannot be compared with the base's; `haydn check VERIFIER` names the reason and the fix."
+        }
+        "report_regressed" => {
+            "The candidate's report is worse than the base's; fix what `haydn check VERIFIER` lists under regressions."
+        }
+        "report_debt" => {
+            "A touched unit is over its bar and no better than on base; improve it, or the operator waives it with `haydn criterion waive`."
+        }
         "criterion_unattested" => {
             "A person must confirm it on this candidate with `criterion attest`."
         }

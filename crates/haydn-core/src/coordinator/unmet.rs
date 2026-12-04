@@ -117,6 +117,20 @@ pub(super) fn unmet(run: &Run) -> Vec<Unmet> {
                     .is_some_and(|receipt| receipt.outcome == Outcome::CommandSucceeded)
         };
         if attempts.clone().any(passed) {
+            let declares_report = run
+                .bindings
+                .iter()
+                .any(|binding| binding.id == *required && binding.report.is_some());
+            if declares_report
+                && let Some(reason) = super::report_gate::shortfall(
+                    run,
+                    required,
+                    subject,
+                    crate::reports::Condition::BoyScout,
+                )
+            {
+                push(GateClass::Verification, required, reason, true);
+            }
             continue;
         }
         // Say why: a receipt that did not pass is not a missing one.

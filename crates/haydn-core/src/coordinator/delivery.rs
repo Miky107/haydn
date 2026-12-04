@@ -17,6 +17,13 @@ pub(super) struct Delivery {
     /// Recorded without an operator confirmation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     automatic: bool,
+    /// What its report verifiers totalled; a later delivery in the
+    /// repository may not be worse (ADR 0069).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) report_totals: Vec<super::report_gate::Recorded>,
+    /// When it was recorded.
+    #[serde(default, skip_serializing_if = "super::is_zero_ms")]
+    pub(super) at_ms: u64,
 }
 
 impl Delivery {
@@ -173,6 +180,7 @@ pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
         "delivery_policy" | "target" | "policy" | "task_revision" => None,
         _ if requirement.starts_with("finding:") => Some(GateClass::Findings),
         _ if requirement.starts_with("criterion:") => Some(GateClass::Criteria),
+        _ if requirement.starts_with("ratchet:") => Some(GateClass::Verification),
         _ if run
             .bindings
             .iter()
@@ -270,6 +278,33 @@ pub(super) fn worktree_drift(
     run.checkout.as_ref().map_or_else(Vec::new, |bound| {
         crate::worktree::assess(bound, repository.checkout().ok().flatten().as_ref())
     })
+}
+
+/// The delivery evidence with the repository ratchet applied: a report
+/// verifier whose totals are worse than at the last delivery holds it.
+pub(super) fn delivery_evidence_held(
+    records: &dyn Records,
+    repositories: &dyn RepositoryProvider,
+    run: &Run,
+    subject: &str,
+) -> Result<DeliveryEvidence> {
+    let mut evidence = delivery_evidence(repositories, run, subject)?;
+    let held = super::report_gate::ratchet(records, run, &evidence.subject)?;
+    if !held.is_empty() {
+        for (verifier, worse) in held {
+            evidence.blockers.push(DeliveryBlocker {
+                requirement: format!("ratchet:{verifier}"),
+                reason: "report_ratchet_worse".to_owned(),
+                hint: format!(
+                    "{verifier} totals are worse than at the repository's last delivery ({}); improve them, or change the verifier's command to start a new series",
+                    worse.join(", ")
+                ),
+                isolation: None,
+            });
+        }
+        evidence.apply_gates(run);
+    }
+    Ok(evidence)
 }
 
 pub(super) fn delivery_evidence(
@@ -393,6 +428,20 @@ fn acceptance(
                 }
                 _ => None,
             };
+            // A verifier that declares a report also owes its comparison with
+            // the base: the boy-scout gate, the default of ADR 0069.
+            if binding.report.is_some()
+                && attempt.is_some()
+                && detail.is_some()
+                && let Some(reason) = super::report_gate::shortfall(
+                    run,
+                    required,
+                    Some(&evidence.subject),
+                    crate::reports::Condition::BoyScout,
+                )
+            {
+                evidence.block(required, reason);
+            }
             if let Some((attempt, detail)) = attempt.zip(detail) {
                 match shortfall(minimum, attempt.isolation()) {
                     Some(shortfall) => {
@@ -465,7 +514,7 @@ pub(super) fn record_delivery(
         return Ok(result);
     }
     let run = load_run(conn.as_ref(), run_id)?.ok_or("unknown run")?;
-    let preview = delivery_evidence(context.repositories, &run, subject)?;
+    let preview = delivery_evidence_held(conn.as_ref(), context.repositories, &run, subject)?;
     if !preview.blockers.is_empty() {
         return Ok(preview.preview(&run));
     }
@@ -530,7 +579,12 @@ pub(super) fn record_delivery(
             "run changed before delivery confirmation",
         ));
     }
-    let evidence = delivery_evidence(context.repositories, &current, &preview.subject)?;
+    let evidence = delivery_evidence_held(
+        tx.as_ref(),
+        context.repositories,
+        &current,
+        &preview.subject,
+    )?;
     let result = if !evidence.blockers.is_empty() {
         evidence.preview(&current)
     } else if evidence != preview {
@@ -547,10 +601,13 @@ pub(super) fn record_delivery(
             existing.id.clone()
         } else {
             let id = context.ids.new_id();
+            let report_totals = super::report_gate::totals_of(&current, &evidence.subject);
             current.deliveries.push(Delivery {
                 id: id.clone(),
                 evidence,
                 automatic: operator.is_none(),
+                report_totals,
+                at_ms: context.clock.now_ms(),
             });
             record_run(
                 tx.as_ref(),

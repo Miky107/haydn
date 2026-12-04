@@ -114,6 +114,12 @@ pub(super) enum Disposition {
         criterion_id: String,
         decided_revision: String,
     },
+    /// A report verifier's comparison with its base, or a waiver, was recorded.
+    ReportRecorded {
+        run_id: String,
+        verifier: String,
+        decided_revision: String,
+    },
     FindingDisposed {
         run_id: String,
         decided_revision: String,
@@ -505,6 +511,7 @@ impl Response {
             | ScopeReconciled { run_id, .. }
             | FindingDisposed { run_id, .. }
             | CriterionRecorded { run_id, .. }
+            | ReportRecorded { run_id, .. }
             | ExternalDrafted { run_id, .. }
             | ExternalApproved { run_id, .. }
             | ExternalPublished { run_id, .. }

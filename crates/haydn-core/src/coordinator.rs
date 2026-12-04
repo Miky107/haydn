@@ -26,6 +26,7 @@ pub mod ports;
 mod preview;
 mod publish;
 mod receipt;
+mod report_gate;
 mod request;
 mod response;
 mod restrictions;
@@ -77,9 +78,7 @@ pub use continuation::{ContinueReport, approved_runner, continue_run};
 use criteria::Criterion;
 pub use criteria::{Proof, Settlement, settle_criterion};
 pub use delivery::deliver;
-use delivery::{
-    Delivery, approved_attempt, delivery_evidence, verification_disposition, verifier_input_status,
-};
+use delivery::{Delivery, approved_attempt, verification_disposition, verifier_input_status};
 use evaluation::{Evaluation, review_for_delivery};
 pub use evaluation::{ReviewerAttestation, prepare_review, record_review};
 pub use execution::supervise;
@@ -109,6 +108,10 @@ pub use preview::{PreviewReport, preview};
 pub use publish::{PublishDecision, admit_publication, revoke_publication};
 pub use receipt::Outcome;
 use receipt::Receipt;
+pub use report_gate::{
+    DebtLine, Section as ReportSection, SectionOutcome, WaivedLine, base_needed, compare_report,
+    declares_report, section as report_section, waive_debt,
+};
 pub use request::schema as request_schema;
 use request::{Input, Request};
 pub use response::Response;
@@ -209,6 +212,15 @@ struct Run {
     /// The root policy's verification isolation when the run opened; absent means the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     verification: Option<crate::isolation::VerificationPolicy>,
+    /// The bars of `[report.bars]` when the run opened or its policy last changed.
+    #[serde(default, skip_serializing_if = "crate::reports::Bars::is_default")]
+    report_bars: crate::reports::Bars,
+    /// Each report verifier's comparison with its base, newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    report_gates: Vec<report_gate::ReportGate>,
+    /// Touched units the operator excused from improving.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    report_waivers: Vec<report_gate::Waiver>,
     /// The enforcement mode of each delivery gate.
     #[serde(default, skip_serializing_if = "GateModes::is_default")]
     gates: GateModes,
@@ -300,6 +312,10 @@ impl Attempt {
             .is_some()
             .then_some(crate::isolation::Isolation::Container))
     }
+}
+
+fn is_zero_ms(value: &u64) -> bool {
+    *value == 0
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -708,7 +724,13 @@ fn inspect(
         return inspect_verification(context.repositories, &run, subject);
     }
     if let Some(subject) = delivery_subject {
-        return Ok(delivery_evidence(context.repositories, &run, subject)?.preview(&run));
+        return Ok(delivery::delivery_evidence_held(
+            conn.as_ref(),
+            context.repositories,
+            &run,
+            subject,
+        )?
+        .preview(&run));
     }
     if let Some(request_id) = request_id {
         validate_id(request_id)?;
@@ -981,7 +1003,9 @@ pub fn handoff(
     for receipt in checks.iter_mut().filter_map(|check| check.receipt.as_mut()) {
         receipt.redact();
     }
-    let delivery = delivery_evidence(context.repositories, &run, &subject)?.preview(&run);
+    let delivery =
+        delivery::delivery_evidence_held(conn.as_ref(), context.repositories, &run, &subject)?
+            .preview(&run);
     let pending_attempts = run
         .attempts
         .iter()
@@ -1075,6 +1099,11 @@ fn submit(
         // Refused before the request log, which would keep the secret.
         return Ok(reject(refusal));
     }
+    if matches!(input, Input::WaiveDebt { .. }) && !operator_confirmed {
+        return Ok(reject(
+            "waiving a touched unit's improvement requires local operator confirmation",
+        ));
+    }
     if matches!(input, Input::SettleCriterion { .. }) && !operator_confirmed {
         return Ok(reject(
             "attesting or dropping a criterion requires local operator confirmation",
@@ -1155,6 +1184,9 @@ fn submit(
                 restriction_proposals: Vec::new(),
                 kept_inputs: Vec::new(),
                 retention: discovery.retention,
+                report_bars: discovery.report_bars,
+                report_gates: Vec::new(),
+                report_waivers: Vec::new(),
                 verification: discovery.verification,
                 gates: discovery.gates,
                 hooks: discovery.hooks,
@@ -1355,6 +1387,21 @@ fn submit(
                     | Input::ObserveApprovals { .. } => {
                         unreachable!()
                     }
+                    Input::CompareReport { verifier, subject } => {
+                        report_gate::compare(context, tx.as_ref(), &mut run, &verifier, &subject)?
+                    }
+                    Input::WaiveDebt {
+                        verifier,
+                        debt,
+                        reason,
+                    } => report_gate::waive(
+                        context,
+                        tx.as_ref(),
+                        &mut run,
+                        &verifier,
+                        &debt,
+                        reason,
+                    )?,
                     Input::AddCriterion {
                         criterion_id,
                         statement,

@@ -267,7 +267,55 @@ impl<T> Listing<T> {
     }
 }
 
+/// What a criterion may require of a report's evaluation. A target such as
+/// "half the base" is a later variant; nothing else reads the evaluation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Condition {
+    /// Nothing got worse than on base.
+    NoRegression,
+    /// Nothing got worse, and every touched unit is at the bar or better
+    /// than on base, unless the operator waived it.
+    BoyScout,
+}
+
+impl Condition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoRegression => "no_regression",
+            Self::BoyScout => "boy_scout",
+        }
+    }
+}
+
+/// Why an evaluation does not meet a condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortfall {
+    Regressed,
+    /// Touched units still owe this many improvements.
+    Debt(usize),
+}
+
 impl Evaluation {
+    /// Whether the evaluation meets `condition`, counting a debt covered by
+    /// `waived` as met.
+    pub fn shortfall(
+        &self,
+        condition: Condition,
+        waived: impl Fn(&Debt) -> bool,
+    ) -> Option<Shortfall> {
+        if self.regression {
+            return Some(Shortfall::Regressed);
+        }
+        match condition {
+            Condition::NoRegression => None,
+            Condition::BoyScout => match self.unwaived(waived) {
+                0 => None,
+                owed => Some(Shortfall::Debt(owed)),
+            },
+        }
+    }
+
     /// Debts no waiver covers. A list cut short counts the cut entries as
     /// owed, so a waiver never hides what the result does not show.
     pub fn unwaived(&self, waived: impl Fn(&Debt) -> bool) -> usize {

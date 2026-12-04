@@ -230,6 +230,16 @@ pub fn text_sources(
     Ok(files)
 }
 
+/// `[report]` of the root policy (ADR 0069).
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReportPolicy {
+    /// Bars by metric score name, or `sarif_results` and `junit_skipped`,
+    /// replacing the defaults.
+    #[serde(default)]
+    bars: std::collections::BTreeMap<String, f64>,
+}
+
 /// The repository policy file, `.haydn.toml`. A nested `DIR/.haydn.toml`
 /// declares verifiers and a workflow for paths under `DIR` only.
 #[derive(Deserialize, JsonSchema)]
@@ -249,6 +259,8 @@ struct Bindings {
     workflow: Option<Workflow>,
     /// How long published payloads outlive their archived runs.
     retention: Option<RetentionPolicy>,
+    /// `[report.bars]`: the bars a report gate holds touched units to.
+    report: Option<ReportPolicy>,
     /// The preset beneath this policy, pinned by version or digest.
     preset: Option<catalog::PresetPin>,
     /// Extensions beneath this policy, each pinned by version or digest.
@@ -338,6 +350,7 @@ fn discover_tree(
         conflicts: Vec::new(),
         workflow: None,
         retention: None,
+        report_bars: reports::Bars::default(),
         catalog: None,
         verification: None,
         gates: GateModes::default(),
@@ -567,6 +580,12 @@ fn merge_policies(
             discovery.budgets = bindings.budgets;
             discovery.generated = bindings.generated;
             discovery.retention = bindings.retention;
+            if let Some(report) = bindings.report {
+                match reports::Bars::new(report.bars) {
+                    Ok(bars) => discovery.report_bars = bars,
+                    Err(error) => discovery.diagnostics.push(format!("{source}: {error}")),
+                }
+            }
             if let Some((applied, conflicts)) = bindings.applied {
                 for conflict in &conflicts {
                     discovery.diagnostics.push(format!(
@@ -670,6 +689,7 @@ fn read_bindings(
     if !directory.is_empty() {
         if config.delivery.is_some()
             || config.retention.is_some()
+            || config.report.is_some()
             || config.verification.is_some()
             || config.hooks.is_some()
             || config.outbound.is_some()
@@ -681,7 +701,7 @@ fn read_bindings(
         {
             return Err(
                 "a nested policy declares only verifications, a workflow and \
-                 tighter gates; delivery, retention, verification, hooks, outbound, \
+                 tighter gates; delivery, retention, report bars, verification, hooks, outbound, \
                  handoff, budgets, generated outputs, presets and extensions \
                  belong to the root policy"
                     .into(),
@@ -740,6 +760,9 @@ fn read_bindings(
     limits::validate_budgets(&config.budgets)?;
     if let Some(retention) = config.retention {
         retention.validate()?;
+    }
+    if let Some(report) = &config.report {
+        reports::Bars::new(report.bars.clone())?;
     }
     if let Some(workflow) = &config.workflow {
         let declared = inherited
@@ -923,6 +946,9 @@ pub struct RepositoryPolicy {
     pub workflow: Option<BoundWorkflow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retention: Option<RetentionPolicy>,
+    /// The bars of `[report.bars]`; the defaults when the policy sets none.
+    #[serde(skip_serializing_if = "reports::Bars::is_default")]
+    pub report_bars: reports::Bars,
     /// The preset and extensions the root policy applied beneath itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub catalog: Option<catalog::Applied>,

@@ -234,6 +234,19 @@ pub(super) enum Input {
         criterion_id: String,
         settlement: super::criteria::Settlement,
     },
+    /// Compare a report verifier's receipt on a candidate with its receipt
+    /// on the run's base tree and record the delta (ADR 0069).
+    CompareReport {
+        verifier: String,
+        subject: String,
+    },
+    /// The operator excuses a touched unit from improving. The agent never
+    /// submits it: `waive_debt` asks the operator at the terminal.
+    WaiveDebt {
+        verifier: String,
+        debt: String,
+        reason: String,
+    },
     DisposeFinding {
         finding_id: String,
         criterion: String,

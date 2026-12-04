@@ -1494,6 +1494,22 @@ impl RunnerOptions {
     }
 }
 
+/// What a criterion may require of a verifier's report.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Require {
+    NoRegression,
+    BoyScout,
+}
+
+impl From<Require> for haydn_core::reports::Condition {
+    fn from(require: Require) -> Self {
+        match require {
+            Require::NoRegression => Self::NoRegression,
+            Require::BoyScout => Self::BoyScout,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum CriterionAction {
     /// Record every acceptance criterion of a ticket or specification that
@@ -1520,8 +1536,14 @@ enum CriterionAction {
         #[arg(long, conflicts_with = "attest")]
         check: Option<String>,
         /// The case of that verifier that must report passed.
-        #[arg(long, requires = "check")]
+        #[arg(long, requires = "check", conflicts_with = "require")]
         case: Option<String>,
+        /// A condition on the verifier's report against the run's base
+        /// tree: `no_regression`, or `boy_scout` (no regression, and every
+        /// touched unit at the bar or better than on base). The verifier
+        /// declares `report = { format = ... }`.
+        #[arg(long, requires = "check", value_enum)]
+        require: Option<Require>,
         /// Who confirms it, for what no check can settle.
         #[arg(long)]
         attest: Option<String>,
@@ -1536,6 +1558,22 @@ enum CriterionAction {
         target: CriterionTarget,
         #[arg(long)]
         subject: String,
+    },
+    /// Excuse a touched unit from improving, at the operator's terminal.
+    /// The code stays as it is; the report lists the waiver with its reason.
+    Waive {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Defaults to the only run bound to this checkout and branch.
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        verifier: String,
+        /// The debt's id, as `check` lists it.
+        #[arg(long)]
+        debt: String,
+        #[arg(long)]
+        reason: String,
     },
     /// Remove a criterion from the delivery requirements, with the reason.
     Drop {
@@ -1623,6 +1661,10 @@ struct CheckReport {
     stop: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_action: Option<serde_json::Value>,
+    /// For a verifier that declares a report: its comparison with the
+    /// receipt on the run's base tree (ADR 0069).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report: Option<serde_json::Value>,
 }
 
 /// The longest `check` waits for a result before leaving it to `continue`.
@@ -1642,6 +1684,8 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
         Some(subject) => subject,
         None => git::snapshot_working_tree(&coordinator::working_checkout(context, &run, &here)?)?,
     };
+    let verifier = check.verifier.clone();
+    let documented = check.source.is_some();
     let choice = check_choice(check.verifier, check.source, check.command, check.network);
     let mut subject = subject;
     for pair in &check.probe_file {
@@ -1653,14 +1697,65 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
         subject = git::variant_tree(&checkout, &subject, path, &bytes)?;
     }
     let probe = !check.probe_file.is_empty();
-    check_once(
+    // A verifier that declares a report is compared with its own receipt on
+    // the run's base tree, which `check` obtains when the run has none.
+    let compare = !documented && !probe && coordinator::declares_report(context, &run, &verifier)?;
+    let mut base_source = "recorded";
+    if compare && let Some(tree) = coordinator::base_needed(context, &run, &verifier, &subject)? {
+        let on_base = check_once(
+            &records,
+            check.store.as_deref(),
+            &run,
+            coordinator::CheckChoice::Declared(verifier.clone()),
+            &tree,
+            true,
+        )?;
+        if on_base
+            .attempt
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            != Some("finished")
+        {
+            let reason = format!(
+                "the check on the base tree {tree} did not finish, so there is nothing to compare with; `attempt` above is that check"
+            );
+            return Ok(CheckReport {
+                report: Some(serde_json::json!({
+                    "status": "incomparable",
+                    "reason": reason,
+                    "fix": format!("finish it, then run `haydn check {verifier}` again"),
+                })),
+                ..on_base
+            });
+        }
+        base_source = "executed";
+    }
+    let mut checked = check_once(
         &records,
         check.store.as_deref(),
         &run,
         choice,
         &subject,
         probe,
-    )
+    )?;
+    if compare
+        && checked.refused.is_none()
+        && checked
+            .attempt
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            == Some("finished")
+    {
+        coordinator::compare_report(context, &run, &verifier, &subject)?;
+        checked.report = coordinator::report_section(context, &run, &verifier, &subject)?
+            .map(serde_json::to_value)
+            .transpose()?
+            .map(|mut section| {
+                section["base_source"] = base_source.into();
+                section
+            });
+    }
+    Ok(checked)
 }
 
 fn check_choice(
@@ -1700,6 +1795,7 @@ fn check_once(
             no_runner: None,
             stop: None,
             next_action: None,
+            report: None,
         });
     }
     let started = std::time::Instant::now();
@@ -1731,6 +1827,7 @@ fn check_once(
         no_runner,
         stop: progress.get_mut("stop").map(serde_json::Value::take),
         next_action: progress.get_mut("next_action").map(serde_json::Value::take),
+        report: None,
     })
 }
 
@@ -3130,6 +3227,7 @@ fn run(cli: Cli) -> Result<()> {
                     id,
                     check,
                     case,
+                    require,
                     attest,
                     existing,
                     statement,
@@ -3139,7 +3237,11 @@ fn run(cli: Cli) -> Result<()> {
             let context = run_context(&records)?;
             let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
             let proof = match (check, attest) {
-                (Some(verifier), None) => coordinator::Proof::Check { verifier, case },
+                (Some(verifier), None) => coordinator::Proof::Check {
+                    verifier,
+                    case,
+                    require: require.map(Into::into),
+                },
                 (None, Some(by)) => coordinator::Proof::Attestation { by },
                 _ => return Err("give --check VERIFIER or --attest WHO".into()),
             };
@@ -3175,9 +3277,11 @@ fn run(cli: Cli) -> Result<()> {
             let mut recorded = Vec::new();
             for criterion in checked.criteria {
                 let proof = match criterion.proof {
-                    ticket::ProofText::Check { verifier, case } => {
-                        coordinator::Proof::Check { verifier, case }
-                    }
+                    ticket::ProofText::Check { verifier, case } => coordinator::Proof::Check {
+                        verifier,
+                        case,
+                        require: None,
+                    },
                     ticket::ProofText::Attestation { by } => coordinator::Proof::Attestation { by },
                 };
                 let response = coordinator::add_criterion(
@@ -3192,6 +3296,29 @@ fn run(cli: Cli) -> Result<()> {
             }
             emit(&serde_json::json!({"schema_version": 1, "run_id": run, "criteria": recorded}))
         }
+        Command::Criterion {
+            action:
+                CriterionAction::Waive {
+                    store,
+                    run,
+                    verifier,
+                    debt,
+                    reason,
+                },
+        } => {
+            let records = run_store(store)?;
+            let context = run_context(&records)?;
+            let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
+            emit(&coordinator::waive_debt(
+                context,
+                &TerminalOperator,
+                run,
+                system::RandomIds.new_id(),
+                verifier,
+                debt,
+                reason,
+            )?)
+        }
         Command::Criterion { action } => {
             let (target, settlement) = match action {
                 CriterionAction::Attest { target, subject } => {
@@ -3200,7 +3327,9 @@ fn run(cli: Cli) -> Result<()> {
                 CriterionAction::Drop { target, reason } => {
                     (target, coordinator::Settlement::Drop { reason })
                 }
-                CriterionAction::Add { .. } | CriterionAction::Import { .. } => {
+                CriterionAction::Add { .. }
+                | CriterionAction::Import { .. }
+                | CriterionAction::Waive { .. } => {
                     unreachable!("handled above")
                 }
             };

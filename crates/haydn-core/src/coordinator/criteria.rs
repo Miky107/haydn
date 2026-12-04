@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::cases::CaseState;
+use crate::reports::Condition;
 
 /// The most criteria one run holds.
 const LIMIT: usize = 50;
@@ -20,6 +21,10 @@ pub enum Proof {
         verifier: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         case: Option<String>,
+        /// A condition on the verifier's report against the run's base
+        /// tree (ADR 0069), beyond the verifier passing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        require: Option<Condition>,
     },
     /// The named person or role confirms it at the operator's terminal.
     Attestation { by: String },
@@ -85,7 +90,28 @@ pub(super) fn add(
         return Ok(reject("a run holds at most 50 criteria"));
     }
     match &proof {
-        Proof::Check { verifier, case } => {
+        Proof::Check {
+            verifier,
+            case,
+            require,
+        } => {
+            if let Some(condition) = require {
+                if case.is_some() {
+                    return Ok(reject(
+                        "a criterion requires a report condition or one case, not both",
+                    ));
+                }
+                if !run
+                    .bindings
+                    .iter()
+                    .any(|binding| binding.id == *verifier && binding.report.is_some())
+                {
+                    return Ok(reject(format!(
+                        "{} needs a verifier that declares `report = {{ format = ... }}`; declare it for {verifier} in [[verifications]] of .haydn.toml, or use `--check {verifier}` alone",
+                        condition.as_str()
+                    )));
+                }
+            }
             // A run whose policy declares no verifier proves a criterion with a
             // documented command proposed under this name.
             if !run.bindings.is_empty()
@@ -202,7 +228,25 @@ fn shortfall(run: &Run, criterion: &Criterion, subject: Option<&str>) -> Option<
                 .is_some_and(|subject| criterion.attested.iter().any(|tree| tree == subject));
             (!attested).then_some(UNATTESTED)
         }
-        Proof::Check { verifier, case } => {
+        Proof::Check {
+            verifier,
+            require: Some(condition),
+            ..
+        } => {
+            let passed = run.attempts.iter().any(|attempt| {
+                !attempt.probe
+                    && Some(attempt.subject.as_str()) == subject
+                    && (attempt.source == ".haydn.toml" || run.bindings.is_empty())
+                    && observed(attempt, verifier, None) == Some(true)
+            });
+            if !passed {
+                return Some(UNVERIFIED);
+            }
+            // The comparison with the base is the control: the check need
+            // not have failed first.
+            super::report_gate::shortfall(run, verifier, subject, *condition)
+        }
+        Proof::Check { verifier, case, .. } => {
             let case = case.as_deref();
             let mut passed = run.attempts.iter().filter(|attempt| {
                 !attempt.probe
