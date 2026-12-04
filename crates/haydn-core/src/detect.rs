@@ -1,0 +1,1070 @@
+//! Detectors (ADR 0070): situations Haydn decides from the run and the
+//! session's recorded events instead of waiting for the model to notice.
+//!
+//! Every detector is a pure function. Its input is the situation (run
+//! state, the tree, the repository) plus the events recorded for the
+//! session, and, at a stop, the reply text the host passes. Its output is
+//! a [`Verdict`]: [`Decision::Allow`], [`Decision::Inject`] or
+//! [`Decision::BlockOnce`]. The same input gives the same output.
+//!
+//! A detector speaks at most once for what it saw: the caller records each
+//! non-allow verdict as an [`Observation::Decision`], and the detector
+//! reads those records back, so an agent is never held in a loop. Events
+//! name tools, files, skills and trees. They never hold file content,
+//! prompts or replies.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+/// What a detector asks the host to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    /// Put this in front of the model without blocking anything.
+    Inject(String),
+    /// Hold a stop, once, for this reason.
+    BlockOnce(String),
+}
+
+/// The detectors, as recorded in a [`Observation::Decision`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Detector {
+    EditWithoutRun,
+    AttackThePremise,
+    MissingEvaluation,
+    CitedWithoutLoading,
+    StaleReport,
+    GenericSubagent,
+    UnrecordedChoice,
+}
+
+/// A detector's decision and what it was about. A decision with a scope
+/// is not repeated for the same scope; an empty scope is never recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    pub detector: Detector,
+    pub scope: String,
+    pub decision: Decision,
+}
+
+impl Verdict {
+    fn allow(detector: Detector) -> Self {
+        Self {
+            detector,
+            scope: String::new(),
+            decision: Decision::Allow,
+        }
+    }
+
+    pub fn allows(&self) -> bool {
+        self.decision == Decision::Allow
+    }
+}
+
+/// What a host hook reported, reduced to names and paths.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Observation {
+    /// Files an edit tool wrote, relative to the repository root.
+    Edit {
+        paths: Vec<String>,
+        /// How many attempts the bound run held when the edit happened:
+        /// the run's own clock, which orders edits against checks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempts: Option<u32>,
+    },
+    /// A skill the session loaded.
+    Skill { name: String },
+    /// A subagent the session launched; `None` when it named no type.
+    Agent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent_type: Option<String>,
+    },
+    /// The agent claimed to be done; the event's tree is the tree then.
+    Stop,
+    /// `haydn report` was produced; the event's tree is the tree then.
+    Report,
+    /// A choice the agent made without asking the user (ADR 0070).
+    Assumption {
+        choice: String,
+        because: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instead: Option<String>,
+    },
+    /// A detector spoke for `scope`.
+    Decision { detector: Detector, scope: String },
+}
+
+impl Observation {
+    /// The word the store files the observation under.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Edit { .. } => "edit",
+            Self::Skill { .. } => "skill",
+            Self::Agent { .. } => "agent",
+            Self::Stop => "stop",
+            Self::Report => "report",
+            Self::Assumption { .. } => "assumption",
+            Self::Decision { .. } => "decision",
+        }
+    }
+}
+
+/// One recorded observation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub observation: Observation,
+    /// The repository root the observation is about, when it has one.
+    pub repo: Option<String>,
+    /// The tree of the working copy at the time, when it was taken.
+    pub tree: Option<String>,
+    pub at_ms: u64,
+}
+
+impl Event {
+    fn decided(&self, detector: Detector, scope: &str) -> bool {
+        matches!(&self.observation,
+            Observation::Decision { detector: seen, scope: when } if *seen == detector && when == scope)
+    }
+}
+
+/// How a criterion's check failed once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedAttempt {
+    /// Its position in the run's attempts, oldest first.
+    pub ordinal: u32,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CriterionFacts {
+    pub id: String,
+    /// Met on the run's latest candidate.
+    pub met: bool,
+    /// Finished attempts of its check that failed, oldest first.
+    pub failed: Vec<FailedAttempt>,
+}
+
+/// The facts of the run bound to the session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunFacts {
+    pub id: String,
+    /// The tree the run started from.
+    pub baseline: String,
+    /// Open criteria only; a dropped one is not listed.
+    pub criteria: Vec<CriterionFacts>,
+    /// An evaluation is recorded for the run's latest candidate.
+    pub evaluated: bool,
+}
+
+/// Which run a session works under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Binding {
+    None,
+    /// More than one open run is bound here, so none is picked.
+    Ambiguous,
+    Bound(RunFacts),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Situation {
+    /// The checkout root, or `None` outside a git repository.
+    pub repo: Option<String>,
+    /// The tree of the working copy now, when it could be taken.
+    pub tree: Option<String>,
+    pub binding: Binding,
+}
+
+impl Situation {
+    fn run(&self) -> Option<&RunFacts> {
+        match &self.binding {
+            Binding::Bound(run) => Some(run),
+            _ => None,
+        }
+    }
+
+    fn tree(&self) -> &str {
+        self.tree.as_deref().unwrap_or_default()
+    }
+}
+
+fn short(tree: &str) -> &str {
+    tree.get(..12).unwrap_or(tree)
+}
+
+/// Edits to two or more distinct files in a repository, with no run open.
+pub fn edit_without_run(situation: &Situation, events: &[Event]) -> Verdict {
+    const SELF: Detector = Detector::EditWithoutRun;
+    let (Some(repo), Binding::None) = (&situation.repo, &situation.binding) else {
+        return Verdict::allow(SELF);
+    };
+    let edited: BTreeSet<&str> = events
+        .iter()
+        .filter(|event| event.repo.as_ref() == Some(repo))
+        .filter_map(|event| match &event.observation {
+            Observation::Edit { paths, .. } => Some(paths.iter().map(String::as_str)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let scope = repo.clone();
+    if edited.len() < 2 || events.iter().any(|event| event.decided(SELF, &scope)) {
+        return Verdict::allow(SELF);
+    }
+    let files = edited
+        .iter()
+        .take(3)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    Verdict {
+        detector: SELF,
+        scope,
+        decision: Decision::Inject(format!(
+            "Haydn: this session has edited {} files ({files}) and no run is open for this checkout. Open one before more edits: on the default branch `git switch -c task/NAME` first, then `haydn start`, then record what must hold with `haydn criterion add --id ID --check VERIFIER \"behavior\"` (or `haydn criterion import TICKET.md`). Load `haydn:build` for the steps.",
+            edited.len()
+        )),
+    }
+}
+
+/// The same criterion failed twice with edits between the attempts, and
+/// the agent edits a third time.
+pub fn attack_the_premise(situation: &Situation, events: &[Event]) -> Verdict {
+    const SELF: Detector = Detector::AttackThePremise;
+    let Some(run) = situation.run() else {
+        return Verdict::allow(SELF);
+    };
+    let clocks: Vec<u32> = events
+        .iter()
+        .filter_map(|event| match &event.observation {
+            Observation::Edit {
+                attempts: Some(attempts),
+                ..
+            } => Some(*attempts),
+            _ => None,
+        })
+        .collect();
+    // The latest edit is the third one: the attempts it follows are those
+    // the run held before it.
+    let Some(&latest) = events
+        .iter()
+        .rev()
+        .find(|event| matches!(event.observation, Observation::Edit { .. }))
+        .and_then(|event| match &event.observation {
+            Observation::Edit { attempts, .. } => attempts.as_ref(),
+            _ => None,
+        })
+    else {
+        return Verdict::allow(SELF);
+    };
+    for criterion in &run.criteria {
+        let before: Vec<&FailedAttempt> = criterion
+            .failed
+            .iter()
+            .filter(|attempt| attempt.ordinal < latest)
+            .collect();
+        let [.., first, second] = before.as_slice() else {
+            continue;
+        };
+        let between = clocks
+            .iter()
+            .any(|&clock| clock > first.ordinal && clock <= second.ordinal);
+        if !between || latest <= second.ordinal {
+            continue;
+        }
+        let scope = format!("{}:{}:{}", criterion.id, first.id, second.id);
+        if events.iter().any(|event| event.decided(SELF, &scope)) {
+            return Verdict::allow(SELF);
+        }
+        return Verdict {
+            detector: SELF,
+            decision: Decision::Inject(format!(
+                "Haydn run {}: the check for criterion {} failed twice (attempts {} and {}) with edits between them, and you are editing again. Do not make a third fix on the same idea. List what both attempts assumed, then test that assumption with one check (`haydn attribute` shows a case's history) before editing the code.",
+                run.id, criterion.id, first.id, second.id
+            )),
+            scope,
+        };
+    }
+    Verdict::allow(SELF)
+}
+
+/// A stop where every criterion is met and nothing evaluated the candidate.
+pub fn missing_evaluation(situation: &Situation, events: &[Event]) -> Verdict {
+    const SELF: Detector = Detector::MissingEvaluation;
+    let Some(run) = situation.run() else {
+        return Verdict::allow(SELF);
+    };
+    let scope = situation.tree().to_owned();
+    if run.criteria.is_empty()
+        || !run.criteria.iter().all(|criterion| criterion.met)
+        || run.evaluated
+        || events.iter().any(|event| event.decided(SELF, &scope))
+    {
+        return Verdict::allow(SELF);
+    }
+    Verdict {
+        detector: SELF,
+        decision: Decision::BlockOnce(format!(
+            "Haydn run {id}: every acceptance criterion is met on tree {tree}, and no independent evaluation is recorded for it. Ask the operator to run `haydn evaluate prepare --run {id} --subject {tree} --request-id NEW_UUID` (an operator command), launch the `haydn-evaluator` role on the packet it releases, and report its verdicts before you say the work is done.",
+            id = run.id,
+            tree = situation.tree.as_deref().unwrap_or("TREE"),
+        )),
+        scope,
+    }
+}
+
+/// A stop whose run has criteria and no `haydn report` for this tree.
+pub fn stale_report(situation: &Situation, events: &[Event]) -> Verdict {
+    const SELF: Detector = Detector::StaleReport;
+    let (Some(run), Some(tree)) = (situation.run(), situation.tree.as_deref()) else {
+        return Verdict::allow(SELF);
+    };
+    let reported = events
+        .iter()
+        .rev()
+        .find(|event| matches!(event.observation, Observation::Report))
+        .and_then(|event| event.tree.as_deref());
+    if run.criteria.is_empty()
+        || tree == run.baseline
+        || reported == Some(tree)
+        || events.iter().any(|event| event.decided(SELF, tree))
+    {
+        return Verdict::allow(SELF);
+    }
+    Verdict {
+        detector: SELF,
+        scope: tree.to_owned(),
+        decision: Decision::BlockOnce(format!(
+            "Haydn run {}: no `haydn report` was produced for the current tree ({}). Run `haydn report --run {}` and include its output in your reply.",
+            run.id,
+            short(tree),
+            run.id
+        )),
+    }
+}
+
+/// The skill names a reply mentions, as written: `haydn:NAME`,
+/// `haydn-NAME` or `principle-NAME`, standing alone as a word.
+pub fn cited_skills(reply: &str) -> Vec<String> {
+    let bytes = reply.as_bytes();
+    let name_byte = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+    let mut cited: Vec<String> = Vec::new();
+    for (start, _) in reply.char_indices() {
+        let rest = &reply[start..];
+        let Some(prefix) = ["haydn:", "haydn-", "principle-"]
+            .into_iter()
+            .find(|prefix| rest.starts_with(prefix))
+        else {
+            continue;
+        };
+        // A path, an identifier or a longer word is not a skill reference.
+        let alone = start == 0
+            || !(bytes[start - 1].is_ascii_alphanumeric()
+                || matches!(bytes[start - 1], b'_' | b'-' | b'/' | b'.' | b':' | b'@'));
+        if !alone {
+            continue;
+        }
+        let length = rest
+            .bytes()
+            .skip(prefix.len())
+            .take_while(|&byte| name_byte(byte))
+            .count();
+        let written = rest[..prefix.len() + length].trim_end_matches('-');
+        if written.len() > prefix.len() && !cited.iter().any(|seen| seen == written) {
+            cited.push(written.to_owned());
+        }
+    }
+    cited
+}
+
+/// A skill's name without its plugin or flat-host prefix, so that
+/// `haydn:build`, `haydn-build` and `build` are one skill.
+pub fn skill_key(name: &str) -> &str {
+    name.strip_prefix("haydn:")
+        .or_else(|| name.strip_prefix("haydn-"))
+        .unwrap_or(name)
+}
+
+/// A stop whose reply names a skill the session never loaded. `shipped`
+/// is what the plugin ships; without it nothing can be said.
+pub fn cited_without_loading(
+    situation: &Situation,
+    events: &[Event],
+    reply: &str,
+    shipped: Option<&[String]>,
+) -> Verdict {
+    const SELF: Detector = Detector::CitedWithoutLoading;
+    let Some(shipped) = shipped else {
+        return Verdict::allow(SELF);
+    };
+    let scope = situation.tree().to_owned();
+    let loaded: BTreeSet<&str> = events
+        .iter()
+        .filter_map(|event| match &event.observation {
+            Observation::Skill { name } => Some(skill_key(name)),
+            _ => None,
+        })
+        .collect();
+    let missing: Vec<String> = cited_skills(reply)
+        .into_iter()
+        .filter(|name| {
+            let key = skill_key(name);
+            shipped.iter().any(|skill| skill_key(skill) == key) && !loaded.contains(key)
+        })
+        .map(|name| format!("`{name}`"))
+        .collect();
+    if missing.is_empty() || events.iter().any(|event| event.decided(SELF, &scope)) {
+        return Verdict::allow(SELF);
+    }
+    Verdict {
+        detector: SELF,
+        scope,
+        decision: Decision::BlockOnce(format!(
+            "Your reply names {} but this session never loaded {}. Load each with the Skill tool and follow it, or remove the reference.",
+            missing.join(", "),
+            if missing.len() == 1 { "it" } else { "them" }
+        )),
+    }
+}
+
+/// Whether prose says its writer chose, assumed or picked something.
+pub fn says_it_chose(reply: &str) -> bool {
+    const VERBS: [&str; 14] = [
+        "chose", "chosen", "assumed", "assuming", "picked", "decided", "opted", "went", "settled",
+        "elegí", "asumí", "decidí", "opté", "escogí",
+    ];
+    const SUBJECTS: [&str; 7] = ["i", "i'm", "i've", "we", "we've", "we're", "i'd"];
+    let lowered = reply.to_lowercase();
+    let words: Vec<&str> = lowered
+        .split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '’'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.iter().enumerate().any(|(at, word)| {
+        let word = word.replace('’', "'");
+        if !VERBS.contains(&word.as_str()) {
+            return false;
+        }
+        // Spanish verbs carry their subject; English ones need a speaker
+        // just before them, so a quoted "the tool picked" does not match.
+        !word.is_ascii()
+            || words[at.saturating_sub(2)..at]
+                .iter()
+                .any(|before| SUBJECTS.contains(&before.replace('’', "'").as_str()))
+    })
+}
+
+/// A stop after edits whose reply says something was chosen, with no
+/// assumption recorded. Matching prose is not exact, so this only reminds.
+pub fn unrecorded_choice(situation: &Situation, events: &[Event], reply: &str) -> Verdict {
+    const SELF: Detector = Detector::UnrecordedChoice;
+    let scope = situation.tree().to_owned();
+    let edited = events
+        .iter()
+        .any(|event| matches!(event.observation, Observation::Edit { .. }));
+    let recorded = events
+        .iter()
+        .any(|event| matches!(event.observation, Observation::Assumption { .. }));
+    if !edited
+        || recorded
+        || !says_it_chose(reply)
+        || events.iter().any(|event| event.decided(SELF, &scope))
+    {
+        return Verdict::allow(SELF);
+    }
+    Verdict {
+        detector: SELF,
+        scope,
+        decision: Decision::Inject(REMINDER.to_owned()),
+    }
+}
+
+const REMINDER: &str = "Haydn: your last reply says you chose or assumed something, and no assumption is recorded. Record each reversible choice you made without asking with `haydn assumption add \"the choice\" --because \"the reason\" [--instead \"the alternative not taken\"]`; `haydn report` lists them for the user.";
+
+/// Reminders a stop left for the next hook that can reach the model: those
+/// still unanswered by an assumption and not yet delivered.
+pub fn pending_reminders(events: &[Event]) -> Vec<Verdict> {
+    const SELF: Detector = Detector::UnrecordedChoice;
+    let delivered = |scope: &str| {
+        events
+            .iter()
+            .any(|event| event.decided(SELF, &format!("delivered:{scope}")))
+    };
+    let mut pending = Vec::new();
+    for (at, event) in events.iter().enumerate() {
+        let Observation::Decision {
+            detector: SELF,
+            scope,
+        } = &event.observation
+        else {
+            continue;
+        };
+        if scope.starts_with("delivered:") || delivered(scope) {
+            continue;
+        }
+        let answered = events[at..]
+            .iter()
+            .any(|later| matches!(later.observation, Observation::Assumption { .. }));
+        pending.push(Verdict {
+            detector: SELF,
+            scope: format!("delivered:{scope}"),
+            decision: if answered {
+                Decision::Allow
+            } else {
+                Decision::Inject(REMINDER.to_owned())
+            },
+        });
+    }
+    pending
+}
+
+/// The Haydn roles a delegation can name, with the words that point to each.
+const ROLES: [(&str, &[&str]); 6] = [
+    ("haydn-reviewer", &["review", "audit"]),
+    ("haydn-evaluator", &["evaluat", "judge", "grade"]),
+    (
+        "haydn-adversary",
+        &["attack", "adversar", "break ", "red team", "red-team"],
+    ),
+    ("haydn-designer", &["design", "propos", "architect"]),
+    (
+        "haydn-investigator",
+        &[
+            "investigat",
+            "research",
+            "explor",
+            "trace",
+            "find out",
+            "understand",
+            "why ",
+            "how does",
+        ],
+    ),
+    (
+        "haydn-implementer",
+        &[
+            "implement",
+            "fix",
+            "add ",
+            "build",
+            "write",
+            "refactor",
+            "change",
+            "update",
+            "create",
+        ],
+    ),
+];
+
+/// The names of every role [`generic_subagent`] can point to.
+pub fn role_names() -> impl Iterator<Item = &'static str> {
+    ROLES.iter().map(|(name, _)| *name)
+}
+
+/// The role a delegation's description points to.
+pub fn role_for(description: &str) -> Option<&'static str> {
+    let lowered = format!("{} ", description.to_lowercase());
+    ROLES
+        .iter()
+        .find(|(_, words)| words.iter().any(|word| lowered.contains(word)))
+        .map(|(name, _)| *name)
+}
+
+/// A subagent launched without a Haydn role while a run is bound.
+pub fn generic_subagent(
+    situation: &Situation,
+    subagent_type: Option<&str>,
+    description: &str,
+) -> Verdict {
+    const SELF: Detector = Detector::GenericSubagent;
+    let generic = subagent_type.is_none_or(|kind| matches!(kind.trim(), "" | "general-purpose"));
+    let Some(run) = situation.run().filter(|_| generic) else {
+        return Verdict::allow(SELF);
+    };
+    let roles = ROLES
+        .iter()
+        .map(|(name, _)| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let advice = match role_for(description) {
+        Some(role) => format!("this work fits `{role}`; launch it with that subagent type"),
+        None => format!("launch it with the Haydn role that fits: {roles}"),
+    };
+    Verdict {
+        detector: SELF,
+        scope: String::new(),
+        decision: Decision::Inject(format!(
+            "Haydn run {} is open, and this subagent has no Haydn role: {advice}, so it works within the run's criteria and scope.",
+            run.id
+        )),
+    }
+}
+
+/// What to say after an edit was recorded.
+pub fn after_edit(situation: &Situation, events: &[Event]) -> Vec<Verdict> {
+    [
+        edit_without_run(situation, events),
+        attack_the_premise(situation, events),
+    ]
+    .into_iter()
+    .filter(|verdict| !verdict.allows())
+    .collect()
+}
+
+/// What to say when the agent stops. The blocks are the detectors that
+/// hold the stop, once each; the injects wait for a hook that can reach
+/// the model, because a stop that is not held ends the turn.
+pub fn at_stop(
+    situation: &Situation,
+    events: &[Event],
+    reply: Option<&str>,
+    shipped: Option<&[String]>,
+) -> Vec<Verdict> {
+    let reply = reply.unwrap_or_default();
+    [
+        missing_evaluation(situation, events),
+        stale_report(situation, events),
+        cited_without_loading(situation, events, reply, shipped),
+        unrecorded_choice(situation, events, reply),
+    ]
+    .into_iter()
+    .filter(|verdict| !verdict.allows())
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REPO: &str = "/r";
+
+    fn event(observation: Observation) -> Event {
+        Event {
+            observation,
+            repo: Some(REPO.to_owned()),
+            tree: None,
+            at_ms: 0,
+        }
+    }
+
+    fn edit(path: &str, attempts: Option<u32>) -> Event {
+        event(Observation::Edit {
+            paths: vec![path.to_owned()],
+            attempts,
+        })
+    }
+
+    fn skill(name: &str) -> Event {
+        event(Observation::Skill {
+            name: name.to_owned(),
+        })
+    }
+
+    fn reported(tree: &str) -> Event {
+        Event {
+            tree: Some(tree.to_owned()),
+            ..event(Observation::Report)
+        }
+    }
+
+    fn decided(detector: Detector, scope: &str) -> Event {
+        event(Observation::Decision {
+            detector,
+            scope: scope.to_owned(),
+        })
+    }
+
+    fn criterion(id: &str, met: bool, failed: &[(u32, &str)]) -> CriterionFacts {
+        CriterionFacts {
+            id: id.to_owned(),
+            met,
+            failed: failed
+                .iter()
+                .map(|(ordinal, id)| FailedAttempt {
+                    ordinal: *ordinal,
+                    id: (*id).to_owned(),
+                })
+                .collect(),
+        }
+    }
+
+    fn run(criteria: Vec<CriterionFacts>, evaluated: bool) -> RunFacts {
+        RunFacts {
+            id: "run-1".to_owned(),
+            baseline: "base".to_owned(),
+            criteria,
+            evaluated,
+        }
+    }
+
+    fn with(binding: Binding, tree: Option<&str>) -> Situation {
+        Situation {
+            repo: Some(REPO.to_owned()),
+            tree: tree.map(str::to_owned),
+            binding,
+        }
+    }
+
+    fn bound(criteria: Vec<CriterionFacts>, evaluated: bool, tree: &str) -> Situation {
+        with(Binding::Bound(run(criteria, evaluated)), Some(tree))
+    }
+
+    fn message(verdict: &Verdict) -> &str {
+        match &verdict.decision {
+            Decision::Inject(text) | Decision::BlockOnce(text) => text,
+            Decision::Allow => "",
+        }
+    }
+
+    #[test]
+    fn two_distinct_edited_files_without_a_run_inject_once() {
+        let none = with(Binding::None, None);
+        let one = [edit("a.rs", None), edit("a.rs", None)];
+        assert!(edit_without_run(&none, &one).allows());
+        let two = [edit("a.rs", None), edit("b.rs", None)];
+        let verdict = edit_without_run(&none, &two);
+        assert!(matches!(verdict.decision, Decision::Inject(_)));
+        assert!(message(&verdict).contains("`haydn start`"));
+        assert!(message(&verdict).contains("a.rs, b.rs"));
+        assert_eq!(verdict, edit_without_run(&none, &two));
+        let told = [
+            two[0].clone(),
+            two[1].clone(),
+            decided(Detector::EditWithoutRun, REPO),
+        ];
+        assert!(edit_without_run(&none, &told).allows());
+    }
+
+    #[test]
+    fn edits_elsewhere_or_under_a_run_or_outside_a_repository_stay_quiet() {
+        let two = [edit("a.rs", None), edit("b.rs", None)];
+        let ambiguous = with(Binding::Ambiguous, None);
+        assert!(edit_without_run(&ambiguous, &two).allows());
+        assert!(edit_without_run(&bound(vec![], false, "t"), &two).allows());
+        let outside = Situation {
+            repo: None,
+            ..with(Binding::None, None)
+        };
+        assert!(edit_without_run(&outside, &two).allows());
+        let other = Event {
+            repo: Some("/other".to_owned()),
+            ..edit("b.rs", None)
+        };
+        assert!(edit_without_run(&with(Binding::None, None), &[two[0].clone(), other]).allows());
+    }
+
+    #[test]
+    fn a_third_edit_after_two_failures_with_edits_between_attacks_the_premise() {
+        let failed = [(0, "att-a"), (2, "att-b")];
+        let situation = bound(vec![criterion("c1", false, &failed)], false, "t");
+        // Edits at run clocks 1 (between the attempts) and 3 (after both).
+        let events = [edit("a.rs", Some(1)), edit("a.rs", Some(3))];
+        let verdict = attack_the_premise(&situation, &events);
+        let Decision::Inject(text) = &verdict.decision else {
+            panic!("{verdict:?}");
+        };
+        assert!(text.contains("att-a") && text.contains("att-b") && text.contains("c1"));
+        assert_eq!(verdict.scope, "c1:att-a:att-b");
+        assert_eq!(verdict, attack_the_premise(&situation, &events));
+        let told = [
+            events[0].clone(),
+            events[1].clone(),
+            decided(Detector::AttackThePremise, "c1:att-a:att-b"),
+        ];
+        assert!(attack_the_premise(&situation, &told).allows());
+    }
+
+    #[test]
+    fn the_premise_is_left_alone_without_edits_between_or_after() {
+        let failed = [(0, "att-a"), (2, "att-b")];
+        let situation = bound(vec![criterion("c1", false, &failed)], false, "t");
+        // No edit between the attempts: both failures saw the same tree.
+        assert!(attack_the_premise(&situation, &[edit("a.rs", Some(3))]).allows());
+        // The latest edit is not after the second failure.
+        assert!(
+            attack_the_premise(&situation, &[edit("a.rs", Some(1)), edit("a.rs", Some(2))])
+                .allows()
+        );
+        // One failure is not two.
+        let once = bound(vec![criterion("c1", false, &[(0, "att-a")])], false, "t");
+        assert!(
+            attack_the_premise(&once, &[edit("a.rs", Some(1)), edit("a.rs", Some(3))]).allows()
+        );
+        // Edits recorded without a run carry no clock.
+        assert!(attack_the_premise(&situation, &[edit("a.rs", None), edit("a.rs", None)]).allows());
+        // The failures belong to different criteria.
+        let split = bound(
+            vec![
+                criterion("c1", false, &[(0, "att-a")]),
+                criterion("c2", false, &[(2, "att-b")]),
+            ],
+            false,
+            "t",
+        );
+        assert!(
+            attack_the_premise(&split, &[edit("a.rs", Some(1)), edit("a.rs", Some(3))]).allows()
+        );
+    }
+
+    #[test]
+    fn a_stop_with_every_criterion_met_and_no_evaluation_blocks_once_per_tree() {
+        let met = bound(
+            vec![criterion("c1", true, &[]), criterion("c2", true, &[])],
+            false,
+            "tree-1",
+        );
+        let verdict = missing_evaluation(&met, &[]);
+        assert!(matches!(verdict.decision, Decision::BlockOnce(_)));
+        assert!(message(&verdict).contains("haydn evaluate prepare --run run-1"));
+        assert!(message(&verdict).contains("haydn-evaluator"));
+        assert_eq!(verdict, missing_evaluation(&met, &[]));
+        let told = [decided(Detector::MissingEvaluation, "tree-1")];
+        assert!(missing_evaluation(&met, &told).allows());
+        let moved = bound(vec![criterion("c1", true, &[])], false, "tree-2");
+        assert!(!missing_evaluation(&moved, &told).allows());
+    }
+
+    #[test]
+    fn evaluation_is_not_missing_when_recorded_or_a_criterion_is_open_or_none_exist() {
+        let evaluated = bound(vec![criterion("c1", true, &[])], true, "t");
+        assert!(missing_evaluation(&evaluated, &[]).allows());
+        let open = bound(
+            vec![criterion("c1", true, &[]), criterion("c2", false, &[])],
+            false,
+            "t",
+        );
+        assert!(missing_evaluation(&open, &[]).allows());
+        assert!(missing_evaluation(&bound(vec![], false, "t"), &[]).allows());
+        assert!(missing_evaluation(&with(Binding::None, Some("t")), &[]).allows());
+    }
+
+    #[test]
+    fn a_stop_without_a_report_for_the_current_tree_blocks_once() {
+        let situation = bound(vec![criterion("c1", false, &[])], false, "tree-1");
+        let verdict = stale_report(&situation, &[reported("tree-0")]);
+        assert!(matches!(verdict.decision, Decision::BlockOnce(_)));
+        assert!(message(&verdict).contains("haydn report --run run-1"));
+        assert_eq!(verdict, stale_report(&situation, &[reported("tree-0")]));
+        assert!(!stale_report(&situation, &[]).allows());
+        assert!(stale_report(&situation, &[reported("tree-0"), reported("tree-1")]).allows());
+        // Only the latest report counts.
+        assert!(!stale_report(&situation, &[reported("tree-1"), reported("tree-0")]).allows());
+        let told = [decided(Detector::StaleReport, "tree-1")];
+        assert!(stale_report(&situation, &told).allows());
+    }
+
+    #[test]
+    fn a_report_is_not_owed_without_criteria_changes_or_a_tree() {
+        assert!(stale_report(&bound(vec![], false, "tree-1"), &[]).allows());
+        let unchanged = bound(vec![criterion("c1", false, &[])], false, "base");
+        assert!(stale_report(&unchanged, &[]).allows());
+        let untaken = with(
+            Binding::Bound(run(vec![criterion("c1", false, &[])], false)),
+            None,
+        );
+        assert!(stale_report(&untaken, &[]).allows());
+        assert!(stale_report(&with(Binding::None, Some("t")), &[]).allows());
+    }
+
+    #[test]
+    fn replies_name_skills_by_the_three_patterns_only_as_whole_words() {
+        let reply = "Used `haydn:build`, then haydn-review and (principle-simplicity). \
+            See crates/haydn-core/src, haydn_core, my-haydn-x and haydn: nothing. \
+            Again haydn:build and haydn-evaluator.";
+        assert_eq!(
+            cited_skills(reply),
+            [
+                "haydn:build",
+                "haydn-review",
+                "principle-simplicity",
+                "haydn-evaluator"
+            ]
+        );
+        assert_eq!(skill_key("haydn:build"), "build");
+        assert_eq!(skill_key("haydn-build"), "build");
+        assert_eq!(skill_key("principle-simplicity"), "principle-simplicity");
+        assert_eq!(skill_key("build"), "build");
+    }
+
+    #[test]
+    fn a_reply_citing_a_shipped_skill_never_loaded_blocks_once() {
+        let shipped: Vec<String> = ["build", "review", "principle-simplicity", "haydn"]
+            .map(str::to_owned)
+            .into();
+        let situation = with(Binding::None, Some("t"));
+        let reply = "I followed haydn:build and principle-simplicity; haydn-core is a crate.";
+        let verdict =
+            cited_without_loading(&situation, &[skill("haydn:review")], reply, Some(&shipped));
+        let Decision::BlockOnce(text) = &verdict.decision else {
+            panic!("{verdict:?}");
+        };
+        assert!(text.contains("`haydn:build`") && text.contains("`principle-simplicity`"));
+        assert!(!text.contains("haydn-core") && !text.contains("haydn:review"));
+        assert_eq!(
+            verdict,
+            cited_without_loading(&situation, &[skill("haydn:review")], reply, Some(&shipped))
+        );
+        // A load under another spelling counts, and so does a loaded set.
+        let loaded = [skill("build"), skill("principle-simplicity")];
+        assert!(cited_without_loading(&situation, &loaded, reply, Some(&shipped)).allows());
+        let told = [decided(Detector::CitedWithoutLoading, "t")];
+        assert!(cited_without_loading(&situation, &told, reply, Some(&shipped)).allows());
+        // Without the plugin's skills nothing can be said.
+        assert!(cited_without_loading(&situation, &[], reply, None).allows());
+    }
+
+    #[test]
+    fn a_generic_subagent_under_a_run_is_pointed_to_a_role() {
+        let situation = bound(vec![], false, "t");
+        for kind in [None, Some("general-purpose"), Some("")] {
+            let verdict = generic_subagent(&situation, kind, "Review the diff for regressions");
+            assert!(message(&verdict).contains("`haydn-reviewer`"), "{kind:?}");
+            assert!(matches!(verdict.decision, Decision::Inject(_)));
+            assert_eq!(verdict.scope, "");
+        }
+        assert!(
+            message(&generic_subagent(&situation, None, "Fix the parser"))
+                .contains("`haydn-implementer`")
+        );
+        assert!(
+            message(&generic_subagent(&situation, None, "hello")).contains("`haydn-investigator`")
+        );
+        assert!(generic_subagent(&situation, Some("haydn-reviewer"), "review").allows());
+        assert!(generic_subagent(&situation, Some("Explore"), "find files").allows());
+        assert!(generic_subagent(&with(Binding::None, None), None, "review").allows());
+        assert!(generic_subagent(&with(Binding::Ambiguous, None), None, "review").allows());
+    }
+
+    #[test]
+    fn every_role_the_detector_names_is_distinct() {
+        let names: BTreeSet<_> = role_names().collect();
+        assert_eq!(names.len(), ROLES.len());
+        assert!(names.iter().all(|name| name.starts_with("haydn-")));
+    }
+
+    #[test]
+    fn prose_that_chose_or_assumed_is_recognized() {
+        for yes in [
+            "I chose the smaller option.",
+            "I've assumed UTC here.",
+            "We decided to keep the old flag.",
+            "Assuming that, I went with a map.",
+            "Since I picked sqlite, no migration is needed.",
+            "Elegí la opción más simple.",
+            "I'm assuming the store exists.",
+        ] {
+            assert!(says_it_chose(yes), "{yes}");
+        }
+        for no in [
+            "The tool picked a default.",
+            "Done. All checks pass.",
+            "Which approach should we use?",
+            "The user decided earlier.",
+            "",
+        ] {
+            assert!(!says_it_chose(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn an_unrecorded_choice_after_edits_only_reminds_and_only_once() {
+        let situation = with(Binding::None, Some("t"));
+        let edits = [edit("a.rs", None)];
+        let reply = "I chose to keep the old flag.";
+        let verdict = unrecorded_choice(&situation, &edits, reply);
+        assert!(matches!(verdict.decision, Decision::Inject(_)));
+        assert!(message(&verdict).contains("haydn assumption add"));
+        assert_eq!(verdict, unrecorded_choice(&situation, &edits, reply));
+        assert!(unrecorded_choice(&situation, &[], reply).allows());
+        assert!(unrecorded_choice(&situation, &edits, "All done.").allows());
+        let recorded = [
+            edits[0].clone(),
+            event(Observation::Assumption {
+                choice: "keep the flag".to_owned(),
+                because: "callers use it".to_owned(),
+                instead: None,
+            }),
+        ];
+        assert!(unrecorded_choice(&situation, &recorded, reply).allows());
+        let told = [edits[0].clone(), decided(Detector::UnrecordedChoice, "t")];
+        assert!(unrecorded_choice(&situation, &told, reply).allows());
+    }
+
+    #[test]
+    fn a_stop_reminder_waits_for_the_next_hook_and_is_delivered_once() {
+        let left = [decided(Detector::UnrecordedChoice, "t")];
+        let [reminder] = pending_reminders(&left).try_into().unwrap();
+        assert!(matches!(reminder.decision, Decision::Inject(_)));
+        assert_eq!(reminder.scope, "delivered:t");
+        let delivered = [
+            left[0].clone(),
+            decided(Detector::UnrecordedChoice, "delivered:t"),
+        ];
+        assert!(pending_reminders(&delivered).is_empty());
+        // An assumption recorded since the stop answers it.
+        let answered = [
+            left[0].clone(),
+            event(Observation::Assumption {
+                choice: "c".to_owned(),
+                because: "b".to_owned(),
+                instead: None,
+            }),
+        ];
+        assert!(pending_reminders(&answered).iter().all(Verdict::allows));
+        assert!(pending_reminders(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_stop_and_edit_aggregates_keep_only_what_speaks() {
+        let situation = bound(vec![criterion("c1", true, &[])], false, "tree-1");
+        let verdicts = at_stop(&situation, &[reported("tree-1")], Some("done"), None);
+        assert_eq!(
+            verdicts.iter().map(|v| v.detector).collect::<Vec<_>>(),
+            [Detector::MissingEvaluation]
+        );
+        let none = with(Binding::None, None);
+        assert!(after_edit(&none, &[edit("a.rs", None)]).is_empty());
+        assert_eq!(
+            after_edit(&none, &[edit("a.rs", None), edit("b.rs", None)]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn observations_round_trip_through_their_stored_form() {
+        for observation in [
+            Observation::Edit {
+                paths: vec!["a".to_owned()],
+                attempts: Some(2),
+            },
+            Observation::Skill {
+                name: "haydn:build".to_owned(),
+            },
+            Observation::Agent {
+                subagent_type: None,
+            },
+            Observation::Stop,
+            Observation::Report,
+            Observation::Assumption {
+                choice: "c".to_owned(),
+                because: "b".to_owned(),
+                instead: Some("i".to_owned()),
+            },
+            Observation::Decision {
+                detector: Detector::StaleReport,
+                scope: "t".to_owned(),
+            },
+        ] {
+            let text = serde_json::to_string(&observation).unwrap();
+            assert!(
+                text.contains(&format!("\"kind\":\"{}\"", observation.kind())),
+                "{text}"
+            );
+            assert_eq!(
+                serde_json::from_str::<Observation>(&text).unwrap(),
+                observation
+            );
+        }
+    }
+}

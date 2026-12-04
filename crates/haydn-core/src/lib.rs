@@ -13,6 +13,7 @@ pub mod checkpoint;
 pub mod commands;
 pub mod contract;
 pub mod coordinator;
+pub mod detect;
 pub mod doctor;
 pub mod environment;
 pub mod evidence;
