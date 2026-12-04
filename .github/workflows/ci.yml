@@ -51,6 +51,6 @@ jobs:
           git config --global user.name ci
           git config --global user.email ci@example.invalid
           for suite in conformance discovery scope_revisions continuity hooks process_runner facts \
-            install usage_report report_gates gate_integrity performance skill_packages triggers host_shims work_kinds arena levers run_graph leases interrogate resume home research_prevent concise_output playbooks formal quality_taste babysit recall reflect autonomy effect_evals guard_corpus review_protocol enforce_not_prose memory_lifecycle quality_extended egress planning; do
+            install usage_report report_gates gate_integrity performance skill_packages triggers host_shims work_kinds arena levers run_graph leases interrogate resume home research_prevent concise_output playbooks formal quality_taste babysit recall reflect autonomy effect_evals guard_corpus review_protocol enforce_not_prose memory_lifecycle quality_extended egress planning state_hygiene; do
             python3 "tests/$suite.py"
           done
