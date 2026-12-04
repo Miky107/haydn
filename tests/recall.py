@@ -15,7 +15,7 @@ import time
 import unittest
 import uuid
 
-from conformance import BINARY, Fixture, request
+from conformance import BINARY, Fixture, request, review_args, submit_review
 
 TARGET = "refs/haydn-test/target"
 NO_CONTAINERS = {**os.environ, "PATH": "/usr/bin:/bin"}
@@ -426,6 +426,42 @@ class Records(unittest.TestCase):
         [problem] = problems
         self.assertEqual((problem["kind"], problem["count"]), ("repeated_correction", 2), problem)
         self.assertIn("logger", problem["text"])
+
+    def test_a_hypothesis_nothing_has_settled_is_a_problem_until_a_decision_keeps_it(self):
+        self.h.cli("log", "--kind", "hypothesis", "fewer retries on the error path",
+                   "--store", self.h.store, cwd=self.wt)
+        [problem] = self.h.recall(cwd=self.wt)["problems"]
+        self.assertEqual(problem["kind"], "unresolved_hypothesis", problem)
+        self.assertIn("H1", problem["text"])
+        self.assertIn("fewer retries on the error path", problem["text"])
+        self.assertEqual(problem["runs"], [self.run])
+        # The state is the one `continue` reports: a decision that keeps it settles it.
+        [held] = self.h.json("continue", "--store", self.h.store, cwd=self.wt)["resume"]["hypotheses"]
+        self.assertEqual((held["id"], held["state"]), ("H1", "open"))
+        self.h.cli("log", "--kind", "decision", "keep the retries", "--because", "the bound is enough",
+                   "--hypothesis", "H1", "--store", self.h.store, cwd=self.wt)
+        self.assertEqual(self.h.recall(cwd=self.wt)["problems"], [])
+
+    def test_a_review_finding_nobody_disposed_of_is_an_open_finding_problem(self):
+        (self.wt / "src" / "lib.rs").write_text("fn a() { 1 }\n", encoding="utf-8")
+        subject = self.h.working_tree(self.wt)
+        fixture = self.h.fixture
+        released = fixture.confirm(
+            (*review_args(fixture, "prepare", self.run), "--subject", subject), "review")
+        self.assertEqual(released["disposition"], "evaluation_claimed", released)
+        finding = {
+            "title": "The function now returns a value",
+            "impact": "Callers that ignore the result keep working, the others change.",
+            "location": {"side": "candidate", "path": "src/lib.rs", "start_line": 1, "end_line": 1},
+        }
+        recorded = submit_review(fixture, self.run, released["evaluation_id"],
+                                 {"findings": [finding], "coverage_gaps": []}, attested=False)
+        self.assertEqual(recorded["disposition"], "evaluation_recorded", recorded)
+        [problem] = self.h.recall(cwd=self.wt)["problems"]
+        self.assertEqual(problem["kind"], "open_finding", problem)
+        self.assertIn("The function now returns a value", problem["text"])
+        self.assertIn("src/lib.rs", problem["text"])
+        self.assertEqual(problem["runs"], [self.run])
 
     def test_nothing_recorded_is_a_scoped_claim_with_counts(self):
         report = self.h.recall(cwd=self.wt)
