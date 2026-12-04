@@ -423,6 +423,7 @@ pub struct Escalation {
 
 /// Everything a round adds when its review is admitted: the state it keeps
 /// and what it tells the caller.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn admit(
     context: RunContext<'_>,
     run: &Run,
@@ -646,7 +647,7 @@ pub fn qualify_reviewer(
     model: &str,
     role_digest: &str,
     fixture: &str,
-    review: Box<serde_json::value::RawValue>,
+    review: &serde_json::value::RawValue,
 ) -> Result<super::Response> {
     use super::super::{
         Disposition, Request, load_run, record_request, record_run, reject, replay, validate_id,

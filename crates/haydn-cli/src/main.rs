@@ -4605,7 +4605,7 @@ fn run(cli: Cli) -> Result<()> {
                     &model,
                     &digest,
                     &fixture,
-                    review,
+                    &review,
                 )?;
                 emit(&recorded)?;
                 // A reviewer that missed the seeded defect is a refusal.

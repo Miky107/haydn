@@ -851,7 +851,7 @@ mod tests {
             check_passed: true,
         };
         assert_eq!(
-            unresolved(&items, &[verified.clone()], &[]),
+            unresolved(&items, std::slice::from_ref(&verified), &[]),
             vec!["e1.cv2".to_owned()]
         );
         // A verification whose check did not pass resolves nothing.
