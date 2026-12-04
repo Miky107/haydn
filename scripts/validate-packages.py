@@ -493,7 +493,8 @@ def check_hooks(host, package, path):
         wrappers = {str((path.parent / target).resolve())
                     for target in re.findall(r'new URL\("([^"]+)", import\.meta\.url\)', text)}
         events = set(re.findall(r'decide\("([a-z-]+)"', text))
-    require({"stop", "pre-tool-use"} <= events <= {"stop", "pre-tool-use", "session-start"},
+    require({"stop", "pre-tool-use"} <= events
+            <= {"stop", "pre-tool-use", "post-tool-use", "user-prompt-submit", "session-start"},
             f"{host}: hooks cover {sorted(events)}")
     require(wrappers == {str((package / "skills/haydn/scripts/haydn").resolve())},
             f"{host}: hooks must run skills/haydn/scripts/haydn, not {sorted(wrappers)}")
