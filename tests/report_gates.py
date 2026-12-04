@@ -181,6 +181,8 @@ class DeclarationTests(ReportCase):
         self.assertTrue(unknown["diagnostics"], unknown)
         self.fixture.git("switch", "-q", "main")
         self.fixture.git("branch", "-q", "-D", "task/reports")
+        # Each declaration is a new project: its policy goes to the home of its own root.
+        self.fixture.git("update-ref", "-d", "refs/heads/main")
         both = policy([("meter", "meter.sh", '{ format = "metrics" }')]).replace(
             'report = { format = "metrics" }',
             'report = { format = "metrics" }\n[verifications.case_report]\n'
@@ -194,6 +196,8 @@ class DeclarationTests(ReportCase):
         self.assertEqual(found["report_bars"], {"crap": 15.0, "sarif_results": 2.0})
         self.fixture.git("switch", "-q", "main")
         self.fixture.git("branch", "-q", "-D", "task/reports")
+        # Each declaration is a new project: its policy goes to the home of its own root.
+        self.fixture.git("update-ref", "-d", "refs/heads/main")
         invalid = self.discover(policy([METER], extra="[report.bars]\ncrap = -1\n"))
         self.assertTrue(any("at least 0" in line for line in invalid["diagnostics"]), invalid)
 
