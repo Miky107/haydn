@@ -6,6 +6,7 @@
     "designer": "read",
     "evaluator": "read",
     "implementer": "write",
+    "integrator": "write",
     "adversary": "write"
   },
   "hosts": {

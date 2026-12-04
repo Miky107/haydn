@@ -472,7 +472,7 @@ def check_package_references(host, package, installed):
             require(not named, f"{host}: {document} names a skill as haydn:NAME, not by its directory")
             named = {match for match in re.findall(r"`(haydn-[a-z0-9-]+)`", text)
                      if not match.startswith(("haydn-investigator", "haydn-designer", "haydn-implementer",
-                                              "haydn-adversary", "haydn-evaluator", "haydn-reviewer"))}
+                                              "haydn-integrator", "haydn-adversary", "haydn-evaluator", "haydn-reviewer"))}
         missing = sorted(name for name in named if name not in installed)
         require(not missing, f"{host}: {document.relative_to(package)} names skills the package lacks: {missing}")
 

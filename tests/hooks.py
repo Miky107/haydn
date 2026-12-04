@@ -491,7 +491,7 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual(self.delegate(subagent_type="haydn-reviewer", description="Review")[0], "silent")
         self.assertEqual(self.delegate(subagent_type="Explore", description="Find")[0], "silent")
         for role in ("haydn-reviewer", "haydn-implementer", "haydn-investigator",
-                     "haydn-designer", "haydn-evaluator", "haydn-adversary"):
+                     "haydn-designer", "haydn-evaluator", "haydn-adversary", "haydn-integrator"):
             self.assertTrue((ROLES / f"{role.removeprefix('haydn-')}.md").is_file(), role)
 
     def test_a_delegation_without_a_run_is_not_judged(self):

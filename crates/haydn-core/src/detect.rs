@@ -650,7 +650,7 @@ pub fn pending_reminders(events: &[Event]) -> Vec<Verdict> {
 }
 
 /// The Haydn roles a delegation can name, with the words that point to each.
-const ROLES: [(&str, &[&str]); 6] = [
+const ROLES: [(&str, &[&str]); 7] = [
     ("haydn-reviewer", &["review", "audit"]),
     ("haydn-evaluator", &["evaluat", "judge", "grade"]),
     (
@@ -671,6 +671,7 @@ const ROLES: [(&str, &[&str]); 6] = [
             "how does",
         ],
     ),
+    ("haydn-integrator", &["integrat", "land "]),
     (
         "haydn-implementer",
         &[
