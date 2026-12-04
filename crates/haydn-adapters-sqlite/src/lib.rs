@@ -2106,11 +2106,14 @@ mod tests {
         let path = format_1(directory.path())?;
         let steps = &MIGRATIONS[..MIGRATIONS.len() - 1];
         assert_eq!(upgrade_with(&path, steps)?.to_format, 16);
-        let store = SqliteRunStore::new(path.clone());
-        assert_eq!(store.record_flaky("unit", "case", 1)?.flaky, 1);
+        rusqlite::Connection::open(&path)?.execute(
+            "INSERT INTO case_ledger(verifier, case_name, flaky, first_ms, last_ms)
+             VALUES ('unit', 'case', 2, 1, 1)",
+            [],
+        )?;
         let upgraded = upgrade(&path)?;
         assert_eq!((upgraded.from_format, upgraded.to_format), (16, 17));
-        assert_eq!(SqliteRunStore::new(path).ledger()?.len(), 1);
+        assert_eq!(SqliteRunStore::new(path).ledger()?[0].flaky, 2);
         Ok(())
     }
 
