@@ -212,7 +212,12 @@ class SessionStartTests(ContinuityCase):
                                  payload=json.dumps({"cwd": str(self.fixture.repo), "hook_event_name": "PreToolUse",
                                                      "tool_name": "Bash", "tool_input": {"command": "npm publish"}})).stdout
         self.assertIn('"ask"', asked)
-        self.assertIn("can lose work", shell("git reset --hard HEAD"))
+        # The tree decides: nothing to lose is allowed, an untracked file is work.
+        self.assertEqual(shell("git reset --hard HEAD"), "")
+        self.assertEqual(shell("git clean -fd"), "")
+        (self.fixture.repo / "notes.txt").write_text("work\n", encoding="utf-8")
+        self.assertIn("can lose work", shell("git clean -fd"))
+        self.assertEqual(shell("git reset --hard HEAD"), "")
         self.assertNotIn("deny", shell("git commit -m 'mention git push'"))
         self.fixture.confirm(("publish", "admit", "--store", self.fixture.store, "--run", run), "publish")
         self.assertNotIn("deny", shell("git push -u origin task/ship"))

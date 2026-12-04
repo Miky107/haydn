@@ -372,6 +372,24 @@ mod tests {
     }
 
     #[test]
+    fn the_projects_policy_has_no_way_to_name_an_exception() {
+        use crate::gates::HookPolicy;
+        for key in [
+            "allow_commands = [\"git clean\"]",
+            "allow = [\"rm -rf\"]",
+            "scratch = [\"/data\"]",
+        ] {
+            assert!(toml::from_str::<HookPolicy>(key).is_err(), "{key}");
+        }
+        let added: HookPolicy =
+            toml::from_str("deny_commands = [{ command = \"git reset --hard\", reason = \"no\" }]")
+                .unwrap();
+        // What a project adds is a denial; the built-in switch stays on.
+        assert!(added.destructive_commands);
+        assert_eq!(added.deny_commands.len(), 1);
+    }
+
+    #[test]
     fn unattended_turns_a_question_into_a_denial_and_leaves_the_rest() {
         let asked = HookVerdict::Ask("publish".into());
         assert!(matches!(

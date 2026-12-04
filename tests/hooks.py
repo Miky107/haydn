@@ -190,6 +190,78 @@ NO_CONTAINERS = {**os.environ, "PATH": "/usr/bin:/bin"}
 ROLES = Path(__file__).parent.parent / "plugin" / "agents"
 
 
+class GuardTests(unittest.TestCase):
+    """The guard for commands that destroy work (ADR 0095)."""
+
+    setUp = HookTests.setUp
+    open = HookTests.open
+
+    def shell(self, command, ask=False, store=True):
+        payload = {"cwd": str(self.fixture.repo), "hook_event_name": "PreToolUse",
+                   "tool_name": "Bash", "tool_input": {"command": command}}
+        argv = ["hook", "pre-tool-use", *(["--ask"] if ask else []),
+                *(["--store", self.fixture.store] if store else [])]
+        out = self.fixture.cli(*argv, payload=json.dumps(payload)).stdout
+        if not out.strip():
+            return "allow", None
+        reply = json.loads(out)["hookSpecificOutput"]
+        return reply["permissionDecision"], reply["permissionDecisionReason"]
+
+    def test_the_guard_needs_no_run_and_reads_the_tree(self):
+        (self.fixture.repo / "notes.txt").write_text("work\n", encoding="utf-8")
+        self.assertFalse(self.fixture.store.exists())
+        decision, why = self.shell("git clean -fd", ask=True)
+        self.assertEqual(decision, "ask", why)
+        self.assertIn("untracked", why)
+        # A host that cannot ask refuses what only the user may confirm.
+        self.assertEqual(self.shell("git clean -fd")[0], "deny")
+        self.assertEqual(self.shell("git clean -nd", ask=True)[0], "allow")
+        self.assertEqual(self.shell("rm -rf notes.txt", ask=True)[0], "ask")
+        self.assertEqual(self.shell("D=$(mktemp -d) && rm -rf \"$D\"", ask=True)[0], "allow")
+        self.assertEqual(self.shell("rm -rf \"$OUT\"", ask=True)[0], "ask")
+        self.assertEqual(self.shell("git push --force origin x", ask=True)[0], "deny")
+        (self.fixture.repo / "notes.txt").unlink()
+        self.assertEqual(self.shell("git clean -fd", ask=True)[0], "allow")
+        self.assertFalse(self.fixture.store.exists())
+
+    def test_a_run_changes_nothing_about_what_the_tree_allows(self):
+        self.open(policy())
+        (self.fixture.repo / "notes.txt").write_text("work\n", encoding="utf-8")
+        # What a bound run always denied stays denied while there is work to lose.
+        decision, why = self.shell("git clean -fd", ask=True)
+        self.assertEqual((decision, "can lose work" in why), ("deny", True), why)
+        self.assertEqual(self.shell("rm -rf notes.txt", ask=True)[0], "ask")
+        (self.fixture.repo / "notes.txt").unlink()
+        self.assertEqual(self.shell("git clean -fd", ask=True)[0], "allow")
+        self.assertEqual(self.shell("git push -f", ask=True)[0], "deny")
+
+    def test_the_project_can_only_add(self):
+        self.open(policy(
+            '[hooks]\ndeny_commands = [{ command = "git push", reason = "PROJECT-PUSH" },'
+            ' { command = "git reset --hard", reason = "PROJECT-RESET" },'
+            ' { command = "make deploy", reason = "PROJECT-DEPLOY" }]\n'))
+        # A built-in denial keeps its own words and verdict.
+        decision, why = self.shell("git push --force origin x", ask=True)
+        self.assertEqual(decision, "deny")
+        self.assertIn("can lose work", why)
+        self.assertNotIn("PROJECT-PUSH", why)
+        # A project pattern denies what the tree would have allowed.
+        decision, why = self.shell("git reset --hard", ask=True)
+        self.assertEqual((decision, "PROJECT-RESET" in why), ("deny", True), why)
+        self.assertEqual(self.shell("sudo make deploy", ask=True)[0], "deny")
+        # It cannot excuse what a built-in rule decides.
+        (self.fixture.repo / "notes.txt").write_text("work\n", encoding="utf-8")
+        self.assertEqual(self.shell("git clean -fd", ask=True)[0], "deny")
+        self.assertEqual(self.shell("rm -rf notes.txt", ask=True)[0], "ask")
+        self.assertEqual(self.shell("git status", ask=True)[0], "allow")
+
+    def test_only_the_operators_switch_turns_the_guard_off_for_a_run(self):
+        self.open(policy("[hooks]\ndestructive_commands = false\n"))
+        (self.fixture.repo / "notes.txt").write_text("work\n", encoding="utf-8")
+        self.assertEqual(self.shell("git clean -fd", ask=True)[0], "allow")
+        self.assertEqual(self.shell("git worktree remove --force ../x", ask=True)[0], "allow")
+
+
 class DetectorTests(unittest.TestCase):
     """The events hooks record and the detectors that judge them (ADR 0070)."""
 
