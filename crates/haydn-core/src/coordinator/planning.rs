@@ -192,7 +192,9 @@ pub fn record_document(
 /// reason and a hint that names the command.
 pub(super) fn cold_reads_unmet(
     records: &dyn Records,
+    repository: &dyn crate::repository::RepositoryView,
     run: &Run,
+    tree: &str,
 ) -> Result<Vec<(String, &'static str, String)>> {
     let entries = tagged(records, run)?;
     let mut latest: Vec<coldread::Registered> = Vec::new();
@@ -205,12 +207,43 @@ pub(super) fn cold_reads_unmet(
             latest.push(held);
         }
     }
+    // A document on the candidate tree that is no longer what was read cold
+    // holds delivery whatever the old read said.
+    let mut changed = Vec::new();
+    latest.retain(|held| {
+        let on_tree = held
+            .path
+            .strip_prefix(&format!("{}/", repository.root().to_string_lossy()))
+            .and_then(|relative| {
+                repository
+                    .text_sources(tree, &[relative])
+                    .ok()?
+                    .into_iter()
+                    .find_map(|(_, text)| text)
+            });
+        let moved = coldread::required(run.kind, held.document)
+            && on_tree.is_some_and(|text| Packet::seal(&text).hash() != held.hash);
+        if moved {
+            changed.push(held.clone());
+        }
+        !moved
+    });
     let read = |hash: &str| latest_read(&entries, hash).map(|(_, differences)| differences);
     let ruled = |hash: &str, n: usize| {
         let tag = coldread::ruled_tag(hash, n);
         entries.iter().any(|entry| entry.tag == tag)
     };
-    Ok(coldread::pending(run.kind, &latest, &read, &ruled)
+    let changed = changed.into_iter().map(|held| {
+        let spec = if held.document == Document::Spec { " --spec" } else { "" };
+        let path = held.path;
+        (
+            format!("kind:cold_read:{path}"),
+            "cold_read_changed",
+            format!("{path} changed since its cold read: read it cold again with `haydn coldread prepare{spec} {path}`, then `haydn coldread record {path} returned.json`"),
+        )
+    });
+    Ok(changed
+        .chain(coldread::pending(run.kind, &latest, &read, &ruled)
         .into_iter()
         .map(|pending| {
             let path = pending.document.path;
@@ -231,7 +264,7 @@ pub(super) fn cold_reads_unmet(
                     format!("the cold read of {path} differs from the criteria ({}): fix the document and read it again with `haydn coldread prepare{spec} {path}`, or have the user rule with `haydn coldread rule --difference N {path}`", left.join(", ")),
                 ),
             }
-        })
+        }))
         .collect())
 }
 

@@ -378,7 +378,12 @@ pub(super) fn delivery_evidence_held(
     }
     let unresolved: Vec<_> = unresolved
         .into_iter()
-        .chain(super::planning::cold_reads_unmet(records, run)?)
+        .chain(super::planning::cold_reads_unmet(
+            records,
+            repository.as_ref(),
+            run,
+            &evidence.subject,
+        )?)
         .collect();
     if !unresolved.is_empty() {
         for (requirement, reason, hint) in unresolved {

@@ -388,8 +388,8 @@ class DeliveryTests(PlanningCase):
         # The criteria gate stays on: delivery is what is under test.
         super().open_run(kind=kind, gates='[gates]\nverification = "off"\n')
 
-    def cold_reads(self):
-        subject = self.fixture.git("rev-parse", "HEAD^{tree}")
+    def cold_reads(self, subject=None):
+        subject = subject or self.fixture.git("rev-parse", "HEAD^{tree}")
         handoff = json.loads(self.cli(
             "handoff", "--store", self.fixture.store, "--repo", self.repo, "--run", self.run,
             "--subject", subject).stdout)
@@ -398,6 +398,9 @@ class DeliveryTests(PlanningCase):
 
     def import_ticket(self):
         self.ticket = self.log_file("ticket.md", self.TICKET)
+        self.import_ticket_file()
+
+    def import_ticket_file(self):
         imported = self.cli("criterion", "import", "--store", self.fixture.store,
                             "--run", self.run, self.ticket, check=False)
         self.assertEqual(imported.returncode, 0, imported.stdout + imported.stderr)
@@ -423,6 +426,29 @@ class DeliveryTests(PlanningCase):
         self.read([{"id": "A1", "statement": "The list is sorted"},
                    {"id": "A2", "statement": "errors name the file"}])
         self.assertEqual(self.cold_reads(), [])
+
+    def test_a_document_edited_after_its_cold_read_holds_delivery_again(self):
+        self.open_run(kind="feature")
+        self.ticket = str(Path(self.repo) / "ticket.md")
+        Path(self.ticket).write_text(self.TICKET, encoding="utf-8")
+        self.fixture.git("add", "ticket.md")
+        self.import_ticket_file()
+        self.read([{"id": "A1", "statement": "The list is sorted"},
+                   {"id": "A2", "statement": "errors name the file"}])
+        # The candidate carries the document as it was read: nothing holds it.
+        self.assertEqual(self.cold_reads(self.fixture.git("write-tree")), [])
+        # Edited afterwards, the candidate's document is not what was read.
+        Path(self.ticket).write_text(self.TICKET + "- A3: new. Proof: check unit\n")
+        self.fixture.git("add", "ticket.md")
+        held = self.cold_reads(self.fixture.git("write-tree"))
+        self.assertEqual([item["reason"] for item in held], ["cold_read_changed"])
+        self.assertTrue(held[0]["requirement"].startswith("kind:cold_read:"))
+        self.assertIn("changed since its cold read", held[0]["hint"])
+        self.assertIn("haydn coldread prepare", held[0]["hint"])
+        # Putting it back, or reading the new text cold, lifts the hold.
+        Path(self.ticket).write_text(self.TICKET)
+        self.fixture.git("add", "ticket.md")
+        self.assertEqual(self.cold_reads(self.fixture.git("write-tree")), [])
 
     def test_a_ticket_recorded_as_the_handoff_document_is_held_the_same_way(self):
         self.open_run(kind="feature")
