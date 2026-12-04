@@ -13,13 +13,13 @@ Trigger → the skill to load before acting.
 
 - Research first, before any action: PRs, history, comments, docs, the web; record each finding with `scripts/haydn log --kind finding "TEXT" --source SRC` → `haydn:principle-research-first`.
 - The session start, a run or "continue" → `haydn:recall`. Never ask for a run ID, never pick a run by recency.
-- A task changes files and no run is open: on the default branch `git switch -c task/NAME`, then `scripts/haydn start --kind KIND` before the first edit, and record every criterion → `haydn:red-green`.
+- A task changes files and no run is open: on the default branch `git switch -c task/NAME`, then `scripts/haydn start --kind KIND` before the first edit; record every criterion → `haydn:red-green`.
 - A claim that a check, test or coverage passed cites a recorded `scripts/haydn check VERIFIER` receipt on the named tree → `haydn:measure`.
-- `check` reports `no_runner` about a missing environment → `haydn:environment`; write it yourself. A missing container engine is the user's.
+- `check` reports `no_runner` about a missing environment → `haydn:environment`; write it. A missing container engine is the user's.
 - You think you are done → `haydn:evaluate`.
 - A pull request, its CI or its threads → `haydn:ship`. Pull requests open as drafts; marking one ready is the user's.
 - A reversible choice: make it and record it with `scripts/haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"`; never ask. Only waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes stop for the user.
-- Parallel slices → `haydn:parallel`.
+- Parallel slices → `haydn:parallel`. The user is away, or the work will run long → `haydn:autonomy`.
 - The user corrects you → `haydn:prevent`.
 - An [operator command](references/cli.md#operator-only-commands): never run it, answer it or pipe input into it. Show it once, say why, and wait.
 
@@ -48,7 +48,7 @@ Trigger → the skill to load before acting.
 
 - Never call a candidate passing without naming its tree and command or receipt.
 - Never sleep or poll; `check` waits, and `continue` or `status` resume.
-- A refusal or a coverage gap is a fact to report, not a gap to fill.
+- A refusal or coverage gap is a fact to report.
 
 ## Report
 

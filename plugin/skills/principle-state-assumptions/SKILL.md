@@ -8,7 +8,7 @@ user-invocable: false
 
 When a request admits more than one reading, name the readings before you edit. When the choice is reversible, take the reading the code, tests and documents support best, record it with `haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"` (a Haydn command), and go on. Never ask the user about a reversible choice. Push back when a simpler way gives the same result.
 
-Only operator-authority actions stop for the user: waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes.
+Never block on the human while the next action is yours. Only operator-authority actions stop for the user: waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes.
 
 **Why:** an unstated reading is the most expensive mistake, because all the work after it is built on it. A recorded assumption shows which reading you took, so the user can overturn it without the work having waited for them.
 

@@ -63,6 +63,7 @@ prevent                          = { type = "technique" }
 recall                           = { type = "technique" }
 reflect                          = { type = "technique" }
 parallel                         = { type = "technique" }
+autonomy                         = { type = "technique" }
 arena                            = { type = "technique" }
 ship                             = { type = "technique" }
 environment                      = { type = "technique" }
