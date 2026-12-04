@@ -124,6 +124,11 @@
   "catch me up on this project",
   "where did I leave off"
  ],
+ "autonomy": [
+  "I'm going away, keep working until it's done",
+  "don't stop until it passes",
+  "this will run for hours; keep going without me"
+ ],
  "parallel": [
   "work these three tickets in parallel",
   "split this into slices and run them unattended",
