@@ -43,3 +43,4 @@ Never run, answer or pipe input into an operator command (`approve`, `revise-sco
 - The answer or candidate first, then each fact with the output, receipt or `path:line` behind it.
 - Each principle or technique skill that changed a decision, and what it changed; cite only skills loaded this session.
 - What is unverified, with the check that would settle it.
+- A self-audit file for `scripts/haydn handoff --audit FILE`: `asked`, `done`, `verified` (claim and receipt id), `unverified`, `skipped`; Haydn moves any claim without a passing receipt of the run to `unverified`.

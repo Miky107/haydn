@@ -38,7 +38,7 @@ Contents: [output size](#output-size) · [read-only facts](#read-only-facts) · 
 | Which contract, commands, and input schemas does this build support? | `version --json`, then `schema NAME` for `review`, `coordinator-request`, or `policy` |
 | What will a read command print? | `schema NAME` for `discover-output`, `receipt-verify-output`, `generated-output`, or `validate-review-output` |
 | Are a review's cited locations real? | `validate-review --repo . --base TREE_ID --candidate TREE_ID < review.json` |
-| What is the state of a run for a candidate? | `handoff --repo . --run RUN_UUID --subject TREE_ID [--store PATH]` |
+| What is the state of a run for a candidate? | `handoff --repo . --run RUN_UUID --subject TREE_ID [--store PATH] [--audit FILE]` |
 | Is a portable receipt intact, signed by a trusted key, and is its candidate still current? | `receipt verify FILE [--repo PATH] [--allowed-signers FILE]`, needs no store; see [receipts](receipts.md) |
 | What has a run spent, and which deadlines hold? | `budget --run RUN_UUID [--store PATH]` |
 | How do a run's design experiments compare? | `experiments --run RUN_UUID [--store PATH]` |
@@ -99,6 +99,8 @@ The hook scans what leaves the machine through a path it sees, with or without a
 | Did the candidate break a case under matched conditions? | `attribute [--store PATH] --run RUN_UUID --case NAME [--verifier ID] [--candidate TREE_ID]` |
 | Keep the input that made a case fail | `keep-input [--store PATH] --run RUN_UUID --revision REV --attempt ATTEMPT_UUID --case NAME --input FILE --kind concrete\|seed\|replay_token\|reference --generator NAME [--minimized-from sha256:HEX]` |
 | Draft a PR comment, issue comment or ticket update for the operator to approve | `external draft [--store PATH] --run RUN_UUID --revision REV --request-id UUID --target pr_comment\|issue_comment\|ticket_update --target-ref REF [--body-file FILE] [--change N --thread KEY --reply fixed\|disputed --evidence COMMIT\|receipt:ATTEMPT\|path:line]` |
+| Keep the input that made a case fail | `keep-input [--store PATH] --run RUN_UUID --revision REV --attempt ATTEMPT_UUID --case NAME --input FILE --kind concrete\|seed\|replay_token\|reference --generator NAME [--minimized-from sha256:HEX] [--reduce --reduced-to FILE]` |
+| Draft a PR comment, issue comment or ticket update for the operator to approve | `external draft [--store PATH] --run RUN_UUID --revision REV --request-id UUID --target pr_comment\|issue_comment\|ticket_update --target-ref REF [--body-file FILE]` |
 | Record where you published an approved draft | `external record-published [--store PATH] --run RUN_UUID --draft DRAFT_UUID --request-id UUID --body-file FILE --url URL` |
 | What do a pull request's head, checks, base checks and open threads show? Records nothing | `change status [--repo PATH] --change OWNER/REPO#N` |
 | Which pull requests of a stack can merge in order, and what holds each | `change stack [--repo PATH] --change BOTTOM --change NEXT...` |
@@ -237,6 +239,15 @@ The plugin installs host hooks that run `hook stop`, `hook pre-tool-use` and, wh
 At session start the hook also says what is open: the one run bound to this checkout and branch, with its next action, to continue; otherwise the open runs, for the user to choose; or, in a repository that declares verifiers and has no open run, that a task that changes files starts one. A run is bound only on a branch other than the default one.
 
 The root `[output]` table sets `budget_bytes` (512 to 1048576, default 4096: a document larger than this is also kept by digest) and `verifier_tail_lines` (1 to 1000, default 40: the lines of a verifier's output `check` shows). The root `[handoff]` table sets `after_compactions` and `after_attempts`. The session-start hook records each context compaction against the active run; one the host reports twice within five seconds counts once. Once either count reaches its limit, `status` reports `handoff` (`reason`, `count`, `limit`, and the `haydn handoff` `argv` once the run has an attempt) and the session-start hook adds the same advice to the session's context: run the handoff and continue in a fresh session from its packet.
+
+Small checks at the edges of delivery (ADR 0102):
+
+- `[delivery] debug_tag` (default `[DEBUG-`): delivery refuses while a line the change adds holds the tag, an id and `]`, naming each file and line.
+- `keep-input --reduce --reduced-to FILE` runs delta debugging over the input's lines within `[reduce] max_runs` (default 64) and writes the smallest input on which the same case still fails; `budget_exhausted` and `stopped` say when it ended early.
+- `handoff --audit FILE` returns the worker's self-audit checked against the run: a `verified` claim without a passing receipt of the run moves to `unverified`, and an open criterion nobody listed is added there.
+- A comparison of numbers (`measure`, `attribute`, the arena, an experiment with a `key`) carries a key of budget, environment, evaluator and model; a mismatch reads `not comparable: FIELDS differ`.
+- An arena tie on every criterion and key metric goes to the arm with fewer net added lines; `tiebreak` says so.
+- `[latency]` (`fast_seconds` 10, `medium_seconds` 120, `pins = { VERIFIER = "fast" }`) tiers each verifier by the median duration of its receipts; `status` lists `verifiers` with `measured` or `pinned`, and `next_action.quick` the fast ones.
 
 ## Identities
 
