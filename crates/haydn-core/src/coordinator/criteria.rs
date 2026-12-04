@@ -212,7 +212,7 @@ pub(super) fn add_repro(
 
 /// The run's open criteria as the packet of an interrogation states them:
 /// identifier, statement and what proves each.
-pub(super) fn open_statements(run: &Run) -> Vec<(String, String, Proof)> {
+pub(super) fn open_proofs(run: &Run) -> Vec<(String, String, Proof)> {
     run.criteria
         .iter()
         .filter(|criterion| criterion.dropped.is_none())
@@ -388,7 +388,7 @@ pub(super) fn verifiers(run: &Run) -> Vec<&str> {
         .filter(|criterion| criterion.dropped.is_none())
         .filter_map(|criterion| match &criterion.proof {
             Proof::Check { verifier, .. } => Some(verifier.as_str()),
-            Proof::Attestation { .. } | Proof::Comparison { .. } => None,
+            Proof::Attestation { .. } | Proof::Comparison { .. } | Proof::Repro { .. } => None,
         })
         .collect();
     found.sort_unstable();

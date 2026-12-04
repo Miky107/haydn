@@ -109,7 +109,7 @@ pub use graph::{
 };
 pub use hook::{HookEvent, HookVerdict, hook};
 pub use interrogation::{
-    Claim, Interrogated, Judgment, Observed, PlanItem, Stage, Submission, drop_claim,
+    Claim, Interrogated, Judgment, PlanItem, Replay, Stage, Submission, drop_claim,
     interrogation_status, judge_packet, prepare_interrogation, record_submission, record_verdicts,
     reproduction_plan, settle_reproduction, verification_plan,
 };

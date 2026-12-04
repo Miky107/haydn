@@ -2268,7 +2268,7 @@ fn repro_tree(checkout: &Path, original: &str, onto: &str, patch: Option<&str>) 
 
 /// How one rerun ended.
 enum Rerun {
-    Settled(coordinator::Observed),
+    Settled(coordinator::Replay),
     /// The rerun could not be made on this candidate.
     Unusable(String),
     /// The rerun is waiting for a runner or has not finished.

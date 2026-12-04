@@ -276,7 +276,7 @@ pub struct Interrogated {
     clearance: Option<Clearance>,
     /// The reruns the command made, in order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    reruns: Vec<Observed>,
+    reruns: Vec<Replay>,
     /// Why a rerun could not run, when none could: no runner, or a run that
     /// has not finished.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -292,7 +292,7 @@ impl Interrogated {
     }
 
     /// Add what a command's reruns showed, and why any could not run.
-    pub fn with_reruns(mut self, reruns: Vec<Observed>, waiting: Option<String>) -> Self {
+    pub fn with_reruns(mut self, reruns: Vec<Replay>, waiting: Option<String>) -> Self {
         self.reruns = reruns;
         self.waiting = waiting;
         self
@@ -355,7 +355,7 @@ pub struct PlanItem {
 
 /// What a settled rerun showed.
 #[derive(Serialize, JsonSchema)]
-pub struct Observed {
+pub struct Replay {
     schema_version: u32,
     finding_id: String,
     /// `reproduced`, `not_reproduced`, `passes` or `fails`.
@@ -428,7 +428,7 @@ fn run_criteria(run: &Run) -> Vec<PacketCriterion> {
                 proof: None,
             })
     });
-    criteria::open_statements(run)
+    criteria::open_proofs(run)
         .into_iter()
         .map(|(id, statement, proof)| PacketCriterion {
             id,
@@ -982,7 +982,7 @@ pub fn settle_reproduction(
     finding_id: &str,
     attempt_id: &str,
     for_subject: Option<&str>,
-) -> Result<Observed> {
+) -> Result<Replay> {
     open_store(context)?;
     let tx = context.store.begin()?;
     let mut run = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
@@ -998,7 +998,7 @@ pub fn settle_reproduction(
     let observed = match for_subject {
         None => {
             if !matches!(claimed.reproduction, Reproduction::Pending) {
-                return Ok(Observed {
+                return Ok(Replay {
                     schema_version: 1,
                     finding_id: finding_id.to_owned(),
                     observation: if matches!(claimed.reproduction, Reproduction::Reproduced { .. })
@@ -1066,7 +1066,7 @@ pub fn settle_reproduction(
         "interrogation_rerun_settled",
     )?;
     tx.commit()?;
-    Ok(Observed {
+    Ok(Replay {
         schema_version: 1,
         finding_id: finding_id.to_owned(),
         observation: observed.0,
@@ -1080,7 +1080,7 @@ pub fn drop_claim(
     run_id: &str,
     finding_id: &str,
     reason: String,
-) -> Result<Observed> {
+) -> Result<Replay> {
     open_store(context)?;
     let tx = context.store.begin()?;
     let mut run = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
@@ -1103,7 +1103,7 @@ pub fn drop_claim(
         )?;
         tx.commit()?;
     }
-    Ok(Observed {
+    Ok(Replay {
         schema_version: 1,
         finding_id: finding_id.to_owned(),
         observation: "not_reproduced",
