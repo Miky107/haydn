@@ -1,7 +1,0 @@
-# The verification environment for Haydn's own checks: CI's Python 3.12
-# (.github/workflows/ci.yml) with the tools install.sh uses to fetch and
-# unpack a release (curl, tar, sha256sum).
-FROM python:3.12-slim-bookworm
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
