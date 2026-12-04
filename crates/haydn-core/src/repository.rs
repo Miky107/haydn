@@ -1207,6 +1207,13 @@ impl Binding {
         }
         if let Some(lever) = &self.lever {
             lever.validate(&self.id)?;
+            if !lever.properties.is_empty() && self.report.is_none() {
+                return Err(format!(
+                    "verifier {} declares lever properties but no `report = {{ format = ... }}`: its report, in JUnit, SARIF or metrics, is where each property gets a status; add it in [[verifications]] of {POLICY}",
+                    self.id
+                )
+                .into());
+            }
         }
         if let Some(report) = &self.report {
             let mut seen = BTreeSet::new();

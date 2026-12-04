@@ -64,10 +64,19 @@ pub struct Binding {
     /// A driver's feature: required for `driver`, refused for the others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feature: Option<Feature>,
+    /// A formal lever's declared properties (ADR 0087): the names its
+    /// report gives a status to. Only `formal` carries them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<String>,
+    /// The name under which a formal lever prints its chart between the
+    /// evidence markers, for the person who decides. Only `formal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chart: Option<String>,
 }
 
 const FIELD: usize = 1000;
 const COVERS: usize = 64;
+const PROPERTIES: usize = 32;
 
 impl Binding {
     /// Why this declaration is unusable, naming the field to fix.
@@ -93,6 +102,7 @@ impl Binding {
                 .into());
             }
         }
+        self.validate_formal(verifier)?;
         match (&self.kind, &self.feature) {
             (Kind::Driver, None) => Err(format!(
                 "lever of {verifier} is a driver and needs `feature = {{ reach, drive, expect }}`: the feature map entry its evidence is judged against"
@@ -124,6 +134,47 @@ impl Binding {
         }
     }
 
+    fn validate_formal(&self, verifier: &str) -> Result<()> {
+        if self.kind != Kind::Formal {
+            if !self.properties.is_empty() || self.chart.is_some() {
+                return Err(format!(
+                    "lever of {verifier} declares `properties` or a `chart`, which only a `formal` lever carries; remove them or set kind = \"formal\""
+                )
+                .into());
+            }
+            return Ok(());
+        }
+        if self.properties.len() > PROPERTIES {
+            return Err(
+                format!("lever of {verifier} declares at most {PROPERTIES} properties").into(),
+            );
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for name in &self.properties {
+            if !valid_name(name) {
+                return Err(format!(
+                    "lever of {verifier} declares property `{name}`; a name is 1 to 64 letters, digits, '.', '-' and '_', and does not start with '.'"
+                )
+                .into());
+            }
+            if !seen.insert(name) {
+                return Err(format!(
+                    "lever of {verifier} lists property `{name}` twice; remove one"
+                )
+                .into());
+            }
+        }
+        if let Some(chart) = &self.chart
+            && (!valid_name(chart) || chart.ends_with(COUNTEREXAMPLE))
+        {
+            return Err(format!(
+                "lever of {verifier} names its chart `{chart}`; a name is 1 to 64 letters, digits, '.', '-' and '_', and does not end in `{COUNTEREXAMPLE}`"
+            )
+            .into());
+        }
+        Ok(())
+    }
+
     /// Whether this lever's verdict comes from judging captured evidence.
     pub fn judged(&self) -> bool {
         self.feature.is_some()
@@ -152,17 +203,44 @@ impl Binding {
         for (path, object) in &covered {
             text.push_str(&format!("{path}={object}\n"));
         }
+        // The covered code alone, without the lever's own files: a change to
+        // this digest is a change to what the model abstracts.
+        let mut code = String::new();
+        for (path, object) in covered.iter().filter(|(path, _)| !matches(&own, path)) {
+            code.push_str(&format!("{path}={object}\n"));
+        }
         Coverage {
             digest: format!("{:x}", Sha256::digest(text.as_bytes())),
+            code: format!("{:x}", Sha256::digest(code.as_bytes())),
             files,
         }
     }
+}
+
+/// The suffix of the evidence name under which a formal lever prints the
+/// counterexample of one broken property: `PROPERTY.counterexample`.
+pub const COUNTEREXAMPLE: &str = ".counterexample";
+
+/// The evidence name of `property`'s counterexample.
+pub fn counterexample_name(property: &str) -> String {
+    format!("{property}{COUNTEREXAMPLE}")
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
 /// The covered files of a tree, as one digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Coverage {
     pub digest: String,
+    /// The digest of the covered paths without the lever's own files.
+    pub code: String,
     pub files: usize,
 }
 
@@ -276,6 +354,8 @@ mod tests {
             kind: Kind::Check,
             covers: covers.iter().map(|c| (*c).to_owned()).collect(),
             feature: None,
+            properties: Vec::new(),
+            chart: None,
         }
     }
 
@@ -358,6 +438,55 @@ mod tests {
                 .to_string()
                 .contains("driver")
         );
+    }
+
+    #[test]
+    fn the_code_digest_ignores_the_levers_own_files() {
+        let lever = lever(&["src/**"]);
+        let own = ".haydn/levers/v/model.tla";
+        let before = lever.coverage("v", &[entry("src/a", "1"), entry(own, "1")]);
+        let model_edit = lever.coverage("v", &[entry("src/a", "1"), entry(own, "2")]);
+        let code_edit = lever.coverage("v", &[entry("src/a", "2"), entry(own, "1")]);
+        assert_eq!(before.code, model_edit.code);
+        assert_ne!(before.digest, model_edit.digest);
+        assert_ne!(before.code, code_edit.code);
+    }
+
+    #[test]
+    fn only_a_formal_lever_declares_properties_and_a_chart() {
+        let mut formal = lever(&["src"]);
+        formal.kind = Kind::Formal;
+        formal.properties = vec!["no-lost-update".into(), "retry.terminates".into()];
+        formal.chart = Some("states.mmd".into());
+        formal.validate("m").unwrap();
+        let mut check = lever(&["src"]);
+        check.properties = vec!["x".into()];
+        assert!(
+            check
+                .validate("c")
+                .unwrap_err()
+                .to_string()
+                .contains("formal")
+        );
+        check.properties.clear();
+        check.chart = Some("c.mmd".into());
+        assert!(check.validate("c").is_err());
+    }
+
+    #[test]
+    fn a_property_name_is_safe_unique_and_distinct_from_the_chart() {
+        let mut formal = lever(&["src"]);
+        formal.kind = Kind::Formal;
+        for bad in ["", ".hidden", "has space", "a/b"] {
+            formal.properties = vec![bad.into()];
+            assert!(formal.validate("m").is_err(), "{bad:?}");
+        }
+        formal.properties = vec!["a".into(), "a".into()];
+        assert!(formal.validate("m").is_err());
+        formal.properties = vec!["a".into()];
+        formal.chart = Some("a.counterexample".into());
+        assert!(formal.validate("m").is_err());
+        assert_eq!(counterexample_name("a"), "a.counterexample");
     }
 
     #[test]
