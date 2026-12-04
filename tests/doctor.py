@@ -31,7 +31,12 @@ class DoctorTests(unittest.TestCase):
     def commit(self, files):
         tree = self.fixture.tree(files)
         person = "Fixture <fixture@example.invalid> 0 +0000"
-        body = f"tree {tree}\nauthor {person}\ncommitter {person}\n\nfixture\n"
+        # Each commit descends from the last, so the repository keeps the one root that names its home.
+        try:
+            parent = f"parent {self.fixture.git('rev-parse', '--verify', '-q', 'HEAD')}\n"
+        except subprocess.CalledProcessError:
+            parent = ""
+        body = f"tree {tree}\n{parent}author {person}\ncommitter {person}\n\nfixture\n"
         commit = subprocess.run(
             ["/usr/bin/git", "-C", self.fixture.repo, "hash-object", "-t", "commit", "-w", "--stdin"],
             input=body, text=True, capture_output=True, check=True,
