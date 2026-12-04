@@ -183,7 +183,7 @@ pub fn add(
         return Err("a note's id cannot be blank".into());
     }
     if note.kind == Kind::Lesson && !note.locus.is_empty() {
-        return Err("a lesson is tied to no file; write it without --locus, or as a decision, trap or correction".into());
+        return Err("a lesson is tied to no file; write it without --path (--locus), or as a decision, trap or correction".into());
     }
     for path in &note.locus {
         validate_path(path)?;
