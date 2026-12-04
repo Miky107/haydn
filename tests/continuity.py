@@ -368,7 +368,8 @@ class AutomaticTests(ContinuityCase):
         self.fixture.cli("start", "--store", self.fixture.store)
         (self.fixture.repo / "app.sh").write_text("limit = 10\nready = true\n", encoding="utf-8")
         report = json.loads(self.fixture.cli(
-            "mutants", "--store", self.fixture.store, "unit", env=self.env).stdout)
+            "mutants", "--store", self.fixture.store, "--path", "app.sh", "unit",
+            env=self.env).stdout)
         self.assertEqual([m["after"] for m in report["survived"]], ["ready = false"], report)
         self.assertEqual(report["candidate_check"]["attempt"]["outcome"], "command_succeeded")
         status = json.loads(self.fixture.cli("status", "--store", self.fixture.store).stdout)
