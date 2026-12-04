@@ -208,6 +208,28 @@ pub fn repeats(existing: &str, label: &str, text: &str, paths: &[String]) -> Res
         .collect())
 }
 
+/// A correction as a notes file holds it: what reflection reads (ADR 0088).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Correction {
+    pub id: String,
+    pub text: String,
+    pub paths: Vec<String>,
+}
+
+/// The corrections of the notes file `label`, in file order.
+pub fn correction_texts(text: &str, label: &str) -> Result<Vec<Correction>> {
+    Ok(parse(text, label)?
+        .note
+        .into_iter()
+        .filter(|note| note.kind == Some(Kind::Correction))
+        .map(|note| Correction {
+            id: note.id,
+            text: note.text,
+            paths: note.paths,
+        })
+        .collect())
+}
+
 fn related(file: &File, paths: &[String]) -> Vec<String> {
     file.note
         .iter()
