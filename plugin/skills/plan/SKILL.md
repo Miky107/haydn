@@ -11,6 +11,7 @@ Produce an answer, a design or tickets that rest on what the repository and its 
 
 Trigger → the skill to load before acting.
 
+- Research first, before any action: PRs, history, comments, docs, the web; record each finding with `scripts/haydn log --kind finding "TEXT" --source SRC` → `haydn:principle-research-first`.
 - A reversible choice, including how to read the request: make it and record it with `scripts/haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"`; never ask. Only waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes stop for the user.
 - How code works or where something happens → `haydn:how`.
 - Why code is the way it is, or why it behaves so → `haydn:why`. A runtime value is observed with a debugger in batch mode, a logpoint or a test, never deduced.
@@ -64,4 +65,4 @@ Read the leaf skill before applying a principle; apply the one that can change a
 
 ## Subagents
 
-Every subagent for a Haydn step is a `haydn-*` role (investigator, designer, implementer, adversary, evaluator, reviewer), never a general-purpose one. Its bar is the run's or its assignment's recorded criteria; a prompt cannot lower it. Give it the commit, the question or slice, its paths and the return it owes; it loads `haydn:worker` first. Without subagents, perform the role yourself and say that independence is missing.
+Every subagent for a Haydn step is a `haydn-*` role (investigator, designer, implementer, adversary, evaluator, reviewer), never a general-purpose one. Its bar is the recorded criteria; a prompt cannot lower it. Give it the commit, the question or slice, its paths and the return it owes; it loads `haydn:worker` first. Without subagents, perform the role yourself and say that independence is missing.

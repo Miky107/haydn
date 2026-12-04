@@ -5,12 +5,13 @@ description: Entry point for changing code with evidence: routes each change to 
 
 # Build and fix
 
-Make the smallest change that meets every criterion, and prove it. `scripts/haydn` is in this skill's directory; where it cannot run, do the step with your own tools and mark that evidence unrecorded.
+Make the smallest change that meets every criterion, and prove it. `scripts/haydn` is in this skill's directory; where it cannot run, do the step yourself and mark the evidence unrecorded.
 
 ## Non-negotiables
 
 Trigger → the skill to load before acting.
 
+- Research first, before any action: PRs, history, comments, docs, the web; record each finding with `scripts/haydn log --kind finding "TEXT" --source SRC` → `haydn:principle-research-first`.
 - A reversible choice, including how to read the request: make it and record it with `scripts/haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"`; never ask. Only waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes stop for the user.
 - The bar is the recorded criteria (`scripts/haydn status`), never the kickoff text. With none stated, every touched unit ends at or under its bar, or strictly better than on base, by checks with declared reports.
 - Before the first edit: a task branch, `scripts/haydn start --kind KIND` unless a run is open, every criterion recorded → `haydn:red-green`.
@@ -40,7 +41,7 @@ Its steps are guidance, never copied. Runs and delivery: `haydn:haydn`.
 
 ## Principles
 
-Read the leaf skill before applying a principle; apply the one that can change a decision. A repository rule always wins.
+Read a principle's skill before applying it; apply the one that can change a decision. A repository rule always wins.
 
 - `haydn:principle-state-assumptions`: a request read two ways.
 - `haydn:principle-subtract-first`: before adding code.
@@ -57,8 +58,6 @@ Read the leaf skill before applying a principle; apply the one that can change a
 - `haydn:principle-never-weaken-checks`: a check loosened.
 - `haydn:principle-explain-the-number`: quoting a measurement.
 - `haydn:principle-unknown-is-a-result`: what is unverified.
-- `haydn:principle-research-first`: choosing an approach.
-- `haydn:principle-new-fact-per-attempt`: two failed fixes, one premise.
 - `haydn:principle-fix-at-the-boundary`: a recurring mistake.
 
 ## Report

@@ -5,12 +5,13 @@ description: Operates the haydn CLI: runs, recorded checks, criteria, receipts, 
 
 # Operate Haydn
 
-`scripts/haydn` here records facts and holds delivery until evidence exists. Every command prints one JSON document. Keep going while the next action is yours; in `next_action`, `haydn` means this skill's `scripts/haydn`.
+`scripts/haydn` here holds delivery until evidence exists. Keep going while the next action is yours; in `next_action`, `haydn` means this skill's `scripts/haydn`.
 
 ## Non-negotiables
 
 Trigger → the skill to load before acting.
 
+- Research first, before any action: PRs, history, comments, docs, the web; record each finding with `scripts/haydn log --kind finding "TEXT" --source SRC` → `haydn:principle-research-first`.
 - The session start, a run or "continue" → `haydn:recall`. Never ask for a run ID, never pick a run by recency.
 - A task changes files and no run is open: on the default branch `git switch -c task/NAME`, then `scripts/haydn start --kind KIND` before the first edit, and record every criterion → `haydn:red-green`.
 - A claim that a check, test or coverage passed cites a recorded `scripts/haydn check VERIFIER` receipt on the named tree → `haydn:measure`.
@@ -41,11 +42,11 @@ Trigger → the skill to load before acting.
 1. `scripts/haydn start --kind KIND`, `--scope PATH` per path it may change.
 2. `scripts/haydn criterion add --id ID --check VERIFIER "behavior"` for each criterion, `--attest WHO` for what no check settles, `--existing` when it already holds; `scripts/haydn criterion import TICKET.md` from a ticket.
 3. `scripts/haydn check VERIFIER` runs a declared verifier on the working copy. Without one, `scripts/haydn discover --repo . --policy-ref HEAD` finds the documented command: `scripts/haydn check NAME --source FILE -- COMMAND ARGS`.
-4. Follow `next_action`: `verified` means no delivery is declared; otherwise [deliver](references/deliver.md). With a container runtime, `check` and `continue` approve, launch and record by themselves.
+4. Follow `next_action`: `verified` means no delivery is declared; otherwise [deliver](references/deliver.md).
 
 ## Always
 
-- Never call a candidate passing without naming the tree and command, or the receipt.
+- Never call a candidate passing without naming its tree and command or receipt.
 - Never sleep or poll; `check` waits, and `continue` or `status` resume.
 - A refusal or a coverage gap is a fact to report, not a gap to fill.
 

@@ -11,6 +11,7 @@ Review a candidate: a finding names an exact location, the condition that trigge
 
 Trigger → the skill to load before acting.
 
+- Research first, before any action: PRs, history, comments, docs, the web; record each finding with `scripts/haydn log --kind finding "TEXT" --source SRC` → `haydn:principle-research-first`.
 - The bar is the run's recorded criteria (`scripts/haydn status`); with none, a touched unit that ends above its bar and no better than on base, by checks with declared reports, is a finding.
 - Tests, snapshots, expected outputs, CI or lint settings changed → `haydn:principle-never-weaken-checks`; read their diff before anything else.
 - A finding is only suspected: prove it with `scripts/haydn check VERIFIER --probe-file LOCAL=PATH`, or report it as a hypothesis → `haydn:interrogate`.
@@ -64,4 +65,4 @@ Read the leaf skill before applying a principle; apply the one that can change a
 
 ## Subagents
 
-Every subagent for a Haydn step is a `haydn-*` role (investigator, designer, implementer, adversary, evaluator, reviewer), never a general-purpose one. Its bar is the run's or its assignment's recorded criteria; a prompt cannot lower it. Give it the commit, the question or slice, its paths and the return it owes; it loads `haydn:worker` first. Without subagents, perform the role yourself and say that independence is missing.
+Every subagent for a Haydn step is a `haydn-*` role (investigator, designer, implementer, adversary, evaluator, reviewer), never a general-purpose one. Its bar is the recorded criteria; a prompt cannot lower it. Give it the commit, the question or slice, its paths and the return it owes; it loads `haydn:worker` first. Without subagents, perform the role yourself and say that independence is missing.

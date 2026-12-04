@@ -65,6 +65,12 @@ Delivery waits for every criterion of a run. `criterion add --id ID (--check VER
 
 A policy changes the oneliner limit in the home's `policy.toml`: `[work_kinds]` with `oneliner_max_files` and `oneliner_max_lines`. Note what you observe with `scripts/haydn log "text"`, and a choice you made without asking with `scripts/haydn log --kind decision "choice" --because "reason" --instead "alternative"`.
 
+## Research first, and lessons that become structure
+
+`scripts/haydn log --kind finding "TEXT" --source SRC` records what you found before acting; SRC is a pull request (`owner/repo#N`), a commit, a URL or `path:line`. A commit and a line must exist in the repository, and a URL or pull request reference is kept as given. For a bugfix, feature, refactor or perf run, the first edit without a finding that has a source is reminded, and delivery needs one recorded before the run's first edit (`kind:research`: `research_missing`, `research_after_edit`). A oneliner is exempt. `report` lists the findings with their sources first, under Researched.
+
+A correction that says again what an earlier one said about the same paths is the second occurrence: the next edit is reminded to apply `haydn:prevent`. `check VERIFIER --fault-from COMMIT [--revert]` qualifies a check on a real past mistake (the commit's diff, or with `--revert` the inverse of the fix) and records the commit. The project's rules are `[[rules]]` entries of the policy (`text`, `level` of `architecture`, `type`, `lint`, `test` or `doc`, `check`, `qualification`); `rules list` shows them, flags the doc-only ones, and `rules add "text" --level L --check VERIFIER` proposes one in the run, printing the entry the operator adopts with `revise-policy`. When a correction restates a doc-only rule, delivery waits for that rule at an enforced level with a current qualification (`rule:ID`: `rule_not_raised`, `rule_unqualified`) unless the operator waives it with `criterion waive --rule ID --reason WHY [--expires YYYY-MM-DD]`. `criterion waive --verifier V --debt D` takes `--expires` too; a waiver that ends holds delivery again, and `report` lists the ones ending or ended.
+
 ## Budgets and deadlines
 
 Add `budgets` and `deadlines` to the open input only when the user or task states the limits. Policy `[[budgets]]` apply to every run and cannot be redeclared. Use `schema coordinator-request` for the field shapes.
