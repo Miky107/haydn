@@ -178,6 +178,8 @@ pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
         "independent_review" => Some(GateClass::Review),
         "external_approvals" | "external_checks" => Some(GateClass::ExternalApprovals),
         "delivery_policy" | "target" | "policy" | "task_revision" => None,
+        // A recorded decision settles a design hold, not a mode.
+        _ if requirement.starts_with("design:") => None,
         _ if requirement.starts_with("finding:") => Some(GateClass::Findings),
         _ if requirement.starts_with("criterion:")
             || requirement.starts_with("kind:")
@@ -312,6 +314,23 @@ pub(super) fn delivery_evidence_held(
         evidence.block(requirement, reason);
     }
     evidence.apply_gates(run);
+    if run.delivery_policy.is_some()
+        && let Ok(repository) = repository_for_run(repositories, run)
+    {
+        let undecided =
+            super::signals::size_blockers(records, repository.as_ref(), run, &evidence.subject)?;
+        if !undecided.is_empty() {
+            for (requirement, reason, hint) in undecided {
+                evidence.blockers.push(DeliveryBlocker {
+                    requirement,
+                    reason,
+                    hint,
+                    isolation: None,
+                });
+            }
+            evidence.apply_gates(run);
+        }
+    }
     let held = super::report_gate::ratchet(records, run, &evidence.subject)?;
     if !unresolved.is_empty() {
         for (requirement, reason, hint) in unresolved {

@@ -50,6 +50,7 @@ mod scope;
 mod scope_review;
 mod session;
 mod shell;
+mod signals;
 mod standing;
 mod status;
 mod task;
@@ -177,6 +178,7 @@ pub use runs::{
 pub use scope::revise_scope;
 use scope::{ScopeRevision, apply_scope_change, in_scope, scope_exclusions};
 pub use scope_review::{ChangeGroup, GroupingRequest, ScopeReviewPacket, scope_review};
+pub use signals::{signals_for_run, signals_standalone};
 use standing::StandingApproval;
 pub use standing::{Revocation, revoke_standing};
 pub use status::{NextAction, StatusReport, status};
@@ -290,6 +292,9 @@ struct Run {
     /// against; never stored.
     #[serde(skip)]
     as_of_ms: std::cell::Cell<Option<u64>>,
+    /// What `[design]` sets for the signals and the taste judge when the run opened or its policy last changed.
+    #[serde(default, skip_serializing_if = "crate::signals::Policy::is_default")]
+    design: crate::signals::Policy,
     /// Each report verifier's comparison with its base, newest last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     report_gates: Vec<report_gate::ReportGate>,
@@ -1334,6 +1339,7 @@ fn submit(
                 rule_proposals: Vec::new(),
                 rule_waivers: Vec::new(),
                 as_of_ms: std::cell::Cell::new(None),
+                design: discovery.design,
                 report_gates: Vec::new(),
                 lever_gates: Vec::new(),
                 playbooks,

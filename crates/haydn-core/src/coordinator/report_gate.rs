@@ -256,7 +256,7 @@ fn waived(run: &Run, verifier: &str, debt: &Debt) -> bool {
 }
 
 /// The latest finished attempt of `verifier` on `subject`.
-fn candidate<'a>(run: &'a Run, verifier: &str, subject: &str) -> Option<&'a Attempt> {
+pub(super) fn candidate<'a>(run: &'a Run, verifier: &str, subject: &str) -> Option<&'a Attempt> {
     run.attempts.iter().rev().find(|attempt| {
         attempt.binding.id == verifier
             && attempt.binding.report.is_some()
@@ -279,7 +279,7 @@ pub(super) fn base_of<'a>(run: &'a Run, binding: &Binding) -> Option<&'a Attempt
 }
 
 /// What the verifier printed, when it printed all of it.
-fn report_text(attempt: &Attempt) -> std::result::Result<&str, String> {
+pub(super) fn report_text(attempt: &Attempt) -> std::result::Result<&str, String> {
     let receipt = attempt
         .receipt
         .as_ref()

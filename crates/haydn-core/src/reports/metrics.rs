@@ -160,6 +160,24 @@ pub fn parse(text: &str) -> Result<Report> {
     })
 }
 
+impl Report {
+    /// Every unit's score named `name`, by the unit's label
+    /// (`path::symbol::path`); a unit without that score is left out.
+    pub fn scores_named(&self, name: &str) -> BTreeMap<String, f64> {
+        self.units
+            .iter()
+            .filter_map(|(unit, measured)| {
+                measured.scores.get(name).map(|score| (label(unit), *score))
+            })
+            .collect()
+    }
+
+    /// How many units the report measures.
+    pub fn unit_count(&self) -> usize {
+        self.units.len()
+    }
+}
+
 fn label(unit: &Unit) -> String {
     format!("{}::{}", unit.path, unit.symbol.join("::"))
 }

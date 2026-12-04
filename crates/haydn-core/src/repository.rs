@@ -318,6 +318,8 @@ struct Bindings {
     report: Option<ReportPolicy>,
     /// `[work_kinds]`: what a `oneliner` may change (ADR 0072).
     work_kinds: Option<kinds::Limits>,
+    /// `[design]`: the thresholds of the design signals and the taste judge (ADR 0082).
+    design: Option<crate::signals::Policy>,
     /// `[[rules]]`: the project's table of rules, each with how it is
     /// enforced (ADR 0080).
     #[serde(default)]
@@ -422,6 +424,7 @@ fn discover_tree(
         work_kind_limits: kinds::Limits::default(),
         rules: Vec::new(),
         playbooks: crate::playbook::Policy::default(),
+        design: crate::signals::Policy::default(),
         verification: None,
         gates: GateModes::default(),
         hooks: HookPolicy::default(),
@@ -648,6 +651,12 @@ fn merge_policies(
             if let Some(report) = bindings.report {
                 match reports::Bars::new(report.bars) {
                     Ok(bars) => discovery.report_bars = bars,
+                    Err(error) => discovery.diagnostics.push(format!("{source}: {error}")),
+                }
+            }
+            if let Some(design) = bindings.design {
+                match design.validate() {
+                    Ok(()) => discovery.design = design,
                     Err(error) => discovery.diagnostics.push(format!("{source}: {error}")),
                 }
             }
@@ -1057,6 +1066,9 @@ pub struct RepositoryPolicy {
     /// What `[playbooks]` lets a project playbook change; nothing when unset.
     #[serde(skip_serializing_if = "crate::playbook::Policy::is_default")]
     pub playbooks: crate::playbook::Policy,
+    /// What `[design]` sets for the signals and the taste judge; the defaults when unset.
+    #[serde(skip_serializing_if = "crate::signals::Policy::is_default")]
+    pub design: crate::signals::Policy,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verification: Option<VerificationPolicy>,
     /// Gate modes after nested files tightened the root's.

@@ -579,6 +579,12 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
         return Ok(out);
     };
     let short = |tree: &str| tree.chars().take(12).collect::<String>();
+    out.push_str(&super::signals::section(
+        records.as_ref(),
+        context.repositories,
+        &run,
+        &subject,
+    ));
     out.push_str(&super::report_gate::improved_text(&run, &subject));
     let levers = super::lever_gate::report_text(&run, &subject);
     if !levers.is_empty() {
