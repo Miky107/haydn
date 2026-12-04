@@ -712,7 +712,7 @@ pub fn variant_tree(directory: &Path, tree: &str, path: &str, bytes: &[u8]) -> R
     let entry = format!("{mode},{blob},{path}");
     git_with(
         &root,
-        &["update-index", "--cacheinfo", &entry],
+        &["update-index", "--add", "--cacheinfo", &entry],
         &environment,
         None,
         4096,
@@ -898,6 +898,37 @@ mod tests {
         assert_eq!(
             wide,
             "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"
+        );
+    }
+
+    #[test]
+    fn a_variant_adds_a_new_file_and_replaces_an_existing_one() {
+        let scratch = tempfile::tempdir().unwrap();
+        let repo = scratch.path();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        fs::write(repo.join("kept.txt"), "kept\n").unwrap();
+        git(&["add", "-A"]);
+        let tree = git(&["write-tree"]);
+        let added = variant_tree(repo, &tree, "tests/new.sh", b"false\n").unwrap();
+        let replaced = variant_tree(repo, &added, "kept.txt", b"changed\n").unwrap();
+        let show = |tree: &str, path: &str| git(&["show", &format!("{tree}:{path}")]);
+        assert_eq!(show(&added, "tests/new.sh"), "false");
+        assert_eq!(show(&replaced, "kept.txt"), "changed");
+        assert_eq!(show(&replaced, "tests/new.sh"), "false");
+        assert_eq!(
+            show(&tree, "kept.txt"),
+            "kept",
+            "the original tree is untouched"
         );
     }
 
