@@ -21,18 +21,19 @@ class PlanningCase(unittest.TestCase):
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)
         self.repo = str(self.fixture.repo.resolve())
-        # The glossary lives under the state directory: keep it in the sandbox.
-        self.env = {"XDG_STATE_HOME": str(self.folder / "xdg")}
+        # The fixture gives each case a Haydn home of its own, where the
+        # glossary lives too.
+        self.env = {}
         self.session = "session-" + uuid.uuid4().hex[:8]
 
     def cli(self, *argv, check=True, payload=None):
         return self.fixture.cli(*argv, check=check, payload=payload, env=self.env)
 
-    def open_run(self, kind=None, extra="", branch="task/planning"):
+    def open_run(self, kind=None, extra="", branch="task/planning", gates=GATES_OFF):
         git = self.fixture.git
         git("symbolic-ref", "HEAD", "refs/heads/main")
         self.fixture.tree({
-            ".haydn.toml": policy(GATES_OFF + extra),
+            ".haydn.toml": policy(gates + extra),
             "CONTRIBUTING.md": "Run /bin/sh test.sh before delivery.\n",
             "test.sh": "true\n", "src/lib.rs": "fn a() {}\n",
         })
@@ -78,6 +79,9 @@ class GlossaryTests(PlanningCase):
         self.open_run()
         self.cli("glossary", "add", "workspace", "--definition", "A checkout and its run state.",
                  "--avoid", "project", "--avoid", "work tree")
+        # The glossary is a file of the project's home, never of the repository.
+        self.assertTrue((self.fixture.home() / "glossary.toml").exists())
+        self.assertFalse((Path(self.repo) / "glossary.toml").exists())
         shown = json.loads(self.cli("glossary", "show").stdout)
         self.assertEqual(shown["term"][0]["avoid"], ["project", "work tree"])
         warned = self.criterion("A1", "The Project opens in a fresh work tree")
@@ -369,6 +373,74 @@ class ColdReadTests(PlanningCase):
         self.assertEqual((code, released["ok"], released["required"]), (0, True, False))
         code, held = self.handoff("--spec")
         self.assertEqual((code, held["required"]), (1, True))
+
+
+class DeliveryTests(PlanningCase):
+    """The cold read holds delivery for work that came from a document."""
+
+    TICKET = ("## Outcome\nA sorted list.\n## Current behavior\nUnsorted.\n## Scope\nsrc\n"
+              "## Acceptance criteria\n"
+              "- A1: the list is sorted. Proof: check unit\n"
+              "- A2: errors name the file. Proof: check unit\n"
+              "## Blocked by\nNothing.\n## Decisions and risks\nNone.\n")
+
+    def open_run(self, kind=None):
+        # The criteria gate stays on: delivery is what is under test.
+        super().open_run(kind=kind, gates='[gates]\nverification = "off"\n')
+
+    def cold_reads(self):
+        subject = self.fixture.git("rev-parse", "HEAD^{tree}")
+        handoff = json.loads(self.cli(
+            "handoff", "--store", self.fixture.store, "--repo", self.repo, "--run", self.run,
+            "--subject", subject).stdout)
+        return [item for item in handoff["delivery"]["evidence"]["blockers"]
+                if item["requirement"].startswith("kind:cold_read:")]
+
+    def import_ticket(self):
+        self.ticket = self.log_file("ticket.md", self.TICKET)
+        imported = self.cli("criterion", "import", "--store", self.fixture.store,
+                            "--run", self.run, self.ticket, check=False)
+        self.assertEqual(imported.returncode, 0, imported.stdout + imported.stderr)
+
+    def read(self, criteria):
+        path = self.log_file("returned.json", json.dumps({"build": "x", "criteria": criteria}))
+        self.cli("coldread", "record", "--store", self.fixture.store, "--run", self.run,
+                 self.ticket, path)
+
+    def test_a_feature_that_imported_a_ticket_is_refused_until_it_is_read_cold(self):
+        self.open_run(kind="feature")
+        self.import_ticket()
+        held = self.cold_reads()
+        self.assertEqual([item["reason"] for item in held], ["cold_read_missing"])
+        self.assertIn("haydn coldread prepare", held[0]["hint"])
+        # A read that missed a criterion still holds delivery, and names the way out.
+        self.read([{"id": "A1", "statement": "the list is sorted"}])
+        held = self.cold_reads()
+        self.assertEqual([item["reason"] for item in held], ["cold_read_differences"])
+        self.assertIn("haydn coldread rule", held[0]["hint"])
+        self.assertIn("missing:A2", held[0]["hint"])
+        # The same document, read cold and found whole, lets delivery through.
+        self.read([{"id": "A1", "statement": "The list is sorted"},
+                   {"id": "A2", "statement": "errors name the file"}])
+        self.assertEqual(self.cold_reads(), [])
+
+    def test_a_ticket_recorded_as_the_handoff_document_is_held_the_same_way(self):
+        self.open_run(kind="feature")
+        self.criterion("A1", "the list is sorted")
+        self.ticket = self.log_file("ticket.md", self.TICKET)
+        self.assertEqual(self.cold_reads(), [])
+        self.cli("coldread", "prepare", "--store", self.fixture.store, "--run", self.run, self.ticket)
+        self.assertEqual([item["reason"] for item in self.cold_reads()], ["cold_read_missing"])
+
+    def test_a_bugfix_needs_none_for_its_ticket_but_a_spec_always_does(self):
+        self.open_run(kind="bugfix")
+        self.import_ticket()
+        self.assertEqual(self.cold_reads(), [])
+        spec = self.log_file("spec.md", "## Outcome\nx\n")
+        self.cli("coldread", "prepare", "--spec", "--store", self.fixture.store, "--run", self.run, spec)
+        held = self.cold_reads()
+        self.assertEqual(len(held), 1)
+        self.assertIn("coldread prepare --spec", held[0]["hint"])
 
 
 if __name__ == "__main__":

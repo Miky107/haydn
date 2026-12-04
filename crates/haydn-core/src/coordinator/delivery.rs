@@ -376,6 +376,10 @@ pub(super) fn delivery_evidence_held(
         }
         evidence.apply_gates(run);
     }
+    let unresolved: Vec<_> = unresolved
+        .into_iter()
+        .chain(super::planning::cold_reads_unmet(records, run)?)
+        .collect();
     if !unresolved.is_empty() {
         for (requirement, reason, hint) in unresolved {
             evidence.blockers.push(DeliveryBlocker {

@@ -160,13 +160,91 @@ pub struct Prepared {
     pub packet: Packet,
 }
 
-/// The packet for the fresh reader, sealed with its hash.
+/// Record the ticket or specification a run's criteria came from, or that
+/// it hands off, as it stands. Delivery waits for its cold read when the
+/// work needs one. The newest record of a path is the one that counts.
+pub fn record_document(
+    context: RunContext<'_>,
+    run_id: &str,
+    text: &str,
+    kind: Document,
+    path: &str,
+) -> Result<()> {
+    let run = load(context, run_id)?;
+    let held = coldread::Registered {
+        hash: Packet::seal(text).hash().to_owned(),
+        document: kind,
+        path: path.to_owned(),
+    };
+    let tx = context.store.begin()?;
+    note(
+        context,
+        tx.as_ref(),
+        &run,
+        coldread::DOCUMENT_TAG,
+        held.text(),
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// What delivery still waits for in the run's documents, as requirement,
+/// reason and a hint that names the command.
+pub(super) fn cold_reads_unmet(
+    records: &dyn Records,
+    run: &Run,
+) -> Result<Vec<(String, &'static str, String)>> {
+    let entries = tagged(records, run)?;
+    let mut latest: Vec<coldread::Registered> = Vec::new();
+    for entry in entries
+        .iter()
+        .filter(|entry| entry.tag == coldread::DOCUMENT_TAG)
+    {
+        if let Some(held) = coldread::Registered::parse(&entry.text) {
+            latest.retain(|other| other.path != held.path);
+            latest.push(held);
+        }
+    }
+    let read = |hash: &str| latest_read(&entries, hash).map(|(_, differences)| differences);
+    let ruled = |hash: &str, n: usize| {
+        let tag = coldread::ruled_tag(hash, n);
+        entries.iter().any(|entry| entry.tag == tag)
+    };
+    Ok(coldread::pending(run.kind, &latest, &read, &ruled)
+        .into_iter()
+        .map(|pending| {
+            let path = pending.document.path;
+            let spec = if pending.document.document == Document::Spec {
+                " --spec"
+            } else {
+                ""
+            };
+            match pending.unresolved {
+                None => (
+                    format!("kind:cold_read:{path}"),
+                    "cold_read_missing",
+                    format!("{path} has no cold read as it stands: `haydn coldread prepare{spec} {path}`, give the packet to a fresh reader, then `haydn coldread record {path} returned.json`"),
+                ),
+                Some(left) => (
+                    format!("kind:cold_read:{path}"),
+                    "cold_read_differences",
+                    format!("the cold read of {path} differs from the criteria ({}): fix the document and read it again with `haydn coldread prepare{spec} {path}`, or have the user rule with `haydn coldread rule --difference N {path}`", left.join(", ")),
+                ),
+            }
+        })
+        .collect())
+}
+
+/// The packet for the fresh reader, sealed with its hash. It also records
+/// the document as the run's handoff document.
 pub fn prepare_cold_read(
     context: RunContext<'_>,
     run_id: &str,
     document: &str,
     kind: Document,
+    path: &str,
 ) -> Result<Prepared> {
+    record_document(context, run_id, document, kind, path)?;
     let run = load(context, run_id)?;
     Ok(Prepared {
         run_id: run.id.clone(),

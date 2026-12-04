@@ -153,6 +153,89 @@ pub fn compare(recorded: &[(String, String)], returned: &[Line]) -> Vec<Differen
     found
 }
 
+/// The tag of the note that records a run's document: the ticket or
+/// specification its criteria came from, or that it hands off.
+pub const DOCUMENT_TAG: &str = "coldread:doc";
+
+/// A document the run recorded, as it stood: its packet hash, what it is
+/// and where it was read from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registered {
+    pub hash: String,
+    pub document: Document,
+    pub path: String,
+}
+
+impl Registered {
+    pub fn text(&self) -> String {
+        let word = match self.document {
+            Document::Ticket => "ticket",
+            Document::Spec => "spec",
+        };
+        format!("{} {word} {}", self.hash, self.path)
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.splitn(3, ' ');
+        let (hash, word, path) = (parts.next()?, parts.next()?, parts.next()?);
+        let document = match word {
+            "ticket" => Document::Ticket,
+            "spec" => Document::Spec,
+            _ => return None,
+        };
+        Some(Self {
+            hash: hash.to_owned(),
+            document,
+            path: path.to_owned(),
+        })
+    }
+}
+
+/// A recorded document whose cold read is not settled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pending {
+    pub document: Registered,
+    /// `None` when no cold read of it as it stands was recorded; else the
+    /// differences neither fixed nor ruled.
+    pub unresolved: Option<Vec<String>>,
+}
+
+/// The documents delivery waits for: each recorded document that needs a
+/// cold read for this kind of work and has none, or has a read whose
+/// differences are neither resolved nor ruled. `read` gives the differences
+/// of the latest read of a hash; `ruled` says whether the user accepted the
+/// `n`th of them.
+pub fn pending(
+    kind: Option<WorkKind>,
+    documents: &[Registered],
+    read: &dyn Fn(&str) -> Option<Vec<String>>,
+    ruled: &dyn Fn(&str, usize) -> bool,
+) -> Vec<Pending> {
+    documents
+        .iter()
+        .filter(|held| required(kind, held.document))
+        .filter_map(|held| {
+            let unresolved = match read(&held.hash) {
+                None => None,
+                Some(differences) => {
+                    let accepted: Vec<usize> = (1..=differences.len())
+                        .filter(|n| ruled(&held.hash, *n))
+                        .collect();
+                    let left = unresolved(&differences, &accepted);
+                    if left.is_empty() {
+                        return None;
+                    }
+                    Some(left)
+                }
+            };
+            Some(Pending {
+                document: held.clone(),
+                unresolved,
+            })
+        })
+        .collect()
+}
+
 /// The journal tags a cold read uses, for a packet hash.
 pub fn read_tag(hash: &str) -> String {
     format!("coldread:{hash}:read")
@@ -252,6 +335,63 @@ mod tests {
         let mut bare = one.clone();
         bare.brief = String::new();
         assert_eq!(one.hash(), packet_hash(&serde_json::to_vec(&bare).unwrap()));
+    }
+
+    fn doc(path: &str, hash: &str, document: Document) -> Registered {
+        Registered {
+            hash: hash.to_owned(),
+            document,
+            path: path.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_recorded_document_round_trips_with_a_path_that_has_spaces() {
+        let held = doc("my docs/ticket one.md", "sha256:ab", Document::Spec);
+        assert_eq!(Registered::parse(&held.text()), Some(held));
+        assert_eq!(Registered::parse("sha256:ab other x"), None);
+    }
+
+    #[test]
+    fn delivery_waits_for_a_read_of_each_document_the_kind_needs() {
+        let ticket = doc("t.md", "h1", Document::Ticket);
+        let spec = doc("s.md", "h2", Document::Spec);
+        let none = |_: &str| None;
+        let never = |_: &str, _: usize| false;
+        let feature = Some(WorkKind::Feature);
+        let held = pending(feature, &[ticket.clone(), spec.clone()], &none, &never);
+        assert_eq!(held.len(), 2);
+        assert!(held.iter().all(|pending| pending.unresolved.is_none()));
+        // A bugfix needs no cold read of its ticket, but its spec does.
+        let held = pending(
+            Some(WorkKind::Bugfix),
+            &[ticket.clone(), spec.clone()],
+            &none,
+            &never,
+        );
+        assert_eq!(
+            held.iter()
+                .map(|p| p.document.path.as_str())
+                .collect::<Vec<_>>(),
+            ["s.md"]
+        );
+        // A clean read settles it; differences hold it until ruled.
+        let read = |hash: &str| match hash {
+            "h1" => Some(Vec::new()),
+            "h2" => Some(vec!["missing:A1".to_owned(), "extra:A9".to_owned()]),
+            _ => None,
+        };
+        let held = pending(feature, &[ticket.clone(), spec.clone()], &read, &never);
+        assert_eq!(held.len(), 1);
+        assert_eq!(
+            held[0].unresolved,
+            Some(vec!["missing:A1".to_owned(), "extra:A9".to_owned()])
+        );
+        let one_ruled = |hash: &str, n: usize| hash == "h2" && n == 1;
+        let held = pending(feature, &[ticket.clone(), spec.clone()], &read, &one_ruled);
+        assert_eq!(held[0].unresolved, Some(vec!["extra:A9".to_owned()]));
+        let all = |_: &str, _: usize| true;
+        assert!(pending(feature, &[ticket, spec], &read, &all).is_empty());
     }
 
     #[test]

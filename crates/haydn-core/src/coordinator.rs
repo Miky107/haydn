@@ -68,7 +68,8 @@ mod planning;
 mod signals;
 pub use planning::{
     DesignState, Handoff as ColdReadHandoff, Prepared as ColdReadPacket, ReadRecorded, Ruled,
-    cold_read_handoff, prepare_cold_read, record_cold_read, record_design, rule_on_difference,
+    cold_read_handoff, prepare_cold_read, record_cold_read, record_design, record_document,
+    rule_on_difference,
 };
 mod standing;
 mod status;
