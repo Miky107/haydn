@@ -29,7 +29,7 @@ pub const SCHEMAS: [(&str, &str); 4] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 77] = [
+pub const OUTPUTS: [(&str, &str); 78] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("validate-review-output", "validate-review"),

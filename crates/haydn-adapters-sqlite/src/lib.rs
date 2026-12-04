@@ -1754,6 +1754,8 @@ mod tests {
         let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
         let agent = || Agent {
             subagent_type: Some("haydn-adversary".to_owned()),
+            model: None,
+            call: None,
         };
         let tx = store.begin()?;
         tx.save_session_event(&record("s1", "a1", Some("run"), agent()))?;

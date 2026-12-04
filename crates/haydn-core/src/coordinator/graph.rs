@@ -117,11 +117,13 @@ impl graph::Observations for Seen<'_> {
                         Outcome::Failing
                     }
                 }),
-            // A comparison is passing once its measurements and verdict are
+            // A comparison or a repro is passing once Haydn's own evidence is
             // there; until then nothing was observed, so it is not failing.
-            Proof::Comparison { .. } => criteria::shortfall(self.run, criterion, Some(subject))
-                .is_none()
-                .then_some(Outcome::Passing),
+            Proof::Comparison { .. } | Proof::Repro { .. } => {
+                criteria::shortfall(self.run, criterion, Some(subject))
+                    .is_none()
+                    .then_some(Outcome::Passing)
+            }
         }
     }
 

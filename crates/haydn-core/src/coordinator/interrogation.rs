@@ -727,6 +727,7 @@ fn delegation(
     for record in records.run_events(&run.id)? {
         let crate::detect::Observation::Agent {
             subagent_type: Some(agent),
+            ..
         } = &record.event.observation
         else {
             continue;
