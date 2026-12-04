@@ -230,7 +230,8 @@ class StalenessTests(LeverCase):
         self.existing("C1", "guard")
         self.lever("guard")
         self.qualify("guard", "src/app.txt", "bad\n")
-        self.write(".haydn/levers/guard/check.sh", GUARD + "# the instrument was edited\n")
+        # The instrument lives in the project's home, not in the repository.
+        self.fixture.write_home("levers/guard/check.sh", GUARD + "# the instrument was edited\n")
         stale = self.lever("guard")["lever"]
         self.assertEqual(stale["qualification"]["status"], "coverage_changed", stale)
         self.assertEqual(self.states()["C1"], "lever_stale")
