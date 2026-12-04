@@ -13,7 +13,7 @@ Run `scripts/haydn status --run RUN_UUID` and follow its `next_action` ([the run
 - **Missing evidence:** route to the [verification](verify.md) or review (`haydn:review-change`) steps.
 - **Refs:** `target_changed` or `policy_changed` after you committed the candidate on the target or policy ref: move your commit to its own branch and restore the ref to the run's baseline commit. If someone else moved it, stop and report.
 
-Then run `scripts/haydn handoff --repo . --run RUN_UUID --subject TREE_ID` for the exact candidate. Its `delivery` is `delivery_ready` or `delivery_pending`.
+Then run `scripts/haydn handoff --repo . --run RUN_UUID --subject TREE_ID` for the exact candidate. Its `delivery` is `delivery_ready` or `delivery_pending`; the concise result lists the blockers, and `--full` (or `detail.artifact` with `artifact show`) adds the receipts.
 
 - **Pending:** report each outstanding requirement exactly as Haydn names it, for example a missing verifier or `review_independence_unverified`. Do not argue that a requirement is satisfied by other evidence. `verifier_inputs_unavailable` means the verifier's case report names no input the policy holds ([case coverage](coordinator.md#inspect-configured-case-coverage)); report it to the operator, since only a policy change clears it. A verifier without a case report counts on a clean exit; say that its `case_detail` is `none`.
 - **Ready:** continue.

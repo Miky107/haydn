@@ -32,7 +32,8 @@ acts) and at most five bullets, without run, attempt or evidence IDs.
 Never call a change green or passing without naming the tree and the
 command that ran on it, or its receipt.
 
-Every command prints one JSON document. A refusal is evidence: report it
+Every command prints one JSON document, concise by default; `--full`
+or `artifact show --digest` gives the rest. A refusal is evidence: report it
 with its message, and do not retry with different inputs to get past it.
 
 Every command that asks for confirmation at an interactive terminal is

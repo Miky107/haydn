@@ -2,7 +2,17 @@
 
 Every command prints one JSON document on standard output and exits non-zero with a message on standard error when it refuses. Call the wrapper `scripts/haydn` from the skill directory. Pass each ref, path, and ID as a separate shell argument.
 
-Contents: [read-only facts](#read-only-facts) · [run state](#run-state) · [performance comparisons](#performance-comparisons) · [operator-only commands](#operator-only-commands) · [gates and host hooks](#gates-and-host-hooks) · [identities](#identities) · [errors](#errors)
+Contents: [output size](#output-size) · [read-only facts](#read-only-facts) · [run state](#run-state) · [performance comparisons](#performance-comparisons) · [operator-only commands](#operator-only-commands) · [gates and host hooks](#gates-and-host-hooks) · [identities](#identities) · [errors](#errors)
+
+## Output size
+
+`check`, `report`, `status`, `continue`, `handoff`, `cases`, `findings`, `experiments`, `budget`, `history`, `runs list`, `attribute`, `preview`, `restrictions`, `scope-review`, `performance report`, `mutants` and `doctor` print a concise result: the scalars, the fields that give the verdict, the blockers and `next_action`, how many entries each omitted list holds (`counts`) and the names of other omitted fields (`omitted`). A concise result has `"summary": true`. Read it first; it is usually all you need.
+
+- `--full` (before or after the command) prints the whole document, as every command printed it before. Use it only for a field the summary left out.
+- A document over the policy's output budget (`[output] budget_bytes`, default 4096) is also kept by digest: the summary has `detail: {artifact: "sha256:...", bytes: N}`, and `artifact show --digest DIGEST` reads it back. A document within the budget has no `detail`; `--full` is cheap there.
+- `check` shows the last `[output] verifier_tail_lines` (default 40) lines of the verifier's stdout and stderr as `tail`, and `failures`: the SARIF results, JUnit failures or metric units over their bar its report format names. The receipt keeps all of it; `handoff --full` or `artifact show` reads it.
+- `report` is Markdown: each `## ` section keeps its first lines in the concise form. `report --full` is the text to paste into a pull request or a ticket.
+- `schema NAME-summary` describes a concise result (`haydn version` lists them as `summaries`), `schema NAME-output` the whole document.
 
 ## Read-only facts
 
@@ -193,7 +203,7 @@ The plugin installs host hooks that run `hook stop`, `hook pre-tool-use` and, wh
 
 At session start the hook also says what is open: the one run bound to this checkout and branch, with its next action, to continue; otherwise the open runs, for the user to choose; or, in a repository that declares verifiers and has no open run, that a task that changes files starts one. A run is bound only on a branch other than the default one.
 
-The root `[handoff]` table sets `after_compactions` and `after_attempts`. The session-start hook records each context compaction against the active run; one the host reports twice within five seconds counts once. Once either count reaches its limit, `status` reports `handoff` (`reason`, `count`, `limit`, and the `haydn handoff` `argv` once the run has an attempt) and the session-start hook adds the same advice to the session's context: run the handoff and continue in a fresh session from its packet.
+The root `[output]` table sets `budget_bytes` (512 to 1048576, default 4096: a document larger than this is also kept by digest) and `verifier_tail_lines` (1 to 1000, default 40: the lines of a verifier's output `check` shows). The root `[handoff]` table sets `after_compactions` and `after_attempts`. The session-start hook records each context compaction against the active run; one the host reports twice within five seconds counts once. Once either count reaches its limit, `status` reports `handoff` (`reason`, `count`, `limit`, and the `haydn handoff` `argv` once the run has an attempt) and the session-start hook adds the same advice to the session's context: run the handoff and continue in a fresh session from its packet.
 
 ## Identities
 
