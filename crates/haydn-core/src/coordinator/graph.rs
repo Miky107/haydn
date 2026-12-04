@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use super::criteria::Criterion;
+use super::opening::{Asked, opening, proved};
 use super::ports::{Refs, SessionRecord};
 use super::*;
 use crate::detect::{EntryKind, Observation};
@@ -966,23 +967,14 @@ pub fn packet(context: RunContext<'_>, run_id: &str, node: &str) -> Result<graph
     let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
     let at = graph::index_of(&run.graph, node).ok_or_else(|| format!("no node {node}"))?;
     let seen = Seen::gather(records.as_ref(), &run)?;
-    let request = graph::Observations::entries(&seen, "request")
+    let entry = graph::Observations::entries(&seen, "request")
         .into_iter()
         .next()
-        .map(|entry| entry.text)
-        .or_else(|| {
-            run.task_revisions
-                .first()
-                .and_then(|revision| revision.initial_outcome().map(str::to_owned))
-        });
+        .map(|entry| entry.text);
+    let opened = opening(&run, entry, Asked::First);
     let task = graph::Task {
-        request,
-        criteria: run
-            .criteria
-            .iter()
-            .filter(|criterion| criterion.dropped.is_none())
-            .map(|criterion| (criterion.id.clone(), criterion.statement.clone()))
-            .collect(),
+        criteria: proved(&opened),
+        request: opened.request,
     };
     Ok(graph::packet(&run.graph, at, &task, &seen))
 }

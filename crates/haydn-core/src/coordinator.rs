@@ -25,6 +25,7 @@ mod lever_gate;
 mod limits;
 mod obligations;
 mod observe;
+mod opening;
 mod performance;
 mod policy;
 mod porcelain;

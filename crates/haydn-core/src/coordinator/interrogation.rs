@@ -15,10 +15,11 @@ use std::collections::BTreeSet;
 
 use schemars::Schema;
 
-use super::criteria::{self, Proof};
+use super::criteria;
 use super::evaluation::{
     Independence, RecordedFinding, ReviewerAttestation, prepare_packet, review_criteria_paths,
 };
+use super::opening::{Asked, PacketCriterion, opening};
 use super::*;
 use crate::review::{Finding, Manifest, Packet};
 
@@ -237,14 +238,6 @@ struct AgentPacket {
 }
 
 #[derive(Serialize, JsonSchema)]
-struct PacketCriterion {
-    id: String,
-    statement: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    proof: Option<Proof>,
-}
-
-#[derive(Serialize, JsonSchema)]
 struct Reproduced {
     finding: String,
     title: String,
@@ -420,37 +413,6 @@ impl Interrogation {
     }
 }
 
-/// The request the packet states: the one given, else the run's latest task.
-fn request_text(run: &Run, given: Option<&str>) -> Option<String> {
-    given.map(str::to_owned).or_else(|| {
-        run.task_revisions
-            .last()
-            .map(|task| task.outcome_text().to_owned())
-    })
-}
-
-fn run_criteria(run: &Run) -> Vec<PacketCriterion> {
-    let task = run.task_revisions.last().into_iter().flat_map(|task| {
-        task.criteria_text()
-            .iter()
-            .enumerate()
-            .map(|(index, statement)| PacketCriterion {
-                id: format!("task-{}", index + 1),
-                statement: statement.clone(),
-                proof: None,
-            })
-    });
-    criteria::open_proofs(run)
-        .into_iter()
-        .map(|(id, statement, proof)| PacketCriterion {
-            id,
-            statement,
-            proof: Some(proof),
-        })
-        .chain(task)
-        .collect()
-}
-
 fn agent_packet(
     context: RunContext<'_>,
     run: &Run,
@@ -473,7 +435,7 @@ fn agent_packet(
         brief: brief.to_owned(),
         work_kind: run.kind,
         request: interrogation.request.clone(),
-        run_criteria: run_criteria(run),
+        run_criteria: opening(run, None, Asked::Latest).criteria,
         candidate,
         reproduced,
         return_schema,
@@ -648,7 +610,7 @@ pub fn prepare_interrogation(
         packet: candidate.manifest(),
         prepared_ms: context.clock.now_ms(),
         adversaries,
-        request: request_text(&run, request.as_deref()),
+        request: opening(&run, request, Asked::Latest).request,
         submissions: Vec::new(),
         findings: Vec::new(),
         judge: None,
@@ -1286,7 +1248,8 @@ pub fn record_verdicts(
     let packet = prepare_packet(context, &run, &interrogation.subject)?;
     let mut promises = vec![squash(interrogation.request.as_deref().unwrap_or(""))];
     promises.extend(
-        run_criteria(&run)
+        opening(&run, None, Asked::Latest)
+            .criteria
             .iter()
             .map(|criterion| squash(&criterion.statement)),
     );
