@@ -206,7 +206,7 @@ class BriefTests(ProtocolCase):
         self.delegate(subagent_type="haydn:haydn-reviewer", model=OPUS, description="Review")
         recorded = self.record(released, review())
         self.assertEqual(self.reasons(subject, "independent_review"), [])
-        label = "brief unverified: host does not report subagent prompts"
+        label = "brief unverified: host does not report delegated prompts"
         self.assertIn(label, json.dumps(recorded))
         self.assertIn(label, recorded["protocol"]["reports"])
         text = self.fixture.cli("report", "--store", self.fixture.store, "--run", self.run,

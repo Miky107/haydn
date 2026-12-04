@@ -198,12 +198,8 @@ pub(super) enum Brief {
     Unreported,
 }
 
-/// The label the operator asked for, word for word. The core keeps one word
-/// of it (ADR 0051 lists it among the AI terms) out of its own source.
-pub(super) const UNVERIFIED_BRIEF: &str = concat!(
-    "brief unverified: host does not report sub",
-    "agent prompts"
-);
+pub(super) const UNVERIFIED_BRIEF: &str =
+    "brief unverified: host does not report delegated prompts";
 
 pub(super) fn brief_sent(events: &[SessionRecord], hash: &str, since_ms: u64) -> Brief {
     let mut reported = false;
