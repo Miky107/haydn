@@ -1265,5 +1265,27 @@
    "reflect on the meaning of life",
    "what is the weather today"
   ]
+ },
+ "enforce-not-prose": {
+  "should": [
+   "prune the AGENTS.md in this repo, half of it just restates the code",
+   "edit CLAUDE.md to tell agents to always run the formatter",
+   "this rule in our contributing doc could be a lint, move it out of prose",
+   "which lines of our skills are worth their context and which should be deleted",
+   "the spec doc says never import the old client; can a check enforce that instead",
+   "clean up the .cursor/rules files, delete what the code already says",
+   "this instruction in AGENTS.md keeps getting ignored, turn it into something enforced",
+   "rewrite our architecture doc so it keeps only the judgment calls"
+  ],
+  "should_not": [
+   "write a README for this project",
+   "fix the typo in the docs",
+   "summarize AGENTS.md for me",
+   "what is a lint rule",
+   "add a unit test for the parser",
+   "translate this paragraph to Spanish",
+   "what time zone is Tokyo in",
+   "summarize this paragraph"
+  ]
  }
 }

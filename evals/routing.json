@@ -237,5 +237,11 @@
   "what went wrong in this run, turn it into improvements",
   "turn these corrections into approved improvements",
   "do a retrospective on what went wrong"
+ ],
+ "enforce-not-prose": [
+  "editing AGENTS.md, which rules should become checks",
+  "this rule in the spec doc states what a check could enforce",
+  "prune the prose in our rules and skills",
+  "the prose states a rule a check could enforce"
  ]
 }

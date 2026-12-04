@@ -18,6 +18,7 @@ Trigger → the skill to load before acting.
 - A claim about complexity, analyzer findings, tests or coverage cites a recorded `scripts/haydn check VERIFIER` run of a tool the repository declares → `haydn:measure`.
 - A claim that consumers are unaffected → `haydn:impact`.
 - Design quality or taste is in question, or working code looks heavier than needed → `haydn:taste`, then `haydn:judo` to compete a simpler formulation.
+- The diff edits AGENTS.md, rules, skills or spec docs, or prose states a checkable rule → `haydn:enforce-not-prose`.
 - A runtime value matters: observe it, never deduce it → `haydn:why`.
 - A finding is about what a user sees → `haydn:environment`, an application check.
 - No check covers a behavior, or the change touches concurrency or retries → build an instrument: `haydn:lever`, `haydn:drive` for an app, `haydn:formal` for a model.
