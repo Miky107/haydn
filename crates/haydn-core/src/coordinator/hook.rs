@@ -344,10 +344,19 @@ pub fn unreadable_hooks(store: &dyn RunStore, cwd: &Path) -> Result<Option<Strin
         .and_then(|run| run.hooks.unreadable))
 }
 
-/// Whether the run's user has handed it over and left (ADR 0089). The one
-/// place that reads it: until the autonomy rulings are recorded, no run is.
-fn run_is_unattended(_records: &dyn Records, _run: &Run) -> bool {
-    false
+/// Whether the run's user has handed it over and left: the latest mode
+/// ruling Haydn copied from the user's words is tagged unattended (ADR 0089).
+/// The one place the guard reads it.
+fn run_is_unattended(records: &dyn Records, run: &Run) -> bool {
+    let Ok(sessions) = records.session_events(None, Some(&run.id), None) else {
+        return false;
+    };
+    let events: Vec<crate::detect::Event> = sessions
+        .into_iter()
+        .filter(|record| record.run_id.as_deref() == Some(run.id.as_str()))
+        .map(|record| record.event)
+        .collect();
+    crate::autonomy::unattended(&events).is_some()
 }
 
 /// The guard for a session no run governs: it asks about what would be
