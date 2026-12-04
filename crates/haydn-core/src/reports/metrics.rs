@@ -402,7 +402,9 @@ pub(super) fn compare(
             let Some(bar) = context.bars.score(name) else {
                 continue;
             };
-            if *now <= bar || was.is_some_and(|was| *now < was) {
+            // Uncovered sites owe no improvement, only no new ones.
+            let held = name == super::UNCOVERED && was.is_some_and(|was| *now <= was);
+            if *now <= bar || held || was.is_some_and(|was| *now < was) {
                 continue;
             }
             debts.push(Debt {
@@ -516,6 +518,35 @@ mod tests {
             .into_iter()
             .map(|regression| regression.reason)
             .collect()
+    }
+
+    #[test]
+    fn new_uncovered_mutation_sites_on_a_touched_unit_are_debt_and_old_ones_are_not() {
+        let unit = |symbol: &str, uncovered: u32| {
+            json!({"symbol": [symbol], "span": {"start_line": 1, "end_line": 9},
+                   "scores": {"uncovered_sites": uncovered}})
+        };
+        let touched: lines::Changed = [("src/a".to_owned(), vec![(1, 9)])].into();
+        let base = report(json!([unit("held", 2), unit("grows", 0)]));
+        let same = run(
+            &base,
+            &report(json!([unit("held", 2), unit("grows", 0)])),
+            &touched,
+        );
+        assert!(same.debts.is_empty(), "{:?}", same.debts);
+        let worse = run(
+            &base,
+            &report(json!([unit("held", 2), unit("grows", 1)])),
+            &touched,
+        );
+        assert_eq!(worse.debts.len(), 1);
+        assert!(worse.debts[0].unit.ends_with("grows"));
+        let new = run(
+            &base,
+            &report(json!([unit("held", 2), unit("grows", 0), unit("fresh", 1)])),
+            &touched,
+        );
+        assert_eq!(new.debts.len(), 1);
     }
 
     #[test]

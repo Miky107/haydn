@@ -129,7 +129,16 @@ pub struct Bars(BTreeMap<String, f64>);
 
 /// The default bar of a metric kind. Haydn names no language: the bar
 /// follows the kind of measurement, and a score without one has no bar.
-const SCORE_BARS: [(&str, f64); 2] = [("cyclomatic", 10.0), ("crap", 10.0)];
+const SCORE_BARS: [(&str, f64); 3] = [
+    ("cyclomatic", 10.0),
+    ("crap", 10.0),
+    // Mutation sites no case reaches (ADR 0092): none new on touched units.
+    (UNCOVERED, 0.0),
+];
+
+/// The score a mutation report gives for the sites no case reaches. The
+/// mutation score never hides them: they have a bar of their own.
+pub const UNCOVERED: &str = "uncovered_sites";
 
 impl Bars {
     pub fn new(overrides: BTreeMap<String, f64>) -> Result<Self> {
