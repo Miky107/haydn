@@ -559,6 +559,132 @@ class DetectorTests(unittest.TestCase):
             self.fixture.cli("log", "kept once", "--store", self.fixture.store)
         self.assertEqual(len(self.rows("journal")), 1)
 
+    # The decision trail (ADR 0070)
+
+    def log(self, text, *argv, check=True):
+        return self.fixture.cli("log", text, *argv, "--store", self.fixture.store, check=check)
+
+    def journal_event(self, text):
+        [row] = [row for row in self.rows("journal") if json.loads(row[5])["text"] == text]
+        return json.loads(row[5]), row[6]
+
+    def trail(self, *argv):
+        out = self.fixture.cli("report", "--trail", *argv, "--store", self.fixture.store).stdout
+        header, *lines = out.splitlines()
+        self.assertEqual(header.split("\t"), ["ts", "phase", "kind", "what", "why", "evidence", "result"])
+        return [dict(zip(header.split("\t"), line.split("\t"))) for line in lines]
+
+    def test_an_entry_gets_the_evidence_haydn_finds_when_it_is_written(self):
+        self.open_run()
+        self.criterion("C1")
+        self.log("before any check")
+        first, tree = self.journal_event("before any check")
+        head = self.fixture.git("rev-parse", "HEAD")
+        self.assertEqual(first["attached"], {"commit": head})
+        self.assertTrue(tree)
+        # A check on that very tree: the next entry points at its receipt.
+        attempt = self.check(tree, 0)
+        self.log("after the check")
+        attached, same = self.journal_event("after the check")
+        self.assertEqual((same, attached["attached"]),
+                         (tree, {"commit": head, "receipt": attempt, "result": "passed"}))
+        # The tree moves on: the old receipt says nothing about it.
+        (self.fixture.repo / "src" / "lib.rs").write_text("fn moved() {}\n")
+        self.log("after an edit")
+        moved, other = self.journal_event("after an edit")
+        self.assertNotEqual(other, tree)
+        self.assertEqual(moved["attached"], {"commit": head})
+
+    def test_a_failed_check_is_attached_as_failed(self):
+        self.open_run()
+        self.criterion("C1")
+        self.fixture.tree({"test.sh": "exit 1\n"})
+        failing = self.fixture.git("write-tree")
+        attempt = self.check(failing, 1)
+        self.log("with the failing script")
+        attached, tree = self.journal_event("with the failing script")
+        self.assertEqual((tree, attached["attached"]["receipt"], attached["attached"]["result"]),
+                         (failing, attempt, "failed"))
+        [check] = [row for row in self.trail() if row["kind"] == "check"]
+        self.assertEqual((check["result"], check["evidence"]), ("failed", f"receipt:{attempt} tree:{failing}"))
+
+    def test_the_agent_cannot_set_the_evidence_or_the_result(self):
+        self.open_run()
+        for flag in ("--commit", "--receipt", "--result", "--evidence", "--tree", "--ts"):
+            refused = self.log("an entry", flag, "forged", check=False)
+            self.assertNotEqual(refused.returncode, 0, flag)
+        self.assertEqual(self.rows("journal"), [])
+        # Words that look like evidence stay words.
+        self.log("receipt:forged commit:forged passed", "--kind", "decision", "--because", "tree:forged")
+        attached, _ = self.journal_event("receipt:forged commit:forged passed")
+        self.assertEqual(attached["attached"], {"commit": self.fixture.git("rev-parse", "HEAD")})
+        [row] = [row for row in self.trail() if row["kind"] == "decision"]
+        self.assertEqual(row["result"], "")
+        self.assertNotIn("receipt:forged", row["evidence"])
+        self.assertIn("commit:" + self.fixture.git("rev-parse", "HEAD"), row["evidence"])
+
+    def test_the_trail_orders_edits_skills_agents_checks_decisions_and_reports(self):
+        self.open_run()
+        self.criterion("C1")
+        self.hook("post-tool-use", self.payload("PostToolUse", tool_name="Skill",
+                                                tool_input={"skill": "haydn:build"}))
+        self.delegate(subagent_type="haydn-reviewer", description="Review")
+        self.edit("src/lib.rs")
+        self.log("keep the flag", "--kind", "decision", "--because", "callers use it", "--instead", "remove it")
+        self.log("it reads the clock", "--kind", "finding")
+        _, tree = self.journal_event("keep the flag")
+        attempt = self.check(tree, 0)
+        self.fixture.cli("report", "--store", self.fixture.store)
+        rows = self.trail()
+        kinds = [(row["phase"], row["kind"]) for row in rows]
+        self.assertEqual(kinds, [("start", "skill"), ("start", "delegate"), ("build", "edit"),
+                                 ("build", "decision"), ("build", "finding"),
+                                 ("verify", "check"), ("report", "report")])
+        stamps = [row["ts"] for row in rows]
+        self.assertEqual(stamps, sorted(stamps))
+        self.assertTrue(all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", stamp) for stamp in stamps))
+        skill, delegate, edit, decision, finding, check, report = rows
+        self.assertEqual((skill["what"], delegate["what"]), ("loaded skill haydn:build", "launched haydn-reviewer"))
+        self.assertEqual((edit["what"], edit["evidence"]), ("edited 1 file", "path:src/lib.rs"))
+        self.assertEqual((decision["what"], decision["why"]),
+                         ("keep the flag", "callers use it; instead of: remove it"))
+        self.assertEqual(finding["why"], "")
+        self.assertEqual((check["what"], check["result"]), ("check unit", "passed"))
+        self.assertIn(f"receipt:{attempt}", check["evidence"])
+        self.assertIn(f"tree:{tree}", check["evidence"])
+        self.assertEqual(report["what"], "produced the report")
+        # Every cell is one line, and the trail never reaches the repository.
+        self.assertEqual(self.fixture.git("status", "--porcelain"), "")
+
+    def test_the_trail_includes_the_approvals_given_in_the_chat(self):
+        self.chat_ready()
+        request, summary = self.asked(self.admit())
+        self.user_approves(request, summary)
+        self.assertEqual(self.admit().returncode, 0)
+        rows = [row for row in self.trail() if row["kind"] == "approval"]
+        self.assertEqual([row["result"] for row in rows], ["requested", "approved", "used"])
+        self.assertTrue(all(row["evidence"] == f"approval:{request}" for row in rows))
+        self.assertIn("push", rows[0]["what"].lower())
+
+    def test_the_markdown_trail_is_a_table_and_a_format_needs_the_trail(self):
+        self.open_run()
+        self.log("a | b", "--kind", "note")
+        out = self.fixture.cli("report", "--trail", "--format", "markdown", "--store", self.fixture.store).stdout
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "| ts | phase | kind | what | why | evidence | result |")
+        self.assertEqual(lines[1], "| --- | --- | --- | --- | --- | --- | --- |")
+        self.assertIn("| note | a \\| b |", lines[2])
+        refused = self.fixture.cli("report", "--format", "markdown", "--store", self.fixture.store, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+
+    def test_printing_the_trail_files_no_report(self):
+        self.open_run()
+        self.criterion("C1")
+        (self.fixture.repo / "src" / "lib.rs").write_text("fn changed() {}\n")
+        self.trail()
+        self.assertEqual(self.rows("report"), [])
+        self.assertEqual(self.stop()[0], "hold")
+
     def test_a_session_start_after_a_stop_delivers_the_reminder_once(self):
         self.commit()
         self.edit("src/lib.rs")
