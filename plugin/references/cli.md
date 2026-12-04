@@ -95,7 +95,7 @@ Contents: [output size](#output-size) · [read-only facts](#read-only-facts) · 
 | What design signals does a change show: co-change missed, new cross-module coupling, scatter, size crossings, scattered conditionals? Records nothing | `quality signals [--repo PATH] [--store PATH] [--run RUN_UUID] [--base REF] [--candidate REF]` |
 | Which files usually change with one path, from the history? | `quality coupling PATH [--repo PATH] [--ref REF]` |
 | Which principles does the taste standard hold, and which decided pairs does this project's corpus have? | `taste list [--repo PATH]`; `taste show ID [--path PATH]... [--kind KIND]` |
-| File a decided pair that no judo arena recorded | `taste record --principle ID --before COMMIT:PATH:LINE --after COMMIT:PATH:LINE --verdict accepted\|rejected --reason TEXT --source judo-outcome\|ruling\|operator-correction [--words REF] [--applies GLOB]... [--kind KIND]...` |
+| File a decided pair that no judo arena recorded | `taste record --principle ID --before COMMIT:PATH:LINE --after COMMIT:PATH:LINE --verdict accepted\|rejected --reason TEXT --source judo-outcome\|ruling\|operator-correction [--words AT --run ID] [--applies GLOB]... [--kind KIND]...` |
 | Is a judge calibrated on this project's corpus? Prints the pairs in both orders, then scores the returned verdicts | `taste calibrate --judge MODEL [--verdicts -]` |
 | What does a judge read for a judo arena, and where do its two orders go? | `taste judge prepare --experiment E`; `taste judge record --experiment E < verdicts.json` |
 | Which shapes did two projects on this device decide the same way? | `taste promote` |

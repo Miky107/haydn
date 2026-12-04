@@ -31,10 +31,10 @@ Each decided pair is evidence of this codebase's taste. Judo outcomes file thems
 
 ```
 scripts/haydn taste record --principle ID --before COMMIT:PATH:LINE --after COMMIT:PATH:LINE \
-  --verdict accepted|rejected --reason "..." --source ruling --words REF --applies "src/**"
+  --verdict accepted|rejected --reason "..." --source ruling --words AT --applies "src/**"
 ```
 
-`--source` is `ruling`, `operator-correction` or `judo-outcome`. For the first two, `--words` points to the user's own words, stored verbatim elsewhere.
+`--source` is `ruling`, `operator-correction` or `judo-outcome`. For the first two, `--words` is the instant of the user's ruling in the run, as `continue` shows it; the run keeps the words verbatim.
 
 ## Calibrate the judge
 

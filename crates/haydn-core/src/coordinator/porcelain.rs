@@ -269,6 +269,33 @@ pub fn judo_outcome(
     experiments::judo_facts(context, &run, experiment_id)
 }
 
+/// The locator of one of a run's rulings, from the instant `continue` shows
+/// for it. Only a ruling the run quoted verbatim has one: the words are
+/// never given again, they are read where the run keeps them.
+pub fn ruling_locator(context: RunContext<'_>, run_id: &str, at: &str) -> Result<String> {
+    let records = context.store.read()?;
+    let held = super::rulings::quoted(records.as_ref(), run_id)?;
+    if held
+        .iter()
+        .any(|ruling| super::rulings::instant(ruling.at_ms) == at)
+    {
+        return Ok(format!("{run_id}@{at}"));
+    }
+    let known: Vec<String> = held
+        .iter()
+        .map(|ruling| super::rulings::instant(ruling.at_ms))
+        .collect();
+    Err(format!(
+        "the run holds no ruling at {at}; name the instant of one the user made{}",
+        if known.is_empty() {
+            ", and none is quoted yet (`log --kind ruling --quote-last-user-turn`)".to_owned()
+        } else {
+            format!(": {}", known.join(", "))
+        }
+    )
+    .into())
+}
+
 /// Choose the arm that becomes the base.
 pub fn decide_arena(
     context: RunContext<'_>,

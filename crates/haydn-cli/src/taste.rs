@@ -94,9 +94,16 @@ pub(crate) enum TasteAction {
         /// Where the decision came from. Required.
         #[arg(long, value_enum)]
         source: SourceArg,
-        /// Where the user's words are stored verbatim, for a ruling or a correction.
+        /// The instant of the user's ruling that decided it, as `continue`
+        /// shows it: the run holds the words verbatim. Required for a ruling
+        /// or a correction.
         #[arg(long)]
         words: Option<String>,
+        /// The run that holds the ruling; the open run of this checkout when omitted.
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        store: Option<PathBuf>,
         /// A glob of the paths the entry applies to. Repeat as needed.
         #[arg(long)]
         applies: Vec<String>,
@@ -440,10 +447,25 @@ pub(crate) fn taste(action: TasteAction) -> Result<()> {
             reason,
             source,
             words,
+            run,
+            store,
             applies,
             kinds,
         } => {
             let view = git::GitRepositories.open(&repo)?;
+            let words = match words {
+                Some(at) => {
+                    let (records, id) = bound_run(store, run, &repo.canonicalize()?).ok_or(
+                        "no run is open for this checkout, so no ruling can be linked: name it with --run",
+                    )?;
+                    Some(coordinator::ruling_locator(
+                        run_context(&records)?,
+                        &id,
+                        &at,
+                    )?)
+                }
+                None => None,
+            };
             let dir = directory(&repo)?;
             let (before, after) = (
                 reference_of(&before, "before")?,

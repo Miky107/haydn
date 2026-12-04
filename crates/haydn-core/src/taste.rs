@@ -242,7 +242,7 @@ impl Entry {
         match (entry.source, &entry.words) {
             (Source::Ruling | Source::OperatorCorrection, None) => {
                 return Err(format!(
-                    "a {} links to the user's words: pass `--words REF`, the locator where they are stored verbatim",
+                    "a {} links to the user's words: pass `--words AT`, the instant of the ruling that `continue` shows",
                     entry.source.as_str()
                 )
                 .into());
@@ -992,7 +992,7 @@ mod tests {
         );
         let mut ruling = base.clone();
         ruling.source = Source::Ruling;
-        ruling.words = Some("resume:turn-4".into());
+        ruling.words = Some("RUN@2026-01-01T00:00:00Z".into());
         assert!(Entry::new(&standard, ruling).is_ok());
         let mut bad = base.clone();
         bad.applies.globs = vec!["/abs".into()];

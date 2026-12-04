@@ -126,6 +126,30 @@ class Repository(unittest.TestCase):
         self.run_id = self.fixture.request(opened)["run_id"]
         return self.run_id
 
+    def said(self, text="Prefer the plainer formulation here."):
+        """The run and the instant of a ruling the user made, whose words that run keeps verbatim."""
+        if not getattr(self, "ruling", None):
+            # A hook binds a run to a branch other than the default one.
+            self.fixture.git("symbolic-ref", "HEAD", "refs/heads/task/said")
+            try:
+                opened = opening(self.base_tree)
+                run = self.fixture.request(opened)["run_id"]
+                self.cli("hook", "user-prompt-submit", "--store", self.fixture.store,
+                         payload=json.dumps({"cwd": str(self.fixture.repo), "session_id": "s1",
+                                             "prompt": text}))
+                self.cli("log", "--store", self.fixture.store, "--kind", "ruling",
+                         "--quote-last-user-turn")
+                held = self.json("continue", "--store", self.fixture.store)["resume"]["rulings"]
+            finally:
+                self.fixture.git("symbolic-ref", "HEAD", "refs/heads/main")
+            self.assertEqual([ruling["text"] for ruling in held], [text])
+            self.ruling = (run, held[0]["at"])
+        return self.ruling
+
+    def said_args(self):
+        run, at = self.said()
+        return ["--store", str(self.fixture.store), "--run", run, "--words", at]
+
     def send(self, **input):
         revision = self.fixture.request(request("inspect", run_id=self.run_id))["revision"]
         return self.fixture.request(request(
@@ -403,7 +427,7 @@ class JudoTests(Repository):
             "taste", "record", "--principle", principle,
             "--before", f"{self.base}:src/code.txt:{2 + number}",
             "--after", f"{self.arms['alt']['commit']}:src/code.txt:{2 + number}",
-            "--verdict", verdict, "--source", "operator-correction", "--words", f"words:{number}",
+            "--verdict", verdict, "--source", "operator-correction", *self.said_args(),
             "--reason", f"decision number {number} was {verdict} for its own reason",
             *[arg for glob in applies for arg in ("--applies", glob)])
         self.assertTrue(done["recorded"], done)
@@ -606,12 +630,14 @@ class CorpusTests(Repository):
         self.alt = self.candidate({"src/code.txt": CENTRAL}, "feat: alternative")
 
     def record(self, reason, applies=(), kinds=(), principle="special-cases", source="ruling",
-               words="resume:turn-7", verdict="rejected", check=True):
+               words="said", verdict="rejected", check=True):
         argv = ["taste", "record", "--principle", principle,
                 "--before", f"{self.base}:src/rule.txt:1", "--after", f"{self.parent}:src/rule.txt:1",
                 "--verdict", verdict, "--reason", reason, "--source", source]
-        if words:
-            argv += ["--words", words]
+        if words == "said":
+            argv += self.said_args()
+        elif words:
+            argv += ["--store", str(self.fixture.store), "--run", self.said()[0], "--words", words]
         for glob in applies:
             argv += ["--applies", glob]
         for kind in kinds:
@@ -636,25 +662,34 @@ class CorpusTests(Repository):
         # The work kind narrows it too.
         kinded = json.loads(self.record(
             "Collapsing the branch hid a rule the refactor must keep",
-            kinds=["refactor"], words="resume:turn-9").stdout)["id"]
+            kinds=["refactor"]).stdout)["id"]
         self.assertEqual(self.json("taste", "show", "special-cases", "--kind", "refactor")
                          ["principle"]["holds"], kinded)
         self.assertEqual(self.json("taste", "show", "special-cases", "--kind", "bugfix")
                          ["principle"]["holds"], "standard")
-        self.assertEqual(self.json("taste", "show", entry)["words"], "resume:turn-7")
+        self.assertEqual(self.json("taste", "show", entry)["words"], "@".join(self.said()))
 
     def test_a_ruling_links_to_the_users_words_and_a_source_is_required(self):
         refused = self.record("plainer", words=None, check=False)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("--words", refused.stderr)
+        # Words the run does not hold are no ruling, whatever they are called.
+        invented = self.cli(
+            "taste", "record", "--principle", "no-trash", "--before", f"{self.base}:src/rule.txt:1",
+            "--after", f"{self.parent}:src/rule.txt:1", "--verdict", "accepted", "--reason", "x",
+            "--source", "ruling", "--store", str(self.fixture.store), "--run", self.said()[0],
+            "--words", "2020-01-01T00:00:00Z",
+            check=False)
+        self.assertNotEqual(invented.returncode, 0)
+        self.assertIn("holds no ruling", invented.stderr)
         missing = self.cli(
             "taste", "record", "--principle", "no-trash", "--before", f"{self.base}:src/rule.txt:1",
             "--after", f"{self.parent}:src/rule.txt:1", "--verdict", "accepted", "--reason", "x",
             check=False)
         self.assertNotEqual(missing.returncode, 0)
         self.assertIn("--source", missing.stderr)
-        again = json.loads(self.record("plainer for tariffs", words="resume:turn-1").stdout)
-        repeated = json.loads(self.record("plainer for tariffs", words="resume:turn-1").stdout)
+        again = json.loads(self.record("plainer for tariffs").stdout)
+        repeated = json.loads(self.record("plainer for tariffs").stdout)
         self.assertTrue(again["recorded"])
         self.assertFalse(repeated["recorded"])
         self.assertEqual(again["id"], repeated["id"])
@@ -680,7 +715,7 @@ class CorpusTests(Repository):
 
     def test_a_shape_two_projects_decided_the_same_way_is_promoted_without_paths(self):
         reason = "Collapsing the `legacy_flag` branch into the common case in src/x/a.rs"
-        self.record(reason, words="resume:a")
+        self.record(reason)
         # A second project on this device decides the same shape in other words.
         repos = self.fixture.data / "haydn" / "repos"
         first = next(path for path in repos.iterdir() if (path / "taste" / "corpus.toml").exists())
@@ -699,7 +734,7 @@ class CorpusTests(Repository):
         self.assertTrue((self.fixture.data / "haydn" / "operator" / "taste.toml").exists())
 
     def test_nothing_is_written_inside_the_repository(self):
-        self.record("plainer for tariffs", words="resume:turn-1")
+        self.record("plainer for tariffs")
         self.candidate({"src/big.txt": "line\n" * 1200})
         self.json("quality", "signals", "--base", self.base, "--candidate", "HEAD")
         self.json("quality", "coupling", "src/rule.txt")
