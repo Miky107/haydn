@@ -30,6 +30,8 @@ pub enum HookEvent {
     },
     /// Something to record and judge, not to enforce (ADR 0070).
     Observe(Observed),
+    /// The user answered a question or sent a message (ADR 0072).
+    Answered(super::chat_approval::Reply),
     /// A tool is about to write these absolute paths.
     Edit { paths: Vec<PathBuf> },
     /// A tool is about to run this shell command.
@@ -62,6 +64,16 @@ pub fn hook(
     observer: &Observer<'_>,
 ) -> Result<HookVerdict> {
     let clock = observer.clock;
+    if let HookEvent::Answered(reply) = event {
+        return super::chat_approval::answer(store, clock, reply);
+    }
+    if let HookEvent::Shell { command } = event
+        && super::shell::runs_hook(command)
+    {
+        return Ok(HookVerdict::Block(
+            "`haydn hook` is run by the host to report what happened, never by the agent: reporting events to itself would let it record answers the user never gave. Run the command you meant, or ask the user.".to_owned(),
+        ));
+    }
     if let HookEvent::Observe(observed) = event {
         return observe::observe(store, repositories, clock, cwd, observed, observer);
     }
@@ -85,6 +97,9 @@ pub fn hook(
             observer,
         ),
         (HookEvent::SessionStart { .. }, verdict) => {
+            if observer.answers {
+                observe::announce_answers(store, repositories, clock, cwd, observer.session)?;
+            }
             let reminders = if store.exists() {
                 observe::start_reminders(store, repositories, clock, cwd, observer.session)?
             } else {

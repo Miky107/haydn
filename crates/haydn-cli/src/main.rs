@@ -30,6 +30,9 @@ use haydn_core::coordinator::{
 };
 use serde::Serialize;
 
+mod authority;
+use authority::authorized;
+
 use haydn_core::environment;
 use haydn_core::receipts::{self, Signer, SignerTrust, Trust};
 use haydn_core::repository::{self, RepositoryProvider as _, RepositoryView};
@@ -280,7 +283,7 @@ enum Command {
     },
     /// Answer a host hook: read its payload on stdin and print its decision.
     Hook {
-        /// The hook point: stop or pre-tool-use.
+        /// The hook point: stop, pre-tool-use, post-tool-use, user-prompt-submit or session-start.
         event: haydn_core::hooks::HookPoint,
         /// The host can ask the user to confirm a command; without it a
         /// command to confirm is denied.
@@ -290,6 +293,11 @@ enum Command {
         /// can say which skills a reply names without loading them.
         #[arg(long)]
         skills: bool,
+        /// The host reports what the user answers and types to
+        /// `user-prompt-submit` and `post-tool-use`, so an operator action
+        /// can be confirmed in the chat (ADR 0072).
+        #[arg(long)]
+        answers: bool,
         /// The run store; defaults to $HAYDN_RUN_STORE, then the usual path.
         #[arg(long)]
         store: Option<PathBuf>,
@@ -2916,13 +2924,18 @@ fn run(cli: Cli) -> Result<()> {
                 run,
                 subject,
                 request_id,
-            } => emit(&coordinator::prepare_review(
-                run_context(&run_store(store)?)?,
-                &TerminalOperator,
-                &run,
-                &subject,
-                &request_id,
-            )?),
+            } => {
+                let store = run_store(store)?;
+                emit(&authorized(&store, clock()?, Some(&run), |operator| {
+                    coordinator::prepare_review(
+                        run_context(&store)?,
+                        operator,
+                        &run,
+                        &subject,
+                        &request_id,
+                    )
+                })?)
+            }
             EvaluationAction::Record {
                 store,
                 run,
@@ -2946,14 +2959,17 @@ fn run(cli: Cli) -> Result<()> {
                             evidence,
                             reference: reviewer_ref,
                         });
-                emit(&coordinator::record_review(
-                    run_context(&run_store(store)?)?,
-                    &TerminalOperator,
-                    &run,
-                    &request_id,
-                    submission,
-                    evidence,
-                )?)
+                let store = run_store(store)?;
+                emit(&authorized(&store, clock()?, Some(&run), |operator| {
+                    coordinator::record_review(
+                        run_context(&store)?,
+                        operator,
+                        &run,
+                        &request_id,
+                        submission,
+                        evidence,
+                    )
+                })?)
             }
         },
         Command::Deliver {
@@ -2963,13 +2979,9 @@ fn run(cli: Cli) -> Result<()> {
             request_id,
         } => {
             let store = run_store(store)?;
-            emit(&coordinator::deliver(
-                run_context(&store)?,
-                &TerminalOperator,
-                &run,
-                &subject,
-                &request_id,
-            )?)
+            emit(&authorized(&store, clock()?, Some(&run), |operator| {
+                coordinator::deliver(run_context(&store)?, operator, &run, &subject, &request_id)
+            })?)
         }
         Command::Integrate {
             store,
@@ -3162,9 +3174,10 @@ fn run(cli: Cli) -> Result<()> {
             store,
             ask,
             skills,
+            answers,
         } => {
             // A hook that fails must not stop the host: allow, and say why.
-            hook(event, store, ask, skills).or_else(|error| {
+            hook(event, store, ask, skills, answers).or_else(|error| {
                 eprintln!("haydn hook: {error}; allowing");
                 match haydn_core::hooks::reply(event, coordinator::HookVerdict::Allow) {
                     Some(output) => emit(&output),
@@ -3245,11 +3258,9 @@ fn run(cli: Cli) -> Result<()> {
                 let records = run_store(store)?;
                 let context = run_context(&records)?;
                 let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
-                emit(&coordinator::admit_publication(
-                    context,
-                    &TerminalOperator,
-                    &run,
-                )?)
+                emit(&authorized(&records, clock()?, Some(&run), |operator| {
+                    coordinator::admit_publication(context, operator, &run)
+                })?)
             }
             PublishAction::Revoke { store, run } => {
                 let records = run_store(store)?;
@@ -3625,17 +3636,19 @@ fn run(cli: Cli) -> Result<()> {
                 (Some(bin), Some(socket)) => Some(OciRuntime::local(&bin, &socket)?),
                 _ => None,
             };
-            emit(&coordinator::archive_run(
-                coordinator::Archival {
-                    store: &store,
-                    artifacts: &artifacts,
-                    clock: clock()?,
-                    runtime: runtime.as_ref().map(|runtime| runtime as _),
-                    stager: &stager,
-                },
-                &TerminalOperator,
-                &run,
-            )?)
+            emit(&authorized(&store, clock()?, Some(&run), |operator| {
+                coordinator::archive_run(
+                    coordinator::Archival {
+                        store: &store,
+                        artifacts: &artifacts,
+                        clock: clock()?,
+                        runtime: runtime.as_ref().map(|runtime| runtime as _),
+                        stager: &stager,
+                    },
+                    operator,
+                    &run,
+                )
+            })?)
         }
         Command::Preview {
             store,
@@ -3791,18 +3804,20 @@ fn run(cli: Cli) -> Result<()> {
             let repository = coordinator::run_repository(&store, &run)?;
             let choice = config::load_default()?.runner.choose(&repository);
             let (backend, selection) = runner.configured(choice).approval(&store)?;
-            emit(&coordinator::approve(
-                &store,
-                clock()?,
-                &TerminalOperator,
-                coordinator::ApprovalTarget {
-                    run_id: &run,
-                    attempt_id: &attempt,
-                    standing: standing.map(|uses| (uses, system::RandomIds.new_id())),
-                },
-                backend.port(),
-                selection.warning,
-            )?)
+            emit(&authorized(&store, clock()?, Some(&run), |operator| {
+                coordinator::approve(
+                    &store,
+                    clock()?,
+                    operator,
+                    coordinator::ApprovalTarget {
+                        run_id: &run,
+                        attempt_id: &attempt,
+                        standing: standing.map(|uses| (uses, system::RandomIds.new_id())),
+                    },
+                    backend.port(),
+                    selection.warning,
+                )
+            })?)
         }
         Command::Criterion {
             action:
@@ -3898,15 +3913,18 @@ fn run(cli: Cli) -> Result<()> {
             let records = run_store(store)?;
             let context = run_context(&records)?;
             let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
-            emit(&coordinator::waive_debt(
-                context,
-                &TerminalOperator,
-                run,
-                system::RandomIds.new_id(),
-                verifier,
-                debt,
-                reason,
-            )?)
+            let hint = run.clone();
+            emit(&authorized(&records, clock()?, Some(&hint), |operator| {
+                coordinator::waive_debt(
+                    context,
+                    operator,
+                    run,
+                    system::RandomIds.new_id(),
+                    verifier,
+                    debt,
+                    reason,
+                )
+            })?)
         }
         Command::Criterion { action } => {
             let (target, settlement) = match action {
@@ -3923,15 +3941,18 @@ fn run(cli: Cli) -> Result<()> {
                 }
             };
             let store = run_store(target.store)?;
-            emit(&coordinator::settle_criterion(
-                run_context(&store)?,
-                &TerminalOperator,
-                target.run,
-                target.revision,
-                target.request_id,
-                target.criterion,
-                settlement,
-            )?)
+            let hint = target.run.clone();
+            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
+                coordinator::settle_criterion(
+                    run_context(&store)?,
+                    operator,
+                    target.run,
+                    target.revision,
+                    target.request_id,
+                    target.criterion,
+                    settlement,
+                )
+            })?)
         }
         Command::RevokeStanding { store, run } => {
             let store = run_store(store)?;
@@ -3987,15 +4008,18 @@ fn run(cli: Cli) -> Result<()> {
                 CheckpointAction::Continue => checkpoint::Control::Continue,
                 CheckpointAction::Withdraw => checkpoint::Control::Withdraw,
             };
-            emit(&coordinator::control_checkpoint(
-                run_context(&store)?,
-                &TerminalOperator,
-                run,
-                hold,
-                revision,
-                request_id,
-                action,
-            )?)
+            let hint = run.clone();
+            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
+                coordinator::control_checkpoint(
+                    run_context(&store)?,
+                    operator,
+                    run,
+                    hold,
+                    revision,
+                    request_id,
+                    action,
+                )
+            })?)
         }
         Command::ReviseScope {
             store,
@@ -4007,15 +4031,18 @@ fn run(cli: Cli) -> Result<()> {
             reason,
         } => {
             let store = run_store(store)?;
-            emit(&coordinator::revise_scope(
-                run_context(&store)?,
-                &TerminalOperator,
-                run,
-                revision,
-                request_id,
-                scope,
-                reason,
-            )?)
+            let hint = run.clone();
+            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
+                coordinator::revise_scope(
+                    run_context(&store)?,
+                    operator,
+                    run,
+                    revision,
+                    request_id,
+                    scope,
+                    reason,
+                )
+            })?)
         }
         Command::RevisePolicy {
             store,
@@ -4026,15 +4053,18 @@ fn run(cli: Cli) -> Result<()> {
             reason,
         } => {
             let store = run_store(store)?;
-            emit(&coordinator::revise_policy(
-                run_context(&store)?,
-                &TerminalOperator,
-                run,
-                revision,
-                request_id,
-                policy_ref,
-                reason,
-            )?)
+            let hint = run.clone();
+            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
+                coordinator::revise_policy(
+                    run_context(&store)?,
+                    operator,
+                    run,
+                    revision,
+                    request_id,
+                    policy_ref,
+                    reason,
+                )
+            })?)
         }
         Command::ReviseTask {
             store,
@@ -4046,16 +4076,19 @@ fn run(cli: Cli) -> Result<()> {
             reason,
         } => {
             let store = run_store(store)?;
-            emit(&coordinator::revise_task(
-                run_context(&store)?,
-                &TerminalOperator,
-                run,
-                revision,
-                request_id,
-                outcome,
-                criteria,
-                reason,
-            )?)
+            let hint = run.clone();
+            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
+                coordinator::revise_task(
+                    run_context(&store)?,
+                    operator,
+                    run,
+                    revision,
+                    request_id,
+                    outcome,
+                    criteria,
+                    reason,
+                )
+            })?)
         }
         Command::Decide {
             store,
@@ -4066,15 +4099,18 @@ fn run(cli: Cli) -> Result<()> {
             request_id,
         } => {
             let store = run_store(store)?;
-            emit(&coordinator::decide(
-                run_context(&store)?,
-                &TerminalOperator,
-                run,
-                decision,
-                digest,
-                option,
-                request_id,
-            )?)
+            let hint = run.clone();
+            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
+                coordinator::decide(
+                    run_context(&store)?,
+                    operator,
+                    run,
+                    decision,
+                    digest,
+                    option,
+                    request_id,
+                )
+            })?)
         }
         Command::DisposeFinding {
             store,
@@ -4111,16 +4147,19 @@ fn run(cli: Cli) -> Result<()> {
                 },
             };
             let store = run_store(store)?;
-            emit(&coordinator::dispose_finding(
-                run_context(&store)?,
-                &TerminalOperator,
-                run,
-                revision,
-                request_id,
-                finding,
-                criterion,
-                disposition,
-            )?)
+            let hint = run.clone();
+            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
+                coordinator::dispose_finding(
+                    run_context(&store)?,
+                    operator,
+                    run,
+                    revision,
+                    request_id,
+                    finding,
+                    criterion,
+                    disposition,
+                )
+            })?)
         }
     }
 }
@@ -4160,14 +4199,17 @@ fn external(action: ExternalAction) -> Result<()> {
             digest,
         } => {
             let store = run_store(store)?;
-            emit(&coordinator::approve_external(
-                run_context(&store)?,
-                &TerminalOperator,
-                run,
-                request_id,
-                draft,
-                digest,
-            )?)
+            let hint = run.clone();
+            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
+                coordinator::approve_external(
+                    run_context(&store)?,
+                    operator,
+                    run,
+                    request_id,
+                    draft,
+                    digest,
+                )
+            })?)
         }
         ExternalAction::RecordPublished {
             store,
@@ -4675,6 +4717,7 @@ fn hook(
     store: Option<PathBuf>,
     ask: bool,
     skills: bool,
+    answers: bool,
 ) -> Result<()> {
     let mut input: haydn_core::hooks::HookInput = serde_json::from_slice(&read_input()?)?;
     let cwd = match &input.cwd {
@@ -4703,6 +4746,7 @@ fn hook(
         call: input.tool_use_id.as_deref(),
         working_tree: &working_tree,
         shipped_skills: &|| skills.then(shipped_skills).flatten(),
+        answers,
     };
     let verdict = coordinator::hook(
         &records,

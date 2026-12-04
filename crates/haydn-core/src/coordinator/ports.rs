@@ -170,6 +170,8 @@ pub trait Records {
         run: Option<&str>,
         repo: Option<&str>,
     ) -> Result<Vec<SessionRecord>>;
+    /// Every approval request kept, oldest first (ADR 0072).
+    fn chat_approvals(&self) -> Result<Vec<super::chat_approval::ChatApproval>>;
 }
 
 pub trait Transaction: Records {
@@ -192,6 +194,10 @@ pub trait Transaction: Records {
     fn save_session_event(&self, record: &SessionRecord) -> Result<bool>;
     /// Forget unbound observations recorded before `before_ms`.
     fn prune_session_events(&self, before_ms: u64) -> Result<()>;
+    /// Insert an approval request, or replace the one with its identifier.
+    fn save_chat_approval(&self, approval: &super::chat_approval::ChatApproval) -> Result<()>;
+    /// Forget approvals requested before `before_ms` that nothing can use.
+    fn prune_chat_approvals(&self, before_ms: u64) -> Result<()>;
     fn commit(self: Box<Self>) -> Result<()>;
 }
 

@@ -3,6 +3,7 @@ mod archive;
 mod assignments;
 mod attribution;
 mod automatic;
+mod chat_approval;
 mod continuation;
 mod control;
 mod criteria;
@@ -77,6 +78,10 @@ pub use attribution::{Attribution, CaseHistory, attribute, case_history};
 pub use automatic::{
     AttemptEnvironment, PendingApproval, approve_automatically, awaiting_approval,
 };
+pub use chat_approval::{
+    ChatApproval, ChatOperator, ChatState, LIFETIME_MS as APPROVAL_LIFETIME_MS, Reply, answer,
+    settle as settle_chat_approvals,
+};
 pub use continuation::{ContinueReport, approved_runner, continue_run};
 use criteria::Criterion;
 pub use criteria::{Proof, Settlement, settle_criterion};
@@ -102,7 +107,9 @@ pub use lever_gate::{
 };
 pub use limits::BudgetReport;
 use limits::{Assessment, Boundary, RunLimits};
-pub use observe::{LogEntry, Logged, Observed, Observer, record_log, record_report};
+pub use observe::{
+    LogEntry, Logged, Observed, Observer, answers_reported, record_log, record_report,
+};
 pub use performance::{
     ExecutedSet, LimiterRecorded, MeasuredAttempt, MeasurementRecorded, MeasuringPlan,
     PerformanceReport, PerformanceRun, ProtocolRecorded, Stopped, declare_protocol,

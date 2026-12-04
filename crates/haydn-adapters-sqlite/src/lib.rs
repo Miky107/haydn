@@ -15,7 +15,10 @@ use haydn_core::{
         ArchiveRecord, ArtifactRecord, ArtifactReference, CleanupObligation, CleanupRecord,
         Expiration, RetiredRequest,
     },
-    coordinator::ports::{Records, RunStore, SessionRecord, Transaction},
+    coordinator::{
+        ChatApproval, ChatState,
+        ports::{Records, RunStore, SessionRecord, Transaction},
+    },
     detect::Event,
     store::{
         Compatibility, Maintenance, Migration, Position, Snapshot, StoreBackup, StoreStatus,
@@ -25,7 +28,7 @@ use haydn_core::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 13;
+pub const FORMAT: u32 = 14;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -98,6 +101,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 12,
         to: 13,
         apply: format_13,
+    },
+    Step {
+        from: 13,
+        to: 14,
+        apply: format_14,
     },
 ];
 
@@ -244,6 +252,20 @@ fn format_13(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
          CREATE INDEX session_events_session ON session_events(session, seq);
          CREATE INDEX session_events_run ON session_events(run_id) WHERE run_id IS NOT NULL;
          CREATE INDEX session_events_age ON session_events(recorded_ms);",
+    )
+}
+
+/// Requests for the user's approval of an operator action, and the answers
+/// (ADR 0072). Text of the action, never file content.
+fn format_14(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE chat_approvals(id TEXT PRIMARY KEY, digest TEXT NOT NULL, word TEXT NOT NULL,
+             summary TEXT NOT NULL, checkout TEXT NOT NULL, tree TEXT NOT NULL, run_id TEXT,
+             requested_ms INTEGER NOT NULL,
+             state TEXT NOT NULL CHECK(state IN ('pending','approved','refused','used','closed')),
+             decided_ms INTEGER, used_ms INTEGER, channel TEXT);
+         CREATE INDEX chat_approvals_digest ON chat_approvals(digest);
+         CREATE INDEX chat_approvals_run ON chat_approvals(run_id) WHERE run_id IS NOT NULL;",
     )
 }
 
@@ -435,6 +457,67 @@ impl Records for Session {
         Ok(records)
     }
 
+    fn chat_approvals(&self) -> Result<Vec<ChatApproval>> {
+        if !table(&self.0, "chat_approvals")? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.0.prepare_cached(
+            "SELECT id, digest, word, summary, checkout, tree, run_id, requested_ms, state,
+                    decided_ms, used_ms, channel FROM chat_approvals ORDER BY requested_ms, id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, Option<i64>>(9)?,
+                row.get::<_, Option<i64>>(10)?,
+                row.get::<_, Option<String>>(11)?,
+            ))
+        })?;
+        let mut found = Vec::new();
+        for row in rows {
+            let (
+                id,
+                digest,
+                word,
+                summary,
+                checkout,
+                tree,
+                run_id,
+                requested,
+                state,
+                decided,
+                used,
+                channel,
+            ) = row?;
+            let Some(state) = ChatState::parse(&state) else {
+                continue;
+            };
+            found.push(ChatApproval {
+                id,
+                digest,
+                word,
+                summary,
+                checkout,
+                tree,
+                run_id,
+                requested_ms: u64::try_from(requested)?,
+                state,
+                decided_ms: decided.map(u64::try_from).transpose()?,
+                used_ms: used.map(u64::try_from).transpose()?,
+                channel,
+            });
+        }
+        Ok(found)
+    }
+
     fn last_compaction_ms(&self, run: &str) -> Result<Option<u64>> {
         if !table(&self.0, "host_events")? {
             return Ok(None);
@@ -590,6 +673,37 @@ impl Transaction for Session {
     fn prune_session_events(&self, before_ms: u64) -> Result<()> {
         self.0.execute(
             "DELETE FROM session_events WHERE recorded_ms < ?1 AND run_id IS NULL",
+            [i64::try_from(before_ms)?],
+        )?;
+        Ok(())
+    }
+
+    fn save_chat_approval(&self, approval: &ChatApproval) -> Result<()> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO chat_approvals(id, digest, word, summary, checkout, tree, run_id,
+                 requested_ms, state, decided_ms, used_ms, channel)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                approval.id,
+                approval.digest,
+                approval.word,
+                approval.summary,
+                approval.checkout,
+                approval.tree,
+                approval.run_id,
+                i64::try_from(approval.requested_ms)?,
+                approval.state.as_str(),
+                approval.decided_ms.map(i64::try_from).transpose()?,
+                approval.used_ms.map(i64::try_from).transpose()?,
+                approval.channel,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn prune_chat_approvals(&self, before_ms: u64) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM chat_approvals WHERE requested_ms < ?1 AND state IN ('used', 'closed')",
             [i64::try_from(before_ms)?],
         )?;
         Ok(())
@@ -1641,6 +1755,72 @@ mod tests {
         let tx = SqliteRunStore::new(path.clone()).begin()?;
         let edit = haydn_core::detect::Observation::Stop;
         assert!(tx.save_session_event(&record("s", "k", None, edit))?);
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[test]
+    fn chat_approvals_round_trip_and_only_closed_ones_are_pruned() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
+        let request = |id: &str, state, at| ChatApproval {
+            id: id.into(),
+            digest: "d".into(),
+            word: "revise".into(),
+            summary: "Do it.".into(),
+            checkout: "/r".into(),
+            tree: "t".into(),
+            run_id: Some("run".into()),
+            requested_ms: at,
+            state,
+            decided_ms: (state != ChatState::Pending).then_some(at + 1),
+            used_ms: (state == ChatState::Used).then_some(at + 2),
+            channel: (state != ChatState::Pending).then(|| "question".to_owned()),
+        };
+        let tx = store.begin()?;
+        let all = [
+            request("ap-1", ChatState::Used, 10),
+            request("ap-2", ChatState::Pending, 11),
+            request("ap-3", ChatState::Closed, 12),
+            request("ap-4", ChatState::Approved, 13),
+        ];
+        for each in &all {
+            tx.save_chat_approval(each)?;
+        }
+        let mut again = all[1].clone();
+        again.state = ChatState::Refused;
+        tx.save_chat_approval(&again)?;
+        tx.commit()?;
+        let held = store.read()?.chat_approvals()?;
+        assert_eq!(held.len(), 4);
+        assert_eq!(held[1], again);
+        assert_eq!(held[0], all[0]);
+        let tx = store.begin()?;
+        tx.prune_chat_approvals(100)?;
+        tx.commit()?;
+        let kept: Vec<_> = store
+            .read()?
+            .chat_approvals()?
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(kept, ["ap-2", "ap-4"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_store_before_format_14_upgrades_with_no_approvals() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = format_1(directory.path())?;
+        assert!(
+            SqliteRunStore::new(path.clone())
+                .read()?
+                .chat_approvals()?
+                .is_empty()
+        );
+        upgrade(&path)?;
+        let tx = SqliteRunStore::new(path.clone()).begin()?;
+        assert!(tx.chat_approvals()?.is_empty());
         tx.commit()?;
         Ok(())
     }

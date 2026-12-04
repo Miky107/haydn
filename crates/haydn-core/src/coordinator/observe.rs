@@ -41,6 +41,8 @@ pub struct Observer<'a> {
     pub working_tree: &'a dyn Fn(&Path) -> Option<String>,
     /// The skills the plugin ships, when its location is known.
     pub shipped_skills: &'a dyn Fn() -> Option<Vec<String>>,
+    /// The host reports the user's replies to `haydn hook`.
+    pub answers: bool,
 }
 
 /// A hook event that is recorded rather than enforced.
@@ -590,6 +592,13 @@ pub(super) fn journal(records: &dyn Records, run: &str) -> Result<String> {
     if !others.is_empty() {
         write!(out, "\n## Journal\n\n{others}")?;
     }
+    let approved = super::chat_approval::used_for(records, run)?;
+    if !approved.is_empty() {
+        write!(out, "\n## Approved in chat\n\n")?;
+        for request in approved {
+            writeln!(out, "- {} (request {})", request.headline(), request.id)?;
+        }
+    }
     Ok(out)
 }
 
@@ -648,4 +657,76 @@ pub(super) fn start_reminders(
     }
     tx.commit()?;
     Ok(said)
+}
+
+/// An announcement of reported replies stays good this long.
+const ANSWERS_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Record that a host session in `cwd`'s checkout reports the user's
+/// replies, so a command run there can ask for an approval in the chat.
+pub(super) fn announce_answers(
+    store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
+    clock: &dyn Clock,
+    cwd: &Path,
+    session: Option<&str>,
+) -> Result<()> {
+    let Some(root) = repositories
+        .locate(cwd)
+        .map(|located| located.root)
+        .or_else(|| {
+            repositories
+                .open(cwd)
+                .ok()
+                .map(|view| view.root().to_path_buf())
+        })
+    else {
+        return Ok(());
+    };
+    let now = clock.now_ms();
+    let tx = store.begin()?;
+    tx.save_session_event(&SessionRecord {
+        key: format!("answers:{}", session.unwrap_or("-")),
+        session: String::new(),
+        run_id: None,
+        event: Event {
+            observation: Observation::Answers,
+            repo: Some(root.to_string_lossy().into_owned()),
+            tree: None,
+            at_ms: now,
+        },
+    })?;
+    tx.commit()
+}
+
+/// Whether a host announced, recently, that sessions in `cwd`'s checkout
+/// report the user's replies.
+pub fn answers_reported(
+    records: &dyn Records,
+    repositories: &dyn RepositoryProvider,
+    clock: &dyn Clock,
+    cwd: &Path,
+) -> bool {
+    let Some(root) = repositories
+        .locate(cwd)
+        .map(|located| located.root)
+        .or_else(|| {
+            repositories
+                .open(cwd)
+                .ok()
+                .map(|view| view.root().to_path_buf())
+        })
+    else {
+        return false;
+    };
+    let repo = root.to_string_lossy().into_owned();
+    let now = clock.now_ms();
+    records
+        .session_events(None, None, Some(&repo))
+        .is_ok_and(|events| {
+            events.iter().any(|record| {
+                matches!(record.event.observation, Observation::Answers)
+                    && record.event.at_ms.saturating_add(ANSWERS_MS) > now
+            })
+        })
 }

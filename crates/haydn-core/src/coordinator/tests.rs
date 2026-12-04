@@ -61,6 +61,7 @@ struct Tables {
     retired: BTreeMap<String, crate::artifacts::RetiredRequest>,
     compactions: Vec<(String, u64)>,
     session_events: Vec<super::ports::SessionRecord>,
+    chat_approvals: Vec<super::chat_approval::ChatApproval>,
 }
 
 #[derive(Clone, Default)]
@@ -228,6 +229,10 @@ impl Records for Session {
             .collect())
     }
 
+    fn chat_approvals(&self) -> Result<Vec<super::chat_approval::ChatApproval>> {
+        Ok(self.tables.borrow().chat_approvals.clone())
+    }
+
     fn last_compaction_ms(&self, run: &str) -> Result<Option<u64>> {
         let tables = self.tables.borrow();
         Ok(tables
@@ -318,6 +323,31 @@ impl Transaction for Session {
             .borrow_mut()
             .session_events
             .retain(|record| record.run_id.is_some() || record.event.at_ms >= before_ms);
+        Ok(())
+    }
+
+    fn save_chat_approval(&self, approval: &super::chat_approval::ChatApproval) -> Result<()> {
+        let mut tables = self.tables.borrow_mut();
+        match tables
+            .chat_approvals
+            .iter_mut()
+            .find(|held| held.id == approval.id)
+        {
+            Some(held) => *held = approval.clone(),
+            None => tables.chat_approvals.push(approval.clone()),
+        }
+        Ok(())
+    }
+
+    fn prune_chat_approvals(&self, before_ms: u64) -> Result<()> {
+        use super::chat_approval::ChatState;
+        self.tables.borrow_mut().chat_approvals.retain(|held| {
+            held.requested_ms >= before_ms
+                || matches!(
+                    held.state,
+                    ChatState::Pending | ChatState::Approved | ChatState::Refused
+                )
+        });
         Ok(())
     }
 
@@ -3205,4 +3235,121 @@ fn a_draft_carrying_a_secret_is_refused_and_not_kept() {
     assert!(world.state(&run).external_drafts.is_empty());
     // The refused request was not logged: its id is still free.
     drafted(&world, &run);
+}
+
+mod chat_approval_cycle {
+    use super::*;
+    use crate::coordinator::{
+        ChatApproval, ChatOperator, ChatState, Reply, answer, ports::Operator,
+        settle_chat_approvals,
+    };
+
+    fn pending(store: &MemoryStore) -> ChatApproval {
+        let all = store.read().unwrap().chat_approvals().unwrap();
+        all.into_iter().next().expect("a request was stored")
+    }
+
+    fn ask(store: &MemoryStore, clock: &FakeClock) -> (Result<bool>, Vec<ChatApproval>) {
+        let known = store.read().unwrap().chat_approvals().unwrap();
+        let operator = ChatOperator::new(known, "/r".into(), "t".into(), None, clock);
+        let outcome = operator.confirm("Admit publishing.\nRun: r", "publish");
+        settle_chat_approvals(store, clock, &operator.changes()).unwrap();
+        (outcome, store.read().unwrap().chat_approvals().unwrap())
+    }
+
+    fn said(verdict: crate::coordinator::HookVerdict) -> String {
+        match verdict {
+            crate::coordinator::HookVerdict::Advise(text) => text,
+            other => panic!("expected advice, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_request_is_stored_answered_by_the_user_used_once_and_then_asked_again() {
+        let store = MemoryStore::default();
+        let clock = FakeClock(Cell::new(1_000));
+        let (first, held) = ask(&store, &clock);
+        assert!(first.is_err());
+        let request = pending(&store);
+        assert_eq!((held.len(), request.state), (1, ChatState::Pending));
+
+        // Nothing but the user's reply moves it: not a second command, not a long wait.
+        let (again, held) = ask(&store, &clock);
+        assert!(again.is_err());
+        assert_eq!(held, vec![request.clone()]);
+
+        let reply = Reply::Questions(vec![(
+            format!("{} {}", request.id, request.summary),
+            format!("Approve {}", request.id),
+        )]);
+        clock.0.set(2_000);
+        let text = said(answer(&store, &clock, &reply).unwrap());
+        assert!(
+            text.contains(&request.id) && text.contains("approval"),
+            "{text}"
+        );
+        let approved = pending(&store);
+        assert_eq!(approved.state, ChatState::Approved);
+        assert_eq!(approved.channel.as_deref(), Some("question"));
+        assert_eq!(approved.decided_ms, Some(2_000));
+
+        clock.0.set(3_000);
+        let (used, held) = ask(&store, &clock);
+        assert!(used.unwrap());
+        assert_eq!(
+            (held[0].state, held[0].used_ms),
+            (ChatState::Used, Some(3_000))
+        );
+
+        clock.0.set(4_000);
+        let (reused, held) = ask(&store, &clock);
+        assert!(reused.is_err(), "an approval is used once");
+        assert_eq!(held.len(), 2);
+        assert_ne!(held[1].id, request.id);
+    }
+
+    #[test]
+    fn a_refusal_is_recorded_and_reported_to_the_next_command_once() {
+        let store = MemoryStore::default();
+        let clock = FakeClock(Cell::new(1_000));
+        assert!(ask(&store, &clock).0.is_err());
+        let request = pending(&store);
+        let reply = Reply::Message(format!("deny {}", request.id));
+        let text = said(answer(&store, &clock, &reply).unwrap());
+        assert!(text.contains("refusal"), "{text}");
+        assert_eq!(pending(&store).state, ChatState::Refused);
+        let (declined, held) = ask(&store, &clock);
+        assert!(!declined.unwrap());
+        assert_eq!(held[0].state, ChatState::Closed);
+    }
+
+    #[test]
+    fn replies_that_do_not_answer_a_request_change_nothing_and_say_nothing() {
+        let store = MemoryStore::default();
+        let clock = FakeClock(Cell::new(1_000));
+        assert!(ask(&store, &clock).0.is_err());
+        let request = pending(&store);
+        for reply in [
+            Reply::Message("looks fine, go ahead".into()),
+            Reply::Message("approve".into()),
+            Reply::Questions(vec![("Which color?".into(), "Blue".into())]),
+        ] {
+            let verdict = answer(&store, &clock, &reply).unwrap();
+            assert_eq!(verdict, crate::coordinator::HookVerdict::Allow);
+            assert_eq!(pending(&store), request);
+        }
+    }
+
+    #[test]
+    fn an_answer_after_thirty_minutes_does_not_approve() {
+        let store = MemoryStore::default();
+        let clock = FakeClock(Cell::new(0));
+        assert!(ask(&store, &clock).0.is_err());
+        let request = pending(&store);
+        clock.0.set(crate::coordinator::APPROVAL_LIFETIME_MS);
+        let reply = Reply::Message(format!("approve {}", request.id));
+        let text = said(answer(&store, &clock, &reply).unwrap());
+        assert!(text.contains("expired"), "{text}");
+        assert_eq!(pending(&store).state, ChatState::Pending);
+    }
 }

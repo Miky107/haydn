@@ -10,7 +10,7 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::coordinator::{HookEvent, HookVerdict, Observed};
+use crate::coordinator::{HookEvent, HookVerdict, Observed, Reply};
 
 /// The hook point a host calls `haydn hook` from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +23,8 @@ pub enum HookPoint {
     PostToolUse,
     /// A session starts, resumes, or continues after a compaction.
     SessionStart,
+    /// The user sent a message.
+    UserPromptSubmit,
 }
 
 impl FromStr for HookPoint {
@@ -34,8 +36,9 @@ impl FromStr for HookPoint {
             "pre-tool-use" => Ok(Self::PreToolUse),
             "post-tool-use" => Ok(Self::PostToolUse),
             "session-start" => Ok(Self::SessionStart),
+            "user-prompt-submit" => Ok(Self::UserPromptSubmit),
             _ => Err(format!(
-                "unknown hook event `{name}`; use stop, pre-tool-use, post-tool-use or session-start"
+                "unknown hook event `{name}`; use stop, pre-tool-use, post-tool-use, user-prompt-submit or session-start"
             )),
         }
     }
@@ -71,6 +74,12 @@ pub struct HookInput {
     /// The agent's final reply, which a detector reads and nothing keeps.
     #[serde(default)]
     pub last_assistant_message: Option<String>,
+    /// What the user typed, read for an answer to an approval request and kept by nothing.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// What a tool returned; read only for the user's answers to a question.
+    #[serde(default)]
+    pub tool_response: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,7 +134,18 @@ impl HookInput {
                     compacted: self.source.as_deref() == Some("compact"),
                 });
             }
+            HookPoint::UserPromptSubmit => {
+                return self
+                    .prompt
+                    .clone()
+                    .map(|prompt| HookEvent::Answered(Reply::Message(prompt)));
+            }
             HookPoint::PreToolUse | HookPoint::PostToolUse => {}
+        }
+        if point == HookPoint::PostToolUse && self.tool_name.as_deref() == Some("AskUserQuestion") {
+            return self
+                .answers()
+                .map(|answers| HookEvent::Answered(Reply::Questions(answers)));
         }
         let input = self.tool_input.as_ref()?;
         let command = input.command.as_ref().map(CommandLine::text);
@@ -159,6 +179,31 @@ impl HookInput {
         } else {
             HookEvent::Edit { paths }
         })
+    }
+}
+
+impl HookInput {
+    /// The user's answers to a question the agent asked: each question's text and the
+    /// answer chosen or typed. Absent when the host reports none.
+    fn answers(&self) -> Option<Vec<(String, String)>> {
+        let answers = self.tool_response.as_ref()?.get("answers")?.as_object()?;
+        Some(
+            answers
+                .iter()
+                .map(|(question, answer)| {
+                    let answer = match answer {
+                        serde_json::Value::String(text) => text.clone(),
+                        serde_json::Value::Array(items) => items
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        _ => String::new(),
+                    };
+                    (question.clone(), answer)
+                })
+                .collect(),
+        )
     }
 }
 
@@ -259,6 +304,7 @@ pub enum ContextHook {
     SessionStart,
     PreToolUse,
     PostToolUse,
+    UserPromptSubmit,
 }
 
 /// The reply for a verdict at `point`; `None` prints nothing.
@@ -298,13 +344,17 @@ pub fn reply_for(point: HookPoint, verdict: HookVerdict, can_ask: bool) -> Optio
             },
         })),
         (
-            point @ (HookPoint::SessionStart | HookPoint::PreToolUse | HookPoint::PostToolUse),
+            point @ (HookPoint::SessionStart
+            | HookPoint::PreToolUse
+            | HookPoint::PostToolUse
+            | HookPoint::UserPromptSubmit),
             HookVerdict::Advise(context),
         ) => Some(HookOutput::Advise(Advise {
             hook_specific_output: SessionContext {
                 hook_event_name: match point {
                     HookPoint::SessionStart => ContextHook::SessionStart,
                     HookPoint::PreToolUse => ContextHook::PreToolUse,
+                    HookPoint::UserPromptSubmit => ContextHook::UserPromptSubmit,
                     _ => ContextHook::PostToolUse,
                 },
                 additional_context: context,
@@ -313,7 +363,13 @@ pub fn reply_for(point: HookPoint, verdict: HookVerdict, can_ask: bool) -> Optio
         (HookPoint::Stop, HookVerdict::Advise(_) | HookVerdict::Ask(_)) => {
             Some(HookOutput::Proceed(Proceed { proceed: true }))
         }
-        (HookPoint::PreToolUse | HookPoint::PostToolUse | HookPoint::SessionStart, _) => None,
+        (
+            HookPoint::PreToolUse
+            | HookPoint::PostToolUse
+            | HookPoint::SessionStart
+            | HookPoint::UserPromptSubmit,
+            _,
+        ) => None,
     }
 }
 
@@ -391,5 +447,68 @@ mod tests {
         );
         assert_eq!(reply(HookPoint::SessionStart, HookVerdict::Allow), None);
         assert!(serde_json::from_str::<HookOutput>("{}").is_err());
+    }
+
+    #[test]
+    fn the_users_replies_become_answers_and_nothing_else_does() {
+        let answered = |point, payload| match event(point, payload) {
+            Some(HookEvent::Answered(reply)) => Some(reply),
+            _ => None,
+        };
+        assert!(matches!(
+            answered("user-prompt-submit", r#"{"cwd":"/r","prompt":"approve ap-1"}"#),
+            Some(Reply::Message(text)) if text == "approve ap-1"
+        ));
+        let asked = answered(
+            "post-tool-use",
+            r#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[]},
+                "tool_response":{"answers":{"Q one":"Approve ap-1","Q two":["A","B"]}}}"#,
+        );
+        match asked {
+            Some(Reply::Questions(answers)) => assert_eq!(
+                answers,
+                [
+                    ("Q one".to_owned(), "Approve ap-1".to_owned()),
+                    ("Q two".to_owned(), "A, B".to_owned())
+                ]
+            ),
+            _ => panic!("expected the answers"),
+        }
+        // A model's own words, in any other tool or hook, are not replies.
+        for (point, payload) in [
+            (
+                "post-tool-use",
+                r#"{"tool_name":"Bash","tool_input":{"command":"echo approve ap-1"},"tool_response":{"answers":{"Q":"approve ap-1"}}}"#,
+            ),
+            (
+                "pre-tool-use",
+                r#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[]},"tool_response":{"answers":{"Q":"approve ap-1"}}}"#,
+            ),
+            ("stop", r#"{"last_assistant_message":"approve ap-1"}"#),
+            (
+                "post-tool-use",
+                r#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[]},"tool_response":"approve ap-1"}"#,
+            ),
+            ("user-prompt-submit", r#"{"cwd":"/r"}"#),
+        ] {
+            assert!(answered(point, payload).is_none(), "{point} {payload}");
+        }
+    }
+
+    #[test]
+    fn a_user_prompt_reply_adds_context_in_the_hosts_shape() {
+        assert_eq!(
+            serde_json::to_string(&reply(
+                HookPoint::UserPromptSubmit,
+                HookVerdict::Advise("a".into())
+            ))
+            .unwrap(),
+            r#"{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"a"}}"#
+        );
+        assert_eq!(reply(HookPoint::UserPromptSubmit, HookVerdict::Allow), None);
+        assert_eq!(
+            reply(HookPoint::UserPromptSubmit, HookVerdict::Block("no".into())),
+            None
+        );
     }
 }

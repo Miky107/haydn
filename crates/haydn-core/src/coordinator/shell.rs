@@ -92,6 +92,23 @@ fn git(line: &str) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+/// Programs that run a script given as one word.
+const SCRIPT_RUNNERS: [&str; 7] = ["sh", "bash", "zsh", "dash", "ksh", "fish", "eval"];
+
+/// Whether the line runs `haydn hook`, which reports a host's events. It
+/// looks inside a quoted script too, as `sh -c "haydn hook ..."` runs one.
+pub(super) fn runs_hook(line: &str) -> bool {
+    commands(line).iter().any(|command| {
+        let mut words = command.iter().skip(1).filter(|word| !word.starts_with('-'));
+        (program(command) == "haydn" && words.next().is_some_and(|word| word == "hook"))
+            || (SCRIPT_RUNNERS.contains(&program(command))
+                && command
+                    .iter()
+                    .skip(1)
+                    .any(|word| word.contains(char::is_whitespace) && runs_hook(word)))
+    })
+}
+
 pub(super) fn commits_or_pushes(line: &str) -> bool {
     git(line)
         .iter()
@@ -330,6 +347,29 @@ fn push(arguments: &[String]) -> Publication {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_haydn_hook_is_found_however_it_is_wrapped() {
+        for command in [
+            "haydn hook post-tool-use",
+            "echo '{}' | haydn hook post-tool-use --store s",
+            "/opt/haydn/bin/haydn --quiet hook user-prompt-submit",
+            "cd x && env A=1 haydn hook stop",
+            "sh -c \"haydn hook post-tool-use\"",
+            "bash -lc 'echo {} | skills/haydn/scripts/haydn hook post-tool-use'",
+        ] {
+            assert!(runs_hook(command), "{command}");
+        }
+        for command in [
+            "haydn status",
+            "haydn report --run r",
+            "echo haydn hook",
+            "git commit -m 'haydn hook fix'",
+            "ls hooks",
+        ] {
+            assert!(!runs_hook(command), "{command}");
+        }
+    }
 
     #[test]
     fn git_commit_and_push_are_found_in_any_segment() {

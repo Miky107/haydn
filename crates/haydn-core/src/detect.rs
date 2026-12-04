@@ -121,6 +121,9 @@ pub enum Observation {
     },
     /// A detector spoke for `scope`.
     Decision { detector: Detector, scope: String },
+    /// A host announced at a session start that it reports the user's
+    /// replies, so an approval can be asked for in the chat (ADR 0072).
+    Answers,
 }
 
 impl Observation {
@@ -134,6 +137,7 @@ impl Observation {
             Self::Report => "report",
             Self::Journal { .. } => "journal",
             Self::Decision { .. } => "decision",
+            Self::Answers => "answers",
         }
     }
 }
