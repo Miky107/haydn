@@ -93,6 +93,9 @@ pub enum Standing {
     EnvironmentChanged,
     /// One was, but a path the lever covers has changed since (ADR 0075).
     CoverageChanged,
+    /// A fault was caught, but an optional case run since (a control, a
+    /// tool error, a threshold) showed the instrument misbehaving (ADR 0092).
+    CaseFailed,
 }
 
 fn qualification(run: &Run, gate: &ReportGate) -> Standing {
@@ -120,7 +123,13 @@ fn standing_by(
         found.verifier_identity == verifier_identity
             && found.environment_identity == environment_identity
     }) {
-        (Standing::Current, Some(found.attempt_id.clone()))
+        let standing =
+            if optional_case_failed(run, verifier, verifier_identity, environment_identity) {
+                Standing::CaseFailed
+            } else {
+                Standing::Current
+            };
+        (standing, Some(found.attempt_id.clone()))
     } else if caught.is_empty() {
         (Standing::Missing, None)
     } else if caught
@@ -131,6 +140,35 @@ fn standing_by(
     } else {
         (Standing::VerifierChanged, None)
     }
+}
+
+/// The latest run of any optional case, for this very instrument, said it
+/// misbehaved. A later run of the same case that behaves clears it.
+fn optional_case_failed(
+    run: &Run,
+    verifier: &str,
+    verifier_identity: &str,
+    environment_identity: &str,
+) -> bool {
+    use crate::honest::QualCase;
+    [
+        QualCase::Control,
+        QualCase::ToolError,
+        QualCase::BelowThreshold,
+    ]
+    .into_iter()
+    .any(|case| {
+        run.qualifications
+            .iter()
+            .rev()
+            .find(|found| {
+                found.verifier == verifier
+                    && found.case == case
+                    && found.verifier_identity == verifier_identity
+                    && found.environment_identity == environment_identity
+            })
+            .is_some_and(|found| found.behaved == Some(false))
+    })
 }
 
 /// The newest gate of `verifier` on any candidate.
@@ -501,6 +539,13 @@ pub(super) struct Qualification {
     /// noticed nothing, which qualifies nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detected_by: Option<String>,
+    /// Which case this was: a fault, or one of the optional cases (ADR 0092).
+    #[serde(default)]
+    pub case: crate::honest::QualCase,
+    /// Whether the check behaved as the case demands. Absent on records made
+    /// before cases existed, which were all faults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behaved: Option<bool>,
     pub at_ms: u64,
 }
 
@@ -549,6 +594,37 @@ pub(super) fn inherited(
 }
 
 /// Record what the verifier did on a tree with a seeded fault.
+fn refusal(case: crate::honest::QualCase) -> String {
+    use crate::honest::QualCase::*;
+    match case {
+        Fault => "the instrument did not detect the seeded fault",
+        Control => "the instrument failed or regressed on a change with no violation",
+        ToolError => "the instrument passed although its own command or input was broken",
+        BelowThreshold => "the instrument did not pass a change just under its threshold",
+    }
+    .to_owned()
+}
+
+/// Every case the verifier's qualification has run, the latest of each kind.
+pub(super) fn cases_ran(run: &Run, verifier: &str) -> Vec<super::response::QualRan> {
+    let mut latest: Vec<super::response::QualRan> = Vec::new();
+    for found in run
+        .qualifications
+        .iter()
+        .filter(|found| found.verifier == verifier)
+    {
+        let behaved = found.behaved.unwrap_or(found.detected_by.is_some());
+        match latest.iter_mut().find(|ran| ran.case == found.case) {
+            Some(ran) => ran.behaved = behaved,
+            None => latest.push(super::response::QualRan {
+                case: found.case,
+                behaved,
+            }),
+        }
+    }
+    latest
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn qualify(
     context: RunContext<'_>,
@@ -559,6 +635,7 @@ pub(super) fn qualify(
     faulted: &str,
     patch_digest: &str,
     fault_from: Option<FaultOrigin>,
+    case: crate::honest::QualCase,
 ) -> Result<Response> {
     let repository = repository_for_run(context.repositories, run)?;
     let (subject, faulted) = (repository.tree(subject)?, repository.tree(faulted)?);
@@ -573,21 +650,51 @@ pub(super) fn qualify(
         )));
     };
     let outcome = attempt.receipt.as_ref().map(|receipt| receipt.outcome);
-    let detected_by = match outcome {
-        Some(Outcome::CommandFailed) => Some("failed"),
-        Some(Outcome::CommandSucceeded) if attempt.binding.report.is_some() => {
-            match evaluate(run, repository.as_ref(), attempt)?.0 {
-                GateResult::Compared { evaluation } if evaluation.regression => Some("regressed"),
-                _ => None,
-            }
-        }
-        Some(Outcome::CommandSucceeded) => None,
-        _ => {
-            return Ok(reject(format!(
-                "the faulted run of {verifier} neither passed nor failed, so it shows nothing; run `haydn check {verifier} --fault PATCH` again"
-            )));
-        }
+    if !matches!(
+        outcome,
+        Some(Outcome::CommandFailed | Outcome::CommandSucceeded)
+    ) {
+        return Ok(reject(format!(
+            "the {} run of {verifier} neither passed nor failed, so it shows nothing; run `haydn check {verifier}` with the same option again",
+            case.as_str()
+        )));
+    }
+    let command_passed = outcome == Some(Outcome::CommandSucceeded);
+    let compared = if attempt.binding.report.is_some() && command_passed {
+        Some(evaluate(run, repository.as_ref(), attempt)?.0)
+    } else {
+        None
     };
+    let regressed = matches!(
+        &compared,
+        Some(GateResult::Compared { evaluation }) if evaluation.regression
+    );
+    let owes = matches!(
+        &compared,
+        Some(GateResult::Compared { evaluation })
+            if evaluation.unwaived(|debt| waived(run, verifier, debt)) > 0
+    );
+    // A report that does not compare is no usable report, and a case-level
+    // result that proves nothing is no pass.
+    let no_evidence = attempt.binding.report.is_some()
+        && command_passed
+        && (matches!(&compared, Some(GateResult::Incomparable { .. }))
+            || super::honest_gate::evidence_of(run, attempt).blocks());
+    let behaved = crate::honest::judge(
+        case,
+        &crate::honest::Observed {
+            command_passed,
+            regressed,
+            no_evidence,
+            owes,
+        },
+    );
+    let detected_by =
+        (case == crate::honest::QualCase::Fault && behaved).then_some(if command_passed {
+            "regressed"
+        } else {
+            "failed"
+        });
     let coverage = match run
         .bindings
         .iter()
@@ -616,6 +723,8 @@ pub(super) fn qualify(
         faulted,
         attempt_id: attempt.id.clone(),
         detected_by: detected_by.map(str::to_owned),
+        case,
+        behaved: Some(behaved),
         at_ms: context.clock.now_ms(),
     };
     run.qualifications.push(record);
@@ -627,9 +736,10 @@ pub(super) fn qualify(
         verifier: verifier.to_owned(),
         detected_by: detected_by.map(str::to_owned),
         patch_digest: patch_digest.to_owned(),
-        refused: detected_by
-            .is_none()
-            .then(|| "the instrument did not detect the seeded fault".to_owned()),
+        refused: (!behaved).then(|| refusal(case)),
+        case,
+        behaved,
+        cases_ran: cases_ran(run, verifier),
         decided_revision: run.revision.to_string(),
     }
     .into())
@@ -848,6 +958,30 @@ pub fn declares_report(context: RunContext<'_>, run_id: &str, verifier: &str) ->
         .bindings
         .iter()
         .any(|binding| binding.id == verifier && binding.report.is_some()))
+}
+
+/// The words of a verifier's command and its declared inputs: the files
+/// `check --tool-error` may break. The command's own name is not one.
+pub fn verifier_files(
+    context: RunContext<'_>,
+    run_id: &str,
+    verifier: &str,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    let binding = run
+        .bindings
+        .iter()
+        .find(|binding| binding.id == verifier)
+        .ok_or("the policy declares no such verifier")?;
+    Ok((
+        binding
+            .report
+            .as_ref()
+            .map(|report| report.inputs.clone())
+            .unwrap_or_default(),
+        binding.argv.clone(),
+    ))
 }
 
 /// Compare `verifier`'s receipt on `subject` with the one on the run's base.
@@ -1133,6 +1267,7 @@ pub fn qualify_instrument(
     faulted: &str,
     patch: &[u8],
     fault_from: Option<FaultOrigin>,
+    case: crate::honest::QualCase,
 ) -> Result<Response> {
     use sha2::{Digest, Sha256};
     submit_now_report(
@@ -1144,6 +1279,7 @@ pub fn qualify_instrument(
             faulted: faulted.to_owned(),
             patch_digest: format!("{:x}", Sha256::digest(patch)),
             fault_from,
+            case,
         },
     )
 }

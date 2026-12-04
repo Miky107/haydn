@@ -28,7 +28,7 @@ use haydn_core::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 15;
+pub const FORMAT: u32 = 16;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -111,6 +111,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 14,
         to: 15,
         apply: format_15,
+    },
+    Step {
+        from: 15,
+        to: 16,
+        apply: format_16,
     },
 ];
 
@@ -283,6 +288,17 @@ fn format_15(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The flaky-case ledger (ADR 0092): per verifier and case name, how often a
+/// case failed and then passed on a rerun, kept in Haydn's home beside the
+/// run store. It is no run's state and no run exports it.
+fn format_16(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE case_ledger(verifier TEXT NOT NULL, case_name TEXT NOT NULL,
+             flaky INTEGER NOT NULL, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL,
+             PRIMARY KEY(verifier, case_name));",
+    )
+}
+
 mod archive;
 mod transfer;
 pub use transfer::{export, identity, import};
@@ -297,6 +313,79 @@ impl SqliteRunStore {
     pub fn path(&self) -> &Path {
         &self.0
     }
+}
+
+/// What the ledger knows of one case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerEntry {
+    pub verifier: String,
+    pub case: String,
+    /// How many times it failed and then passed on a rerun.
+    pub flaky: u64,
+    pub first_ms: u64,
+    pub last_ms: u64,
+}
+
+impl SqliteRunStore {
+    /// Record that `case` of `verifier` was flaky at `at_ms`.
+    pub fn record_flaky(&self, verifier: &str, case: &str, at_ms: u64) -> Result<LedgerEntry> {
+        let mut connection = open(&self.0, Mode::Create)?;
+        initialize(&mut connection)?;
+        connection.execute_batch("BEGIN IMMEDIATE")?;
+        admit(&connection, &self.0)?;
+        connection.execute(
+            "INSERT INTO case_ledger(verifier, case_name, flaky, first_ms, last_ms)
+             VALUES (?1, ?2, 1, ?3, ?3)
+             ON CONFLICT(verifier, case_name)
+             DO UPDATE SET flaky = flaky + 1, last_ms = excluded.last_ms",
+            params![verifier, case, i64::try_from(at_ms)?],
+        )?;
+        let entry = ledger_entry(&connection, verifier, case)?;
+        connection.execute_batch("COMMIT")?;
+        entry.ok_or_else(|| "the ledger lost the entry it just wrote".into())
+    }
+
+    /// Every case the ledger holds, most often flaky first.
+    pub fn ledger(&self) -> Result<Vec<LedgerEntry>> {
+        if !self.0.exists() {
+            return Ok(Vec::new());
+        }
+        let connection = open(&self.0, Mode::Read)?;
+        let (app, format) = markers(&connection)?;
+        if app != APP_ID || format != FORMAT {
+            return Ok(Vec::new());
+        }
+        let mut statement = connection.prepare(
+            "SELECT verifier, case_name, flaky, first_ms, last_ms FROM case_ledger
+             ORDER BY flaky DESC, verifier, case_name",
+        )?;
+        let rows = statement.query_map([], ledger_row)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+}
+
+fn ledger_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LedgerEntry> {
+    let count = |index| row.get::<_, i64>(index).map(|value| value.max(0) as u64);
+    Ok(LedgerEntry {
+        verifier: row.get(0)?,
+        case: row.get(1)?,
+        flaky: count(2)?,
+        first_ms: count(3)?,
+        last_ms: count(4)?,
+    })
+}
+
+fn ledger_entry(
+    connection: &Connection,
+    verifier: &str,
+    case: &str,
+) -> Result<Option<LedgerEntry>> {
+    let mut statement = connection.prepare(
+        "SELECT verifier, case_name, flaky, first_ms, last_ms FROM case_ledger
+         WHERE verifier = ?1 AND case_name = ?2",
+    )?;
+    let mut rows = statement.query_map(params![verifier, case], ledger_row)?;
+    Ok(rows.next().transpose()?)
 }
 
 impl RunStore for SqliteRunStore {
@@ -1362,6 +1451,25 @@ mod tests {
     }
 
     #[test]
+    fn the_flaky_ledger_counts_by_verifier_and_case() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
+        assert!(store.ledger()?.is_empty());
+        store.record_flaky("unit", "parses", 10)?;
+        store.record_flaky("unit", "parses", 20)?;
+        let other = store.record_flaky("lint", "parses", 30)?;
+        assert_eq!((other.flaky, other.first_ms), (1, 30));
+        let found = store.ledger()?;
+        assert_eq!(found[0].verifier, "unit");
+        assert_eq!(
+            (found[0].flaky, found[0].first_ms, found[0].last_ms),
+            (2, 10, 20)
+        );
+        assert_eq!(found.len(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn upgrade_carries_a_format_1_store_forward() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = format_1(directory.path())?;
@@ -1949,19 +2057,33 @@ mod tests {
     }
 
     #[test]
-    fn a_format_14_store_upgrades_to_15_and_keeps_its_approvals_table() -> Result<()> {
+    fn a_format_14_store_upgrades_and_keeps_its_approvals_table() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = format_1(directory.path())?;
-        let steps = &MIGRATIONS[..MIGRATIONS.len() - 1];
+        let steps = &MIGRATIONS[..MIGRATIONS.len() - 2];
         let held = upgrade_with(&path, steps)?;
         assert_eq!(held.to_format, 14);
         assert_eq!(status(&path)?.format, Some(14));
         let upgraded = upgrade(&path)?;
-        assert_eq!((upgraded.from_format, upgraded.to_format), (14, 15));
+        assert_eq!((upgraded.from_format, upgraded.to_format), (14, FORMAT));
         assert_eq!(status(&path)?.format, Some(FORMAT));
         let tx = SqliteRunStore::new(path.clone()).begin()?;
         assert!(tx.chat_approvals()?.is_empty());
         tx.commit()?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_format_15_store_upgrades_to_16_with_an_empty_flaky_ledger() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = format_1(directory.path())?;
+        let steps = &MIGRATIONS[..MIGRATIONS.len() - 1];
+        assert_eq!(upgrade_with(&path, steps)?.to_format, 15);
+        let upgraded = upgrade(&path)?;
+        assert_eq!((upgraded.from_format, upgraded.to_format), (15, 16));
+        let store = SqliteRunStore::new(path);
+        assert!(store.ledger()?.is_empty());
+        assert_eq!(store.record_flaky("unit", "case", 1)?.flaky, 1);
         Ok(())
     }
 

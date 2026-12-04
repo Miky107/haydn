@@ -115,10 +115,10 @@ pub(super) fn narrowed_only(run: &Run, verifier: &str, subject: Option<&str>) ->
     };
     let all = attempts(run, verifier, subject);
     all.iter()
-        .any(|attempt| !attempt.selection.is_empty() && pass(&attempt))
+        .any(|attempt| !attempt.selection.is_empty() && pass(attempt))
         && !all
             .iter()
-            .any(|attempt| attempt.selection.is_empty() && pass(&attempt))
+            .any(|attempt| attempt.selection.is_empty() && pass(attempt))
 }
 
 /// What a check shows in the words of `check` and `report`: the evidence, the
@@ -213,4 +213,155 @@ pub(super) fn vacuous_gate(run: &Run, verifier: &str, subject: &str) -> Option<&
     } else {
         Some(UNPROVEN)
     }
+}
+
+/// A case the operator quarantined for this run.
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct Quarantined {
+    pub verifier: String,
+    pub case: String,
+    pub reason: String,
+}
+
+/// The cases of `verifier` the operator quarantined in this run.
+pub fn quarantined(
+    context: RunContext<'_>,
+    run_id: &str,
+    verifier: &str,
+) -> Result<std::collections::BTreeSet<String>> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    Ok(run
+        .quarantine
+        .iter()
+        .filter(|entry| entry.verifier == verifier)
+        .map(|entry| entry.case.clone())
+        .collect())
+}
+
+pub(super) fn quarantine(
+    context: RunContext<'_>,
+    tx: &dyn Transaction,
+    run: &mut Run,
+    verifier: &str,
+    case: &str,
+    reason: String,
+) -> Result<Response> {
+    if reason.trim().is_empty()
+        || reason.chars().count() > 500
+        || reason.chars().any(char::is_control)
+    {
+        return Ok(reject("a quarantine needs a reason of 1 to 500 characters"));
+    }
+    if case.is_empty() || case.chars().any(char::is_control) {
+        return Ok(reject("name the case to quarantine"));
+    }
+    if !run.bindings.iter().any(|binding| binding.id == verifier) {
+        return Ok(reject(format!(
+            "the policy declares no verifier {verifier}"
+        )));
+    }
+    run.quarantine
+        .retain(|entry| !(entry.verifier == verifier && entry.case == case));
+    run.quarantine.push(Quarantined {
+        verifier: verifier.to_owned(),
+        case: case.to_owned(),
+        reason,
+    });
+    record_run(tx, context.clock, run, "case_quarantined")?;
+    Ok(Disposition::ReportRecorded {
+        run_id: run.id.clone(),
+        verifier: verifier.to_owned(),
+        decided_revision: run.revision.to_string(),
+    }
+    .into())
+}
+
+/// The operator quarantines a case at the terminal.
+pub fn quarantine_case(
+    context: RunContext<'_>,
+    operator: &dyn super::ports::Operator,
+    run_id: String,
+    request_id: String,
+    verifier: String,
+    case: String,
+    reason: String,
+) -> Result<Response> {
+    validate_id(&request_id)?;
+    let (revision, presentation) = {
+        let conn = context.store.read()?;
+        let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
+        (
+            run.revision.to_string(),
+            format!(
+                "Quarantine a case known to flake. It still runs, up to 3 attempts, and never counts as a pass.\nRepository: {:?}\nRun: {}\nVerifier: {verifier}\nCase: {case}\nReason: {reason:?}",
+                run.repository, run.id
+            ),
+        )
+    };
+    operator.require_available()?;
+    if !operator.confirm(&presentation, "quarantine")? {
+        return Ok(refuse(Disposition::Declined, "quarantine declined"));
+    }
+    let request = Request::Submit {
+        schema_version: 1,
+        run_id: Some(run_id),
+        request_id,
+        expected_revision: Some(revision),
+        input: Input::Quarantine {
+            verifier,
+            case,
+            reason,
+        },
+    };
+    dispatch(context, request, None, true)
+}
+
+/// What the newest finished attempt of `verifier` on `subject` showed.
+pub struct Latest {
+    /// The case-level result, when it printed one.
+    pub results: Option<Results>,
+    /// How the verifier selects cases, when it says.
+    pub select: Vec<String>,
+    pub passed: bool,
+    /// The attempt ended as a failure of the command, not as a hang, a
+    /// timeout or an environment fault.
+    pub failed: bool,
+}
+
+pub fn latest_results(
+    context: RunContext<'_>,
+    run_id: &str,
+    verifier: &str,
+    subject: &str,
+) -> Result<Option<Latest>> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    let Some(attempt) = attempts(&run, verifier, subject).into_iter().next_back() else {
+        return Ok(None);
+    };
+    let outcome = attempt.receipt.as_ref().map(|receipt| receipt.outcome);
+    Ok(Some(Latest {
+        results: results_of(attempt),
+        select: attempt
+            .binding
+            .report
+            .as_ref()
+            .map(|report| report.select.clone())
+            .or_else(|| {
+                run.bindings
+                    .iter()
+                    .find(|binding| binding.id == verifier)
+                    .and_then(|binding| binding.report.as_ref())
+                    .map(|report| report.select.clone())
+            })
+            .unwrap_or_default(),
+        passed: outcome == Some(Outcome::CommandSucceeded),
+        failed: outcome == Some(Outcome::CommandFailed)
+            && !attempt
+                .receipt
+                .as_ref()
+                .and_then(|receipt| receipt.cause())
+                .is_some_and(Cause::is_environment),
+    }))
 }

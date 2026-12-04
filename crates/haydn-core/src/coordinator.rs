@@ -129,7 +129,10 @@ pub use graph::{
     GraphView, NextReport, PlanReport, add_node, fail_node, finish_node, fire_node, next, packet,
     plan, prescribe, retire_node, show as show_graph,
 };
-pub use honest_gate::{Section as HonestSection, section as honest_section};
+pub use honest_gate::{
+    Section as HonestSection, latest_results, quarantine_case, quarantined,
+    section as honest_section,
+};
 pub use hook::{HookEvent, HookVerdict, hook};
 pub use interrogation::{
     Claim, Interrogated, Judgment, PlanItem, Replay, Stage, Submission, drop_claim,
@@ -172,7 +175,8 @@ use receipt::Receipt;
 pub use reflect::reflect_facts;
 pub use report_gate::{
     DebtLine, FaultOrigin, Section as ReportSection, SectionOutcome, WaivedLine, base_needed,
-    compare_report, declares_report, qualify_instrument, section as report_section, waive_debt,
+    compare_report, declares_report, qualify_instrument, section as report_section, verifier_files,
+    waive_debt,
 };
 pub use request::schema as request_schema;
 use request::{Input, Request};
@@ -321,6 +325,10 @@ struct Run {
     /// Touched units the operator excused from improving.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     report_waivers: Vec<report_gate::Waiver>,
+    /// Cases the operator knows to flake: still run, up to three attempts,
+    /// and never credited as passes (ADR 0092).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    quarantine: Vec<honest_gate::Quarantined>,
     /// Seeded faults the report verifiers did or did not catch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     qualifications: Vec<report_gate::Qualification>,
@@ -1266,6 +1274,11 @@ fn submit(
             "waiving a touched unit's improvement requires local operator confirmation",
         ));
     }
+    if matches!(input, Input::Quarantine { .. }) && !operator_confirmed {
+        return Ok(reject(
+            "quarantining a case requires local operator confirmation",
+        ));
+    }
     if matches!(input, Input::SettleCriterion { .. }) && !operator_confirmed {
         return Ok(reject(
             "attesting or dropping a criterion requires local operator confirmation",
@@ -1385,6 +1398,7 @@ fn submit(
                 lever_gates: Vec::new(),
                 playbooks,
                 report_waivers: Vec::new(),
+                quarantine: Vec::new(),
                 qualifications: Vec::new(),
                 verification: discovery.verification,
                 gates: discovery.gates,
@@ -1626,6 +1640,7 @@ fn submit(
                         faulted,
                         patch_digest,
                         fault_from,
+                        case,
                     } => report_gate::qualify(
                         context,
                         tx.as_ref(),
@@ -1635,6 +1650,19 @@ fn submit(
                         &faulted,
                         &patch_digest,
                         fault_from,
+                        case,
+                    )?,
+                    Input::Quarantine {
+                        verifier,
+                        case,
+                        reason,
+                    } => honest_gate::quarantine(
+                        context,
+                        tx.as_ref(),
+                        &mut run,
+                        &verifier,
+                        &case,
+                        reason,
                     )?,
                     Input::WaiveDebt {
                         verifier,

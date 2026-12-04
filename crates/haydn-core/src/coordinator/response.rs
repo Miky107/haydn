@@ -29,6 +29,14 @@ use crate::checkpoint::Checkpoint;
 use crate::repository::{Binding, BoundWorkflow, DeliveryPolicy, PolicyConflict};
 use crate::review::Packet;
 
+/// One case a qualification ran.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct QualRan {
+    pub case: crate::honest::QualCase,
+    /// The check behaved as the case demands.
+    pub behaved: bool,
+}
+
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub struct Response {
     schema_version: u32,
@@ -143,6 +151,14 @@ pub(super) enum Disposition {
         patch_digest: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<String>,
+        /// The case this run was and whether the check behaved as it demands.
+        #[serde(default)]
+        case: crate::honest::QualCase,
+        #[serde(default)]
+        behaved: bool,
+        /// Every case the qualification has run for this instrument, so far.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cases_ran: Vec<QualRan>,
         decided_revision: String,
     },
     FindingDisposed {

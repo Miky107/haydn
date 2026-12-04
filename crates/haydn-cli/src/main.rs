@@ -641,6 +641,22 @@ enum Command {
     /// check on each: a mutant it passes names logic no case covers. The
     /// candidate is checked again last.
     Mutants(MutantArguments),
+    /// Quarantine a case known to flake, at the operator's terminal. It still
+    /// runs, up to three attempts, and never counts as a pass.
+    Quarantine {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Defaults to the only run bound to this checkout and branch.
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        verifier: String,
+        /// The case's name, as the verifier's report gives it.
+        #[arg(long = "case")]
+        case: String,
+        #[arg(long)]
+        reason: String,
+    },
     /// Split work into slices that do not write the same paths.
     Assignment {
         #[command(subcommand)]
@@ -2529,7 +2545,7 @@ struct CheckArguments {
     /// fault, to an isolated copy of the candidate and run the verifier
     /// there. It must fail or, for a verifier with a report, report a
     /// regression. The working copy is never touched.
-    #[arg(long, value_name = "PATCH", conflicts_with_all = ["probe_file", "source", "network"])]
+    #[arg(long, value_name = "PATCH", conflicts_with_all = ["probe_file", "source", "network", "select"])]
     fault: Option<PathBuf>,
     /// Qualify the verifier with a real past mistake: the patch is the diff
     /// COMMIT introduced, applied to an isolated copy of the candidate, and
@@ -2541,6 +2557,24 @@ struct CheckArguments {
     /// which brings the mistake back.
     #[arg(long, requires = "fault_from")]
     revert: bool,
+    /// Qualify with a control: a patch with no violation, or `clean` for the
+    /// candidate as it is. The check must pass.
+    #[arg(long, value_name = "PATCH|clean", conflicts_with_all = ["probe_file", "source", "network", "select"])]
+    control: Option<String>,
+    /// Qualify by breaking the verifier's own input: the files its report
+    /// declares, else the files its command names, are emptied on an isolated
+    /// copy. The check must fail, not pass.
+    #[arg(long, conflicts_with_all = ["probe_file", "source", "network", "select"])]
+    tool_error: bool,
+    /// Qualify a threshold: a patch that stays just under it. The check
+    /// must pass. For a verifier that declares a report.
+    #[arg(long, value_name = "PATCH", conflicts_with_all = ["probe_file", "source", "network", "select"])]
+    below_threshold: Option<PathBuf>,
+    /// Run only these cases or files, through the `select` the verifier's
+    /// report declares. The receipt records the narrowing, and a narrowed
+    /// receipt never satisfies a criterion.
+    #[arg(long = "select", value_name = "CASE", conflicts_with_all = ["source", "network"])]
+    select: Vec<String>,
     /// Run on the candidate plus this local file at this repository path,
     /// as `LOCAL=PATH`; the checkout is not touched and the result is a
     /// probe, never evidence about the change.
@@ -2602,6 +2636,10 @@ fn claim(
                 fault: None,
                 fault_from: None,
                 revert: false,
+                control: None,
+                tool_error: false,
+                below_threshold: None,
+                select: Vec::new(),
                 probe_file,
             })?;
             let id = checked
@@ -2659,6 +2697,10 @@ struct CheckReport {
     /// For `--fault`: whether the instrument caught the seeded fault.
     #[serde(skip_serializing_if = "Option::is_none")]
     qualification: Option<Qualification>,
+    /// What the check proved: its evidence, the cause of a failure, flaky
+    /// cases, a hang and a narrowing (ADR 0092).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    honest: Option<serde_json::Value>,
 }
 
 /// Take the coordinator's steps again after a report gate was recorded, so
@@ -2702,6 +2744,12 @@ struct Qualification {
     /// The patch is the inverse of that commit.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     revert: bool,
+    /// Each case this run asked for, with what it expected.
+    cases: Vec<QualificationCase>,
+    /// Every case the instrument's qualification has run so far, with whether
+    /// the check behaved as that case demands.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cases_ran: Vec<serde_json::Value>,
 }
 
 /// The tree a repro runs on: the interrogated candidate with the repro
@@ -2992,7 +3040,15 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
     };
     let verifier = check.verifier.clone();
     let documented = check.source.is_some();
-    let choice = check_choice(check.verifier, check.source, check.command, check.network);
+    let narrowed = check.select.clone();
+    let choice = if narrowed.is_empty() {
+        check_choice(check.verifier, check.source, check.command, check.network)
+    } else {
+        coordinator::CheckChoice::Selected {
+            verifier: check.verifier,
+            cases: narrowed.clone(),
+        }
+    };
     let mut subject = subject;
     for pair in &check.probe_file {
         let (local, path) = pair
@@ -3003,9 +3059,30 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
         subject = git::variant_tree(&checkout, &subject, path, &bytes)?;
     }
     let probe = !check.probe_file.is_empty();
-    if let Some(patch) = &check.fault {
-        let bytes = std::fs::read(patch)
-            .map_err(|error| format!("cannot read the patch {}: {error}", patch.display()))?;
+    if check.fault.is_some()
+        || check.fault_from.is_some()
+        || check.control.is_some()
+        || check.tool_error
+        || check.below_threshold.is_some()
+    {
+        let from = match &check.fault_from {
+            Some(commit) => {
+                let checkout = coordinator::working_checkout(context, &run, &here)?;
+                let repository = git::Repository::open(&checkout)?;
+                let commit = repository.commit(commit).map_err(|_| {
+                    format!("the commit {commit} does not exist in this repository")
+                })?;
+                let bytes = repository.commit_patch(&commit, check.revert)?;
+                Some((
+                    coordinator::FaultOrigin {
+                        commit,
+                        revert: check.revert,
+                    },
+                    bytes,
+                ))
+            }
+            None => None,
+        };
         return qualify(
             &records,
             check.store.as_deref(),
@@ -3013,29 +3090,13 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
             &run,
             &verifier,
             &subject,
-            bytes,
-            None,
-        );
-    }
-    if let Some(commit) = &check.fault_from {
-        let checkout = coordinator::working_checkout(context, &run, &here)?;
-        let repository = git::Repository::open(&checkout)?;
-        let commit = repository
-            .commit(commit)
-            .map_err(|_| format!("the commit {commit} does not exist in this repository"))?;
-        let bytes = repository.commit_patch(&commit, check.revert)?;
-        return qualify(
-            &records,
-            check.store.as_deref(),
-            context,
-            &run,
-            &verifier,
-            &subject,
-            bytes,
-            Some(coordinator::FaultOrigin {
-                commit,
-                revert: check.revert,
-            }),
+            Wanted {
+                fault: check.fault,
+                from,
+                control: check.control,
+                tool_error: check.tool_error,
+                below_threshold: check.below_threshold,
+            },
         );
     }
     // A verifier that declares a report is compared with its own receipt on
@@ -3113,7 +3174,123 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
         checked.lever = lever_value(context, &run, &verifier, &subject)?;
         resume_after_gate(&records, check.store.as_deref(), &run, &mut checked)?;
     }
+    // What the check proved, and a rerun of whatever failed (ADR 0092).
+    if !documented
+        && !probe
+        && checked.refused.is_none()
+        && checked
+            .attempt
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            == Some("finished")
+    {
+        let narrowed = !narrowed.is_empty();
+        checked.honest = honest_value(
+            &records,
+            check.store.as_deref(),
+            context,
+            &run,
+            &verifier,
+            &subject,
+            narrowed,
+        )?;
+    }
     Ok(checked)
+}
+
+/// The honest section of a check: what it proved and, for a failing case-level
+/// result, what the reruns show. Flaky is computed here, never claimed:
+/// failing cases rerun once (a quarantined one up to twice more), through the
+/// verifier's own case selector when it declares one, else the whole
+/// verifier.
+fn honest_value(
+    records: &SqliteRunStore,
+    store: Option<&Path>,
+    context: RunContext<'_>,
+    run: &str,
+    verifier: &str,
+    subject: &str,
+    narrowed: bool,
+) -> Result<Option<serde_json::Value>> {
+    use haydn_core::honest;
+    let Some(section) = coordinator::honest_section(context, run, verifier, subject)? else {
+        return Ok(None);
+    };
+    let mut value = serde_json::to_value(&section)?;
+    let first = coordinator::latest_results(context, run, verifier, subject)?;
+    let rerunnable = first
+        .as_ref()
+        .filter(|first| first.failed && !narrowed)
+        .and_then(|first| first.results.as_ref().map(|results| (first, results)));
+    if let Some((first, results)) = rerunnable.filter(|(_, results)| !results.failing().is_empty())
+    {
+        let failing = results.failing();
+        let quarantined = coordinator::quarantined(context, run, verifier)?;
+        let attempts = honest::max_attempts(failing.iter().any(|case| quarantined.contains(case)));
+        let by_case = !first.select.is_empty();
+        let mut reruns = Vec::new();
+        for _ in 1..attempts {
+            let choice = if by_case {
+                coordinator::CheckChoice::Selected {
+                    verifier: verifier.to_owned(),
+                    cases: failing.clone(),
+                }
+            } else {
+                coordinator::CheckChoice::Declared(verifier.to_owned())
+            };
+            let again = check_once(records, store, run, choice, subject, true)?;
+            if again.refused.is_some() {
+                break;
+            }
+            let Some(rerun) = coordinator::latest_results(context, run, verifier, subject)?
+                .and_then(|latest| latest.results)
+            else {
+                break;
+            };
+            let all_pass = failing
+                .iter()
+                .all(|case| rerun.outcome(case) == Some(haydn_core::reports::cases::Outcome::Pass));
+            reruns.push(rerun);
+            if all_pass {
+                break;
+            }
+        }
+        let verdicts = honest::settle(results, &reruns, &quarantined);
+        let now = clock()?.now_ms();
+        for (case, verdict) in &verdicts {
+            let passed_later = reruns.iter().any(|rerun| {
+                rerun.outcome(case) == Some(haydn_core::reports::cases::Outcome::Pass)
+            });
+            if (*verdict == honest::CaseVerdict::Flaky
+                || (*verdict == honest::CaseVerdict::Quarantined && passed_later))
+                && let Err(error) = records.record_flaky(verifier, case, now)
+            {
+                eprintln!("haydn: the flaky ledger could not record {case}: {error}");
+            }
+        }
+        value["rerun"] = serde_json::json!({
+            "mode": if by_case { "failing_cases" } else { "whole_verifier" },
+            "attempts": reruns.len(),
+            "standing": honest::standing(&verdicts),
+            "cases": verdicts
+                .iter()
+                .map(|(case, verdict)| serde_json::json!({"case": case, "verdict": verdict}))
+                .collect::<Vec<_>>(),
+        });
+        // The reruns are attempts on the same tree: read the section again.
+        if let Some(after) = coordinator::honest_section(context, run, verifier, subject)? {
+            let again = serde_json::to_value(&after)?;
+            for key in ["flaky", "blocked"] {
+                match again.get(key) {
+                    Some(found) => value[key] = found.clone(),
+                    None => {
+                        value.as_object_mut().map(|object| object.remove(key));
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(value))
 }
 
 fn lever_value(
@@ -3146,9 +3323,32 @@ fn check_excerpt(store: Option<PathBuf>, run: &str) -> Option<serde_json::Value>
     .flatten()
 }
 
-/// `check --fault`: run the verifier on an isolated copy of the candidate
-/// with a seeded fault and record whether it noticed.
-#[allow(clippy::too_many_arguments)]
+/// The qualification cases a `check` asked for.
+struct Wanted {
+    fault: Option<PathBuf>,
+    /// `--fault-from`: the commit's patch and where it came from.
+    from: Option<(coordinator::FaultOrigin, Vec<u8>)>,
+    control: Option<String>,
+    tool_error: bool,
+    below_threshold: Option<PathBuf>,
+}
+
+/// One case's result, as `check` reports it.
+#[derive(Serialize)]
+struct QualificationCase {
+    case: haydn_core::honest::QualCase,
+    expects: &'static str,
+    /// `behaved`, or `refused` with the reason.
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    patch_digest: String,
+    tree: String,
+}
+
+/// `check --fault`, `--control`, `--tool-error` and `--below-threshold`: run
+/// the verifier on isolated copies of the candidate, each made to show one
+/// thing about the instrument, and record whether it behaved.
 fn qualify(
     records: &SqliteRunStore,
     store: Option<&Path>,
@@ -3156,78 +3356,177 @@ fn qualify(
     run: &str,
     verifier: &str,
     subject: &str,
-    bytes: Vec<u8>,
-    fault_from: Option<coordinator::FaultOrigin>,
+    wanted: Wanted,
 ) -> Result<CheckReport> {
+    use haydn_core::honest::QualCase;
     let here = std::env::current_dir()?;
     let checkout = coordinator::working_checkout(context, run, &here)?;
-    let faulted = git::patched_tree(&checkout, subject, &bytes)?;
-    if !coordinator::declares_report(context, run, verifier)? {
-        // Nothing to compare: the faulted run must simply fail.
-    } else if let Some(tree) = coordinator::base_needed(context, run, verifier, &faulted)? {
-        let on_base = check_once(
-            records,
-            store,
-            run,
-            coordinator::CheckChoice::Declared(verifier.to_owned()),
-            &tree,
-            true,
-        )?;
-        if on_base
-            .attempt
-            .get("state")
-            .and_then(serde_json::Value::as_str)
-            != Some("finished")
-        {
-            return Ok(on_base);
+    let reads = |patch: &Path| {
+        std::fs::read(patch)
+            .map_err(|error| format!("cannot read the patch {}: {error}", patch.display()))
+    };
+    // Each case: what it is, the tree it runs on and what its digest covers.
+    let mut plan: Vec<(QualCase, String, Vec<u8>)> = Vec::new();
+    let origin = wanted.from.as_ref().map(|(origin, _)| origin.clone());
+    if let Some((_, bytes)) = &wanted.from {
+        plan.push((
+            QualCase::Fault,
+            git::patched_tree(&checkout, subject, bytes)?,
+            bytes.clone(),
+        ));
+    }
+    if let Some(patch) = &wanted.fault {
+        let bytes = reads(patch)?;
+        plan.push((
+            QualCase::Fault,
+            git::patched_tree(&checkout, subject, &bytes)?,
+            bytes,
+        ));
+    }
+    if let Some(control) = &wanted.control {
+        if control == "clean" {
+            plan.push((QualCase::Control, subject.to_owned(), b"clean".to_vec()));
+        } else {
+            let bytes = reads(Path::new(control))?;
+            plan.push((
+                QualCase::Control,
+                git::patched_tree(&checkout, subject, &bytes)?,
+                bytes,
+            ));
         }
     }
-    let mut checked = check_once(
-        records,
-        store,
-        run,
-        coordinator::CheckChoice::Declared(verifier.to_owned()),
-        &faulted,
-        true,
-    )?;
-    if checked.refused.is_some()
-        || checked
-            .attempt
-            .get("state")
-            .and_then(serde_json::Value::as_str)
-            != Some("finished")
-    {
-        return Ok(checked);
+    if wanted.tool_error {
+        let (inputs, argv) = coordinator::verifier_files(context, run, verifier)?;
+        let view = git::GitRepositories.open(&checkout)?;
+        let paths: std::collections::BTreeSet<String> = view
+            .entries(subject)?
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        let targets = haydn_core::honest::tool_error_targets(&inputs, &argv, &paths);
+        if targets.is_empty() {
+            return Err(format!(
+                "nothing to break: {verifier} declares no report inputs and its command names no file of the tree; declare `inputs` in its `report`"
+            )
+            .into());
+        }
+        let mut tree = subject.to_owned();
+        for path in &targets {
+            tree = git::variant_tree(&checkout, &tree, path, b"")?;
+        }
+        plan.push((
+            QualCase::ToolError,
+            tree,
+            format!("tool-error:{}", targets.join(",")).into_bytes(),
+        ));
     }
-    let origin = fault_from.clone();
-    let recorded = serde_json::to_value(coordinator::qualify_instrument(
-        context, run, verifier, subject, &faulted, &bytes, fault_from,
-    )?)?;
-    let detected_by = recorded
-        .get("detected_by")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    let reason = recorded
-        .get("refused")
-        .or_else(|| recorded.get("reason"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
+    if let Some(patch) = &wanted.below_threshold {
+        if !coordinator::declares_report(context, run, verifier)? {
+            return Err(format!(
+                "{verifier} declares no report, so it has no threshold; add `report = {{ ... }}` to its verifier in .haydn.toml"
+            )
+            .into());
+        }
+        let bytes = reads(patch)?;
+        plan.push((
+            QualCase::BelowThreshold,
+            git::patched_tree(&checkout, subject, &bytes)?,
+            bytes,
+        ));
+    }
+    let report_verifier = coordinator::declares_report(context, run, verifier)?;
+    let mut last: Option<CheckReport> = None;
+    let mut cases = Vec::new();
+    let mut ran = Vec::new();
+    for (case, tree, bytes) in plan {
+        let on_tree = |tree: &str| {
+            check_once(
+                records,
+                store,
+                run,
+                coordinator::CheckChoice::Declared(verifier.to_owned()),
+                tree,
+                true,
+            )
+        };
+        if report_verifier
+            && let Some(base) = coordinator::base_needed(context, run, verifier, &tree)?
+        {
+            let on_base = on_tree(&base)?;
+            if on_base
+                .attempt
+                .get("state")
+                .and_then(serde_json::Value::as_str)
+                != Some("finished")
+            {
+                return Ok(on_base);
+            }
+        }
+        let checked = on_tree(&tree)?;
+        if checked.refused.is_some()
+            || checked
+                .attempt
+                .get("state")
+                .and_then(serde_json::Value::as_str)
+                != Some("finished")
+        {
+            return Ok(checked);
+        }
+        let recorded = serde_json::to_value(coordinator::qualify_instrument(
+            context,
+            run,
+            verifier,
+            subject,
+            &tree,
+            &bytes,
+            (case == QualCase::Fault).then(|| origin.clone()).flatten(),
+            case,
+        )?)?;
+        let behaved = recorded
+            .get("behaved")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if let Some(listed) = recorded.get("cases_ran") {
+            ran = serde_json::from_value::<Vec<serde_json::Value>>(listed.clone())?;
+        }
+        cases.push(QualificationCase {
+            case,
+            expects: case.expects(),
+            status: if behaved { "behaved" } else { "refused" },
+            reason: recorded
+                .get("refused")
+                .or_else(|| recorded.get("reason"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            patch_digest: recorded
+                .get("patch_digest")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_default(),
+            tree,
+        });
+        last = Some(checked);
+    }
+    let mut checked = last.ok_or("choose a qualification case")?;
+    let refused = cases.iter().find(|found| found.status == "refused");
+    let first = cases.first().ok_or("no qualification case ran")?;
     checked.qualification = Some(Qualification {
-        status: if detected_by.is_some() {
-            "qualified"
-        } else {
+        status: if refused.is_some() {
             "refused"
+        } else {
+            "qualified"
         },
-        detected_by,
-        reason,
-        patch_digest: recorded
-            .get("patch_digest")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        faulted_tree: faulted,
+        detected_by: cases
+            .iter()
+            .any(|found| found.case == QualCase::Fault && found.status == "behaved")
+            .then(|| "fault".to_owned()),
+        reason: refused.and_then(|found| found.reason.clone()),
+        patch_digest: first.patch_digest.clone(),
+        faulted_tree: first.tree.clone(),
+        cases,
+        cases_ran: ran,
+        fault_from: origin.as_ref().map(|origin| origin.commit.clone()),
         revert: origin.as_ref().is_some_and(|origin| origin.revert),
-        fault_from: origin.map(|origin| origin.commit),
     });
     checked.lever = lever_value(context, run, verifier, subject)?;
     resume_after_gate(records, store, run, &mut checked)?;
@@ -3274,6 +3573,7 @@ fn check_once(
             report: None,
             lever: None,
             qualification: None,
+            honest: None,
         });
     }
     let started = std::time::Instant::now();
@@ -3318,6 +3618,7 @@ fn check_once(
         report: None,
         lever: None,
         qualification: None,
+        honest: None,
     })
 }
 
@@ -4440,6 +4741,29 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Mutants(arguments) => emit(&run_mutants(arguments)?),
+        Command::Quarantine {
+            store,
+            run,
+            verifier,
+            case,
+            reason,
+        } => {
+            let records = run_store(store)?;
+            let context = run_context(&records)?;
+            let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
+            let hint = run.clone();
+            emit(&authorized(&records, clock()?, Some(&hint), |operator| {
+                coordinator::quarantine_case(
+                    context,
+                    operator,
+                    run,
+                    system::RandomIds.new_id(),
+                    verifier,
+                    case,
+                    reason,
+                )
+            })?)
+        }
         Command::Publish { action } => match action {
             PublishAction::Admit { store, run } => {
                 let records = run_store(store)?;

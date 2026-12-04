@@ -515,10 +515,11 @@ impl MutantTally {
 // Wider qualification.
 
 /// The cases a qualification may run (ADR 0075 required only the first).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QualCase {
     /// A violation: the check must fail.
+    #[default]
     Fault,
     /// No violation: the check must pass.
     Control,
@@ -568,6 +569,29 @@ pub fn judge(case: QualCase, seen: &Observed) -> bool {
             seen.command_passed && !seen.regressed && !seen.no_evidence && !seen.owes
         }
     }
+}
+
+/// The files `--tool-error` breaks: the instrument's declared inputs, else the
+/// words of its command that name a file of the tree. Haydn does not guess
+/// further; a verifier that names no file declares its inputs.
+pub fn tool_error_targets(
+    inputs: &[String],
+    argv: &[String],
+    tree: &BTreeSet<String>,
+) -> Vec<String> {
+    let named: Vec<&String> = if inputs.is_empty() {
+        argv.iter().skip(1).collect()
+    } else {
+        inputs.iter().collect()
+    };
+    let mut found: Vec<String> = named
+        .into_iter()
+        .filter(|path| tree.contains(*path))
+        .cloned()
+        .collect();
+    found.sort();
+    found.dedup();
+    found
 }
 
 // ---------------------------------------------------------------------------
@@ -911,6 +935,18 @@ mod tests {
         assert!(!judge(QualCase::BelowThreshold, &failed));
         assert_eq!(QualCase::ToolError.as_str(), "tool_error");
         assert_eq!(QualCase::Control.expects(), "pass");
+    }
+
+    #[test]
+    fn a_tool_error_breaks_the_declared_inputs_or_the_files_the_command_names() {
+        let tree: BTreeSet<String> = ["scripts/run.sh", "src/lib", "conf.toml"]
+            .map(str::to_owned)
+            .into();
+        let argv = ["/bin/sh", "scripts/run.sh", "--all", "missing"].map(str::to_owned);
+        assert_eq!(tool_error_targets(&[], &argv, &tree), ["scripts/run.sh"]);
+        let inputs = ["conf.toml".to_owned(), "gone".to_owned()];
+        assert_eq!(tool_error_targets(&inputs, &argv, &tree), ["conf.toml"]);
+        assert!(tool_error_targets(&[], &["tool".to_owned()], &tree).is_empty());
     }
 
     #[test]

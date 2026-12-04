@@ -324,6 +324,17 @@ pub(super) enum Input {
         /// The commit the fault patch came from, when it was a real past mistake.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fault_from: Option<super::report_gate::FaultOrigin>,
+        /// Which case of the qualification this run is; a fault by default.
+        #[serde(default)]
+        case: crate::honest::QualCase,
+    },
+    /// The operator quarantines a case known to flake: it still runs, up to
+    /// three attempts, and never counts as a pass. The agent never submits
+    /// it: `quarantine_case` asks the operator at the terminal (ADR 0092).
+    Quarantine {
+        verifier: String,
+        case: String,
+        reason: String,
     },
     /// The operator excuses a touched unit from improving. The agent never
     /// submits it: `waive_debt` asks the operator at the terminal.
