@@ -1254,6 +1254,10 @@ pub struct DeliveryPolicy {
     /// reports (ADR 0085); 3 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub babysit_rounds: Option<u32>,
+    /// The text that marks temporary debug output; delivery refuses while a
+    /// line the change adds still holds it (ADR 0102). `[DEBUG-` by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debug_tag: Option<String>,
 }
 
 /// `[delivery.external_checks]`: the checks the provider must report passed

@@ -19,6 +19,7 @@ pub mod comparability;
 pub mod contract;
 pub mod coordinator;
 pub mod coupling;
+pub mod debug_tag;
 pub mod design;
 pub mod detect;
 pub mod doctor;

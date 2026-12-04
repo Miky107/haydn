@@ -82,6 +82,9 @@ pub(super) struct DeliveryBlocker {
     isolation: Option<IsolationShortfall>,
 }
 
+/// The reason a tagged debug line the change adds holds delivery.
+pub(super) const DEBUG_TAG_LEFT: &str = "debug_output_left";
+
 /// The reason a passing receipt below the required isolation level leaves its requirement unmet.
 /// A gate changed in a way only the user can accept (ADR 0093).
 pub(super) const GATE_CHANGE_UNAPPROVED: &str = "gate_change_unapproved";
@@ -506,6 +509,7 @@ pub(super) fn unmet_criteria(
         external_checks: None,
         confirmation: None,
         babysit_rounds: None,
+        debug_tag: None,
     });
     acceptance(repository, run, &policy, &mut evidence)?;
     evidence.apply_gates(run);
@@ -559,6 +563,16 @@ fn acceptance(
             hint: format!("the gate policy or its approvals cannot be read: {error}"),
             isolation: None,
         }),
+    }
+    let tag = policy
+        .debug_tag
+        .as_deref()
+        .unwrap_or(crate::debug_tag::DEFAULT_TAG);
+    for found in crate::debug_tag::left(repository, &run.baseline, &subject, tag)? {
+        evidence.block(
+            format!("debug_tag:{}:{}", found.path, found.line),
+            DEBUG_TAG_LEFT,
+        );
     }
     if super::task::pending(run) {
         evidence.block("task_revision", "operator_decision_pending");

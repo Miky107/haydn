@@ -295,6 +295,9 @@ pub fn hint(reason: &str) -> &'static str {
         "hypothesis_unresolved" => {
             "A hypothesis has no receipt after it, or its receipts show no progress or a regression; revert its changes, or log a decision that keeps it with `--hypothesis ID`."
         }
+        "debug_output_left" => {
+            "A line the change adds still carries the debug tag; remove that temporary output."
+        }
         "oneliner_too_large" => {
             "A oneliner changes one file and a few lines; the blocker says how far this one goes."
         }
