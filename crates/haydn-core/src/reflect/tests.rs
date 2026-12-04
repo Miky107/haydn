@@ -568,7 +568,7 @@ fn the_trigger_patch_adds_the_query_to_the_skills_should_list() {
 }
 
 #[test]
-fn a_rule_proposal_is_a_rule_with_a_check_or_a_backlog_item() {
+fn a_rule_proposal_is_a_rule_with_a_check_or_one_written_down() {
     let prevent = candidate(Destination::Prevent, None);
     let rule = Proposal::parse(
         &prevent,
@@ -704,31 +704,17 @@ fn the_presentation_has_accepted_rejected_and_backlog_sections() {
 }
 
 #[test]
-fn pending_rules_are_written_in_the_policys_shape_and_replaced_when_restated() {
-    let first = RuleProposal {
-        text: "Build paths with the helper.".to_owned(),
-        level: Some("lint".to_owned()),
-        check: Some("path-lint".to_owned()),
-        fault_from: None,
+fn a_rule_proposal_has_the_level_the_table_holds() {
+    let rule = |text: &str| match Proposal::parse(&candidate(Destination::Prevent, None), text) {
+        Ok(Proposal::Rule(rule)) => rule,
+        other => panic!("{other:?}"),
     };
-    let written = add_rule(None, "rf-1", &first).unwrap();
-    assert!(written.contains("[[rules]]") && written.contains("level = \"lint\""));
-    let restated = RuleProposal {
-        level: Some("type".to_owned()),
-        text: "build paths   with the helper".to_owned(),
-        ..first.clone()
-    };
-    let again = add_rule(Some(&written), "rf-1", &restated).unwrap();
-    assert_eq!(again.lines().filter(|line| *line == "[[rules]]").count(), 1);
-    assert!(again.contains("level = \"type\""));
-    let backlog = RuleProposal {
-        text: "Never edit generated files.".to_owned(),
-        level: None,
-        check: None,
-        fault_from: Some("abc1234".to_owned()),
-    };
-    let both = add_rule(Some(&again), "rf-2", &backlog).unwrap();
-    assert!(both.contains("[[backlog]]") && both.contains("fault_from = \"abc1234\""));
+    assert_eq!(
+        rule("text = \"A.\"\nlevel = \"lint\"\ncheck = \"c\"").level(),
+        Level::Lint
+    );
+    // Written down until a check enforces it.
+    assert_eq!(rule("text = \"A.\"").level(), Level::Doc);
 }
 
 #[test]

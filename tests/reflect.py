@@ -469,7 +469,7 @@ class ApprovalTests(Home):
         # The declined one is not asked again; the applied one is not written twice.
         self.assertTrue(json.loads(self.p.apply_tty([])[1])["nothing_waiting"])
 
-    def test_a_rule_proposal_is_a_pending_rule_or_a_backlog_item(self):
+    def test_a_rule_proposal_is_a_rule_of_the_runs_table_or_one_written_down(self):
         correction = self.candidate("correction", paths=["src/paths.rs"])
         self.p.record(correction, "accept", proposal=RULE)
         failure = self.candidate("repeated_failure")
@@ -477,11 +477,14 @@ class ApprovalTests(Home):
         refused = self.p.record(failure, "accept", proposal='text = "x"\nlevel = "lint"\n', check=False)
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(self.p.apply_tty(["reflect", "reflect"])[0], 0)
-        text = (self.p.home / "reflect" / "rules.toml").read_text()
-        self.assertIn("[[rules]]", text)
-        self.assertIn('check = "unit"', text)
-        self.assertIn("[[backlog]]", text)
-        self.assertIn('fault_from = "abc1234"', text)
+        # Both are rules of the run's table, which the operator adopts.
+        table = json.loads(self.p.haydn("rules", "list", "--store", self.p.store).stdout)["rules"]
+        rules = {rule["text"]: rule for rule in table}
+        built = rules["Build paths with the path helper, never by hand."]
+        self.assertEqual((built["level"], built["check"], built["source"]), ("lint", "unit", "proposed"))
+        written = rules["Do not hand-edit src/lib.rs."]
+        self.assertEqual((written["level"], written["doc_only"]), ("doc", True))
+        self.assertFalse((self.p.home / "reflect" / "rules.toml").exists())
         self.assertEqual(self.p.fixture.git("status", "--porcelain"), "")
 
     def test_a_finding_mined_from_a_transcript_is_unverified_until_the_user_approves_it(self):

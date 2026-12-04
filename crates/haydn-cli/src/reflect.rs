@@ -265,27 +265,21 @@ fn write_atomically(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_optional(path: &Path) -> Result<Option<String>> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
-}
-
 // ---------------------------------------------------------------------
 // Apply
 
 /// What approving one entry writes.
 struct Plan {
     edits: Vec<(PathBuf, String)>,
-    /// The file the proposal itself lands in, for the person approving.
-    shown: PathBuf,
+    /// Where the proposal lands, for the person approving.
+    shown: String,
+    /// A rule for the run's table, which approving proposes.
+    rule: Option<reflect::RuleProposal>,
     /// The lesson this approval makes the operator's memory consider.
     crosses: Option<String>,
 }
 
-fn plan(entry: &Entry, repo: &Path, home: &git::home::Home) -> Result<Plan> {
+fn plan(entry: &Entry, repo: &Path, home: &git::home::Home, run: &str) -> Result<Plan> {
     let candidate = &entry.candidate;
     let mut edits = Vec::new();
     let mut place = |edit: Edit| {
@@ -294,6 +288,7 @@ fn plan(entry: &Entry, repo: &Path, home: &git::home::Home) -> Result<Plan> {
         path
     };
     let mut crosses = None;
+    let mut rule = None;
     let shown = match candidate.destination {
         Destination::OperatorMemory => {
             let text = candidate
@@ -302,6 +297,8 @@ fn plan(entry: &Entry, repo: &Path, home: &git::home::Home) -> Result<Plan> {
                 .ok_or("this lesson's note cannot be read now, so it cannot be promoted")?;
             crosses = Some(haydn_core::operator::lesson_id(text));
             noted(repo, home, &candidate.id, text, &mut place)?
+                .display()
+                .to_string()
         }
         Destination::Trigger => {
             let Proposal::Trigger { skill, query } = parse(entry)? else {
@@ -311,18 +308,16 @@ fn plan(entry: &Entry, repo: &Path, home: &git::home::Home) -> Result<Plan> {
                 path: format!("reflect/triggers/{}.patch.json", candidate.id),
                 content: reflect::trigger_patch(&skill, &query)?,
             })
+            .display()
+            .to_string()
         }
         Destination::Prevent => {
-            let Proposal::Rule(rule) = parse(entry)? else {
+            let Proposal::Rule(proposal) = parse(entry)? else {
                 return Err("the proposal is not a rule".into());
             };
-            let file = home.directory.join("reflect").join("rules.toml");
-            let content =
-                reflect::add_rule(read_optional(&file)?.as_deref(), &candidate.id, &rule)?;
-            place(Edit {
-                path: "reflect/rules.toml".to_owned(),
-                content,
-            })
+            let shown = format!("the rules of run {run}");
+            rule = Some(proposal);
+            shown
         }
         Destination::Playbook => {
             let Proposal::Playbook { document } = parse(entry)? else {
@@ -332,11 +327,14 @@ fn plan(entry: &Entry, repo: &Path, home: &git::home::Home) -> Result<Plan> {
                 path: format!("playbooks/reflect-{}.md", candidate.id),
                 content: document,
             })
+            .display()
+            .to_string()
         }
     };
     Ok(Plan {
         edits,
         shown,
+        rule,
         crosses,
     })
 }
@@ -374,6 +372,24 @@ fn noted(
     }))
 }
 
+/// The rule in the run's table of rules (ADR 0080), where the operator reads
+/// it with `haydn rules list` and adopts it into the policy. A rule with no
+/// check is written down at level doc until one enforces it.
+fn propose(scope: &Scope<'_>, run: &str, rule: &reflect::RuleProposal) -> Result<String> {
+    let response = coordinator::propose_rule(
+        scope.context,
+        run,
+        rule.text.clone(),
+        rule.level(),
+        rule.check.clone(),
+    )?;
+    let value = serde_json::to_value(&response)?;
+    match value.get("disposition").and_then(|found| found.as_str()) {
+        Some("rule_recorded") => Ok(haydn_core::lessons::rule_id(&rule.text)),
+        _ => Err(format!("the rule was not proposed: {value}").into()),
+    }
+}
+
 /// The operator's pass over every project's notes, and where the lesson
 /// `mine` stands: in the operator's memory, or refused, and why. A note
 /// promotes when it is written, so the lesson may have crossed already.
@@ -409,6 +425,9 @@ struct Applied {
     id: String,
     destination: &'static str,
     written: Vec<String>,
+    /// The rule proposed in the run's table, to adopt into the policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rule: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     promoted: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -446,8 +465,8 @@ fn apply(
             let mut asked = Vec::new();
             for entry in &waiting {
                 let id = &entry.candidate.id;
-                let plan = plan(entry, scope.repo, home)?;
-                let words = reflect::confirmation(entry, &plan.shown.display().to_string());
+                let plan = plan(entry, scope.repo, home, run)?;
+                let words = reflect::confirmation(entry, &plan.shown);
                 match operator.confirm(&words, "reflect") {
                     Ok(true) => {
                         let mut written = Vec::new();
@@ -464,6 +483,11 @@ fn apply(
                                 &format!("docs: note reflect-{id}"),
                             )?;
                         }
+                        let rule = plan
+                            .rule
+                            .as_ref()
+                            .map(|rule| propose(scope, run, rule))
+                            .transpose()?;
                         let (promoted, kept) = match &plan.crosses {
                             Some(mine) => crossed(mine)?,
                             None => Default::default(),
@@ -471,7 +495,7 @@ fn apply(
                         ledger.settle(
                             id,
                             State::Applied {
-                                at: plan.shown.display().to_string(),
+                                at: plan.shown.clone(),
                             },
                         );
                         save(ledger_path, &ledger)?;
@@ -479,6 +503,7 @@ fn apply(
                             id: id.clone(),
                             destination: entry.candidate.destination.as_str(),
                             written,
+                            rule,
                             promoted,
                             kept_in_projects: kept,
                         });

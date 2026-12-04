@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::Result;
 use crate::detect::{CheckResult, CriterionFacts, EntryKind, Event, Observation};
 use crate::generated::sha256_hex;
+use crate::lessons::Level;
 use crate::notes::Correction;
 
 /// What a candidate is about.
@@ -53,8 +54,8 @@ impl Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Destination {
-    /// A check could enforce it: a rule (or a backlog item for one) in
-    /// Haydn's home, which the operator adopts into the policy.
+    /// A check could enforce it: a rule in the run's table of rules, which
+    /// the operator adopts into the policy.
     Prevent,
     /// A skill should have fired: a should-trigger query, as a patch of
     /// `evals/triggers.json` for the Haydn maintainer.
@@ -80,7 +81,7 @@ impl Destination {
     pub fn describes(self) -> &'static str {
         match self {
             Self::Prevent => {
-                "a pending rule in Haydn's home, which the operator adopts into the policy"
+                "a proposed rule in the run's table of rules, which the operator adopts into the policy"
             }
             Self::Trigger => {
                 "a patch of evals/triggers.json in Haydn's home, for the Haydn maintainer"
@@ -595,8 +596,8 @@ pub fn skill_problem(skill: &str) -> Option<&'static str> {
 pub enum Proposal {
     /// A should-trigger query for `skill`.
     Trigger { skill: String, query: String },
-    /// A rule the operator adopts into the policy, when a check enforces
-    /// it; else a backlog item for the check still to be written.
+    /// A rule for the run's table, which the operator adopts into the
+    /// policy: enforced by a check, or only written down until one is.
     Rule(RuleProposal),
     /// A change to the project's playbook.
     Playbook { document: String },
@@ -617,6 +618,20 @@ pub struct RuleProposal {
     /// A commit that shows the mistake, for `check --fault-from` to use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fault_from: Option<String>,
+}
+
+impl RuleProposal {
+    /// The level the rule is proposed at: the one given, or `doc` for a rule
+    /// written down until a check enforces it.
+    pub fn level(&self) -> Level {
+        match self.level.as_deref() {
+            Some("test") => Level::Test,
+            Some("lint") => Level::Lint,
+            Some("type") => Level::Type,
+            Some("architecture") => Level::Architecture,
+            _ => Level::Doc,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -990,7 +1005,7 @@ pub fn proposal_form(destination: Destination) -> &'static str {
             "a TOML file: `query = \"what a user would say\"`, and `skill = \"NAME\"` when the candidate names none"
         }
         Destination::Prevent => {
-            "a TOML file: `text = \"the rule\"`, and either `level` with `check` (a rule) or neither (a backlog item), and `fault_from = \"COMMIT\"` when a commit shows the mistake"
+            "a TOML file: `text = \"the rule\"`, and either `level` with `check` (a rule) or neither (a rule written down, at level doc, until a check enforces it), and `fault_from = \"COMMIT\"` when a commit shows the mistake"
         }
         Destination::Playbook => {
             "a Markdown file: frontmatter with `extends:` and `when:`, then `- **After** \"words of a step\" text`"
@@ -1082,7 +1097,7 @@ pub fn presentation(ledger: &Ledger) -> String {
 pub fn confirmation(entry: &Entry, target: &str) -> String {
     let candidate = &entry.candidate;
     format!(
-        "Reflect: write one accepted proposal to Haydn's home. Candidate {} ({}). Problem: {}. Proposal: {}. Destination: {} at {target}. Nothing is written to the repository or the installed plugin.",
+        "Reflect: apply one accepted proposal. Candidate {} ({}). Problem: {}. Proposal: {}. Destination: {} at {target}. Nothing is written to the repository or the installed plugin.",
         candidate.id,
         candidate.kind.as_str(),
         clip(&candidate.summary, 300),
@@ -1111,67 +1126,6 @@ pub fn trigger_patch(skill: &str, query: &str) -> Result<String> {
         "value": query,
     }]);
     Ok(serde_json::to_string_pretty(&patch)? + "\n")
-}
-
-#[derive(Default, Deserialize, Serialize)]
-struct RulesFile {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    rules: Vec<RuleEntry>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    backlog: Vec<BacklogEntry>,
-}
-
-/// A rule as the policy's `[[rules]]` table holds it (ADR 0080).
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct RuleEntry {
-    text: String,
-    level: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    check: Option<String>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct BacklogEntry {
-    candidate: String,
-    text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    fault_from: Option<String>,
-}
-
-/// The pending-rules file with `proposal` added. A rule the file already
-/// holds, by normalized text, is replaced, as a restated rule is in the
-/// policy table.
-pub fn add_rule(
-    existing: Option<&str>,
-    candidate: &str,
-    proposal: &RuleProposal,
-) -> Result<String> {
-    let mut file: RulesFile = match existing {
-        Some(text) => {
-            toml::from_str(text).map_err(|error| format!("the pending rules: {error}"))?
-        }
-        None => RulesFile::default(),
-    };
-    let same = crate::operator::normalize(&proposal.text);
-    file.rules
-        .retain(|held| crate::operator::normalize(&held.text) != same);
-    file.backlog.retain(|held| held.candidate != candidate);
-    match (&proposal.level, &proposal.check) {
-        (Some(level), check) => file.rules.push(RuleEntry {
-            text: proposal.text.trim().to_owned(),
-            level: level.clone(),
-            check: check.clone(),
-        }),
-        _ => file.backlog.push(BacklogEntry {
-            candidate: candidate.to_owned(),
-            text: proposal.text.trim().to_owned(),
-            fault_from: proposal.fault_from.clone(),
-        }),
-    }
-    let header = "# Rules proposed by `haydn reflect`. Copy a [[rules]] entry into the project's policy and adopt it\n# with `revise-policy`; a [[backlog]] entry waits for a check, to be qualified with `haydn check --fault-from`.\n\n";
-    Ok(header.to_owned() + &toml::to_string(&file)?)
 }
 
 #[cfg(test)]
