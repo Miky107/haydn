@@ -186,6 +186,12 @@ impl Bars {
         self.0.get("patch_coverage").copied().unwrap_or(80.0)
     }
 
+    /// How many open mutation survivors in the change are allowed, when the
+    /// policy sets a bar for them: they are listed, and block only then.
+    pub fn survivors(&self) -> Option<usize> {
+        self.0.get("mutation_survivors").map(|bar| *bar as usize)
+    }
+
     /// How many newly skipped cases JUnit allows.
     pub fn skipped(&self) -> usize {
         self.count("junit_skipped")

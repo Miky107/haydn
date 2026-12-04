@@ -353,6 +353,11 @@ pub enum Observation {
         check: Option<String>,
         reason: String,
     },
+    /// A `mutants` result, kept per run and per project, under the project's
+    /// key as `repo`, so survivors stay open across runs (ADR 0099).
+    Mutation { result: crate::quality::Mutation },
+    /// A survivor closed: killed, declared equivalent, or deleted.
+    SurvivorResolved { resolved: crate::quality::Resolved },
 }
 
 impl Observation {
@@ -382,6 +387,8 @@ impl Observation {
             Self::Read { .. } => "read",
             Self::ReadsReported => "reads_reported",
             Self::Classified { .. } => "classified",
+            Self::Mutation { .. } => "mutation",
+            Self::SurvivorResolved { .. } => "survivor_resolved",
         }
     }
 }

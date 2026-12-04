@@ -175,6 +175,13 @@ pub trait RepositoryView: SnapshotReader {
         Ok(None)
     }
 
+    /// One key for the project, equal in every worktree of it, under which
+    /// records that outlive a run are kept. `None` when the repository
+    /// cannot say. Bridge for the project key of ADR 0071: one function.
+    fn project_key(&self) -> Option<String> {
+        None
+    }
+
     /// The commit HEAD names, `None` before the first commit or when the
     /// repository cannot say.
     fn head(&self) -> Result<Option<String>> {

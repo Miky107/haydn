@@ -27,6 +27,11 @@ impl FsArtifactStore {
         })
     }
 
+    /// Where the payload for `digest` is or would be, so a native command can read it.
+    pub fn file_of(&self, digest: &str) -> Result<PathBuf> {
+        Ok(self.path(digest)?.1)
+    }
+
     fn path(&self, digest: &str) -> Result<(PathBuf, PathBuf)> {
         validate_digest(digest)?;
         let hex = &digest["sha256:".len()..];

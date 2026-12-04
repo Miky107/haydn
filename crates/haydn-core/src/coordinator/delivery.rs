@@ -57,6 +57,10 @@ pub(super) struct DeliveryEvidence {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     out_of_scope: Vec<AttributedChange>,
     blockers: Vec<DeliveryBlocker>,
+    /// Open mutation survivors that touch the change; they block only when
+    /// the policy sets a bar for them (ADR 0099).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    open_survivors: Vec<super::quality::OpenSurvivor>,
     /// Unmet requirements whose gate runs in `warning` mode; a recorded
     /// delivery keeps them as its waivers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -134,6 +138,7 @@ impl DeliveryEvidence {
             independent_evaluation_id: None,
             out_of_scope: Vec::new(),
             blockers: Vec::new(),
+            open_survivors: Vec::new(),
             warnings: Vec::new(),
             case_detail: BTreeMap::new(),
         }
@@ -184,6 +189,7 @@ pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
         // A recorded decision settles a design hold, not a mode.
         _ if requirement.starts_with("design:") => None,
         _ if requirement.starts_with("gate:") => None,
+        "application_check" | "survivors" => Some(GateClass::Criteria),
         _ if requirement.starts_with("finding:") => Some(GateClass::Findings),
         _ if requirement.starts_with("cannot_verify:") => Some(GateClass::Review),
         _ if requirement.starts_with("criterion:")
@@ -357,6 +363,19 @@ pub(super) fn delivery_evidence_held(
         evidence.apply_gates(run);
     }
     let held = super::report_gate::ratchet(records, run, &evidence.subject)?;
+    let quality = super::quality::delivery(records, repository.as_ref(), run, &evidence.subject)?;
+    evidence.open_survivors = quality.survivors;
+    if !quality.blockers.is_empty() {
+        for (requirement, reason, hint) in quality.blockers {
+            evidence.blockers.push(DeliveryBlocker {
+                requirement,
+                reason: reason.to_owned(),
+                hint,
+                isolation: None,
+            });
+        }
+        evidence.apply_gates(run);
+    }
     if !unresolved.is_empty() {
         for (requirement, reason, hint) in unresolved {
             evidence.blockers.push(DeliveryBlocker {

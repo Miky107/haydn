@@ -156,6 +156,25 @@ impl RepositoryView for Repository {
         &self.root
     }
 
+    fn project_key(&self) -> Option<String> {
+        let output = git(
+            &self.root,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            4096,
+        )
+        .ok()?;
+        let common =
+            fs::canonicalize(String::from_utf8(output).ok()?.trim_end_matches('\n')).ok()?;
+        let digest = sha2::Sha256::digest(common.as_os_str().as_bytes());
+        Some(format!(
+            "p-{}",
+            digest[..8]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        ))
+    }
+
     fn tree(&self, reference: &str) -> Result<String> {
         if reference.is_empty() || reference.len() > 512 || reference.chars().any(char::is_control)
         {
@@ -1231,6 +1250,91 @@ pub fn patched_tree(directory: &Path, tree: &str, patch: &[u8]) -> Result<String
     .map_err(|error| format!("the patch does not apply to the candidate tree: {error}"))?;
     let written = git_with(&root, &["write-tree"], &environment, None, 4096)?;
     Ok(String::from_utf8(written)?.trim().to_owned())
+}
+
+/// The commit `revision` names.
+pub fn commit_of(directory: &Path, revision: &str) -> Result<String> {
+    if revision.is_empty() || revision.starts_with('-') || revision.chars().any(char::is_control) {
+        return Err("invalid Git revision".into());
+    }
+    let spec = format!("{revision}^{{commit}}");
+    let output = git(
+        directory,
+        &["rev-parse", "--verify", "--end-of-options", &spec],
+        4096,
+    )?;
+    let commit = String::from_utf8(output)?.trim().to_owned();
+    validate_object(&commit)?;
+    Ok(commit)
+}
+
+/// The best common ancestor of two commits.
+pub fn merge_base(directory: &Path, left: &str, right: &str) -> Result<String> {
+    let (left, right) = (commit_of(directory, left)?, commit_of(directory, right)?);
+    let output = git(directory, &["merge-base", &left, &right], 4096)?;
+    let commit = String::from_utf8(output)?.trim().to_owned();
+    validate_object(&commit)?;
+    Ok(commit)
+}
+
+/// The commits after `base` up to `head` as a git bundle whose `HEAD` is
+/// `head`, so `git fetch BUNDLE HEAD:BRANCH` restores them. A scratch
+/// repository that borrows the repository's objects holds the head; the
+/// repository's refs, index and objects stay as they are.
+pub fn create_bundle(directory: &Path, base: &str, head: &str) -> Result<Vec<u8>> {
+    let (base, head) = (commit_of(directory, base)?, commit_of(directory, head)?);
+    let objects = git(
+        directory,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "objects",
+        ],
+        4096,
+    )?;
+    let objects = String::from_utf8(objects)?
+        .trim_end_matches('\n')
+        .to_owned();
+    let scratch = tempfile::tempdir()?;
+    let bare = scratch.path().join("scratch.git");
+    let bare_text = bare.to_str().ok_or("scratch path must be UTF-8")?;
+    git(
+        scratch.path(),
+        &["init", "--bare", "--quiet", bare_text],
+        4096,
+    )?;
+    fs::write(bare.join("objects/info/alternates"), format!("{objects}\n"))?;
+    git(
+        scratch.path(),
+        &[
+            "--git-dir",
+            bare_text,
+            "update-ref",
+            "--no-deref",
+            "HEAD",
+            &head,
+        ],
+        4096,
+    )?;
+    let out = scratch.path().join("attempt.bundle");
+    let out_text = out.to_str().ok_or("scratch path must be UTF-8")?;
+    let range = format!("{base}..HEAD");
+    git(
+        scratch.path(),
+        &[
+            "--git-dir",
+            bare_text,
+            "bundle",
+            "create",
+            "--quiet",
+            out_text,
+            &range,
+        ],
+        4096,
+    )
+    .map_err(|error| format!("git could not bundle {range}: {error}"))?;
+    Ok(fs::read(out)?)
 }
 
 fn git_executable() -> &'static Path {

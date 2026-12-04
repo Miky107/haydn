@@ -86,6 +86,8 @@ pub enum Role {
     /// A command's whole document, kept because its summary was shorter
     /// (ADR 0081). Its run is the one the document names, or [`OUTPUT_RUN`].
     Output,
+    /// A rejected attempt's commits as a git bundle (ADR 0099).
+    Bundle,
 }
 
 /// The run an output artifact names when its command was not about a run.
@@ -105,6 +107,7 @@ impl Role {
             Self::Patch => "patch",
             Self::LaunchInput => "launch_input",
             Self::Output => "output",
+            Self::Bundle => "bundle",
         }
     }
 
@@ -119,6 +122,7 @@ impl Role {
             "patch" => Self::Patch,
             "launch_input" => Self::LaunchInput,
             "output" => Self::Output,
+            "bundle" => Self::Bundle,
             _ => return Err(format!("unknown artifact role {text}").into()),
         })
     }

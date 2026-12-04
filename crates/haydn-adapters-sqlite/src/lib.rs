@@ -28,7 +28,7 @@ use haydn_core::{
 };
 
 /// The format this release writes.
-pub const FORMAT: u32 = 17;
+pub const FORMAT: u32 = 18;
 const APP_ID: i32 = 0x4841_5944;
 /// Inspection-only snapshots carry their own marker so no release writes them.
 const SNAPSHOT_APP_ID: i32 = 0x4841_5953;
@@ -121,6 +121,11 @@ pub const MIGRATIONS: &[Step] = &[
         from: 16,
         to: 17,
         apply: format_17,
+    },
+    Step {
+        from: 17,
+        to: 18,
+        apply: format_18,
     },
 ];
 
@@ -309,6 +314,15 @@ fn format_16(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
 /// release would drop a lease when it next records the run, and would read a heartbeat as an
 /// unknown record, so the format marks stores that may hold them.
 fn format_17(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    Ok(())
+}
+
+/// Mutation results and survivor resolutions are project records in the event
+/// table, kept until resolved rather than pruned with other unbound records, and a
+/// rejected attempt's git bundle is an artifact under the `bundle` role (ADR 0099).
+/// An older release would prune the records and refuse the role, so the format marks
+/// stores that may hold them.
+fn format_18(_: &rusqlite::Transaction) -> rusqlite::Result<()> {
     Ok(())
 }
 
@@ -878,7 +892,8 @@ impl Transaction for Session {
 
     fn prune_session_events(&self, before_ms: u64) -> Result<()> {
         self.0.execute(
-            "DELETE FROM session_events WHERE recorded_ms < ?1 AND run_id IS NULL",
+            "DELETE FROM session_events WHERE recorded_ms < ?1 AND run_id IS NULL
+               AND kind NOT IN ('mutation', 'survivor_resolved')",
             [i64::try_from(before_ms)?],
         )?;
         Ok(())

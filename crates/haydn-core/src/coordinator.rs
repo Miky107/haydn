@@ -43,6 +43,7 @@ mod preview;
 mod properties;
 mod publish;
 mod recall;
+pub mod quality;
 mod receipt;
 mod reflect;
 mod report_gate;

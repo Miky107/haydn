@@ -763,18 +763,22 @@ pub(super) fn waive(
         return Ok(reject("a waiver needs a reason of 1 to 500 characters"));
     }
     let subject = unmet::latest_subject(run).map(str::to_owned);
-    let owed = subject
-        .as_deref()
-        .and_then(|subject| latest(run, verifier, subject))
-        .and_then(|gate| match &gate.result {
-            GateResult::Compared { evaluation } => evaluation
-                .debts
-                .items
-                .iter()
-                .find(|owed| owed.id == debt)
-                .cloned(),
-            GateResult::Incomparable { .. } => None,
-        });
+    let owed = if verifier == super::quality::WAIVER_VERIFIER {
+        super::quality::survivor_debt(tx, context.repositories, run, debt)?
+    } else {
+        subject
+            .as_deref()
+            .and_then(|subject| latest(run, verifier, subject))
+            .and_then(|gate| match &gate.result {
+                GateResult::Compared { evaluation } => evaluation
+                    .debts
+                    .items
+                    .iter()
+                    .find(|owed| owed.id == debt)
+                    .cloned(),
+                GateResult::Incomparable { .. } => None,
+            })
+    };
     let Some(owed) = owed else {
         return Ok(reject(format!(
             "{verifier} owes no debt {debt:?} on the latest candidate; list the debts with `haydn check {verifier}`"
@@ -1027,12 +1031,19 @@ pub fn waive_debt(
         let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
         let subject =
             unmet::latest_subject(&run).and_then(|subject| latest(&run, &verifier, subject));
-        let owed = subject.and_then(|gate| match &gate.result {
-            GateResult::Compared { evaluation } => {
-                evaluation.debts.items.iter().find(|owed| owed.id == debt)
-            }
-            GateResult::Incomparable { .. } => None,
-        });
+        let owed = if verifier == super::quality::WAIVER_VERIFIER {
+            super::quality::survivor_debt(conn.as_ref(), context.repositories, &run, &debt)?
+        } else {
+            subject.and_then(|gate| match &gate.result {
+                GateResult::Compared { evaluation } => evaluation
+                    .debts
+                    .items
+                    .iter()
+                    .find(|owed| owed.id == debt)
+                    .cloned(),
+                GateResult::Incomparable { .. } => None,
+            })
+        };
         let Some(owed) = owed else {
             return Ok(reject(format!(
                 "{verifier} owes no debt {debt:?} on the latest candidate; list the debts with `haydn check {verifier}`"

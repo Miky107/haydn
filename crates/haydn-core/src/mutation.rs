@@ -16,8 +16,18 @@ const FILE_LIMIT: usize = 1024 * 1024;
 /// One deliberate break.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Mutant {
+    /// The survivor key's id: the path, the text around the break and the
+    /// operator (ADR 0099).
+    pub id: String,
     pub path: String,
     pub line: usize,
+    pub operator: String,
+    #[serde(skip)]
+    pub anchor: String,
+    #[serde(skip)]
+    pub anchor_lines: usize,
+    #[serde(skip)]
+    pub occurrence: usize,
     pub before: String,
     pub after: String,
     /// The whole file with the break, not reported.
@@ -86,6 +96,7 @@ pub fn mutants(
     candidate: &str,
     limit: usize,
     paths: &[String],
+    quality: &crate::quality::Policy,
 ) -> Result<Vec<Mutant>> {
     let base = repository.tree(base)?;
     let tree = repository.tree(candidate)?;
@@ -107,7 +118,7 @@ pub fn mutants(
         let Some(object) = entries.get(&path) else {
             continue;
         };
-        if path.starts_with(".haydn/") || !under(&path, paths) {
+        if path.starts_with(".haydn/") || !under(&path, paths) || quality.exempt(&path) {
             continue;
         }
         let Ok(bytes) = repository.blob(object, FILE_LIMIT) else {
@@ -132,19 +143,36 @@ pub fn mutants(
             *remaining.entry(line.as_str()).or_default() += 1;
         }
         let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        let trimmed: Vec<&str> = lines
+            .iter()
+            .map(|raw| raw.trim_end_matches(['\n', '\r']))
+            .collect();
+        let added: Vec<bool> = trimmed
+            .iter()
+            .map(
+                |line| match remaining.get_mut(line).filter(|count| **count > 0) {
+                    Some(count) => {
+                        *count -= 1;
+                        false
+                    }
+                    None => true,
+                },
+            )
+            .collect();
         let mut found = Vec::new();
+        let mut seen: BTreeMap<(String, String), usize> = BTreeMap::new();
         for (index, raw) in lines.iter().enumerate() {
-            let line = raw.trim_end_matches(['\n', '\r']);
-            if let Some(count) = remaining.get_mut(line).filter(|count| **count > 0) {
-                *count -= 1;
+            let line = trimmed[index];
+            if !added[index] || line.trim().is_empty() || is_comment(line) {
                 continue;
             }
-            if line.trim().is_empty() || is_comment(line) {
-                continue;
-            }
-            let Some((mutated, _)) = mutate(line) else {
+            let Some((mutated, operator)) = mutate(line) else {
                 continue;
             };
+            let (anchor, anchor_lines) = crate::quality::anchor_at(&trimmed, &added, index);
+            let count = seen.entry((anchor.clone(), operator.clone())).or_default();
+            let occurrence = *count;
+            *count += 1;
             let ending = &raw[line.len()..];
             let mut bytes = String::with_capacity(text.len() + 4);
             for (other, raw) in lines.iter().enumerate() {
@@ -156,8 +184,13 @@ pub fn mutants(
                 }
             }
             found.push(Mutant {
+                id: crate::quality::survivor_id(&path, &anchor, &operator, occurrence),
                 path: path.clone(),
                 line: index + 1,
+                operator,
+                anchor,
+                anchor_lines,
+                occurrence,
                 before: line.trim().to_owned(),
                 after: mutated.trim().to_owned(),
                 bytes: bytes.into_bytes(),
