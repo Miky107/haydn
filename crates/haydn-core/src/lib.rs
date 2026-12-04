@@ -35,6 +35,7 @@ pub mod operator;
 pub mod outbound;
 pub mod output;
 pub mod performance;
+pub mod playbook;
 pub mod receipts;
 pub mod redact;
 pub mod relay;
