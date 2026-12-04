@@ -1,0 +1,17 @@
+---
+name: shape
+description: Turn a vague idea into a checked specification with observable criteria. Use for what should we build, unclear requirements, or defining an idea.
+---
+
+# Decide what to build
+
+Done when someone else could tell, by observation, whether it was built. Writes no product code. `scripts/haydn` is in this skill's directory.
+
+1. **Read before asking**: the repository, its documents, notes and tracker. Do not ask what they answer.
+2. **State what you understand** in a few lines: who has the problem, what happens today (verified) and what you assume. Let the user correct it.
+3. **Check the need.** A supported path, or something smaller, may already give the outcome. Show it.
+4. **Ask one question at a time**, the one whose answer changes the most, with your recommendation and what it implies. Stop when the remaining unknowns would not change what gets built.
+5. **Probe the edges** with concrete cases: empty, too much, no permission, partial failure, what must stay as it is. A disagreement about a case is a missing rule.
+6. **Settle words.** When a term is ambiguous or used two ways, agree one meaning and add it to the repository's glossary (the existing one, else `docs/GLOSSARY.md`) with the code names it maps to. Propose the edit; do not rewrite their documents.
+7. **Write the specification** with these headings, the content in any language: `## Outcome`, `## Who and why`, `## Cases` (event, conditions, expected response), `## Edge cases`, `## Out of scope`, `## Terms`, `## Acceptance criteria`, `## Open questions` (each with its owner). Each criterion is `- ID: observable behavior. Proof: check VERIFIER` (or `check VERIFIER case NAME`, or `attest WHO`), adding `, existing` when it already holds.
+8. **Check it**: `scripts/haydn ticket lint --spec FILE` until it reports no problem. Then follow `haydn:ticket`: every criterion of the specification ends up in a ticket with the same identifier.
