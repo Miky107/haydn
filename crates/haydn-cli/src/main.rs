@@ -82,6 +82,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// The operator's memory, shared by every project: lessons and
+    /// instruments that two projects have met and that name nothing of either.
+    Operator {
+        #[command(subcommand)]
+        action: home::OperatorAction,
+    },
     /// Read the project's notes and say whether the files each is about changed since.
     #[command(args_conflicts_with_subcommands = true)]
     Notes {
@@ -863,12 +869,16 @@ enum ExtensionAction {
 enum RunsAction {
     /// Earlier runs whose task, criteria, findings, commands or failing
     /// output mention every word: did we try this before, and what failed.
+    /// Without `--repository` or `--all-repos`, only this repository's runs.
     Search {
         #[arg(long)]
         store: Option<PathBuf>,
         /// Only runs for this repository.
         #[arg(long)]
         repository: Option<PathBuf>,
+        /// Search the runs of every project in the local store.
+        #[arg(long, conflicts_with = "repository")]
+        all_repos: bool,
         query: String,
     },
     /// Report each run with its status, repository, subject and last activity.
@@ -1414,6 +1424,10 @@ enum NotesAction {
         /// A file or directory the note is about.
         #[arg(long)]
         path: Vec<String>,
+        /// A file glob where a lesson applies, such as `Cargo.toml` or `*.py`;
+        /// without one it applies everywhere.
+        #[arg(long)]
+        applies_when: Vec<String>,
         text: String,
     },
 }
@@ -3343,8 +3357,10 @@ fn run(cli: Cli) -> Result<()> {
                 Some(isolation::RuntimeReadiness::probe(&PathProbe::from_env()));
             emit(&discovery)
         }
+        Command::Operator { action } => home::operator(action),
         Command::Home { action, repo, json } => match action {
             Some(home::HomeAction::Import { repo }) => home::import(&repo),
+            Some(home::HomeAction::Tree { repo, reference }) => home::tree(&repo, &reference),
             None => home::show(&repo, json),
         },
         Command::Notes {
@@ -3354,6 +3370,7 @@ fn run(cli: Cli) -> Result<()> {
                     id,
                     kind,
                     path,
+                    applies_when,
                     text,
                 }),
             ..
@@ -3373,12 +3390,15 @@ fn run(cli: Cli) -> Result<()> {
                 kind,
                 text,
                 paths: path,
+                applies_when,
             };
             let (written, related) = notes::add(&existing, notes::NOTES, added, tree)?;
             home.write(haydn_core::home::NOTES_FILE, written.as_bytes())?;
             home.record(haydn_core::home::NOTES_FILE, &format!("docs: note {id}"))?;
+            let promoted = home::promote_after_note();
             emit(&serde_json::json!({
                 "schema_version": 1,
+                "promoted": promoted,
                 "note": id,
                 "file": home.directory.join(haydn_core::home::NOTES_FILE),
                 "earlier_corrections": related,
@@ -3619,16 +3639,23 @@ fn run(cli: Cli) -> Result<()> {
                 RunsAction::Search {
                     store,
                     repository,
+                    all_repos,
                     query,
                 },
-        } => emit(&coordinator::search_runs(
-            &run_store(store)?,
-            &query,
-            repository
-                .map(std::fs::canonicalize)
-                .transpose()?
-                .as_deref(),
-        )?),
+        } => {
+            let repository = match (repository, all_repos) {
+                (_, true) => None,
+                (Some(path), false) => Some(std::fs::canonicalize(path)?),
+                (None, false) => git::Repository::open(Path::new("."))
+                    .ok()
+                    .map(|here| here.root().to_path_buf()),
+            };
+            emit(&coordinator::search_runs(
+                &run_store(store)?,
+                &query,
+                repository.as_deref(),
+            )?)
+        }
         Command::Runs {
             action:
                 RunsAction::List {
@@ -5434,6 +5461,7 @@ fn hook(
         &decision,
         &observer,
     )?;
+    let verdict = home::with_operator_lessons(event, verdict, &resolved(&cwd));
     match haydn_core::hooks::reply_for(event, verdict, ask) {
         Some(output) => emit(&output),
         None => Ok(()),

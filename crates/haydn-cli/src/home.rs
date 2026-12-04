@@ -16,6 +16,16 @@ use super::emit;
 
 #[derive(Subcommand)]
 pub enum HomeAction {
+    /// Print the snapshot tree a reference pins: the project's own files, none
+    /// of the legacy ones, and the home's policy files as a commit of the home
+    /// records them. `REF::home=working` takes the files as they are now, and
+    /// `REF::home=COMMIT` those of one commit.
+    Tree {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long = "ref", default_value = "HEAD")]
+        reference: String,
+    },
     /// Copy the Haydn files a repository still carries (`.haydn.toml`,
     /// `.haydn/`, private and shared notes) into the project's home, after
     /// your confirmation, and record them as the adopted policy. Nothing is
@@ -24,6 +34,68 @@ pub enum HomeAction {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+pub enum OperatorAction {
+    /// Look at every project's notes and instruments on this device and
+    /// promote what two of them share; print what the memory holds.
+    Sync,
+}
+
+/// `haydn operator sync`.
+pub fn operator(action: OperatorAction) -> Result<()> {
+    let OperatorAction::Sync = action;
+    let (report, memory) = git::operator::sync()?;
+    emit(&serde_json::json!({
+        "schema_version": 1,
+        "directory": git::operator::directory()?,
+        "promoted": report.promoted.len(),
+        "rejected": report.rejected.iter().map(|(kind, id, reason)| {
+            serde_json::json!({"kind": kind, "id": id, "reason": reason})
+        }).collect::<Vec<_>>(),
+        "deferred": report.deferred,
+        "lessons": memory.lessons.len(),
+        "instruments": memory.instruments.len(),
+    }))
+}
+
+/// A promotion pass after a note, which can never fail the note: the note is
+/// recorded, and the pass runs again on the next one.
+pub fn promote_after_note() -> serde_json::Value {
+    match git::operator::sync() {
+        Ok((report, _)) => serde_json::json!({
+            "promoted": report.promoted.len(),
+            "rejected": report.rejected.len(),
+        }),
+        Err(error) => {
+            eprintln!("haydn: the operator's memory was not updated: {error}");
+            serde_json::Value::Null
+        }
+    }
+}
+
+/// The session start's output, with the operator's lessons that apply here
+/// added. A memory that cannot be read adds nothing.
+pub fn with_operator_lessons(
+    point: haydn_core::hooks::HookPoint,
+    verdict: haydn_core::coordinator::HookVerdict,
+    cwd: &Path,
+) -> haydn_core::coordinator::HookVerdict {
+    use haydn_core::coordinator::HookVerdict;
+    if point != haydn_core::hooks::HookPoint::SessionStart {
+        return verdict;
+    }
+    let lines = git::operator::session_lines(cwd).unwrap_or_default();
+    if lines.is_empty() {
+        return verdict;
+    }
+    let lines = lines.join("\n");
+    match verdict {
+        HookVerdict::Allow => HookVerdict::Advise(lines),
+        HookVerdict::Advise(text) => HookVerdict::Advise(format!("{text}\n{lines}")),
+        other => other,
+    }
 }
 
 /// `haydn home`: print the project's home directory, creating it.
@@ -41,9 +113,17 @@ pub fn show(repo: &Path, json: bool) -> Result<()> {
         "name": home.name,
         "key": home.key.key,
         "key_source": home.key.source,
-        "commit": home.head()?,
+        "policy_commit": home.policy_commit()?,
+        "head": home.head()?,
         "legacy_files": repository.legacy_files()?,
     }))
+}
+
+/// `haydn home tree`.
+pub fn tree(repo: &Path, reference: &str) -> Result<()> {
+    use haydn_core::repository::RepositoryView as _;
+    println!("{}", git::Repository::open(repo)?.tree(reference)?);
+    Ok(())
 }
 
 /// The private notes file ADR 0066 kept in the state directory.
