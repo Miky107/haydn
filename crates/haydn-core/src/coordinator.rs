@@ -302,6 +302,13 @@ struct Run {
     /// The bars of `[report.bars]` when the run opened or its policy last changed.
     #[serde(default, skip_serializing_if = "crate::reports::Bars::is_default")]
     report_bars: crate::reports::Bars,
+    /// `[mutants]` and `[quality]` when the run opened or its policy last changed.
+    #[serde(default, skip_serializing_if = "crate::quality::Policy::is_default")]
+    quality: crate::quality::Policy,
+    /// Rejected attempts kept as git bundles in the store, each with its
+    /// base, head and reason (ADR 0099).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bundles: Vec<crate::quality::Bundle>,
     /// The kind of work declared at `start`; none keeps the gates every run has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kind: Option<crate::kinds::WorkKind>,
@@ -1407,6 +1414,8 @@ fn submit(
                 kept_inputs: Vec::new(),
                 retention: discovery.retention,
                 report_bars: discovery.report_bars,
+                quality: discovery.quality,
+                bundles: Vec::new(),
                 kind,
                 description,
                 work_kind_limits: discovery.work_kind_limits,

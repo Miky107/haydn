@@ -484,6 +484,10 @@ struct Bindings {
     retention: Option<RetentionPolicy>,
     /// `[report.bars]`: the bars a report gate holds touched units to.
     report: Option<ReportPolicy>,
+    /// `[mutants]`: how many sites make a mutation result strong evidence.
+    mutants: Option<crate::quality::MutantsTable>,
+    /// `[quality]`: the adapter shell exempt from the mutation and coverage bars.
+    quality: Option<crate::quality::QualityTable>,
     /// `[work_kinds]`: what a `oneliner` may change (ADR 0072).
     work_kinds: Option<kinds::Limits>,
     /// `[design]`: the thresholds of the design signals and the taste judge (ADR 0082).
@@ -591,6 +595,7 @@ fn discover_tree(
         workflow: None,
         retention: None,
         report_bars: reports::Bars::default(),
+        quality: crate::quality::Policy::default(),
         work_kind_limits: kinds::Limits::default(),
         rules: Vec::new(),
         playbooks: crate::playbook::Policy::default(),
@@ -848,6 +853,10 @@ fn merge_policies(
                     Err(error) => discovery.diagnostics.push(format!("{source}: {error}")),
                 }
             }
+            match crate::quality::Policy::new(bindings.mutants.as_ref(), bindings.quality.as_ref()) {
+                Ok(policy) => discovery.quality = policy,
+                Err(error) => discovery.diagnostics.push(format!("{source}: {error}")),
+            }
             if let Some(limits) = bindings.work_kinds {
                 discovery.work_kind_limits = limits;
             }
@@ -984,6 +993,8 @@ fn read_bindings(
         if config.delivery.is_some()
             || config.retention.is_some()
             || config.report.is_some()
+            || config.mutants.is_some()
+            || config.quality.is_some()
             || config.verification.is_some()
             || config.hooks.is_some()
             || config.outbound.is_some()
@@ -996,7 +1007,7 @@ fn read_bindings(
         {
             return Err(
                 "a nested policy declares only verifications, a workflow and \
-                 tighter gates; delivery, retention, report bars, verification, hooks, outbound, \
+                 tighter gates; delivery, retention, report bars, mutants, quality, verification, hooks, outbound, \
                  handoff, graph, output, budgets, generated outputs and playbooks \
                  belong to the root policy"
                     .into(),
@@ -1054,6 +1065,7 @@ fn read_bindings(
     if let Some(report) = &config.report {
         reports::Bars::new(report.bars.clone())?;
     }
+    crate::quality::Policy::new(config.mutants.as_ref(), config.quality.as_ref())?;
     if let Some(workflow) = &config.workflow {
         let declared = inherited
             .iter()
@@ -1255,6 +1267,9 @@ pub struct RepositoryPolicy {
     /// The bars of `[report.bars]`; the defaults when the policy sets none.
     #[serde(skip_serializing_if = "reports::Bars::is_default")]
     pub report_bars: reports::Bars,
+    /// `[mutants]` and `[quality]`; the defaults when the policy sets none.
+    #[serde(skip_serializing_if = "crate::quality::Policy::is_default")]
+    pub quality: crate::quality::Policy,
     /// What `[work_kinds]` lets a oneliner change; the defaults when unset.
     #[serde(skip_serializing_if = "kinds::Limits::is_default")]
     pub work_kind_limits: kinds::Limits,

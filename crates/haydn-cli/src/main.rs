@@ -2689,6 +2689,16 @@ enum CriterionAction {
         /// declares `report = { format = ... }`.
         #[arg(long, requires = "check", value_enum)]
         require: Option<Require>,
+        /// A file of examples the check reads, whose expected values
+        /// `mutants --examples` changes to see if the check notices.
+        #[arg(long, requires_all = ["check", "examples_format", "expect"])]
+        examples: Option<String>,
+        /// How the examples are written.
+        #[arg(long, requires = "examples", value_enum)]
+        examples_format: Option<ExamplesFormatArg>,
+        /// The column or key of the examples that holds the expected value.
+        #[arg(long, requires = "examples")]
+        expect: Option<String>,
         /// Who confirms it, for what no check can settle.
         #[arg(long)]
         attest: Option<String>,
@@ -3904,6 +3914,23 @@ fn check_once(
         qualification: None,
         honest: None,
     })
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ExamplesFormatArg {
+    Gherkin,
+    Csv,
+    Json,
+}
+
+impl From<ExamplesFormatArg> for haydn_core::quality::ExamplesFormat {
+    fn from(format: ExamplesFormatArg) -> Self {
+        match format {
+            ExamplesFormatArg::Gherkin => Self::Gherkin,
+            ExamplesFormatArg::Csv => Self::Csv,
+            ExamplesFormatArg::Json => Self::Json,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -6298,6 +6325,9 @@ fn run(cli: Cli) -> Result<()> {
                     check,
                     case,
                     require,
+                    examples,
+                    examples_format,
+                    expect,
                     attest,
                     comparison,
                     lever,
@@ -6321,6 +6351,11 @@ fn run(cli: Cli) -> Result<()> {
                     verifier,
                     case,
                     require: require.map(Into::into),
+                    examples: examples.map(|path| haydn_core::quality::Examples {
+                        path,
+                        format: examples_format.map_or(haydn_core::quality::ExamplesFormat::Csv, Into::into),
+                        expect: expect.unwrap_or_default(),
+                    }),
                 },
                 (None, Some(by), None) => coordinator::Proof::Attestation { by },
                 (None, None, Some(comparison)) => coordinator::Proof::Comparison { comparison },
@@ -6381,6 +6416,7 @@ fn run(cli: Cli) -> Result<()> {
                         verifier,
                         case,
                         require: None,
+                        examples: None,
                     },
                     ticket::ProofText::Attestation { by } => coordinator::Proof::Attestation { by },
                 };

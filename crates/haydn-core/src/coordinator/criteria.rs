@@ -25,6 +25,10 @@ pub enum Proof {
         /// tree (ADR 0069), beyond the verifier passing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         require: Option<Condition>,
+        /// The examples the check reads, so `mutants --examples` can change
+        /// an expected value and see whether the check notices (ADR 0099).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        examples: Option<crate::quality::Examples>,
     },
     /// The named person or role confirms it at the operator's terminal.
     Attestation { by: String },
@@ -175,7 +179,18 @@ pub(super) fn add(
             verifier,
             case,
             require,
+            examples,
         } => {
+            if let Some(examples) = examples
+                && (examples.path.is_empty()
+                    || examples.path.starts_with('/')
+                    || examples.path.split('/').any(|part| part == "..")
+                    || !text(&examples.expect, 100))
+            {
+                return Ok(reject(
+                    "examples name a repository-relative file and the column or key that holds the expected value",
+                ));
+            }
             if let Some(condition) = require {
                 if case.is_some() {
                     return Ok(reject(
@@ -405,6 +420,7 @@ impl Criterion {
                 verifier,
                 case,
                 require: None,
+                ..
             } if !self.existing_behavior && self.dropped.is_none() => {
                 Some((verifier, case.as_deref()))
             }

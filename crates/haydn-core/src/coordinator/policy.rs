@@ -255,6 +255,7 @@ pub(super) fn apply_policy_change(
     run.policy_conflicts = discovery.conflicts;
     run.gates = discovery.gates;
     run.report_bars = discovery.report_bars;
+    run.quality = discovery.quality;
     run.work_kind_limits = discovery.work_kind_limits;
     run.rules = discovery.rules;
     run.design = discovery.design;
