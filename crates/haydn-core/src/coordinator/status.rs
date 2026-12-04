@@ -67,6 +67,9 @@ pub struct StatusReport {
     standing_approvals: Vec<super::standing::StandingSummary>,
     /// The latest recorded `continue` and why it stopped.
     last_continuation: Option<super::continuation::ContinuationSummary>,
+    /// Each verifier's latency tier and whether it was measured or pinned.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    verifiers: Vec<crate::latency::Classified>,
     next_action: NextAction,
 }
 
@@ -194,6 +197,10 @@ pub enum NextAction {
     /// proposed binding.
     SelectVerifier {
         verifiers: Vec<String>,
+        /// The fast verifiers, which red-green steps and automatic checks
+        /// use; delivery still requires every verifier the criteria name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        quick: Vec<String>,
         /// The policy workflow's next unpassed check; advisory only.
         #[serde(skip_serializing_if = "Option::is_none")]
         workflow_step: Option<WorkflowStep>,
@@ -416,6 +423,7 @@ pub fn status(
         criteria: super::criteria::states(&run),
         standing_approvals: super::standing::summaries(&run),
         last_continuation: super::continuation::continuations(records.as_ref(), run_id)?.pop(),
+        verifiers: super::latency::tiers(records.as_ref(), &run)?,
         next_action: next_action(records.as_ref(), &run, &ownership, runner, store)?,
         ownership,
     })
@@ -1115,13 +1123,26 @@ impl Line<'_> {
     }
 
     fn select_verifier(&self, records: &dyn Records) -> Result<NextAction> {
-        Ok(NextAction::SelectVerifier {
-            verifiers: self
-                .run
-                .bindings
+        let tiers = super::latency::tiers(records, self.run)?;
+        let mut verifiers: Vec<String> = self
+            .run
+            .bindings
+            .iter()
+            .map(|binding| binding.id.clone())
+            .collect();
+        // Fast first; the sort is stable, so ties keep declaration order.
+        verifiers.sort_by_key(|id| {
+            tiers
                 .iter()
-                .map(|binding| binding.id.clone())
+                .find(|found| found.verifier == *id)
+                .map(|found| found.tier)
+        });
+        Ok(NextAction::SelectVerifier {
+            quick: crate::latency::quick(&tiers)
+                .into_iter()
+                .map(str::to_owned)
                 .collect(),
+            verifiers,
             workflow_step: workflow_step(self.run),
             command: self.submit(
                 records,

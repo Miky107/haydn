@@ -541,6 +541,8 @@ struct Bindings {
     output: Option<crate::concise::OutputPolicy>,
     /// `[architecture]`: the levels the dependency rule judges (ADR 0100).
     architecture: Option<crate::architecture::Architecture>,
+    /// `[latency]`: the thresholds and pins of the verifier tiers (ADR 0102).
+    latency: Option<crate::latency::LatencyPolicy>,
 }
 
 /// What `discover` reports.
@@ -628,6 +630,7 @@ fn discover_tree(
         graph: crate::graph::GraphPolicy::default(),
         output: crate::concise::OutputPolicy::default(),
         architecture: crate::architecture::Architecture::default(),
+        latency: crate::latency::LatencyPolicy::default(),
         diagnostics: Vec::new(),
         warnings: Vec::new(),
     };
@@ -921,6 +924,13 @@ fn merge_policies(
                     Err(error) => discovery.diagnostics.push(format!("{source}: {error}")),
                 }
             }
+            match bindings.latency.unwrap_or_default() {
+                latency if latency.validate().is_ok() => discovery.latency = latency,
+                latency => discovery.diagnostics.push(format!(
+                    "{source}: {}",
+                    latency.validate().err().unwrap_or_default()
+                )),
+            }
             match bindings.architecture.unwrap_or_default() {
                 levels if levels.check().is_ok() => discovery.architecture = levels,
                 levels => discovery
@@ -1046,6 +1056,7 @@ fn read_bindings(
             || config.graph.is_some()
             || config.output.is_some()
             || config.architecture.is_some()
+            || config.latency.is_some()
             || !config.budgets.is_empty()
             || !config.generated.is_empty()
             || config.playbooks.is_some()
@@ -1054,6 +1065,9 @@ fn read_bindings(
                 "a nested policy declares only verifications, a workflow and \
                  tighter gates; delivery, retention, report bars, mutants, quality, verification, hooks, outbound, egress, redact, \
                  handoff, graph, output, architecture, budgets, generated outputs and playbooks \
+                 tighter gates; delivery, retention, report bars, verification, hooks, outbound, \
+                 handoff, graph, output, budgets, generated outputs and playbooks \
+                 handoff, graph, latency, budgets, generated outputs, presets and extensions \
                  belong to the root policy"
                     .into(),
             );
@@ -1353,6 +1367,8 @@ pub struct RepositoryPolicy {
     /// The levels of `[architecture]`, for the dependency rule.
     #[serde(skip_serializing_if = "crate::architecture::Architecture::is_default")]
     pub architecture: crate::architecture::Architecture,
+    #[serde(skip_serializing_if = "crate::latency::LatencyPolicy::is_default")]
+    pub latency: crate::latency::LatencyPolicy,
     pub diagnostics: Vec<String>,
     /// Policy gaps; a `blocking` one holds delivery whatever the verifiers report.
     #[serde(skip_serializing_if = "Vec::is_empty")]

@@ -33,6 +33,7 @@ mod hypotheses;
 mod interrogation;
 mod kept;
 mod kinds;
+mod latency;
 mod lease;
 mod lever_gate;
 mod limits;
@@ -406,6 +407,12 @@ struct Run {
     /// The root policy's `[graph]` table when the run opened (ADR 0077).
     #[serde(default, skip_serializing_if = "crate::graph::GraphPolicy::is_default")]
     graph_policy: crate::graph::GraphPolicy,
+    /// The root policy's `[latency]` table: tier thresholds and pins (ADR 0102).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::latency::LatencyPolicy::is_default"
+    )]
+    latency: crate::latency::LatencyPolicy,
     /// The run's codelet graph, in creation order (ADR 0077).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     graph: Vec<crate::graph::Node>,
@@ -1460,6 +1467,7 @@ fn submit(
                 checkout: repo.checkout().ok().flatten(),
                 handoff: discovery.handoff,
                 graph_policy: discovery.graph,
+                latency: discovery.latency,
                 graph: Vec::new(),
                 locks: Vec::new(),
                 integrators: Vec::new(),

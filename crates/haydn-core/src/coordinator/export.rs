@@ -28,7 +28,7 @@ pub enum Selection {
 
 /// What one historical revision recorded, as much as the receipt needs.
 #[derive(Deserialize)]
-struct Snapshot {
+pub(super) struct Snapshot {
     #[serde(default)]
     lease: Option<Stamp>,
     baseline: String,
@@ -44,11 +44,11 @@ struct Stamp {
 }
 
 #[derive(Deserialize)]
-struct Seen {
+pub(super) struct Seen {
     id: String,
     runner: Option<String>,
-    disposition: AttemptState,
-    receipt: Option<IgnoredAny>,
+    pub(super) disposition: AttemptState,
+    pub(super) receipt: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -57,14 +57,14 @@ struct SeenDelivery {
 }
 
 /// The run's history, read once.
-struct History {
+pub(super) struct History {
     snapshots: Vec<Snapshot>,
     /// `(request id, decision)` for every recorded request of the run.
     decisions: Vec<(String, Disposition)>,
 }
 
 impl History {
-    fn read(records: &dyn Records, run: &str) -> Result<Self> {
+    pub(super) fn read(records: &dyn Records, run: &str) -> Result<Self> {
         let mut snapshots = Vec::new();
         for (revision, _, state) in records.events(run)? {
             snapshots.push(
@@ -98,7 +98,7 @@ impl History {
             .map(|stamp| stamp.renewed_at_ms)
     }
 
-    fn attempt_time(&self, id: &str, holds: impl Fn(&Seen) -> bool) -> Option<u64> {
+    pub(super) fn attempt_time(&self, id: &str, holds: impl Fn(&Seen) -> bool) -> Option<u64> {
         self.when(|snapshot| {
             snapshot
                 .attempts
