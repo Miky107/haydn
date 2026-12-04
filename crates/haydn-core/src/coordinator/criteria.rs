@@ -745,6 +745,15 @@ pub(super) struct CriterionState {
     ruling: Option<String>,
 }
 
+/// The criteria that were not dropped, as id and statement.
+pub(in crate::coordinator) fn statements(run: &Run) -> Vec<(String, String)> {
+    run.criteria
+        .iter()
+        .filter(|criterion| criterion.dropped.is_none())
+        .map(|criterion| (criterion.id.clone(), criterion.statement.clone()))
+        .collect()
+}
+
 pub(super) fn states(run: &Run) -> Vec<CriterionState> {
     let subject = unmet::latest_subject(run);
     run.criteria

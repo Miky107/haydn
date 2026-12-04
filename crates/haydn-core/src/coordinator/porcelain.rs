@@ -225,6 +225,50 @@ pub fn judge_arena(
     )
 }
 
+/// Record a judo arena's pairwise judgment, with the judge's standing in the
+/// project (ADR 0082).
+pub fn judge_pairwise(
+    context: RunContext<'_>,
+    run_id: &str,
+    experiment_id: String,
+    returned: experiments::PairwiseReturn,
+    standing: crate::taste::Standing,
+) -> Result<Response> {
+    submit_now(
+        context,
+        run_id,
+        Input::RecordArenaPairwise {
+            experiment_id,
+            returned,
+            standing,
+        },
+    )
+}
+
+/// What a judo arena's pairwise judge reads, in both orders.
+pub fn judo_packet(
+    context: RunContext<'_>,
+    run_id: &str,
+    experiment_id: &str,
+    standard: &crate::taste::Standard,
+    corpus: &crate::taste::Corpus,
+) -> Result<experiments::JudoPackets> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    experiments::judo_packets(context, &run, experiment_id, standard, corpus)
+}
+
+/// What a decided judo arena's corpus entry is made from.
+pub fn judo_outcome(
+    context: RunContext<'_>,
+    run_id: &str,
+    experiment_id: &str,
+) -> Result<Option<experiments::JudoFacts>> {
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    experiments::judo_facts(context, &run, experiment_id)
+}
+
 /// Choose the arm that becomes the base.
 pub fn decide_arena(
     context: RunContext<'_>,

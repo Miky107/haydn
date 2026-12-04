@@ -22,8 +22,9 @@ use crate::limits::{Budget, Deadline, Governs, Kind, Limit, Unit};
 pub(super) use arena::{Arena, arena_of, arm_admission, chose, packet, rubric_frozen_by};
 pub use arena::{
     ArenaArmSpec, ArenaPacket, ArenaScore, ArenaSpec, ArenaStep, ArmRef, JudgeAttestation,
-    JudgeSubmission, JudgmentCriterion,
+    JudgeSubmission, JudgmentCriterion, JudoFacts, JudoPackets, JudoSpec, PairwiseReturn,
 };
+pub(super) use arena::{judo_facts, judo_packets};
 pub use observation::{AttemptRecord, EffectOutcome, EffectReconciliation};
 pub use report::ExperimentReport;
 pub(super) use report::report;
@@ -370,6 +371,11 @@ pub(super) fn submit(
             arm,
             reason,
         } => arena::decide(context, tx, run, &experiment_id, &arm, reason),
+        Input::RecordArenaPairwise {
+            experiment_id,
+            returned,
+            standing,
+        } => arena::record_pairwise(context, tx, run, &experiment_id, returned, standing),
         Input::AdmitExperimentAttempt { experiment_id, arm } => {
             admit(context, tx, run, &experiment_id, &arm)
         }

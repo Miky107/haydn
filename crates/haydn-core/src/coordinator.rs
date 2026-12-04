@@ -105,7 +105,7 @@ pub use execution::supervise;
 use execution::{launch, observe_execution};
 pub use experiments::{
     ArenaArmSpec, ArenaPacket, ArenaSpec, ArmRef, ExperimentReport, JudgeSubmission,
-    JudgmentCriterion,
+    JudgmentCriterion, JudoFacts, JudoPackets, JudoSpec, PairwiseReturn,
 };
 pub use export::{Selection, export_receipt};
 pub use external::{TargetKind, approve_external, draft_external, record_publication};
@@ -142,9 +142,9 @@ use policy::{PolicyRevision, apply_policy_change, workflow_step};
 pub use policy::{WorkflowStep, revise_policy};
 pub use porcelain::{
     CheckChoice, add_arena_criterion, add_criterion, assign, attempt_excerpt, bind_criterion,
-    current_run, decide_arena, judge_arena, latest_observation, latest_run, open_arena,
-    printed_evidence, report, report_arena_arm, reserve_check, retire_assignment, run_baseline,
-    start_run, verified_trees, working_checkout,
+    current_run, decide_arena, judge_arena, judge_pairwise, judo_outcome, judo_packet,
+    latest_observation, latest_run, open_arena, printed_evidence, report, report_arena_arm,
+    reserve_check, retire_assignment, run_baseline, start_run, verified_trees, working_checkout,
 };
 pub use preview::{PreviewReport, preview};
 pub use publish::{PublishDecision, admit_publication, revoke_publication};
@@ -1541,6 +1541,7 @@ fn submit(
                     | Input::AddArenaCriterion { .. }
                     | Input::ReportArenaArm { .. }
                     | Input::RecordArenaJudgment { .. }
+                    | Input::RecordArenaPairwise { .. }
                     | Input::DecideArena { .. }) => {
                         experiments::submit(context, tx.as_ref(), &mut run, experiment)?
                     }

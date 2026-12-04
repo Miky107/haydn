@@ -11,7 +11,7 @@ use super::approvals::ProviderReview;
 use super::evaluation::ReviewerAttestation;
 use super::experiments::{
     ArenaScore, ArenaSpec, ArmRef, EffectOutcome, ExperimentConclusion, ExperimentObservation,
-    ExperimentProtocol, JudgeAttestation, JudgmentCriterion,
+    ExperimentProtocol, JudgeAttestation, JudgmentCriterion, PairwiseReturn,
 };
 use super::external::TargetKind;
 use super::findings::FindingDisposition;
@@ -237,6 +237,13 @@ pub(super) enum Input {
         experiment_id: String,
         judge: JudgeAttestation,
         scores: Vec<ArenaScore>,
+    },
+    /// A judo arena's pairwise judgment in both orders, with the judge's
+    /// standing for the project (ADR 0082).
+    RecordArenaPairwise {
+        experiment_id: String,
+        returned: PairwiseReturn,
+        standing: crate::taste::Standing,
     },
     /// Choose the arm that becomes the base.
     DecideArena {

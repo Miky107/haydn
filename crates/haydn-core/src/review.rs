@@ -102,7 +102,7 @@ pub struct Location {
     end_line: u32,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Clone, Serialize, JsonSchema)]
 pub struct Packet {
     baseline: String,
     candidate: String,
@@ -151,7 +151,7 @@ pub struct Artifact {
     pub base64: Option<String>,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Clone, Serialize, JsonSchema)]
 struct Source {
     side: Side,
     path: String,

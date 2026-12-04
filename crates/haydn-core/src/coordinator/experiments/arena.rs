@@ -25,6 +25,12 @@ use crate::coordinator::{Run, criteria, record_run, report_gate, repository_for_
 use crate::limits::{Budget, Kind, Unit};
 use crate::reports::Totals;
 
+mod judo;
+pub use judo::{JudoFacts, JudoPackets, JudoSpec, Pairwise, PairwiseReturn};
+pub(in crate::coordinator) use judo::{
+    facts as judo_facts, packets as judo_packets, record as record_pairwise,
+};
+
 /// Judgment criteria the agent may add beyond the recorded criteria and reports.
 pub const MAX_JUDGMENT: usize = 4;
 /// The scale a judge scores on, inclusive.
@@ -67,6 +73,10 @@ pub struct ArenaSpec {
     /// The user's words asking for more than three arms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_request: Option<String>,
+    /// Makes this a judo arena: which arm holds the implementation that
+    /// exists and which the alternative that would replace it (ADR 0082).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judo: Option<JudoSpec>,
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -145,6 +155,12 @@ pub struct Arena {
     pub superseded: Vec<Judgment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<ArenaDecision>,
+    /// The two arms of a judo arena, as declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judo: Option<JudoSpec>,
+    /// A judo arena's pairwise judgment in both orders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairwise: Option<Pairwise>,
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -288,6 +304,11 @@ pub struct ArenaStatus {
     pub superseded_judgments: Vec<Judgment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision: Option<ArenaDecision>,
+    /// A judo arena's arms and its pairwise judgment (ADR 0082).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub judo: Option<JudoSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pairwise: Option<Pairwise>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -812,6 +833,8 @@ pub(in crate::coordinator) fn status(
         judge: judged.map(|judgment| judgment.judge.clone()),
         superseded_judgments: arena.superseded.clone(),
         decision: arena.decision.clone(),
+        judo: arena.judo.clone(),
+        pairwise: arena.pairwise.clone(),
     }
 }
 
@@ -1028,6 +1051,9 @@ pub(in crate::coordinator) fn open(
     if let Err(error) = judgment_criteria(0, &spec.judgment) {
         return Ok(reject(error));
     }
+    if let Err(error) = judo::validate(&spec) {
+        return Ok(reject(error));
+    }
     let protocol = ExperimentProtocol {
         decision: spec.decision,
         question: spec.task,
@@ -1084,6 +1110,8 @@ pub(in crate::coordinator) fn open(
         scored: None,
         superseded: Vec::new(),
         decision: None,
+        judo: spec.judo,
+        pairwise: None,
     });
     record_run(tx, context.clock, run, "arena_opened")?;
     Ok(step(run, &experiment_id, StepKind::Opened, None))
@@ -1485,6 +1513,9 @@ pub(in crate::coordinator) fn decide(
                 crate::coordinator::interrogation::clearance_hint(reason)
             ),
         ));
+    }
+    if let Some(why) = judo::refusal(arena, arm) {
+        return Ok(reject(why));
     }
     let measured_top = shown.rankings.measured.as_deref().and_then(top);
     let judgment_top = shown.rankings.judgment.as_deref().and_then(top);

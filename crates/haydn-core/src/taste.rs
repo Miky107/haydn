@@ -595,7 +595,7 @@ impl Calibrations {
 }
 
 /// Whether a judge may stand alone for a project, and why not.
-#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Standing {
     pub judge: String,
     pub calibrated: bool,
