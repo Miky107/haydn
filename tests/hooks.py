@@ -226,6 +226,8 @@ class DetectorTests(unittest.TestCase):
         opened["input"]["scope"] = []
         if kind:
             opened["input"]["work_kind"] = kind
+            if kind == "oneliner":
+                opened["input"]["description"] = "typo in the error message"
         self.run = self.fixture.request(opened)["run_id"]
         return self.run
 
@@ -417,6 +419,39 @@ class DetectorTests(unittest.TestCase):
         self.edit("src/lib.rs")
         self.assertEqual(self.edit("README.md")[0], "silent")
 
+    def test_the_first_edit_of_a_run_that_changes_code_says_to_research_first_once(self):
+        self.open_run(kind="bugfix")
+        decision, text = self.edit("src/lib.rs")
+        self.assertEqual(decision, "advise")
+        self.assertIn("research first: PRs, history, comments, docs, web", text)
+        self.assertIn("haydn log --kind finding --source", text)
+        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+
+    def test_a_sourced_finding_a_oneliner_or_no_kind_keep_the_research_detector_quiet(self):
+        self.open_run(kind="feature")
+        self.fixture.cli("log", "the retry lives in the client", "--kind", "finding",
+                         "--source", "src/lib.rs:1", "--store", self.fixture.store)
+        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+        self.open_run(branch="task/one", kind="oneliner")
+        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+        self.open_run(branch="task/plain")
+        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+
+    def test_a_correction_said_twice_injects_prevent_naming_both(self):
+        self.open_run()
+        env = {"XDG_STATE_HOME": str(self.folder / "state-home")}
+        for note, path in (("c1", "src"), ("c2", "src/lib.rs")):
+            self.fixture.cli("notes", "add", "--store", self.fixture.store, "--id", note,
+                             "--kind", "correction", "--path", path, "Never build the path by hand.",
+                             env=env)
+            if note == "c1":
+                self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+        decision, text = self.edit("src/lib.rs")
+        self.assertEqual(decision, "advise")
+        for expected in ("`c1`", "`c2`", "haydn:prevent", "--fault-from"):
+            self.assertIn(expected, text)
+        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+
     def test_a_third_edit_after_two_failures_with_edits_between_attacks_the_premise(self):
         self.open_run()
         self.criterion("C1")
@@ -556,15 +591,17 @@ class DetectorTests(unittest.TestCase):
     def test_a_note_does_not_answer_a_choice_and_a_report_lists_every_kind(self):
         self.open_run()
         self.edit("src/lib.rs")
-        for kind in ("note", "finding"):
-            self.fixture.cli("log", f"a {kind} entry", "--kind", kind, "--store", self.fixture.store)
+        self.fixture.cli("log", "a note entry", "--kind", "note", "--store", self.fixture.store)
+        self.fixture.cli("log", "a finding entry", "--kind", "finding", "--source", "src/lib.rs:1",
+                         "--store", self.fixture.store)
         self.fixture.cli("log", "default note", "--store", self.fixture.store)
         self.assertEqual(self.stop("I picked sqlite.")[0], "proceed")
         self.assertEqual(self.edit("src/lib.rs")[0], "advise")
         report = self.fixture.cli("report", "--store", self.fixture.store).stdout
         self.assertIn("## Journal", report)
         self.assertIn("- note: a note entry", report)
-        self.assertIn("- finding: a finding entry", report)
+        self.assertIn("## Researched\n\n- a finding entry \u2014 src/lib.rs:1", report)
+        self.assertNotIn("- finding:", report)
         self.assertIn("- note: default note", report)
         self.assertNotIn("Decided without asking", report)
         self.assertEqual([json.loads(row[5])["entry"] for row in self.rows("journal")],

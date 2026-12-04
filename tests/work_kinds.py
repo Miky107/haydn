@@ -47,7 +47,12 @@ class KindCase(ReportCase):
             argv += ["--kind", kind]
         if description:
             argv.append(description)
-        return self.json(*argv)["run_id"]
+        run = self.json(*argv)["run_id"]
+        if kind and kind != "oneliner":
+            # These kinds research first (ADR 0080): a sourced finding before any edit.
+            self.cli("log", "--store", self.fixture.store, "the flag decides the probe",
+                     "--kind", "finding", "--source", "flag.txt:1")
+        return run
 
     def attempt(self, verifier, *extra):
         """Run a check; a failing command is a result, not an error."""
