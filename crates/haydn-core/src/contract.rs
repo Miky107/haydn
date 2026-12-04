@@ -29,7 +29,7 @@ pub const SCHEMAS: [(&str, &str); 4] = [
 ];
 
 /// Command outputs with a published JSON Schema, by schema and command.
-pub const OUTPUTS: [(&str, &str); 78] = [
+pub const OUTPUTS: [(&str, &str); 80] = [
     ("version-output", "version"),
     ("discover-output", "discover"),
     ("validate-review-output", "validate-review"),
@@ -96,9 +96,11 @@ pub const OUTPUTS: [(&str, &str); 78] = [
     ("preview-output", "preview"),
     ("catalog-list-output", "catalog list"),
     ("catalog-show-output", "catalog show"),
-    ("extension-list-output", "extension list"),
-    ("extension-show-output", "extension show"),
-    ("extension-check-output", "extension check"),
+    ("playbook-list-output", "playbook list"),
+    ("playbook-show-output", "playbook show"),
+    ("playbook-check-output", "playbook check"),
+    ("playbook-use-output", "playbook use"),
+    ("playbook-propose-output", "playbook propose"),
     ("hook-output", "hook"),
     ("receipt-export-output", "receipt export"),
     ("receipt-verify-output", "receipt verify"),
@@ -209,9 +211,11 @@ pub fn schema(name: &str) -> Result<Schema> {
         "preview-output" => output::<coordinator::PreviewReport>(),
         "catalog-list-output" => output::<report::CatalogList>(),
         "catalog-show-output" => output::<report::CatalogShow>(),
-        "extension-list-output" => output::<report::ExtensionList>(),
-        "extension-show-output" => output::<report::ExtensionShow>(),
-        "extension-check-output" => output::<report::ExtensionCheck>(),
+        "playbook-list-output" => output::<crate::playbook::ListReport>(),
+        "playbook-show-output" => output::<crate::playbook::ShowReport>(),
+        "playbook-check-output" => output::<crate::playbook::CheckReport>(),
+        "playbook-use-output" => output::<coordinator::PlaybookUsed>(),
+        "playbook-propose-output" => output::<crate::playbook::ProposeReport>(),
         "hook-output" => output::<crate::hooks::HookOutput>(),
         "receipt-export-output" => output::<receipts::Document>(),
         "receipt-verify-output" => output::<receipts::VerifyReport>(),

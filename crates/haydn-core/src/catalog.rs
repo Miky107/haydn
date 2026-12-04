@@ -1,12 +1,12 @@
-//! Presets, extensions and the catalogs that index them.
+//! Presets and the catalogs that index them.
 //!
 //! A preset is a named, versioned policy fragment: verifiers, generated
-//! rules, a workflow, runner suggestions and gate modes. An extension is a
-//! packaged skill or playbook with optional verifiers. The root policy pins
-//! either by version or digest; the repository policy overrides what they
-//! supply. Neither grants operator authority: the manifests have no place
-//! for delivery, approvals, budgets, retention or owners, and a runner
-//! suggestion approves nothing.
+//! rules, a workflow, runner suggestions and gate modes. The root policy pins
+//! one by version or digest; the repository policy overrides what it
+//! supplies. It grants no operator authority: the manifest has no place for
+//! delivery, approvals, budgets, retention or owners, and a runner
+//! suggestion approves nothing. Playbooks are not catalog items; see
+//! `playbook` (ADR 0084).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,19 +24,16 @@ use crate::repository::{
     Binding, RepositoryView, TreeEntry, Workflow, validate_path, validate_verifier_id,
 };
 pub use fetch::{CatalogFetcher, Fetched, fetch, is_object, validate_reference, validate_url};
-pub use layer::{Applied, AppliedExtension, AppliedPreset, Layer, open, resolve};
+pub use layer::{Applied, AppliedPreset, Layer, open, resolve};
 
 pub const SCHEMA_VERSION: u32 = 1;
 /// The index file at the root of every catalog.
 pub const INDEX: &str = "catalog.toml";
-/// The manifest file at the root of every extension directory.
-pub const EXTENSION_MANIFEST: &str = "extension.toml";
 pub const FILE_LIMIT: usize = 256 * 1024;
 const SNAPSHOT_LIMIT: usize = 8 * 1024 * 1024;
 const MAX_FILES: usize = 4096;
 const MAX_ENTRIES: usize = 256;
 const MAX_RUNNERS: usize = 16;
-const MAX_SKILLS: usize = 64;
 
 /// A catalog's regular files at one fixed identity, by catalog-relative path.
 #[derive(Default)]
@@ -82,19 +79,12 @@ impl Snapshot {
             .ok_or_else(|| format!("catalog has no file {path}"))?)
     }
 
-    /// The digest of every file under PREFIX, or of the whole snapshot.
-    fn digest(&self, prefix: Option<&str>) -> String {
+    /// The digest of every file of the snapshot.
+    fn digest(&self) -> String {
         let mut hasher = Sha256::new();
         for (path, bytes) in &self.files {
-            let relative = match prefix {
-                None => path.as_str(),
-                Some(prefix) => match path.strip_prefix(prefix) {
-                    Some(rest) if rest.starts_with('/') => &rest[1..],
-                    _ => continue,
-                },
-            };
-            hasher.update((relative.len() as u64).to_be_bytes());
-            hasher.update(relative);
+            hasher.update((path.len() as u64).to_be_bytes());
+            hasher.update(path);
             hasher.update((bytes.len() as u64).to_be_bytes());
             hasher.update(bytes);
         }
@@ -139,9 +129,6 @@ pub struct Index {
     /// Each `path` names a preset manifest file.
     #[serde(default)]
     pub presets: Vec<Entry>,
-    /// Each `path` names an extension directory holding `extension.toml`.
-    #[serde(default)]
-    pub extensions: Vec<Entry>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -206,38 +193,6 @@ pub enum GateMode {
     Error,
 }
 
-/// An extension manifest, `extension.toml`.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Extension {
-    pub schema_version: u32,
-    pub id: String,
-    pub version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub skills: Vec<Skill>,
-    #[serde(default)]
-    pub verifications: Vec<Binding>,
-}
-
-/// A skill or playbook file the agent reads; `path` is relative to the
-/// extension directory.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Skill {
-    pub name: String,
-    pub kind: SkillKind,
-    pub path: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SkillKind {
-    Skill,
-    Playbook,
-}
-
 /// `preset = { ... }` in the root policy. `catalog` is a directory of the
 /// policy tree; without it the built-in catalog applies.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -252,32 +207,12 @@ pub struct PresetPin {
     pub catalog: Option<String>,
 }
 
-/// One `[[extensions]]` entry of the root policy.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ExtensionPin {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub digest: Option<String>,
-    pub catalog: String,
-}
-
 /// A preset read from a catalog, with the digest of its manifest bytes.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct ResolvedPreset {
     pub path: String,
     pub digest: String,
     pub preset: Preset,
-}
-
-/// An extension read from a catalog, with the digest of its directory.
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-pub struct ResolvedExtension {
-    pub path: String,
-    pub digest: String,
-    pub extension: Extension,
 }
 
 /// One catalog entry as `catalog list` reports it.
@@ -349,22 +284,18 @@ impl Catalog {
             return Err(format!("{INDEX}: unsupported schema version").into());
         }
         validate_name(&index.name)?;
-        for entries in [&index.presets, &index.extensions] {
-            if entries.len() > MAX_ENTRIES {
-                return Err(format!("{INDEX}: entry count exceeds the catalog limit").into());
-            }
-            let mut seen = BTreeSet::new();
-            for entry in entries {
-                validate_name(&entry.name)?;
-                validate_version(&entry.version)?;
-                validate_path(&entry.path)?;
-                if !seen.insert((&entry.name, &entry.version)) {
-                    return Err(format!(
-                        "{INDEX}: {} {} is listed twice",
-                        entry.name, entry.version
-                    )
-                    .into());
-                }
+        if index.presets.len() > MAX_ENTRIES {
+            return Err(format!("{INDEX}: entry count exceeds the catalog limit").into());
+        }
+        let mut seen = BTreeSet::new();
+        for entry in &index.presets {
+            validate_name(&entry.name)?;
+            validate_version(&entry.version)?;
+            validate_path(&entry.path)?;
+            if !seen.insert((&entry.name, &entry.version)) {
+                return Err(
+                    format!("{INDEX}: {} {} is listed twice", entry.name, entry.version).into(),
+                );
             }
         }
         Ok(Self {
@@ -376,18 +307,12 @@ impl Catalog {
 
     /// The digest of every file the catalog holds.
     pub fn digest(&self) -> String {
-        self.snapshot.digest(None)
+        self.snapshot.digest()
     }
 
     pub fn presets(&self) -> Vec<(Summary, Option<String>)> {
         self.summaries(&self.index.presets, |entry| {
             self.read_preset(entry).map(|preset| preset.digest)
-        })
-    }
-
-    pub fn extensions(&self) -> Vec<(Summary, Option<String>)> {
-        self.summaries(&self.index.extensions, |entry| {
-            self.read_extension(entry).map(|extension| extension.digest)
         })
     }
 
@@ -427,18 +352,6 @@ impl Catalog {
                 .map(|preset| (preset.digest.clone(), preset))
         })?;
         Ok(found)
-    }
-
-    pub fn extension(
-        &self,
-        id: &str,
-        version: Option<&str>,
-        digest: Option<&str>,
-    ) -> Result<ResolvedExtension> {
-        self.matching(&self.index.extensions, id, version, digest, |entry| {
-            self.read_extension(entry)
-                .map(|extension| (extension.digest.clone(), extension))
-        })
     }
 
     fn matching<T>(
@@ -483,25 +396,6 @@ impl Catalog {
             path: entry.path.clone(),
             digest: format!("sha256:{}", generated::sha256_hex(bytes)),
             preset,
-        })
-    }
-
-    fn read_extension(&self, entry: &Entry) -> Result<ResolvedExtension> {
-        let manifest = format!("{}/{EXTENSION_MANIFEST}", entry.path);
-        let extension: Extension =
-            toml::from_str(std::str::from_utf8(self.snapshot.read(&manifest)?)?)?;
-        if extension.id != entry.name || extension.version != entry.version {
-            return Err("manifest id or version differs from the index".into());
-        }
-        extension.validate()?;
-        for skill in &extension.skills {
-            self.snapshot
-                .read(&format!("{}/{}", entry.path, skill.path))?;
-        }
-        Ok(ResolvedExtension {
-            path: entry.path.clone(),
-            digest: self.snapshot.digest(Some(&entry.path)),
-            extension,
         })
     }
 }
@@ -549,28 +443,6 @@ impl Preset {
             }
         }
         Ok(())
-    }
-}
-
-impl Extension {
-    pub fn validate(&self) -> Result<()> {
-        if self.schema_version != SCHEMA_VERSION {
-            return Err("unsupported extension schema version".into());
-        }
-        validate_name(&self.id)?;
-        validate_version(&self.version)?;
-        if self.skills.len() > MAX_SKILLS {
-            return Err("skill count exceeds the extension limit".into());
-        }
-        let mut names = BTreeSet::new();
-        for skill in &self.skills {
-            validate_name(&skill.name)?;
-            validate_path(&skill.path)?;
-            if !names.insert(&skill.name) {
-                return Err(format!("duplicate skill {}", skill.name).into());
-            }
-        }
-        validate_bindings(&self.verifications)
     }
 }
 

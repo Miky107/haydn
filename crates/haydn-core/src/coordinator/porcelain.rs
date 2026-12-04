@@ -79,6 +79,7 @@ pub fn start_run(
     instruction_files: Vec<String>,
     kind: Option<crate::kinds::WorkKind>,
     description: Option<String>,
+    playbooks: Vec<crate::playbook::Record>,
 ) -> Result<Response> {
     if context.store.exists()
         && let Ok(open) = current_run(context, repository, None)
@@ -105,6 +106,7 @@ pub fn start_run(
             existing_work: None,
             work_kind: kind,
             description,
+            playbooks,
         },
     };
     dispatch(context, request, None, false)
@@ -535,6 +537,7 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
             None => writeln!(out, "Kind: {}\n", kind.as_str())?,
         }
     }
+    out.push_str(&super::playbook::report_text(&run));
     let now = context.clock.now_ms();
     run.as_of_ms.set(Some(now));
     out.push_str(&super::observe::researched_text(records.as_ref(), &run)?);

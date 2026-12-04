@@ -1,3 +1,5 @@
+mod playbook;
+
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -438,15 +440,22 @@ enum Command {
         #[command(subcommand)]
         action: StoreAction,
     },
-    /// Read the presets and extensions a catalog offers.
+    /// Read the presets a catalog offers.
     Catalog {
         #[command(subcommand)]
         action: CatalogAction,
     },
-    /// Report the extensions the root policy pins.
-    Extension {
+    /// Compose the bundled playbooks with the operator's, the project's and
+    /// the repository's own, and record the ones a run applies.
+    Playbook {
         #[command(subcommand)]
-        action: ExtensionAction,
+        action: PlaybookAction,
+    },
+    /// Removed: project playbooks replaced extensions (see `haydn playbook`).
+    #[command(hide = true)]
+    Extension {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        arguments: Vec<String>,
     },
     #[command(hide = true)]
     Supervise {
@@ -835,16 +844,14 @@ struct CatalogSource {
 
 #[derive(Subcommand)]
 enum CatalogAction {
-    /// Report the catalog's presets and extensions with their digests.
+    /// Report the catalog's presets with their digests.
     List {
         #[command(flatten)]
         source: CatalogSource,
     },
-    /// Report one preset, or with `--extension` one extension, of the catalog.
+    /// Report one preset of the catalog.
     Show {
         name: String,
-        #[arg(long)]
-        extension: bool,
         #[arg(long)]
         version: Option<String>,
         #[arg(long)]
@@ -863,23 +870,96 @@ struct PolicyAt {
     policy_ref: String,
 }
 
+#[derive(Args)]
+struct PlaybookAt {
+    #[arg(long, default_value = ".")]
+    repo: PathBuf,
+    /// The commit whose tree holds the repository's `.agents/playbooks/`
+    /// and the root policy.
+    #[arg(long, default_value = "HEAD")]
+    policy_ref: String,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Change {
+    After,
+    Before,
+    Replace,
+    In,
+}
+
+impl From<Change> for haydn_core::playbook::Verb {
+    fn from(change: Change) -> Self {
+        match change {
+            Change::After => Self::After,
+            Change::Before => Self::Before,
+            Change::Replace => Self::Replace,
+            Change::In => Self::In,
+        }
+    }
+}
+
 #[derive(Subcommand)]
-enum ExtensionAction {
-    /// Report each pinned extension and what it applied.
+enum PlaybookAction {
+    /// Every playbook, with its source, the bundled playbooks it extends,
+    /// when it applies and its digest. With a kind, mark those the kind selects.
     List {
+        #[arg(long, value_enum)]
+        kind: Option<Kind>,
         #[command(flatten)]
-        at: PolicyAt,
+        at: PlaybookAt,
     },
-    /// Report one pinned extension with the text of its skills.
+    /// The bundled playbook's steps with every applicable change applied,
+    /// each change marked with its source file. Copy it into the task list.
     Show {
-        id: String,
+        /// A bundled playbook: bugfix, feature, refactor, performance, ...
+        stem: String,
+        /// The run's kind; its gates protect steps from replacement.
+        #[arg(long, value_enum)]
+        kind: Option<Kind>,
         #[command(flatten)]
-        at: PolicyAt,
+        at: PlaybookAt,
     },
-    /// Check that every pin resolves and no verifier stays pending.
+    /// Fail (exit 1) when a playbook extends a stem this version lacks, a
+    /// change's anchor matches no step or several, or a change cannot apply.
     Check {
+        #[arg(long, value_enum)]
+        kind: Option<Kind>,
         #[command(flatten)]
-        at: PolicyAt,
+        at: PlaybookAt,
+    },
+    /// Record in the run that it applies this playbook, with its source and digest.
+    Use {
+        /// The `file` that `playbook list` shows.
+        file: String,
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+        #[command(flatten)]
+        at: PlaybookAt,
+    },
+    /// Add one change to a project playbook in Haydn's home. Never writes the
+    /// repository. For a step a recurring correction targets.
+    Propose {
+        /// The bundled playbook the change is for.
+        stem: String,
+        #[arg(long, value_enum)]
+        change: Change,
+        /// A run of the step's own words, quoted.
+        #[arg(long)]
+        anchor: String,
+        /// The step to add, the replacement, or the note.
+        #[arg(long, default_value = "")]
+        text: String,
+        /// The project playbook file; defaults to STEM.md.
+        #[arg(long)]
+        file: Option<String>,
+        /// The requests a new playbook serves.
+        #[arg(long)]
+        when: Option<String>,
+        #[command(flatten)]
+        at: PlaybookAt,
     },
 }
 
@@ -3971,14 +4051,38 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let records = run_store(store)?;
             let repository = repo.canonicalize()?;
-            emit(&coordinator::start_run(
+            // A kind selects, without the agent, the playbooks that extend
+            // its bundled playbook (ADR 0084).
+            let kind = kind.map(Into::into);
+            let (selected, diagnostics) = match kind {
+                Some(kind) => match playbook::read(&repository, "HEAD") {
+                    Ok(sources) => (playbook::selected(&sources, kind), sources.diagnostics),
+                    Err(error) => (Vec::new(), vec![format!("playbooks: {error}")]),
+                },
+                None => (Vec::new(), Vec::new()),
+            };
+            let started = coordinator::start_run(
                 run_context(&records)?,
                 &repository,
                 scope,
                 instruction_file,
-                kind.map(Into::into),
+                kind,
                 description,
-            )?)
+                selected.clone(),
+            )?;
+            let mut output = serde_json::to_value(&started)?;
+            if let Some(fields) = output.as_object_mut()
+                && output_started(fields)
+            {
+                fields.insert("playbooks".to_owned(), serde_json::to_value(&selected)?);
+                if !diagnostics.is_empty() {
+                    fields.insert(
+                        "playbook_diagnostics".to_owned(),
+                        serde_json::to_value(&diagnostics)?,
+                    );
+                }
+            }
+            emit(&output)
         }
         Command::Check(check) => {
             let store = check.store.clone();
@@ -4626,38 +4730,83 @@ fn run(cli: Cli) -> Result<()> {
             CatalogAction::List { source } => emit(&report::list(&open_catalog(source)?)),
             CatalogAction::Show {
                 name,
-                extension,
                 version,
                 digest,
                 source,
             } => emit(&report::show(
                 &open_catalog(source)?,
                 &name,
-                extension,
                 version.as_deref(),
                 digest.as_deref(),
             )?),
         },
-        Command::Extension { action } => match action {
-            ExtensionAction::List { at } => emit(&report::extensions(
-                &git::Repository::open(&at.repo)?,
-                &at.policy_ref,
-            )?),
-            ExtensionAction::Show { id, at } => emit(&report::extension(
-                &git::Repository::open(&at.repo)?,
-                &at.policy_ref,
-                &id,
-            )?),
-            ExtensionAction::Check { at } => {
-                let output = report::check(&git::Repository::open(&at.repo)?, &at.policy_ref)?;
-                let ok = output.ok;
-                emit(&output)?;
+        Command::Playbook { action } => match action {
+            PlaybookAction::List { kind, at } => {
+                let sources = playbook::read(&at.repo, &at.policy_ref)?;
+                emit(&playbook::list(&sources, kind.map(Into::into)))
+            }
+            PlaybookAction::Show { stem, kind, at } => {
+                let sources = playbook::read(&at.repo, &at.policy_ref)?;
+                emit(&playbook::show(&sources, &stem, kind.map(Into::into))?)
+            }
+            PlaybookAction::Check { kind, at } => {
+                let sources = playbook::read(&at.repo, &at.policy_ref)?;
+                let report = playbook::check(&sources, kind.map(Into::into));
+                let ok = report.check.ok;
+                emit(&report)?;
                 if !ok {
                     std::process::exit(1);
                 }
                 Ok(())
             }
+            PlaybookAction::Use {
+                file,
+                store,
+                run,
+                at,
+            } => {
+                let sources = playbook::read(&at.repo, &at.policy_ref)?;
+                let document = playbook::find(&sources, &file)?;
+                let record =
+                    haydn_core::playbook::Record::of(document, haydn_core::playbook::How::Chosen);
+                let records = run_store(store)?;
+                emit(&coordinator::use_playbook(
+                    run_context(&records)?,
+                    &std::env::current_dir()?,
+                    run,
+                    record,
+                )?)
+            }
+            PlaybookAction::Propose {
+                stem,
+                change,
+                anchor,
+                text,
+                file,
+                when,
+                at,
+            } => {
+                let sources = playbook::read(&at.repo, &at.policy_ref)?;
+                emit(&playbook::propose(
+                    &sources,
+                    &stem,
+                    change.into(),
+                    &anchor,
+                    &text,
+                    file.as_deref(),
+                    when.as_deref(),
+                )?)
+            }
         },
+        Command::Extension { arguments } => Err(format!(
+            "`haydn extension{}` is gone: project playbooks replaced extensions. \
+             Use `haydn playbook list`, `haydn playbook show STEM` and `haydn playbook check`",
+            arguments
+                .first()
+                .map(|word| format!(" {word}"))
+                .unwrap_or_default()
+        )
+        .into()),
         Command::Supervise {
             store,
             run,
@@ -5331,6 +5480,11 @@ fn transfer(action: TransferAction) -> Result<()> {
             emit(&sqlite::import(run_store(store)?.path(), &bytes)?)
         }
     }
+}
+
+/// Whether a `start` response opened a run.
+fn output_started(fields: &serde_json::Map<String, serde_json::Value>) -> bool {
+    fields.get("disposition").and_then(|value| value.as_str()) == Some("accepted")
 }
 
 /// Every visible command path, such as `evaluate prepare`.

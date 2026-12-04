@@ -28,7 +28,10 @@ use haydn_core::{
 pub mod catalogs;
 pub mod home;
 pub mod operator;
+mod playbook_home;
 mod working;
+
+pub use playbook_home::PlaybookHomes;
 
 const TREE_LIMIT: usize = 100_000;
 const DEADLINE: Duration = Duration::from_secs(8);

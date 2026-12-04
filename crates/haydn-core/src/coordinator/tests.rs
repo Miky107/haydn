@@ -769,6 +769,7 @@ impl World {
                     existing_work: None,
                     work_kind: None,
                     description: None,
+                    playbooks: Vec::new(),
                 },
             },
             None,

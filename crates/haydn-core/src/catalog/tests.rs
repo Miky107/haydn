@@ -13,11 +13,6 @@ path = "presets/base-1.toml"
 name = "base"
 version = "2.0.0"
 path = "presets/base-2.toml"
-
-[[extensions]]
-name = "review"
-version = "0.1.0"
-path = "extensions/review"
 "#;
 
 const PRESET: &str = r#"
@@ -29,23 +24,6 @@ version = "1.0.0"
 id = "test"
 stage = "verify"
 argv = ["make", "test"]
-criterion = "Makefile"
-"#;
-
-const EXTENSION: &str = r#"
-schema_version = 1
-id = "review"
-version = "0.1.0"
-
-[[skills]]
-name = "checklist"
-kind = "playbook"
-path = "checklist.md"
-
-[[verifications]]
-id = "review-lint"
-stage = "verify"
-argv = ["make", "review-lint"]
 criterion = "Makefile"
 "#;
 
@@ -67,8 +45,6 @@ fn team(preset: &str) -> Catalog {
             (INDEX, INDEX_TEXT),
             ("presets/base-1.toml", preset),
             ("presets/base-2.toml", &second),
-            ("extensions/review/extension.toml", EXTENSION),
-            ("extensions/review/checklist.md", "# Review\n"),
         ]),
     )
     .unwrap()
@@ -194,30 +170,16 @@ fn presets_reject_invalid_gates_and_workflows() {
 }
 
 #[test]
-fn extension_digest_covers_its_directory() {
-    let catalog = team(PRESET);
-    let extension = catalog.extension("review", Some("0.1.0"), None).unwrap();
-    assert_eq!(extension.extension.skills[0].kind, SkillKind::Playbook);
-    let changed = Catalog::open(
-        Origin::Builtin,
-        snapshot(&[
-            (INDEX, INDEX_TEXT),
-            ("extensions/review/extension.toml", EXTENSION),
-            ("extensions/review/checklist.md", "# Review, changed\n"),
-        ]),
-    )
-    .unwrap();
-    let other = changed.extension("review", Some("0.1.0"), None).unwrap();
-    assert_ne!(extension.digest, other.digest);
-    let missing = Catalog::open(
-        Origin::Builtin,
-        snapshot(&[
-            (INDEX, INDEX_TEXT),
-            ("extensions/review/extension.toml", EXTENSION),
-        ]),
-    )
-    .unwrap();
-    assert!(missing.extension("review", Some("0.1.0"), None).is_err());
+fn an_index_that_lists_extensions_is_refused() {
+    // Playbooks are not catalog items (ADR 0084); the field is gone.
+    let listed = format!(
+        "{INDEX_TEXT}\n[[extensions]]\nname = \"review\"\nversion = \"0.1.0\"\npath = \"review\"\n"
+    );
+    let error = Catalog::open(Origin::Builtin, snapshot(&[(INDEX, &listed)]))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("unknown field `extensions`"), "{error}");
 }
 
 #[test]

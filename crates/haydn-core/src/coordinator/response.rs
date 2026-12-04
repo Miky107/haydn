@@ -126,6 +126,13 @@ pub(super) enum Disposition {
         rule: String,
         decided_revision: String,
     },
+    /// A playbook the run applies was recorded.
+    PlaybookRecorded {
+        run_id: String,
+        file: String,
+        digest: String,
+        decided_revision: String,
+    },
     /// What a verifier did on a tree with a seeded fault. `refused` says why
     /// it qualifies nothing.
     QualificationRecorded {
@@ -537,6 +544,7 @@ impl Response {
             | CriterionRecorded { run_id, .. }
             | ReportRecorded { run_id, .. }
             | RuleRecorded { run_id, .. }
+            | PlaybookRecorded { run_id, .. }
             | QualificationRecorded { run_id, .. }
             | ExternalDrafted { run_id, .. }
             | ExternalApproved { run_id, .. }

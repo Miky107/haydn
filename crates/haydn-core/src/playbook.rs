@@ -98,6 +98,33 @@ const GATED: &[(WorkKind, &str, &[&str])] = &[
     (WorkKind::Perf, "performance", &["Let Haydn measure"]),
 ];
 
+/// `[playbooks]` of the root policy. Only the operator's adoption of a
+/// policy tree changes it, so listing a digest here is the authority a
+/// project playbook needs to replace a step a delivery gate rests on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    /// `change_digest` values of changes the operator adopted.
+    #[serde(default)]
+    pub adopted: Vec<String>,
+}
+
+impl Policy {
+    pub fn is_default(&self) -> bool {
+        self.adopted.is_empty()
+    }
+
+    pub fn validate(&self) -> crate::Result<()> {
+        for digest in &self.adopted {
+            let hex = digest.strip_prefix("sha256:").unwrap_or("");
+            if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                return Err(format!("[playbooks] adopted: {digest:?} is not sha256:HEX").into());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The bundled playbook a work kind declares, when there is one.
 pub fn kind_stem(kind: WorkKind) -> Option<&'static str> {
     match kind {
@@ -1140,6 +1167,122 @@ pub fn check(documents: &[Document], kind: Option<WorkKind>, adopted: &[String])
         stems: stems().into_iter().map(str::to_owned).collect(),
         playbooks,
     }
+}
+
+/// How a run came to apply a playbook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    /// The run's kind selected it: it extends that kind's bundled playbook.
+    Selected,
+    /// The agent chose it with `playbook use`.
+    Chosen,
+}
+
+impl How {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Selected => "selected",
+            Self::Chosen => "chosen",
+        }
+    }
+}
+
+/// A playbook a run applied, with where it came from and the digest of the
+/// bytes it applied.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Record {
+    pub layer: Layer,
+    pub file: String,
+    pub digest: String,
+    pub extends: Vec<String>,
+    pub how: How,
+}
+
+impl Record {
+    pub fn of(document: &Document, how: How) -> Self {
+        Self {
+            layer: document.layer,
+            file: document.file.clone(),
+            digest: document.digest(),
+            extends: parse(&document.text).extends,
+            how,
+        }
+    }
+
+    /// Whether the record's own fields are within what a run keeps.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let digest = self.digest.strip_prefix("sha256:").unwrap_or("");
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err("a playbook digest is sha256:HEX");
+        }
+        if self.file.is_empty()
+            || self.file.chars().count() > 256
+            || self.file.chars().any(char::is_control)
+            || self.extends.len() > 16
+            || self.extends.iter().any(|stem| {
+                stem.is_empty() || stem.chars().count() > 64 || stem.chars().any(char::is_control)
+            })
+        {
+            return Err(
+                "a playbook record names a file of 1 to 256 characters and at most 16 stems",
+            );
+        }
+        Ok(())
+    }
+}
+
+/// What `haydn playbook list` reports.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ListReport {
+    pub schema_version: u32,
+    pub policy_tree: String,
+    /// The bundled playbooks a project playbook may extend.
+    pub stems: Vec<String>,
+    pub playbooks: Vec<Listed>,
+    /// Sources that could not be read.
+    pub diagnostics: Vec<String>,
+}
+
+/// What `haydn playbook show` reports: the bundled steps with every
+/// applicable change applied.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ShowReport {
+    pub schema_version: u32,
+    pub policy_tree: String,
+    #[serde(flatten)]
+    pub composition: Composition,
+    /// The numbered list to copy into the task list.
+    pub text: String,
+    pub diagnostics: Vec<String>,
+}
+
+/// What `haydn playbook check` reports.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CheckReport {
+    pub schema_version: u32,
+    pub policy_tree: String,
+    #[serde(flatten)]
+    pub check: Check,
+    pub diagnostics: Vec<String>,
+}
+
+/// What `haydn playbook propose` reports.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ProposeReport {
+    pub schema_version: u32,
+    /// The file of Haydn's home the change was added to.
+    pub path: String,
+    pub created: bool,
+    /// The list item written.
+    pub change: String,
+    /// The digest to adopt, when the change replaces a step a gate rests on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change_digest: Option<String>,
 }
 
 /// Render one change as the list item a project playbook holds.

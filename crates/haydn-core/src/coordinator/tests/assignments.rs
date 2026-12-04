@@ -211,6 +211,7 @@ fn an_assignment_writes_only_inside_the_run_scope() {
                 existing_work: None,
                 work_kind: None,
                 description: None,
+                playbooks: Vec::new(),
             },
         },
         None,

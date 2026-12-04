@@ -140,6 +140,9 @@ pub(super) enum Input {
         /// What a oneliner changes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
+        /// The project playbooks the kind selected (ADR 0084).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        playbooks: Vec<crate::playbook::Record>,
     },
     Reserve {
         verifier: String,
@@ -255,6 +258,10 @@ pub(super) enum Input {
         /// request cannot supply its own grades.
         #[serde(skip)]
         evaluation: Option<FactEvaluation>,
+    },
+    /// A playbook the run applies, with the digest of the bytes read (ADR 0084).
+    UsePlaybook {
+        playbook: crate::playbook::Record,
     },
     /// Record the disposition of a recorded review finding.
     /// An acceptance criterion delivery must wait for. Criteria can be

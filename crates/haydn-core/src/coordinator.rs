@@ -29,6 +29,7 @@ mod obligations;
 mod observe;
 mod opening;
 mod performance;
+mod playbook;
 mod policy;
 mod porcelain;
 pub mod ports;
@@ -134,6 +135,7 @@ pub use performance::{
     measured_attempt, measuring_plan, performance_report, record_executed, record_limiter,
     record_measurement,
 };
+pub use playbook::{PlaybookUsed, use_playbook};
 use policy::{PolicyRevision, apply_policy_change, workflow_step};
 pub use policy::{WorkflowStep, revise_policy};
 pub use porcelain::{
@@ -299,6 +301,9 @@ struct Run {
     /// What each lever covered and printed when `check` measured a candidate (ADR 0075).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lever_gates: Vec<lever_gate::LeverGate>,
+    /// The playbooks the run applies, each with its digest (ADR 0084).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    playbooks: Vec<crate::playbook::Record>,
     /// The enforcement mode of each delivery gate.
     #[serde(default, skip_serializing_if = "GateModes::is_default")]
     gates: GateModes,
@@ -1235,6 +1240,7 @@ fn submit(
             existing_work,
             work_kind: kind,
             description,
+            playbooks,
         } => {
             if run_id.is_some() || expected_revision.is_some() {
                 return Ok(refuse(
@@ -1254,6 +1260,12 @@ fn submit(
             }
             if let Some(text) = &description
                 && let Err(why) = crate::kinds::description(text)
+            {
+                return Ok(reject(why));
+            }
+            if let Some(why) = playbooks
+                .iter()
+                .find_map(|playbook| playbook.validate().err())
             {
                 return Ok(reject(why));
             }
@@ -1323,6 +1335,7 @@ fn submit(
                 as_of_ms: std::cell::Cell::new(None),
                 report_gates: Vec::new(),
                 lever_gates: Vec::new(),
+                playbooks,
                 report_waivers: Vec::new(),
                 qualifications: Vec::new(),
                 verification: discovery.verification,
@@ -1534,6 +1547,9 @@ fn submit(
                     }
                     Input::CompareReport { verifier, subject } => {
                         report_gate::compare(context, tx.as_ref(), &mut run, &verifier, &subject)?
+                    }
+                    Input::UsePlaybook { playbook } => {
+                        playbook::record(context, tx.as_ref(), &mut run, playbook)?
                     }
                     Input::RecordLever { verifier, subject } => {
                         lever_gate::record(context, tx.as_ref(), &mut run, &verifier, &subject)?

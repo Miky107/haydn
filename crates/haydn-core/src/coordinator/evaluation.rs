@@ -324,7 +324,8 @@ pub(super) fn prepare_packet(context: RunContext<'_>, run: &Run, subject: &str) 
         &run.scope,
         &paths,
         super::lever_gate::features(run, subject),
-    )?;
+    )?
+    .with_playbooks(run.playbooks.clone());
     if serde_json::to_vec(&packet)?.len() > 256 * 1024 {
         return Err("review packet exceeds 256 KiB, use a narrower candidate scope".into());
     }

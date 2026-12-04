@@ -114,6 +114,9 @@ pub struct Packet {
     /// What each driver captured and what it should show (ADR 0075).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     features: Vec<Feature>,
+    /// The project playbooks the run applied, each with its digest (ADR 0084).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    playbooks: Vec<crate::playbook::Record>,
 }
 
 /// A driver feature as the reviewer sees it: the expected end state, the
@@ -204,6 +207,7 @@ impl Packet {
             changes,
             sources,
             features,
+            playbooks: Vec::new(),
         })
     }
 
@@ -211,6 +215,12 @@ impl Packet {
     /// the criteria and policy documents it carries.
     pub fn requirement_texts(&self) -> impl Iterator<Item = &str> {
         self.criteria.iter().filter_map(|(_, text)| text.as_deref())
+    }
+
+    /// The playbooks the run applied, which the reviewer is told of (ADR 0084).
+    pub fn with_playbooks(mut self, playbooks: Vec<crate::playbook::Record>) -> Self {
+        self.playbooks = playbooks;
+        self
     }
 
     pub fn manifest(&self) -> Manifest {
@@ -245,6 +255,7 @@ impl Packet {
                     digest: feature.digest.clone(),
                 })
                 .collect(),
+            playbooks: self.playbooks.clone(),
         }
     }
 
@@ -296,6 +307,9 @@ pub struct Manifest {
     /// digest of its end state and evidence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<FeatureEntry>,
+    /// The playbooks the run applied, with the digests it applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub playbooks: Vec<crate::playbook::Record>,
 }
 
 #[derive(Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
