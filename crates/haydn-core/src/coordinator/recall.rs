@@ -961,7 +961,7 @@ pub fn recall(
                     ..
                 } if source
                     .as_deref()
-                    .is_some_and(|source| pure::transcript_session(source).is_none()) =>
+                    .is_none_or(|source| pure::transcript_session(source).is_none()) =>
                 {
                     store_texts.push(text.clone());
                 }
