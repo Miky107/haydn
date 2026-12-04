@@ -57,6 +57,7 @@ pub enum Detector {
     Plateau,
     /// An edit outside the run's declared scope (ADR 0089).
     SideFix,
+    EnforceNotProse,
 }
 
 /// A detector's decision and what it was about. A decision with a scope
@@ -334,6 +335,26 @@ pub enum Observation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         words: Option<String>,
     },
+    /// A session opened a file of the project's agent text (ADR 0094). The
+    /// path only: no content and no size of what was read.
+    Read { path: String },
+    /// The host delivered a read tool's result, so reads it did not deliver
+    /// were not reads. Without one, an inventory says reads are not reported.
+    ReadsReported,
+    /// The project's agent-text globs, as the user confirmed them (ADR 0094).
+    TextClasses { globs: Vec<String> },
+    /// The agent's word on one line of agent text as the run's baseline
+    /// had it (ADR 0094).
+    Classified {
+        file: String,
+        line: u32,
+        /// A digest of the line's words, so a claim is the same claim.
+        digest: String,
+        class: crate::agent_text::Class,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check: Option<String>,
+        reason: String,
+    },
 }
 
 impl Observation {
@@ -360,6 +381,10 @@ impl Observation {
             Self::Savepoint { .. } => "savepoint",
             Self::Heartbeat { .. } => "heartbeat",
             Self::Bound { .. } => "bound",
+            Self::Read { .. } => "read",
+            Self::ReadsReported => "reads_reported",
+            Self::TextClasses { .. } => "text_classes",
+            Self::Classified { .. } => "classified",
         }
     }
 }
@@ -1132,6 +1157,32 @@ pub fn already_told(events: &[Event], message: &str) -> bool {
     events
         .iter()
         .any(|event| event.decided(Detector::SessionAdvice, &scope))
+}
+
+/// A run edits agent text: say once per file that it is in scope for
+/// enforce-not-prose. It only informs, and needs a bound run.
+pub fn agent_text_edited(
+    situation: &Situation,
+    events: &[Event],
+    globs: &[String],
+    edited: &[String],
+) -> Vec<Verdict> {
+    const SELF: Detector = Detector::EnforceNotProse;
+    if situation.run().is_none() {
+        return Vec::new();
+    }
+    let mut said: BTreeSet<&str> = BTreeSet::new();
+    edited
+        .iter()
+        .filter(|path| crate::agent_text::is_agent_text(globs, path))
+        .filter(|path| !events.iter().any(|event| event.decided(SELF, path)))
+        .filter(|path| said.insert(path.as_str()))
+        .map(|path| Verdict {
+            detector: SELF,
+            scope: path.clone(),
+            decision: Decision::Inject(format!("Haydn: {}", crate::agent_text::BOY_SCOUT)),
+        })
+        .collect()
 }
 
 /// What to say after an edit was recorded.
@@ -1973,6 +2024,21 @@ mod tests {
                 detector: Detector::StaleReport,
                 scope: "t".to_owned(),
             },
+            Observation::Read {
+                path: "AGENTS.md".to_owned(),
+            },
+            Observation::ReadsReported,
+            Observation::TextClasses {
+                globs: vec!["AGENTS.md".to_owned(), "docs/**".to_owned()],
+            },
+            Observation::Classified {
+                file: "AGENTS.md".to_owned(),
+                line: 2,
+                digest: "abc".to_owned(),
+                class: crate::agent_text::Class::Enforceable,
+                check: Some("lint".to_owned()),
+                reason: "a lint can".to_owned(),
+            },
         ] {
             let text = serde_json::to_string(&observation).unwrap();
             assert!(
@@ -1984,5 +2050,32 @@ mod tests {
                 observation
             );
         }
+    }
+
+    #[test]
+    fn editing_agent_text_in_a_run_informs_once_per_file() {
+        let globs = vec!["AGENTS.md".to_owned(), "docs/**".to_owned()];
+        let run = bound(Vec::new(), false, "t");
+        let edited = [
+            "AGENTS.md".to_owned(),
+            "src/a.rs".to_owned(),
+            "docs/a.md".to_owned(),
+        ];
+        let verdicts = agent_text_edited(&run, &[], &globs, &edited);
+        let scopes: Vec<&str> = verdicts.iter().map(|v| v.scope.as_str()).collect();
+        assert_eq!(scopes, ["AGENTS.md", "docs/a.md"]);
+        for verdict in &verdicts {
+            assert!(matches!(verdict.decision, Decision::Inject(_)));
+            assert!(message(verdict).contains(crate::agent_text::BOY_SCOUT));
+        }
+        let told = [decided(Detector::EnforceNotProse, "AGENTS.md")];
+        let again = agent_text_edited(&run, &told, &globs, &edited);
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].scope, "docs/a.md");
+        // The same file twice in one call is one reminder; nothing without a run or globs.
+        let twice = ["AGENTS.md".to_owned(), "AGENTS.md".to_owned()];
+        assert_eq!(agent_text_edited(&run, &[], &globs, &twice).len(), 1);
+        assert!(agent_text_edited(&with(Binding::None, None), &[], &globs, &edited).is_empty());
+        assert!(agent_text_edited(&run, &[], &[], &edited).is_empty());
     }
 }
