@@ -253,6 +253,12 @@ impl GateWarning {
 /// empty for a reason it does not know.
 pub fn hint(reason: &str) -> &'static str {
     match reason {
+        "enforceable_without_check" => {
+            "The change deletes a line classified enforceable; cite what replaces it with `haydn text classify FILE:LINE --class enforceable --check ID --reason TEXT`, or keep the line."
+        }
+        "check_unknown" | "check_unqualified" | "rules_table_unavailable" => {
+            "The check cited for a deleted enforceable claim has no current qualification; show it catches the mistake with `haydn check ID --fault PATCH`, or keep the line."
+        }
         "metered_ceiling_reached" => {
             "Reported usage reached a run-wide ceiling; only the operator can raise it."
         }

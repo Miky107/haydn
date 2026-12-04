@@ -820,6 +820,12 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
         repository.as_deref(),
         Some(&subject),
     )?);
+    out.push_str(&super::agent_text::report_text(
+        records.as_ref(),
+        context.repositories,
+        &run,
+        &subject,
+    )?);
     if super::unmet::delivered(&run) {
         writeln!(out, "\nDelivery of this tree is recorded.")?;
     }

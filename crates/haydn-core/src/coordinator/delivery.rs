@@ -185,7 +185,8 @@ pub(super) fn gate_of(run: &Run, requirement: &str) -> Option<GateClass> {
         _ if requirement.starts_with("criterion:")
             || requirement.starts_with("kind:")
             || requirement.starts_with("hypothesis:")
-            || requirement.starts_with("rule:") =>
+            || requirement.starts_with("rule:")
+            || requirement.starts_with("text:") =>
         {
             Some(GateClass::Criteria)
         }
@@ -387,6 +388,13 @@ pub(super) fn delivery_evidence_held(
                 ),
                 isolation: None,
             });
+        }
+        evidence.apply_gates(run);
+    }
+    let deleted = super::agent_text::blockers(records, repositories, run, &evidence.subject)?;
+    if !deleted.is_empty() {
+        for (requirement, reason) in deleted {
+            evidence.block(requirement, reason);
         }
         evidence.apply_gates(run);
     }

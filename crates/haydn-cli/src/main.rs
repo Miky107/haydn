@@ -364,6 +364,10 @@ enum Command {
         /// can be confirmed in the chat (ADR 0083).
         #[arg(long)]
         answers: bool,
+        /// The host reports every finished file read to `post-tool-use`, so
+        /// an inventory of agent text can say what was never opened (ADR 0094).
+        #[arg(long)]
+        reads: bool,
         /// The run store; defaults to $HAYDN_RUN_STORE, then the usual path.
         #[arg(long)]
         store: Option<PathBuf>,
@@ -467,7 +471,9 @@ enum Command {
         #[command(subcommand)]
         action: ArtifactAction,
     },
-    /// Lint text meant for third parties against the root policy's `[outbound]`.
+    /// Lint text meant for third parties against the root policy's `[outbound]`, and
+    /// scope agent-facing text (AGENTS.md, rules, skills) to the run: enforce what a
+    /// check can, delete what the code says, keep judgment short.
     Text {
         #[command(subcommand)]
         action: TextAction,
@@ -1204,6 +1210,39 @@ enum TextAction {
         #[arg(long, default_value = "HEAD")]
         policy_ref: String,
     },
+    /// Ask the user to declare which globs are the project's agent-facing
+    /// text. Without `--glob`, list the suggestions and ask for nothing.
+    Propose {
+        /// A repository-relative glob; repeat for several.
+        #[arg(long = "glob", value_name = "GLOB")]
+        globs: Vec<String>,
+        #[arg(long)]
+        store: Option<PathBuf>,
+    },
+    /// The agent-text files in scope for the run: touched by it, naming a
+    /// path it touched, or opened in its sessions. Never the whole repository.
+    Inventory {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// Record what a line of agent text, as the run's baseline has it, is.
+    Classify {
+        /// `FILE:LINE`.
+        claim: String,
+        #[arg(long, value_enum)]
+        class: TextClass,
+        /// What replaces an enforceable claim: a verifier, lever or gate rule.
+        #[arg(long)]
+        check: Option<String>,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        run: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1248,6 +1287,13 @@ enum ReceiptAction {
         #[arg(long)]
         fake_signing_key: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum TextClass {
+    Restates,
+    Enforceable,
+    Judgment,
 }
 
 #[derive(Subcommand)]
@@ -4828,9 +4874,10 @@ fn run(cli: Cli) -> Result<()> {
             ask,
             skills,
             answers,
+            reads,
         } => {
             // A hook that fails must not stop the host: allow, and say why.
-            hook(event, store, ask, skills, answers).or_else(|error| {
+            hook(event, store, ask, skills, answers, reads).or_else(|error| {
                 eprintln!("haydn hook: {error}; allowing");
                 match haydn_core::hooks::reply(event, coordinator::HookVerdict::Allow) {
                     Some(output) => emit(&output),
@@ -5040,6 +5087,70 @@ fn run(cli: Cli) -> Result<()> {
                     reason,
                 )
             })?)
+        }
+        Command::Text { action } => {
+            let here = std::env::current_dir()?;
+            match action {
+                TextAction::Check {
+                    file,
+                    repo,
+                    policy_ref,
+                } => {
+                    let text = if file.as_os_str() == "-" {
+                        read_input()?
+                    } else {
+                        read_bounded(std::fs::File::open(&file)?)?
+                    };
+                    let view = git::Repository::open(&repo)?;
+                    let tree = view.tree(&policy_ref)?;
+                    let policy = repository::policy_on_tree(&view, &tree, &[], &[])?;
+                    let report = haydn_core::outbound::check(
+                        &String::from_utf8(text)?,
+                        &policy.outbound.unwrap_or_default(),
+                    );
+                    let clean = report.clean;
+                    emit(&report)?;
+                    if !clean {
+                        std::process::exit(1);
+                    }
+                    Ok(())
+                }
+                TextAction::Propose { globs, store } => {
+                    let records = run_store(store)?;
+                    let context = run_context(&records)?;
+                    emit(&authorized(&records, clock()?, None, |operator| {
+                        coordinator::propose(context, operator, &here, globs)
+                    })?)
+                }
+                TextAction::Inventory { store, run } => {
+                    let records = run_store(store)?;
+                    let context = run_context(&records)?;
+                    let run = coordinator::current_run(context, &here, run)?;
+                    let checkout = coordinator::working_checkout(context, &run, &here)?;
+                    let subject = git::snapshot_working_tree(&checkout)?;
+                    emit(&coordinator::inventory(context, &run, &subject)?)
+                }
+                TextAction::Classify {
+                    claim,
+                    class,
+                    check,
+                    reason,
+                    store,
+                    run,
+                } => {
+                    let records = run_store(store)?;
+                    let context = run_context(&records)?;
+                    let run = coordinator::current_run(context, &here, run)?;
+                    let class = match class {
+                        TextClass::Restates => haydn_core::agent_text::Class::Restates,
+                        TextClass::Enforceable => haydn_core::agent_text::Class::Enforceable,
+                        TextClass::Judgment => haydn_core::agent_text::Class::Judgment,
+                    };
+                    emit(&coordinator::classify(
+                        context, &run, &claim, class, check, &reason,
+                    )?)
+                }
+            }
         }
         Command::Publish { action } => match action {
             PublishAction::Admit { store, run } => {
@@ -5776,33 +5887,6 @@ fn run(cli: Cli) -> Result<()> {
         Command::Performance { action } => performance(action),
         Command::Receipt { action } => receipt(action),
         Command::External { action } => external(action),
-        Command::Text {
-            action:
-                TextAction::Check {
-                    file,
-                    repo,
-                    policy_ref,
-                },
-        } => {
-            let text = if file.as_os_str() == "-" {
-                read_input()?
-            } else {
-                read_bounded(std::fs::File::open(&file)?)?
-            };
-            let view = git::Repository::open(&repo)?;
-            let tree = view.tree(&policy_ref)?;
-            let policy = repository::policy_on_tree(&view, &tree, &[], &[])?;
-            let report = haydn_core::outbound::check(
-                &String::from_utf8(text)?,
-                &policy.outbound.unwrap_or_default(),
-            );
-            let clean = report.clean;
-            emit(&report)?;
-            if !clean {
-                std::process::exit(1);
-            }
-            Ok(())
-        }
         Command::Transfer { action } => transfer(action),
         Command::Store { action } => match action {
             StoreAction::Status { store } => emit(&sqlite::status(run_store(store)?.path())?),
@@ -7001,6 +7085,7 @@ fn hook(
     ask: bool,
     skills: bool,
     answers: bool,
+    reads: bool,
 ) -> Result<()> {
     let mut input: haydn_core::hooks::HookInput = serde_json::from_slice(&read_input()?)?;
     let cwd = match &input.cwd {
@@ -7013,7 +7098,9 @@ fn hook(
     };
     match &mut decision {
         coordinator::HookEvent::Edit { paths }
-        | coordinator::HookEvent::Observe(coordinator::Observed::Edited(paths)) => {
+        | coordinator::HookEvent::Observe(
+            coordinator::Observed::Edited(paths) | coordinator::Observed::Read(paths),
+        ) => {
             for path in paths.iter_mut() {
                 *path = resolved(path);
             }
@@ -7036,6 +7123,7 @@ fn hook(
         store_path: store.as_deref(),
         conflicts: &|directory| git::unmerged_paths(directory).unwrap_or_default(),
         transcript: &|| read_transcript(input.transcript_path.as_deref()),
+        reads,
     };
     let verdict = coordinator::hook(
         &records,
