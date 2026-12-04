@@ -106,6 +106,65 @@ class LiveLeaseTests(LeaseCase):
         self.assertEqual(self.revision(), before, "a renewal is not a new run revision")
 
 
+class SessionTests(LeaseCase):
+    """A session bound by `graph fire --agent` renews with no --agent anywhere."""
+
+    def shell(self, session, command, minutes, agent=None):
+        self.calls += 1
+        payload = {"session_id": session, "cwd": self.repo, "hook_event_name": "PreToolUse",
+                   "tool_use_id": f"call-{self.calls}", "tool_name": "Bash",
+                   "tool_input": {"command": command}}
+        if agent:
+            payload["agent_id"] = agent
+        env = {**os.environ, "HAYDN_TEST_CLOCK": str(T0 + int(minutes * MIN))}
+        self.fixture.cli("hook", "pre-tool-use", "--store", self.fixture.store,
+                         payload=json.dumps(payload), env=env)
+
+    def test_a_check_in_the_owners_session_renews_and_one_in_another_session_does_not(self):
+        self.open_run()
+        self.add("research", "one", node_id="n1")
+        self.add("research", "two", node_id="n2")
+        mine, other = self.session, "other-" + self.session
+        self.shell(mine, "scripts/haydn graph fire n1 --agent a1", 0)
+        self.fire_at(0, "n1", "a1")
+        self.fire_at(0, "n2", "a2")
+        # The owner's session runs a check, with no --agent anywhere.
+        self.shell(mine, "scripts/haydn check unit", 25)
+        # A session that never fired anything renews nothing.
+        self.shell(other, "scripts/haydn check unit", 26)
+        n1, n2 = self.lease("n1", 40), self.lease("n2", 40)
+        self.assertEqual((n1["standing"], n1["expires_at_ms"]), ("live", T0 + 55 * MIN), n1)
+        self.assertEqual((n2["standing"], n2["expires_at_ms"]), ("in_grace", T0 + 30 * MIN), n2)
+
+    def test_an_event_that_names_an_agent_renews_only_that_agents_leases(self):
+        self.open_run()
+        self.add("research", "one", node_id="n1")
+        self.add("research", "two", node_id="n2")
+        self.shell(self.session, "scripts/haydn graph fire n1 --agent a1", 0)
+        self.shell(self.session, "scripts/haydn graph fire n2 --agent a2", 0)
+        self.fire_at(0, "n1", "a1")
+        self.fire_at(0, "n2", "a2")
+        # The session is bound to both: an event naming a2 renews a2 alone.
+        self.shell(self.session, "scripts/haydn log note", 20, agent="a2")
+        self.assertEqual(self.lease("n1", 40)["standing"], "in_grace")
+        self.assertEqual(self.lease("n2", 40)["standing"], "live")
+        # One that names neither renews both.
+        self.shell(self.session, "scripts/haydn check unit", 45)
+        self.assertEqual((self.lease("n1", 50)["standing"], self.lease("n2", 50)["standing"]),
+                         ("live", "live"))
+
+    def test_continue_shows_each_nodes_lease_state(self):
+        self.open_run()
+        self.add("research", "one", node_id="n1")
+        self.fire_at(0, "n1", "a1")
+        env = {**os.environ, "HAYDN_TEST_CLOCK": str(T0 + 100 * MIN)}
+        result = self.fixture.cli("continue", "--store", self.fixture.store, "--request-id", "c1",
+                                  check=False, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [line] = json.loads(result.stdout)["resume"]["leases"]
+        self.assertEqual((line["subject"], line["lease"]["label"]), ("node:n1", "orphaned: reclaimable"))
+
+
 class ReclaimTests(LeaseCase):
     def test_grace_then_reclaim_returns_the_node_and_records_the_recovery(self):
         self.open_run()
@@ -187,6 +246,30 @@ class GuardTests(LeaseCase):
         current = self.revision()
         fired = self.at(0, "fire", "n1", "--agent", "a1", "--if-revision", current)
         self.assertEqual((self.last.returncode, fired["state"]), (0, "fired"), fired)
+
+    def test_leaving_out_agent_is_no_way_around_the_fence(self):
+        self.open_run()
+        self.add("custom", "work", "--output", "entry:work-done", node_id="n1")
+        self.add("research", "other", node_id="n2")
+        self.fire_at(0, "n1", "a1")
+        self.fire_at(0, "n2", "a2")
+        self.log("finished", tag="work-done")
+        for verb, extra in (("done", ()), ("fail", ("gave up",)), ("retire", ("no longer needed",))):
+            refused = self.at(1, verb, "n1", *extra)
+            self.assertEqual(refused["disposition"], "graph_refused", (verb, refused))
+            self.assertIn("held by a1", refused["reason"])
+            self.assertEqual(self.last.returncode, 0)
+        self.assertEqual(self.state("n1"), "fired")
+        # In grace it is still fenced; a slot too.
+        self.assertEqual(self.at(40, "done", "n1")["disposition"], "graph_refused")
+        self.at(0, "slot", "take", TARGET, "--agent", "i1", check=True)
+        released = self.at(1, "slot", "release", TARGET)
+        self.assertEqual(released["disposition"], "graph_refused", released)
+        # A node with no live owner left is not held: past grace the coordinator may act.
+        self.assertEqual(self.at(100, "done", "n1", check=True)["state"], "done")
+        # The owner passes.
+        self.assertEqual(self.at(1, "slot", "release", TARGET, "--agent", "i1", check=True)["disposition"],
+                         "graph_changed")
 
     def test_a_done_by_an_agent_that_is_not_the_owner_is_refused(self):
         self.open_run()
