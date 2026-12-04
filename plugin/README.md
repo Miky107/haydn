@@ -8,7 +8,7 @@ This package gives a coding agent the `haydn` command and the skills that tell i
 | :--- | :--- | :--- |
 | `haydn`, `plan`, `build`, `review` | Routers | Enter an area of work: each lists its non-negotiable triggers, routes a request to its playbook, indexes the principles and states the report contract. |
 | `bugfix`, `feature`, `refactor`, `investigate`, `research`, `shape`, `ticket`, `review-change`, `security`, `performance` | Playbooks | Follow the numbered method for one kind of request. |
-| `how`, `why`, `impact`, `design`, `interrogate`, `evaluate`, `red-green`, `measure`, `prevent`, `recall`, `parallel`, `ship`, `environment` | Techniques | Apply one technique on its own trigger, even when nobody asked for it. |
+| `how`, `why`, `impact`, `design`, `interrogate`, `evaluate`, `red-green`, `measure`, `prevent`, `recall`, `parallel`, `ship`, `environment`, `lever`, `drive`, `formal` | Techniques | Apply one technique on its own trigger, even when nobody asked for it. |
 | `principle-*` | Principles | Apply one engineering principle when it can change a decision; the model loads them, the slash menu does not show them. |
 | `worker` | Internal | Give every Haydn role the operator rules and the return contract. |
 

@@ -1102,5 +1102,71 @@
    "what time zone is Tokyo in",
    "summarize this paragraph"
   ]
+ },
+ "lever": {
+  "should": [
+   "build a script that checks this instead of me doing it by hand every time",
+   "register my check script as a verifier and qualify it with a seeded fault",
+   "the criterion says lever_stale, what do I run",
+   "I keep checking the generated config manually, make an instrument for it",
+   "write a check that fails when this behavior breaks and prove it can fail",
+   "my qualification went stale after I changed a covered file",
+   "make a reusable checker for the invariants this refactor must keep",
+   "turn this manual verification into a registered instrument"
+  ],
+  "should_not": [
+   "run the unit tests",
+   "write a codemod that renames this function everywhere",
+   "what is a verifier",
+   "set up my Python virtualenv",
+   "summarize this paragraph",
+   "translate 'good morning' to French",
+   "what does lever mean in English",
+   "format this file"
+  ]
+ },
+ "drive": {
+  "should": [
+   "write a driver that launches the app and drives each feature",
+   "capture a screenshot of each feature so a reviewer can judge it",
+   "build a driver for the app with launch, doctor and cleanup",
+   "map every feature of the app to how a user reaches it and what proves it works",
+   "the check exits 0 but the screenshot shows an error page",
+   "drive the checkout flow in the running app and keep the evidence",
+   "add a doctor step that says whether this instance is worth driving",
+   "write a feature map of the app with the end state each feature must reach"
+  ],
+  "should_not": [
+   "check says no_runner",
+   "write the Containerfile haydn needs for this repo",
+   "what is a headless browser",
+   "install docker",
+   "summarize this paragraph",
+   "translate 'good morning' to French",
+   "what is a screenshot",
+   "explain how a web server starts"
+  ]
+ },
+ "formal": {
+  "should": [
+   "model the retry state machine and check one property",
+   "the lock logic touches concurrency, is a formal model worth it",
+   "write a TLA+ spec for this queue's delivery guarantee",
+   "prove the parser rejects every unterminated input with an SMT solver",
+   "the unsafe block needs more than tests, how do we gain confidence",
+   "break my model with a fault patch to show the property can fail",
+   "is a formal model worth it for this reconnect logic",
+   "write a Lean proof that the state machine never skips a state"
+  ],
+  "should_not": [
+   "add a unit test for this function",
+   "rename this variable",
+   "what is the capital of Australia",
+   "how many bytes in a kilobyte",
+   "summarize this paragraph",
+   "translate 'good morning' to French",
+   "write a unit test for the parser",
+   "explain what concurrency is"
+  ]
  }
 }

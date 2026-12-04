@@ -26,6 +26,10 @@ Do not report style preferences, speculative risks without a supplied source, or
 
 Each finding cites an exact source range from the packet and explains the condition that triggers the problem and its consequence. When you cannot establish something because the packet lacks the context, report it as a coverage gap instead of guessing.
 
+## Driver features
+
+When the packet has `features`, each is an app feature a driver exercised: the `expect` end state, the driver's own `outcome` (a passing exit is not a verdict), and the captured `artifacts` with their digests. Judge only from the artifacts: does the evidence show the expected end state? Add one entry to `review.verdicts` per feature: `{"feature":"NAME","verdict":"matches"|"does_not_match"|"cannot_tell","note":"what in the evidence shows it"}`. Use `does_not_match` when the evidence shows something else, such as an error screen, whatever the exit status was. Use `cannot_tell` when the evidence does not settle it; never guess toward `matches`. An artifact without `text` or `base64` was too large to include: name it as a coverage gap or `cannot_tell`.
+
 ## Return
 
 Leave the repository unchanged. Return exactly one JSON object and nothing else:

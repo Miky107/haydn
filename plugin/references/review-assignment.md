@@ -12,6 +12,8 @@ scripts/haydn evaluate prepare --run RUN_UUID --subject CANDIDATE_TREE --request
 
 The output contains an `assignment` object with an `assignment_id`, the pinned baseline and candidate trees, the scope, the approved criteria, the sources, and a `review_schema`.
 
+When the run has driver levers (`haydn:drive`), the packet also carries `features`: each feature's expected end state, the driver's receipt and its captured evidence with digests. The reviewer returns one `verdicts` entry per feature in `review`. A driver's criterion is met only when its receipt passes and an attested review says `matches` for the very evidence it judged; new evidence needs a new packet.
+
 ## 2. Hand the packet to a fresh reviewer
 
 Start a reviewer that has none of the current conversation:

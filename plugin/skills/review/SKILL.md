@@ -18,6 +18,7 @@ Trigger → the skill to load before acting.
 - A claim that consumers are unaffected → `haydn:impact`.
 - A runtime value matters: observe it, never deduce it → `haydn:why`.
 - A finding is about what a user sees → `haydn:environment`, an application check.
+- No check covers a behavior, or the change touches concurrency or retries → build an instrument: `haydn:lever`, `haydn:drive` for an app, `haydn:formal` for a model.
 - The run's policy requires an independent review, or the review is done → `haydn:evaluate`.
 - Before reporting, every cited location passes `scripts/haydn validate-review`.
 

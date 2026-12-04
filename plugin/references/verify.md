@@ -45,3 +45,7 @@ When the task asks whether a change is faster, slower, or no worse, declare the 
 State which command ran, on which tree, with which exit status, and which cases passed, failed, or were skipped. Coverage comes only from attributable observations. A missing required verifier stays visible as pending.
 
 Recover a lost response by replaying the same request ID with the identical payload.
+
+## Levers
+
+A verifier that declares `lever = { kind, covers }` is an instrument built for the work (`haydn:lever`). `check` records the digest of the paths `covers` selects and of the lever's own files `.haydn/levers/ID/`; `check ID --fault PATCH` stores the digest it qualified. A candidate with other bytes there reads `lever_stale` and holds the criterion until the same `--fault` command qualifies it again; a lever never qualified reads `lever_unqualified`. A driver (`kind = "driver"`) also needs a reviewer's `matches` verdict on its captured evidence (`lever_verdict_missing`, `lever_verdict_mismatch`, `lever_verdict_unclear`).

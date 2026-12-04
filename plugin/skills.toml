@@ -48,6 +48,9 @@ parallel                         = { type = "technique" }
 arena                            = { type = "technique" }
 ship                             = { type = "technique" }
 environment                      = { type = "technique" }
+lever                            = { type = "technique" }
+drive                            = { type = "technique" }
+formal                           = { type = "technique" }
 principle-explain-the-number     = { type = "principle" }
 principle-fix-at-the-boundary    = { type = "principle" }
 principle-migrate-then-delete    = { type = "principle" }

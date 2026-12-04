@@ -194,5 +194,18 @@
  ],
  "principle-fix-at-the-boundary": [
   "this mistake keeps recurring, add a lint rule"
+ ],
+ "lever": [
+  "build a script to check this behavior instead of doing it by hand",
+  "register my check script as a verifier and qualify it with a seeded fault",
+  "the criterion says lever_stale"
+ ],
+ "drive": [
+  "write a driver that launches the app and drives each feature",
+  "capture evidence of each feature for a reviewer to judge"
+ ],
+ "formal": [
+  "model the retry state machine and check one property",
+  "the lock logic touches concurrency, is a formal model worth it"
  ]
 }
