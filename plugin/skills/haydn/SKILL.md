@@ -48,7 +48,6 @@ Trigger → the skill to load before acting.
 ## Always
 
 - Never call a candidate passing without naming its tree and command or receipt.
-- Never call a candidate passing without naming the tree and command, or the receipt.
 - Numbers compare only under one key (budget, environment, evaluator, model); `not comparable` is no evidence. `status` tiers each verifier; run `quick` ones while iterating, and delivery still needs them all.
 - Never sleep or poll; `check` waits, and `continue` or `status` resume.
 - A refusal or coverage gap is a fact to report.

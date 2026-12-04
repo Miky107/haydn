@@ -607,6 +607,10 @@ fn tiebreak(
     measured: Option<&[Ranked]>,
     judged: Option<&[Ranked]>,
 ) -> Option<Tiebreak> {
+    // A judo arena's tie keeps the current implementation (ADR 0082); that stays.
+    if arena.judo.is_some() {
+        return None;
+    }
     let (judgment, judged) = (judgment?, judged?);
     let tied = leaders(judged);
     if tied.len() < 2 || measured.is_some_and(|ranking| leaders(ranking) != tied) {
@@ -1764,6 +1768,8 @@ mod tests {
             scored: None,
             superseded: Vec::new(),
             decision: None,
+            judo: None,
+            pairwise: None,
         };
         let score = |label: &str, score| ArenaScore {
             label: label.into(),
