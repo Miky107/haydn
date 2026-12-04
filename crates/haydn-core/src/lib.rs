@@ -47,6 +47,7 @@ pub mod signals;
 pub mod store;
 pub mod strict_json;
 pub mod subject;
+pub mod taste;
 pub mod ticket;
 pub mod transfer;
 pub mod user_config;

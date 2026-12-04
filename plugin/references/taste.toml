@@ -1,0 +1,61 @@
+# The seeded taste standard (ADR 0082). Haydn reads this table; the prose is
+# taste.md. A project's corpus of decided pairs overrides a principle inside
+# its applicability. Change a row only with a new `version`: every corpus
+# entry records the version it was decided under.
+version = 1
+
+[[principle]]
+id = "special-cases"
+name = "Special cases become the normal case"
+source = "Torvalds, TED 2016"
+url = "https://www.ted.com/talks/linus_torvalds_the_mind_behind_linux"
+proxy = "decision-count delta; scattered conditionals"
+question = "Is there a formulation where this branch disappears?"
+
+[[principle]]
+id = "deep-modules"
+name = "Deep modules; no information leakage"
+source = "Ousterhout, A Philosophy of Software Design"
+url = "https://web.stanford.edu/~ouster/cgi-bin/book.php"
+proxy = "cross-module coupling; co-change missed"
+question = "Does one design decision live in more than one module? Is the interface simpler than the implementation?"
+
+[[principle]]
+id = "simple-design"
+name = "Passes tests, reveals intention, no duplication, fewest elements, in that order"
+source = "Beck, via Fowler's BeckDesignRules"
+url = "https://martinfowler.com/bliki/BeckDesignRules.html"
+proxy = "checks; clone reports; unit count"
+question = "Does a name hide what happens? Is any element unneeded?"
+
+[[principle]]
+id = "not-complected"
+name = "Concerns are not braided together"
+source = "Hickey, Simple Made Easy"
+url = "https://www.infoq.com/presentations/Simple-Made-Easy/"
+proxy = "change scatter; coupling"
+question = "Which concerns must a reader hold at once here?"
+
+[[principle]]
+id = "fits-codebase"
+name = "Design first; no over-engineering; consistent with the codebase unless that worsens its health"
+source = "Google eng-practices, What to look for in a code review"
+url = "https://google.github.io/eng-practices/review/reviewer/looking-for.html"
+proxy = "a new abstraction with a single consumer"
+question = "Is this more general than any present consumer needs? Does it follow how this codebase already does it?"
+
+[[principle]]
+id = "no-trash"
+name = "No tautologies, dead branches or redundant conditions"
+source = "Mutation testing (Papadakis et al. 2019)"
+url = "https://doi.org/10.1016/bs.adcom.2018.03.015"
+proxy = "surviving or equivalent mutants on changed lines; SARIF"
+question = "Does any line have no observable effect?"
+
+[[principle]]
+id = "right-place"
+name = "The code lives with its owner, with attention to detail"
+source = "Ownership by coupling (Gall, Hajek and Jazayeri 1998)"
+url = "https://doi.org/10.1109/ICSM.1998.738508"
+proxy = "co-change missed"
+question = "Would the next change to this rule find it here?"
