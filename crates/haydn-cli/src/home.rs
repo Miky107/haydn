@@ -1,0 +1,168 @@
+//! `haydn home`: where the project's policy, environment and notes live, and
+//! the notes commands that write there (ADR 0071).
+
+use std::path::{Path, PathBuf};
+
+use clap::Subcommand;
+use haydn_adapters_git as git;
+use haydn_adapters_git::home::commit_paths;
+use haydn_adapters_sqlite::default_path;
+use haydn_adapters_system::terminal::TerminalOperator;
+use haydn_core::coordinator::ports::Operator as _;
+use haydn_core::home::{self, Moved};
+use haydn_core::{Result, notes};
+
+use super::emit;
+
+#[derive(Subcommand)]
+pub enum HomeAction {
+    /// Copy the Haydn files a repository still carries (`.haydn.toml`,
+    /// `.haydn/`, private and shared notes) into the project's home, after
+    /// your confirmation, and record them as the adopted policy. Nothing is
+    /// deleted from the repository.
+    Import {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+    },
+}
+
+/// `haydn home`: print the project's home directory, creating it.
+pub fn show(repo: &Path, json: bool) -> Result<()> {
+    let repository = git::Repository::open(repo)?;
+    let home = repository.home()?;
+    home.ensure()?;
+    if !json {
+        println!("{}", home.directory.display());
+        return Ok(());
+    }
+    emit(&serde_json::json!({
+        "schema_version": 1,
+        "directory": home.directory,
+        "name": home.name,
+        "key": home.key.key,
+        "key_source": home.key.source,
+        "commit": home.head()?,
+        "legacy_files": repository.legacy_files()?,
+    }))
+}
+
+/// The private notes file ADR 0066 kept in the state directory.
+fn retired_private_notes(repository: &git::Repository) -> Result<PathBuf> {
+    use haydn_core::repository::RepositoryView as _;
+    let checkout = repository
+        .checkout()?
+        .ok_or("this repository has no checkout")?;
+    Ok(default_path()?
+        .with_file_name("notes")
+        .join(notes::private_directory(&checkout.common_dir))
+        .join("notes.toml"))
+}
+
+pub fn import(repo: &Path) -> Result<()> {
+    let repository = git::Repository::open(repo)?;
+    let home = repository.home()?;
+    let legacy = repository.legacy_files()?;
+    let private = retired_private_notes(&repository)?;
+    let private = std::fs::read_to_string(&private).ok();
+    if legacy.is_empty() && private.is_none() {
+        return emit(&serde_json::json!({
+            "schema_version": 1,
+            "directory": home.directory,
+            "imported": [],
+            "message": "the repository carries no Haydn files",
+        }));
+    }
+    let mut copies: Vec<(String, String)> = Vec::new();
+    let mut merges: Vec<String> = Vec::new();
+    let mut refused: Vec<serde_json::Value> = Vec::new();
+    for path in &legacy {
+        match home::moved(path) {
+            Moved::File(target) => copies.push((path.clone(), target)),
+            Moved::Notes => merges.push(path.clone()),
+            Moved::Refused(reason) => {
+                refused.push(serde_json::json!({"path": path, "reason": reason}))
+            }
+        }
+    }
+    let mut presentation = format!(
+        "Confirm the import of this repository's Haydn files into its home.\nHome: {}\nProject key: {} ({:?})\n",
+        home.directory.display(),
+        home.key.key,
+        home.key.source,
+    );
+    for (path, target) in &copies {
+        presentation.push_str(&format!("Copy {path} to {target}\n"));
+    }
+    for path in &merges {
+        presentation.push_str(&format!("Merge {path} into notes.toml\n"));
+    }
+    if private.is_some() {
+        presentation.push_str("Merge the private notes of ADR 0066 into notes.toml\n");
+    }
+    for entry in &refused {
+        presentation.push_str(&format!("Leave {entry}\n"));
+    }
+    presentation.push_str(
+        "The policy, environment and checks copied become the project's adopted policy. No file is deleted from the repository.",
+    );
+    let operator = TerminalOperator;
+    operator.require_available()?;
+    if !operator.confirm(&presentation, "import")? {
+        return Err("import declined".into());
+    }
+    home.ensure()?;
+    let mut recorded = Vec::new();
+    for (path, target) in &copies {
+        let bytes = repository.read_legacy(path)?;
+        match std::fs::read(home.directory.join(target)) {
+            Ok(existing) if existing == bytes => {}
+            Ok(_) => {
+                return Err(format!(
+                    "the home already has {target}, which differs from {path}; adopt or remove it first"
+                )
+                .into());
+            }
+            Err(_) => home.write(target, &bytes)?,
+        }
+        recorded.push(target.clone());
+    }
+    let adopted = if recorded.is_empty() {
+        None
+    } else {
+        commit_paths(
+            &home.directory,
+            &recorded,
+            "feat: import the repository's Haydn files",
+        )?
+    };
+    let mut text = home.read(home::NOTES_FILE)?.unwrap_or_default();
+    let mut merged = 0;
+    for path in &merges {
+        let bytes = repository.read_legacy(path)?;
+        let (next, added) = notes::merge(&text, &String::from_utf8(bytes)?, path)?;
+        text = next;
+        merged += added;
+    }
+    if let Some(private) = &private {
+        let (next, added) = notes::merge(&text, private, notes::PRIVATE)?;
+        text = next;
+        merged += added;
+    }
+    if merged > 0 {
+        home.write(home::NOTES_FILE, text.as_bytes())?;
+        home.record(home::NOTES_FILE, "docs: import notes")?;
+    }
+    emit(&serde_json::json!({
+        "schema_version": 1,
+        "directory": home.directory,
+        "imported": recorded,
+        "notes_merged": merged,
+        "adopted_commit": adopted,
+        "left": refused,
+        "delete_from_repository": legacy
+            .iter()
+            .filter(|path| !matches!(home::moved(path), Moved::Refused(_)))
+            .collect::<Vec<_>>(),
+        "message": "the repository's copies are no longer read; delete them from the repository when you are ready",
+    }))
+}

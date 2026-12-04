@@ -2,6 +2,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod home;
+
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use haydn_adapters_git as git;
 use haydn_adapters_oci::{OciBackend, OciCli, OciRunnerOptions, OciRuntime, PathProbe};
@@ -67,7 +69,20 @@ enum Command {
         #[arg(long)]
         instruction_file: Vec<String>,
     },
-    /// Read the repository's notes and say whether the files each is about changed since.
+    /// Print the project's home directory, where its policy, environment and
+    /// notes live outside the repository. Write there what you would have
+    /// written to `.haydn.toml` or `.haydn/`.
+    #[command(args_conflicts_with_subcommands = true)]
+    Home {
+        #[command(subcommand)]
+        action: Option<home::HomeAction>,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Report the key, the home's last commit and the legacy files too.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read the project's notes and say whether the files each is about changed since.
     #[command(args_conflicts_with_subcommands = true)]
     Notes {
         #[command(subcommand)]
@@ -652,8 +667,17 @@ enum Command {
         revision: String,
         #[arg(long)]
         request_id: String,
+        /// The project's reference. A policy is read from the project's home as
+        /// its last commit records it; `REF::home=COMMIT` names another commit.
         #[arg(long)]
         policy_ref: String,
+        /// Adopt the policy files the home has now: after your confirmation they
+        /// are recorded as a new commit of the home, and the run moves to it.
+        #[arg(long)]
+        adopt_home: bool,
+        /// The project whose home `--adopt-home` records.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
         #[arg(long)]
         reason: String,
     },
@@ -1379,13 +1403,10 @@ enum ChangeAction {
 
 #[derive(Subcommand)]
 enum NotesAction {
-    /// Append a note to the repository's private notes, anchored to the current commit.
+    /// Append a note to the project's notes in its home, anchored to the current commit.
     Add {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        /// Write to `.haydn/notes.toml` in the checkout, for the team to review and commit.
-        #[arg(long)]
-        shared: bool,
         #[arg(long)]
         id: String,
         #[arg(long, value_enum)]
@@ -1402,6 +1423,8 @@ enum NoteKind {
     Decision,
     Trap,
     Correction,
+    /// A way of working tied to no file; give no `--path`.
+    Lesson,
 }
 
 #[derive(Subcommand)]
@@ -3174,34 +3197,6 @@ fn on_path(name: &str) -> Result<PathBuf> {
         .ok_or_else(|| format!("{name} is not on your PATH").into())
 }
 
-/// A notes file's text, or `None` when there is no file. A larger file than
-/// the notes limit is read only far enough for the domain to refuse it.
-fn read_notes(file: &Path) -> Result<Option<String>> {
-    match std::fs::File::open(file) {
-        Ok(opened) => {
-            let mut text = String::new();
-            opened
-                .take(notes::LIMIT as u64 + 1)
-                .read_to_string(&mut text)?;
-            Ok(Some(text))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
-}
-
-/// The repository's private notes file, beside the run store and outside
-/// every checkout, so no `git add` can reach it.
-fn private_notes(view: &dyn RepositoryView) -> Result<PathBuf> {
-    let checkout = view
-        .checkout()?
-        .ok_or("this repository has no checkout to keep private notes for")?;
-    Ok(default_path()?
-        .with_file_name("notes")
-        .join(notes::private_directory(&checkout.common_dir))
-        .join("notes.toml"))
-}
-
 fn run_store(path: Option<PathBuf>) -> Result<SqliteRunStore> {
     Ok(SqliteRunStore::new(path.map_or_else(default_path, Ok)?))
 }
@@ -3282,7 +3277,7 @@ fn doctor(repo: &std::path::Path, store: Option<PathBuf>, hosts: &[String]) -> R
             .map(|entry| entry.path)
             .collect();
         let policy = repository::policy_on_tree(&view, &tree, &[], &[])?;
-        Ok(haydn_core::doctor::Repository::new(paths, &policy))
+        Ok(haydn_core::doctor::Repository::new(paths, &policy).with_legacy(view.legacy_files()?))
     })()
     .map_err(|error| error.to_string());
     let inputs = haydn_core::doctor::Inputs {
@@ -3348,11 +3343,14 @@ fn run(cli: Cli) -> Result<()> {
                 Some(isolation::RuntimeReadiness::probe(&PathProbe::from_env()));
             emit(&discovery)
         }
+        Command::Home { action, repo, json } => match action {
+            Some(home::HomeAction::Import { repo }) => home::import(&repo),
+            None => home::show(&repo, json),
+        },
         Command::Notes {
             action:
                 Some(NotesAction::Add {
                     repo,
-                    shared,
                     id,
                     kind,
                     path,
@@ -3360,24 +3358,15 @@ fn run(cli: Cli) -> Result<()> {
                 }),
             ..
         } => {
-            let view = git::GitRepositories.open(&repo)?;
+            let view = git::Repository::open(&repo)?;
             let tree = view.tree(notes::CHECKOUT)?;
-            let working = view.root().join(notes::NOTES);
-            let private = private_notes(view.as_ref())?;
-            let (file, label, other, other_label) = if shared {
-                (&working, notes::NOTES, &private, notes::PRIVATE)
-            } else {
-                (&private, notes::PRIVATE, &working, notes::NOTES)
-            };
-            let existing = read_notes(file)?.unwrap_or_default();
+            let home = view.home()?;
+            let existing = home.read(haydn_core::home::NOTES_FILE)?.unwrap_or_default();
             let kind = match kind {
                 NoteKind::Decision => notes::Kind::Decision,
                 NoteKind::Trap => notes::Kind::Trap,
                 NoteKind::Correction => notes::Kind::Correction,
-            };
-            let mut elsewhere = match read_notes(other)? {
-                Some(text) => notes::corrections(&text, other_label, &path)?,
-                None => Vec::new(),
+                NoteKind::Lesson => notes::Kind::Lesson,
             };
             let added = notes::NewNote {
                 id: id.clone(),
@@ -3385,30 +3374,13 @@ fn run(cli: Cli) -> Result<()> {
                 text,
                 paths: path,
             };
-            let (written, mut related) = notes::add(&existing, label, added, tree)?;
-            related.append(&mut elsewhere);
-            if let Some(directory) = file.parent() {
-                use std::os::unix::fs::DirBuilderExt;
-                std::fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(if shared { 0o777 } else { 0o700 })
-                    .create(directory)?;
-            }
-            std::fs::write(file, written)?;
-            // The shared file is meant to be reviewed and committed, so writing
-            // it is never refused; but a later `git add -A` would sweep it into
-            // an unrelated change, so say so when nothing ignores it.
-            if shared && !git::ignores(view.root(), notes::NOTES)? {
-                eprintln!(
-                    "haydn: wrote {}, which this repository does not ignore; committing it is a choice to make deliberately",
-                    file.display()
-                );
-            }
+            let (written, related) = notes::add(&existing, notes::NOTES, added, tree)?;
+            home.write(haydn_core::home::NOTES_FILE, written.as_bytes())?;
+            home.record(haydn_core::home::NOTES_FILE, &format!("docs: note {id}"))?;
             emit(&serde_json::json!({
                 "schema_version": 1,
                 "note": id,
-                "source": if shared { "shared" } else { "private" },
-                "file": if shared { notes::NOTES.to_owned() } else { file.display().to_string() },
+                "file": home.directory.join(haydn_core::home::NOTES_FILE),
                 "earlier_corrections": related,
             }))
         }
@@ -3443,19 +3415,14 @@ fn run(cli: Cli) -> Result<()> {
             query,
             path,
         } => {
-            let view = git::GitRepositories.open(&repo)?;
-            let working = read_notes(&view.root().join(notes::NOTES))?;
-            let private = read_notes(&private_notes(view.as_ref())?)?;
-            let outside = notes::Outside {
-                working: working.as_deref(),
-                private: private.as_deref(),
-            };
+            let view = git::Repository::open(&repo)?;
+            let text = view.home()?.read(haydn_core::home::NOTES_FILE)?;
             emit(&notes::notes(
-                view.as_ref(),
+                &view,
                 &reference,
                 query.as_deref(),
                 path.as_deref(),
-                outside,
+                text.as_deref(),
             )?)
         }
         Command::Generated {
@@ -4742,11 +4709,22 @@ fn run(cli: Cli) -> Result<()> {
             revision,
             request_id,
             policy_ref,
+            adopt_home,
+            repo,
             reason,
         } => {
             let store = run_store(store)?;
+            let policy_ref = if adopt_home {
+                format!(
+                    "{policy_ref}{}{}",
+                    git::home::HOME_SELECTOR,
+                    git::home::WORKING
+                )
+            } else {
+                policy_ref
+            };
             let hint = run.clone();
-            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
+            let response = authorized(&store, clock()?, Some(&hint), |operator| {
                 coordinator::revise_policy(
                     run_context(&store)?,
                     operator,
@@ -4754,9 +4732,14 @@ fn run(cli: Cli) -> Result<()> {
                     revision,
                     request_id,
                     policy_ref,
-                    reason,
+                    reason.clone(),
                 )
-            })?)
+            })?;
+            if adopt_home && serde_json::to_value(&response)?["disposition"] == "policy_revised" {
+                let home = git::Repository::open(&repo)?.home()?;
+                home.adopt(&format!("feat: adopt the policy\n\n{reason}"))?;
+            }
+            emit(&response)
         }
         Command::ReviseTask {
             store,
