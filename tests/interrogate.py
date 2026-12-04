@@ -433,6 +433,31 @@ class JudgmentTests(InterrogationCase):
         self.assertEqual(schema_errors(listed, schema), [])
 
 
+class AttestationTests(InterrogationCase):
+    def test_the_operator_attests_a_return_at_the_terminal_and_the_agent_cannot(self):
+        first = self.prepare()
+        returned = self.folder / "return.json"
+        returned.write_text(json.dumps({
+            "schema_version": 1, "interrogation_id": first["interrogation_id"], "slot": 1,
+            "findings": []}), encoding="utf-8")
+        argv = ("interrogate", "record", "--store", self.fixture.store, "--file", returned,
+                "--reviewer-session", "adversary-1", "--reviewer-evidence", "transcript.jsonl")
+        agent = self.cli(*argv, check=False)
+        self.assertNotEqual(agent.returncode, 0, "an attestation needs the operator's terminal")
+        done = self.fixture.confirm(argv, "attest", env=self.env)
+        self.assertEqual(done["adversaries"][0]["independence"]["status"], "operator_attested")
+        self.assertEqual(done["adversaries"][1], {"slot": 2, "submitted": False})
+
+    def test_an_unattested_return_is_recorded_as_unverified(self):
+        first = self.prepare()
+        returned = self.folder / "return.json"
+        returned.write_text(json.dumps({
+            "schema_version": 1, "interrogation_id": first["interrogation_id"], "slot": 2,
+            "findings": []}), encoding="utf-8")
+        done = self.interrogate("record", "--file", returned)
+        self.assertEqual(done["adversaries"][1]["independence"], {"status": "unverified"})
+
+
 class ClearanceTests(InterrogationCase):
     def test_a_tree_is_cleared_only_when_it_was_interrogated_and_each_break_is_met(self):
         """The call the arena makes before it integrates a base."""

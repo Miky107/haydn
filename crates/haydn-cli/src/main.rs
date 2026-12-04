@@ -1596,9 +1596,13 @@ struct InterrogationScope {
 
 #[derive(Args)]
 struct ReturnAttestation {
+    /// The return as a file. Omit to read it on stdin. An attestation needs
+    /// the file, because the operator's confirmation reads the terminal.
+    #[arg(long)]
+    file: Option<PathBuf>,
     /// Opaque identifier of the session that wrote the return. The operator
     /// confirms the attestation at the terminal.
-    #[arg(long, requires = "reviewer_evidence")]
+    #[arg(long, requires_all = ["reviewer_evidence", "file"])]
     reviewer_session: Option<String>,
     /// Opaque evidence locator for that session, recorded as given.
     #[arg(long, requires = "reviewer_session")]
@@ -1609,14 +1613,22 @@ struct ReturnAttestation {
 }
 
 impl ReturnAttestation {
-    fn attestation(self) -> Option<coordinator::ReviewerAttestation> {
-        self.reviewer_session
-            .zip(self.reviewer_evidence)
-            .map(|(session, evidence)| coordinator::ReviewerAttestation {
-                session,
-                evidence,
-                reference: self.reviewer_ref,
-            })
+    /// The return's bytes, checked as strict JSON, and the attestation.
+    fn read(self) -> Result<(Vec<u8>, Option<coordinator::ReviewerAttestation>)> {
+        let bytes = match &self.file {
+            Some(path) => read_bounded(std::fs::File::open(path)?)?,
+            None => read_input()?,
+        };
+        haydn_core::strict_json::validate(&bytes)?;
+        let attestation =
+            self.reviewer_session
+                .zip(self.reviewer_evidence)
+                .map(|(session, evidence)| coordinator::ReviewerAttestation {
+                    session,
+                    evidence,
+                    reference: self.reviewer_ref,
+                });
+        Ok((bytes, attestation))
     }
 }
 
@@ -2367,15 +2379,14 @@ fn interrogate(action: InterrogateAction) -> Result<coordinator::Interrogated> {
             attestation,
         } => {
             let (records, store, run) = scope(selected)?;
-            let bytes = read_input()?;
-            haydn_core::strict_json::validate(&bytes)?;
+            let (bytes, attestation) = attestation.read()?;
             let submission: coordinator::Submission = serde_json::from_slice(&bytes)?;
             let recorded = coordinator::record_submission(
                 run_context(&records)?,
                 &TerminalOperator,
                 &run,
                 submission,
-                attestation.attestation(),
+                attestation,
             )?;
             let id = recorded.interrogation_id().to_owned();
             reproduce(&records, store.as_deref(), &run, &id)
@@ -2414,15 +2425,14 @@ fn interrogate(action: InterrogateAction) -> Result<coordinator::Interrogated> {
             attestation,
         } => {
             let (records, _, run) = scope(selected)?;
-            let bytes = read_input()?;
-            haydn_core::strict_json::validate(&bytes)?;
+            let (bytes, attestation) = attestation.read()?;
             let judgment: coordinator::Judgment = serde_json::from_slice(&bytes)?;
             Ok(coordinator::record_verdicts(
                 run_context(&records)?,
                 &TerminalOperator,
                 &run,
                 judgment,
-                attestation.attestation(),
+                attestation,
             )?)
         }
         InterrogateAction::Verify {
