@@ -303,16 +303,6 @@ pub fn rank(mut problems: Vec<Problem>) -> Vec<Problem> {
     problems
 }
 
-/// The text of a lesson as it is compared: lowercase, whitespace collapsed,
-/// without a final full stop. This is the one function that says two
-/// corrections are the same lesson (ADR 0080 and ADR 0071 define it for the
-/// operator's memory); recall asks it and defines nothing of its own.
-pub fn lesson_text(text: &str) -> String {
-    let lowered = text.to_lowercase();
-    let words: Vec<&str> = lowered.split_whitespace().collect();
-    words.join(" ").trim_end_matches('.').to_owned()
-}
-
 /// A note as recall reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Correction {
@@ -335,7 +325,7 @@ fn overlap(a: &[String], b: &[String]) -> bool {
 pub fn repeated_corrections(notes: &[Correction]) -> Vec<Problem> {
     let mut groups: BTreeMap<String, Vec<&Correction>> = BTreeMap::new();
     for note in notes {
-        let group = groups.entry(lesson_text(&note.text)).or_default();
+        let group = groups.entry(crate::operator::normalize(&note.text)).or_default();
         group.push(note);
     }
     let mut found = Vec::new();
@@ -422,8 +412,8 @@ pub fn transcript_source(source: &str) -> std::result::Result<&str, String> {
 /// or when it cites a commit that exists in the repository. A word that is
 /// not a commit never confirms anything: `names_a_commit` is Git's answer.
 pub fn confirmed(text: &str, store: &[String], names_a_commit: &dyn Fn(&str) -> bool) -> bool {
-    let wanted = lesson_text(text);
-    store.iter().any(|record| lesson_text(record) == wanted)
+    let wanted = crate::operator::normalize(text);
+    store.iter().any(|record| crate::operator::normalize(record) == wanted)
         || text
             .split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|word| (7..=40).contains(&word.len()))
