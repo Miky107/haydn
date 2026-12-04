@@ -17,7 +17,6 @@ use haydn_core::notes::{self, Correction};
 use haydn_core::reflect::{
     self, Candidate, Destination, Edit, Entry, Ledger, Mined, Proposal, State, Verdict,
 };
-use haydn_core::repository::RepositoryView as _;
 use serde::Serialize;
 
 use crate::authority::authorized_at;
@@ -296,9 +295,16 @@ fn plan(entry: &Entry, repo: &Path, home: &git::home::Home, run: &str) -> Result
                 .as_deref()
                 .ok_or("this lesson's note cannot be read now, so it cannot be promoted")?;
             crosses = Some(haydn_core::operator::lesson_id(text));
-            noted(repo, home, &candidate.id, text, &mut place)?
-                .display()
-                .to_string()
+            noted(
+                repo,
+                home,
+                &candidate.id,
+                text,
+                &candidate.paths,
+                &mut place,
+            )?
+            .display()
+            .to_string()
         }
         Destination::Trigger => {
             let Proposal::Trigger { skill, query } = parse(entry)? else {
@@ -347,28 +353,39 @@ fn noted(
     home: &git::home::Home,
     id: &str,
     text: &str,
+    source_loci: &[String],
     place: &mut impl FnMut(Edit) -> PathBuf,
 ) -> Result<PathBuf> {
     let existing = home.read(haydn_core::home::NOTES_FILE)?.unwrap_or_default();
     let wanted = haydn_core::operator::normalize(text);
     let held = notes::lessons(&existing)?
         .into_iter()
-        .any(|(held, _)| haydn_core::operator::normalize(&held) == wanted);
+        .any(|held| haydn_core::operator::normalize(&held.text) == wanted);
     if held {
         return Ok(home.directory.join(haydn_core::home::NOTES_FILE));
     }
     let note = notes::NewNote {
-        id: format!("reflect-{id}"),
+        id: Some(format!("reflect-{id}")),
         kind: notes::Kind::Lesson,
         text: text.trim().to_owned(),
-        paths: Vec::new(),
+        locus: Vec::new(),
+        checks: Vec::new(),
+        supersedes: None,
+        candidate: false,
+        origin: None,
         applies_when: Vec::new(),
+        source_loci: source_loci.to_vec(),
     };
-    let tree = git::Repository::open(repo)?.tree(notes::CHECKOUT)?;
-    let (written, _) = notes::add(&existing, notes::NOTES, note, tree)?;
+    let view = git::Repository::open(repo)?;
+    let stamp = notes::stamp(&view, notes::CHECKOUT, &[], crate::clock()?.now_ms())?;
+    let allowance = notes::Allowance {
+        limit: crate::memory::policy().project_budget_chars,
+        over: false,
+    };
+    let added = notes::add(&existing, notes::NOTES, note, stamp, &allowance)?;
     Ok(place(Edit {
         path: haydn_core::home::NOTES_FILE.to_owned(),
-        content: written,
+        content: added.written,
     }))
 }
 

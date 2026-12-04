@@ -484,6 +484,69 @@ class OperatorMemoryTests(unittest.TestCase):
         self.assertEqual(second["lessons"], 1, second)
         self.assertEqual(len(second["over_budget"]), 1, second)
 
+    # -- promotion on reinforcement
+
+    LESSON = "Read the failing test before changing the code."
+    SERVED = {CLOCK: str(1_796_083_200_000)}  # 2026-12-01
+
+    def touch(self, fixture, name, date):
+        """A commit on the project's branch that changes `name`, made on `date`."""
+        path = fixture.repo / name
+        path.write_text(path.read_text(encoding="utf-8") + "more\n", encoding="utf-8")
+        fixture.git("add", "--", name)
+        tree = fixture.git("write-tree")
+        person = f"Fixture <fixture@example.invalid> {date} +0000"
+        body = f"tree {tree}\nparent {fixture.git('rev-parse', 'HEAD')}\nauthor {person}\ncommitter {person}\n\ntouch {name}\n"
+        commit = subprocess.run(
+            ["/usr/bin/git", "-C", fixture.repo, "hash-object", "-t", "commit", "-w", "--stdin"],
+            input=body, text=True, capture_output=True, check=True).stdout.strip()
+        fixture.git("update-ref", "HEAD", commit)
+
+    def edit_readme(self, fixture):
+        payload = json.dumps({
+            "cwd": str(fixture.repo), "session_id": "s", "tool_name": "Edit",
+            "tool_input": {"file_path": str(fixture.repo / "README.md"), "old_string": "x", "new_string": "z"}})
+        done = fixture.cli("hook", "pre-tool-use", "--store", fixture.store,
+                           payload=payload, env=dict(self.env, **self.SERVED))
+        return json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"] if done.stdout else ""
+
+    def operator_lessons(self):
+        return json.loads(self.cli(self.shop, "operator", "sync").stdout)["lessons"]
+
+    def test_a_lesson_served_in_two_projects_whose_source_loci_are_touched_is_reinforced_and_promotes(self):
+        self.cli(self.shop, "notes", "add", "--kind", "lesson", "--source-locus", "README.md",
+                 "--", self.LESSON)
+        # Served where it was learned: editing a file it came from tells it.
+        self.assertIn("Read the failing test", self.edit_readme(self.shop))
+        self.touch(self.shop, "README.md", 1_796_169_600)  # 2026-12-02, after it was served
+        # One project's history is not enough, though two projects now hold the lesson.
+        self.cli(self.blog, "notes", "add", "--kind", "lesson", "--source-locus", "README.md",
+                 "--", self.LESSON)
+        self.assertEqual(self.operator_lessons(), 0)
+        self.assertIn("Read the failing test", self.edit_readme(self.blog))
+        self.touch(self.blog, "README.md", 1_796_169_600)
+        self.assertEqual(self.operator_lessons(), 1)
+        outcome = json.loads(self.cli(self.shop, "notes", "outcomes").stdout)
+        self.assertEqual(len(outcome["reinforced_notes"]), 1, outcome)
+
+    def test_a_lesson_with_no_source_note_in_a_project_stays_neutral_there(self):
+        self.cli(self.shop, "notes", "add", "--kind", "lesson", "--source-locus", "README.md",
+                 "--", self.LESSON)
+        self.assertIn("Read the failing test", self.edit_readme(self.shop))
+        self.touch(self.shop, "README.md", 1_796_169_600)
+        # The blog holds the lesson with no loci: nothing serves it at an edit, so it has no verdict.
+        self.cli(self.blog, "notes", "add", "--kind", "lesson", "--", self.LESSON)
+        self.assertEqual(self.edit_readme(self.blog), "")
+        self.touch(self.blog, "README.md", 1_796_169_600)
+        self.assertEqual(self.operator_lessons(), 0)
+        outcome = json.loads(self.cli(self.blog, "notes", "outcomes").stdout)
+        self.assertEqual(outcome["reinforced_notes"], [])
+
+    def test_history_that_says_nothing_leaves_promotion_to_recurrence(self):
+        self.cli(self.shop, "notes", "add", "--kind", "lesson", "--", self.LESSON)
+        self.cli(self.blog, "notes", "add", "--kind", "lesson", "--", self.LESSON)
+        self.assertEqual(self.operator_lessons(), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

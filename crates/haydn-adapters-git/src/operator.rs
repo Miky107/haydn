@@ -99,13 +99,29 @@ fn observe() -> Result<Vec<Project>> {
         else {
             continue;
         };
-        let lessons = read(&directory, home::NOTES_FILE)?
+        let held = read(&directory, home::NOTES_FILE)?
             .map(|text| notes::lessons(&text))
             .transpose()
             .unwrap_or_default()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let served = outcomes(Path::new(&local.root));
+        let mut outcomes = BTreeMap::new();
+        for lesson in &held {
+            // A lesson with no source note here, or no verdict on it, is
+            // neutral: it has no entry.
+            if let Some(reinforced) = served.get(&lesson.id) {
+                let slot = outcomes
+                    .entry(operator::lesson_id(&lesson.text))
+                    .or_insert(true);
+                *slot &= *reinforced;
+            }
+        }
+        let lessons = held
             .into_iter()
-            .map(|(text, applies_when)| Candidate { text, applies_when })
+            .map(|lesson| Candidate {
+                text: lesson.text,
+                applies_when: lesson.applies_when,
+            })
             .collect();
         let instruments = read(&directory, operator::PROJECT_INSTRUMENTS)?
             .and_then(|text| operator::parse_held(&text).ok())
@@ -116,7 +132,7 @@ fn observe() -> Result<Vec<Project>> {
             facts: facts(Path::new(&local.root), &local.name),
             lessons,
             instruments,
-            outcomes: outcomes(Path::new(&local.root)),
+            outcomes,
         });
     }
     projects.sort_by(|a, b| a.key.cmp(&b.key));

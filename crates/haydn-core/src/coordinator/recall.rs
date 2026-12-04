@@ -692,6 +692,9 @@ fn note_kind(kind: Option<notes::Kind>) -> Option<&'static str> {
         notes::Kind::Trap => "trap",
         notes::Kind::Correction => "correction",
         notes::Kind::Lesson => "lesson",
+        notes::Kind::Convention => "convention",
+        notes::Kind::Preference => "preference",
+        notes::Kind::DeadEnd => "dead-end",
     })
 }
 
@@ -1115,7 +1118,7 @@ pub fn recall(
     let mut topic_notes = Kept::default();
     let mut kept_notes: Vec<&notes::Entry> = Vec::new();
     for note in &project_notes {
-        let keep = topic.matches(&format!("{} {}", note.id, note.text), &note.paths);
+        let keep = topic.matches(&format!("{} {}", note.id, note.text), &note.locus);
         topic_notes.add(keep);
         if keep {
             kept_notes.push(note);
@@ -1127,7 +1130,7 @@ pub fn recall(
         .map(|note| Correction {
             id: note.id.clone(),
             text: note.text.clone(),
-            paths: note.paths.clone(),
+            paths: note.locus.clone(),
         })
         .collect();
     problems.extend(pure::repeated_corrections(&corrections));
@@ -1273,7 +1276,7 @@ pub fn recall(
                     id: note.id.clone(),
                     kind: note_kind(note.kind),
                     text: note.text.clone(),
-                    paths: note.paths.clone(),
+                    paths: note.locus.clone(),
                 })
                 .collect()
         }),

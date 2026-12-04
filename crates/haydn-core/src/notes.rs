@@ -87,6 +87,11 @@ pub(crate) struct Note {
     /// lesson; without any it applies everywhere.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     applies_when: Vec<String>,
+    /// The loci of the notes a lesson was learned from, kept here with the
+    /// lesson and nowhere else: the lesson is tied to no file, but where it
+    /// came from says whether later work on those files bore it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    source_loci: Vec<String>,
 }
 
 fn is_active(status: &Status) -> bool {
@@ -131,6 +136,8 @@ pub struct NewNote {
     pub origin: Option<String>,
     /// Where a lesson applies; empty means everywhere.
     pub applies_when: Vec<String>,
+    /// The loci of the notes this lesson was learned from; a lesson only.
+    pub source_loci: Vec<String>,
 }
 
 /// What a note is anchored to, read by the caller when it is written.
@@ -185,7 +192,10 @@ pub fn add(
     if note.kind == Kind::Lesson && !note.locus.is_empty() {
         return Err("a lesson is tied to no file; write it without --path (--locus), or as a decision, trap or correction".into());
     }
-    for path in &note.locus {
+    if note.kind != Kind::Lesson && !note.source_loci.is_empty() {
+        return Err("only a lesson names the loci it was learned from".into());
+    }
+    for path in note.locus.iter().chain(&note.source_loci) {
         validate_path(path)?;
     }
     if stamp.anchors.len() > ANCHOR_LIMIT {
@@ -265,6 +275,7 @@ pub fn add(
         sources: Vec::new(),
         checks: note.checks,
         applies_when: note.applies_when,
+        source_loci: note.source_loci,
     };
     let written = if rewrite {
         file.note.push(fresh);
@@ -372,9 +383,20 @@ pub fn merge(existing: &str, incoming: &str, label: &str) -> Result<(String, usi
     Ok((written, changed))
 }
 
+/// A lesson as promotion reads it from a project's notes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lesson {
+    pub id: String,
+    pub text: String,
+    pub applies_when: Vec<String>,
+    /// The loci of the notes it was learned from, in this project.
+    pub source_loci: Vec<String>,
+}
+
 /// The lessons in the notes file: the corrections and lessons that name no
-/// path, with where each applies. These are what promotion reads.
-pub fn lessons(text: &str) -> Result<Vec<(String, Vec<String>)>> {
+/// path, with where each applies and where it was learned. These are what
+/// promotion reads.
+pub fn lessons(text: &str) -> Result<Vec<Lesson>> {
     Ok(parse(text, NOTES)?
         .note
         .into_iter()
@@ -383,7 +405,12 @@ pub fn lessons(text: &str) -> Result<Vec<(String, Vec<String>)>> {
                 && note.locus.is_empty()
                 && matches!(note.status, Status::Active)
         })
-        .map(|note| (note.text, note.applies_when))
+        .map(|note| Lesson {
+            id: note.id,
+            text: note.text,
+            applies_when: note.applies_when,
+            source_loci: note.source_loci,
+        })
         .collect())
 }
 
@@ -627,6 +654,16 @@ impl Judged {
 
     pub fn locus(&self) -> &[String] {
         &self.note.locus
+    }
+
+    /// The files whose later history bears on the note: its locus, or for a
+    /// lesson, which is tied to no file, the loci it was learned from.
+    pub fn reach(&self) -> &[String] {
+        if self.note.locus.is_empty() {
+            &self.note.source_loci
+        } else {
+            &self.note.locus
+        }
     }
 
     pub fn origin(&self) -> Option<&str> {
@@ -1233,7 +1270,7 @@ pub fn for_file<'a>(judged: &'a [Judged], file: &str, cap: usize) -> Selected<'a
             .filter(|note| {
                 trusted(note)
                     && note
-                        .locus()
+                        .reach()
                         .iter()
                         .any(|own| Path::new(file).starts_with(own))
             })
@@ -1381,6 +1418,7 @@ mod tests {
             candidate: false,
             origin: None,
             applies_when: Vec::new(),
+            source_loci: Vec::new(),
         }
     }
 
@@ -1395,6 +1433,7 @@ mod tests {
             candidate: false,
             origin: None,
             applies_when: Vec::new(),
+            source_loci: Vec::new(),
         }
     }
 
@@ -1965,6 +2004,25 @@ text = "Prefer plain functions."
             "{out}"
         );
         assert_eq!(for_file(&judged, "docs/x.md", 3).shown.len(), 0);
+    }
+
+    #[test]
+    fn a_lesson_is_reached_by_the_loci_it_was_learned_from_and_only_a_lesson_has_them() {
+        let now = tree(&[("src/a.rs", "1")]);
+        let mut lesson = note("Read the failing test first.", Kind::Lesson, &[]);
+        lesson.source_loci = vec!["src".into()];
+        let added = add("", NOTES, lesson, stamp(&now, &[]), &room()).unwrap();
+        let judged = judged_in(&added.written, &now, DAY);
+        assert_eq!(judged[0].locus(), Vec::<String>::new());
+        assert_eq!(judged[0].reach(), ["src"]);
+        assert_eq!(for_file(&judged, "src/a.rs", 3).shown.len(), 1);
+        assert_eq!(for_file(&judged, "docs/x.md", 3).shown.len(), 0);
+        let held = lessons(&added.written).unwrap();
+        assert_eq!(held[0].source_loci, ["src"]);
+        let mut trap = note("A trap.", Kind::Trap, &["src"]);
+        trap.source_loci = vec!["src".into()];
+        let refused = add("", NOTES, trap, stamp(&now, &[]), &room()).unwrap_err();
+        assert!(refused.to_string().contains("only a lesson"), "{refused}");
     }
 
     #[test]

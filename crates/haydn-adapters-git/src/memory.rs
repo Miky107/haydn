@@ -99,7 +99,7 @@ pub fn outcomes(view: &Repository, now_ms: u64) -> Result<Outcomes> {
             .unwrap_or(notes::CHECKOUT);
         let mut later: BTreeMap<String, Later> = BTreeMap::new();
         let mut endorsed = Vec::new();
-        for path in note.locus() {
+        for path in note.reach() {
             let history = view
                 .history(tip, path, None, JOIN_HISTORY)
                 .unwrap_or_default();

@@ -36,8 +36,8 @@ use serde::Serialize;
 
 mod authority;
 mod gates;
-mod reflect;
 mod memory;
+mod reflect;
 use authority::authorized;
 
 use haydn_core::environment;
@@ -1815,6 +1815,11 @@ enum NotesAction {
         /// without one it applies everywhere.
         #[arg(long)]
         applies_when: Vec<String>,
+        /// For a lesson: a file or directory of the notes it was learned from.
+        /// It stays in this project and says whether later work on it bore
+        /// the lesson out; the lesson itself names no file.
+        #[arg(long)]
+        source_locus: Vec<String>,
         /// A verifier whose failure the note is about; shown after it fails.
         #[arg(long)]
         check: Vec<String>,
@@ -4370,6 +4375,7 @@ fn notes_action(action: NotesAction) -> Result<()> {
             kind,
             path,
             applies_when,
+            source_locus,
             check,
             supersedes,
             candidate,
@@ -4411,6 +4417,7 @@ fn notes_action(action: NotesAction) -> Result<()> {
                         candidate,
                         origin: imported_from.clone(),
                         applies_when: applies_when.clone(),
+                        source_loci: source_locus.clone(),
                     },
                     stamp,
                     &notes::Allowance {

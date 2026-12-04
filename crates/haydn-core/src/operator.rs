@@ -322,10 +322,11 @@ pub struct Project {
     pub facts: Option<Facts>,
     pub lessons: Vec<Candidate>,
     pub instruments: Vec<QualifiedInstrument>,
-    /// What the project's own history says of the notes it served, by note
-    /// id: `true` when later commits reinforced one and none contradicted
-    /// it, `false` when one was contradicted. A note served with no verdict
-    /// either way is absent: neutral is not negative.
+    /// What the project's own history says of the lessons it served, by
+    /// lesson id, joined against the loci each was learned from here: `true` when later commits reinforced one and none contradicted
+    /// it, `false` when one was contradicted. A lesson served with no verdict
+    /// either way, or with no source note in this project, is absent:
+    /// neutral is not negative.
     pub outcomes: BTreeMap<String, bool>,
 }
 
@@ -582,12 +583,7 @@ fn reinforced(sources: &[(&Project, &Candidate)]) -> Option<usize> {
     let verdicts: Vec<Option<bool>> = sources
         .iter()
         .filter(|(project, _)| project.countable)
-        .map(|(project, candidate)| {
-            project
-                .outcomes
-                .get(&crate::memory::note_id(&candidate.text, &[]))
-                .copied()
-        })
+        .map(|(project, candidate)| project.outcomes.get(&lesson_id(&candidate.text)).copied())
         .collect();
     verdicts.iter().any(Option::is_some).then(|| {
         verdicts
@@ -944,7 +940,7 @@ mod tests {
     #[test]
     fn reinforcement_decides_a_lesson_when_history_has_a_verdict_and_recurrence_when_not() {
         let text = "Read the failing test first.";
-        let id = crate::memory::note_id(text, &[]);
+        let id = lesson_id(text);
         let mut one = project("k1", Some(plain()), &[text]);
         let mut two = project("k2", Some(facts("beta", &[], &[])), &[text]);
         // No verdict anywhere: two projects are enough.
