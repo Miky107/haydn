@@ -3445,3 +3445,271 @@ mod chat_approval_cycle {
         assert_eq!(pending(&store).state, ChatState::Pending);
     }
 }
+
+mod egress_gate {
+    use super::*;
+    use crate::coordinator::{HookEvent, HookVerdict, Observed, Observer, Reply, answer};
+    use crate::egress::ledger::{LedgerStore, Segment};
+    use crate::egress::scan::{Content, FileAdds, Seeds, Unit};
+    use crate::egress::{Basis, Edge, EgressPolicy, Outcome, PushPlan, PushSpec, Scanner, ledger};
+    use crate::redact::RedactPolicy;
+
+    fn token() -> String {
+        format!("{}{}", "ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6")
+    }
+
+    #[derive(Default)]
+    struct Memory {
+        segments: RefCell<Vec<Segment>>,
+        broken: Cell<bool>,
+    }
+
+    impl LedgerStore for Memory {
+        fn segments(&self) -> Result<Vec<Segment>> {
+            Ok(self.segments.borrow().clone())
+        }
+        fn append(&self, index: u32, prev: &str, line: &str) -> Result<()> {
+            if self.broken.get() {
+                return Err("disk full".into());
+            }
+            let mut segments = self.segments.borrow_mut();
+            match segments.iter_mut().find(|segment| segment.index == index) {
+                Some(segment) => segment.lines.push(line.to_owned()),
+                None => segments.push(Segment {
+                    index,
+                    prev: prev.to_owned(),
+                    lines: vec![line.to_owned()],
+                }),
+            }
+            Ok(())
+        }
+        fn remove(&self, _: u32) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Fake {
+        content: RefCell<Content>,
+        ledger: Memory,
+    }
+
+    impl Edge for Fake {
+        fn environment(&self) -> Vec<(String, String)> {
+            vec![("DEPLOY_TOKEN".into(), "plain-value-0042".into())]
+        }
+        fn operator(&self) -> (EgressPolicy, RedactPolicy) {
+            Default::default()
+        }
+        fn project(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn plan_push(&self, _: &Path, _: &PushSpec) -> Result<Option<PushPlan>> {
+            Ok(Some(PushPlan {
+                root: "/r".into(),
+                destination: "origin/main".into(),
+                tip: "t".into(),
+                basis: Basis::Range { base: "b".into() },
+                content: self.content.borrow().clone(),
+                changed: vec!["a.txt".into()],
+                policy: None,
+            }))
+        }
+        fn scan(&self, _: &Scanner, _: &PushPlan, _: &Seeds) -> Result<Outcome> {
+            Err("no scanner here".into())
+        }
+        fn read_files(&self, _: &Path, _: &[String]) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        fn entropy(&self) -> String {
+            "e".into()
+        }
+        fn ledger(&self) -> &dyn LedgerStore {
+            &self.ledger
+        }
+    }
+
+    fn file(text: &str) -> Content {
+        Content {
+            units: vec![Unit::File(FileAdds {
+                commit: Some("0123456789ab".into()),
+                path: "a.txt".into(),
+                lines: vec![(1, "x".into()), (2, text.into())],
+            })],
+        }
+    }
+
+    fn gate(
+        store: &MemoryStore,
+        edge: &Fake,
+        clock: &FakeClock,
+        event: &HookEvent,
+    ) -> Option<HookVerdict> {
+        let working_tree = |_: &Path| None;
+        let skills = || None;
+        let observer = Observer {
+            clock,
+            session: Some("s1"),
+            call: None,
+            working_tree: &working_tree,
+            shipped_skills: &skills,
+            answers: true,
+            agent: None,
+            model: None,
+            egress: Some(edge),
+        };
+        crate::coordinator::egress_gate(store, &observer, Path::new("/r"), event).unwrap()
+    }
+
+    fn denial(verdict: Option<HookVerdict>) -> String {
+        match verdict {
+            Some(HookVerdict::Block(reason)) => reason,
+            other => panic!("expected a denial, got {other:?}"),
+        }
+    }
+
+    fn id_of(reason: &str) -> String {
+        let at = reason.find("Request ap-").unwrap() + "Request ".len();
+        reason[at..at + 11].to_owned()
+    }
+
+    fn push() -> HookEvent {
+        HookEvent::Shell {
+            command: "git push origin main".into(),
+        }
+    }
+
+    #[test]
+    fn an_override_covers_that_content_hash_once_and_an_edit_is_scanned_again() {
+        let store = MemoryStore::default();
+        let clock = FakeClock(Cell::new(1_000));
+        let secret = token();
+        let edge = Fake {
+            content: RefCell::new(file(&format!("key = {secret}"))),
+            ledger: Memory::default(),
+        };
+        let reason = denial(gate(&store, &edge, &clock, &push()));
+        assert!(
+            reason.contains("github_token at a.txt:2 (commit 01234567)"),
+            "{reason}"
+        );
+        assert!(!reason.contains(&secret));
+        assert!(edge.ledger.segments().unwrap().is_empty());
+        let (hash, _) = edge.content.borrow().digest();
+        assert!(reason.contains(&hash), "the request names the content hash");
+        let request = id_of(&reason);
+
+        // Words that are not the user's exact answer release nothing.
+        let verdict = answer(&store, &clock, &Reply::Message(format!("sure {request}"))).unwrap();
+        assert!(matches!(verdict, HookVerdict::Advise(_)));
+        denial(gate(&store, &edge, &clock, &push()));
+
+        answer(
+            &store,
+            &clock,
+            &Reply::Message(format!("approve {request}")),
+        )
+        .unwrap();
+        assert_eq!(gate(&store, &edge, &clock, &push()), None);
+        let entries = ledger::list(&edge.ledger.segments().unwrap(), None, None);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].sha256, hash);
+        let released = entries[0].released.clone().unwrap();
+        assert_eq!(released.approval, request);
+        assert_eq!(
+            released.findings,
+            ["github_token at a.txt:2 (commit 01234567)"]
+        );
+
+        // Once: the same send is held again, under a new request.
+        clock.0.set(2_000);
+        let again = denial(gate(&store, &edge, &clock, &push()));
+        assert_ne!(id_of(&again), request);
+
+        // Approved, then the content is edited: the approval does not cover it.
+        answer(
+            &store,
+            &clock,
+            &Reply::Message(format!("approve {}", id_of(&again))),
+        )
+        .unwrap();
+        clock.0.set(3_000);
+        *edge.content.borrow_mut() = file(&format!("key = {secret} # changed"));
+        let edited = denial(gate(&store, &edge, &clock, &push()));
+        assert_ne!(id_of(&edited), id_of(&again));
+        assert!(ledger::verify(&edge.ledger.segments().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn a_clean_send_is_recorded_and_a_ledger_that_cannot_record_holds_it() {
+        let store = MemoryStore::default();
+        let clock = FakeClock(Cell::new(5_000));
+        let edge = Fake {
+            content: RefCell::new(file("nothing here")),
+            ledger: Memory::default(),
+        };
+        assert_eq!(gate(&store, &edge, &clock, &push()), None);
+        let entries = ledger::list(&edge.ledger.segments().unwrap(), None, None);
+        assert_eq!(
+            (entries[0].sink.as_str(), entries[0].destination.as_str()),
+            ("push", "origin/main")
+        );
+        assert_eq!(entries[0].session.as_deref(), Some("s1"));
+        edge.ledger.broken.set(true);
+        let reason = denial(gate(&store, &edge, &clock, &push()));
+        assert!(reason.contains("egress ledger"), "{reason}");
+        // Events that are no send are not looked at.
+        let edit = HookEvent::Edit { paths: Vec::new() };
+        assert_eq!(gate(&store, &edge, &clock, &edit), None);
+    }
+
+    #[test]
+    fn a_subagent_prompt_is_scanned_on_every_host_and_environment_values_are_secrets() {
+        let store = MemoryStore::default();
+        let clock = FakeClock(Cell::new(1_000));
+        let edge = Fake {
+            content: RefCell::new(file("x")),
+            ledger: Memory::default(),
+        };
+        let launch = |prompt: &str| {
+            HookEvent::Observe(Observed::Delegate {
+                subagent_type: Some("reviewer".into()),
+                description: "look".into(),
+                model: Some("sonnet".into()),
+                prompt: Some(prompt.into()),
+            })
+        };
+        let reason = denial(gate(
+            &store,
+            &edge,
+            &clock,
+            &launch(&format!("use {}", token())),
+        ));
+        assert!(
+            reason.contains("github_token at prompt, offset 4"),
+            "{reason}"
+        );
+        assert!(reason.contains("subagent reviewer (sonnet)"));
+        let reason = denial(gate(
+            &store,
+            &edge,
+            &clock,
+            &launch("the value plain-value-0042 here"),
+        ));
+        assert!(
+            reason.contains("env_value at prompt, offset 10"),
+            "{reason}"
+        );
+        assert_eq!(gate(&store, &edge, &clock, &launch("review src/")), None);
+        let entries = ledger::list(&edge.ledger.segments().unwrap(), None, None);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].destination, "subagent reviewer (sonnet)");
+        // A launch with no prompt in its payload sends nothing the edge can read.
+        let bare = HookEvent::Observe(Observed::Delegate {
+            subagent_type: None,
+            description: String::new(),
+            model: None,
+            prompt: None,
+        });
+        assert_eq!(gate(&store, &edge, &clock, &bare), None);
+    }
+}
