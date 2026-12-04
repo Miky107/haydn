@@ -291,6 +291,9 @@ pub enum Observation {
     Framed,
     /// A detector spoke for `scope`.
     Decision { detector: Detector, scope: String },
+    /// A `graph fire --agent ID` ran in this session: the session works for `ID`,
+    /// so its events renew `ID`'s leases (ADR 0097).
+    Bound { agent: String },
     /// The agent that owns a lease did something in the run (ADR 0097). `subject`
     /// is `node:ID` or `slot:TARGET`; `via` names the event that renewed it.
     Heartbeat {
@@ -336,6 +339,7 @@ impl Observation {
             Self::Recall => "recall",
             Self::Savepoint { .. } => "savepoint",
             Self::Heartbeat { .. } => "heartbeat",
+            Self::Bound { .. } => "bound",
         }
     }
 }

@@ -109,6 +109,36 @@ pub(super) fn runs_hook(line: &str) -> bool {
     })
 }
 
+/// The agents the line fires nodes for: each `haydn graph fire ... --agent ID`
+/// (or `--agent=ID`) names one, in order.
+pub(super) fn fired_agents(line: &str) -> Vec<String> {
+    commands(line)
+        .iter()
+        .filter(|command| program(command) == "haydn")
+        .filter_map(|command| {
+            let words: Vec<&str> = command.iter().skip(1).map(String::as_str).collect();
+            let at = words.iter().position(|word| *word == "graph")?;
+            let rest = &words[at + 1..];
+            // `graph` then `fire`, with options before the verb allowed.
+            let fire = rest.iter().position(|word| !word.starts_with('-'))?;
+            if rest[fire] != "fire" {
+                return None;
+            }
+            let options = &rest[fire + 1..];
+            options
+                .iter()
+                .enumerate()
+                .find_map(|(at, word)| match word.strip_prefix("--agent=") {
+                    Some(agent) => Some(agent.to_owned()),
+                    None if *word == "--agent" => {
+                        options.get(at + 1).map(|agent| (*agent).to_owned())
+                    }
+                    None => None,
+                })
+        })
+        .collect()
+}
+
 pub(super) fn commits_or_pushes(line: &str) -> bool {
     git(line)
         .iter()
@@ -346,6 +376,29 @@ fn push(arguments: &[String]) -> Publication {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_graph_fire_names_the_agent_it_binds() {
+        use super::fired_agents;
+        assert_eq!(fired_agents("haydn graph fire n1 --agent a1"), ["a1"]);
+        assert_eq!(
+            fired_agents("cd ../x && scripts/haydn graph fire --agent=a2 n3; echo done"),
+            ["a2"]
+        );
+        assert_eq!(
+            fired_agents("haydn graph fire n1 --agent 'a 1' && haydn graph fire n2 --agent b"),
+            ["a 1", "b"]
+        );
+        for line in [
+            "haydn graph show --agent a1",
+            "haydn graph done n1 --agent a1",
+            "haydn graph fire n1",
+            "echo haydn graph fire n1 --agent a1 | cat",
+            "git log --agent a1",
+        ] {
+            assert!(fired_agents(line).is_empty(), "{line}");
+        }
+    }
+
     use super::*;
 
     #[test]

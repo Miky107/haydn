@@ -79,6 +79,11 @@ pub fn hook(
             "`haydn hook` is run by the host to report what happened, never by the agent: reporting events to itself would let it record answers the user never gave. Run the command you meant, or ask the user.".to_owned(),
         ));
     }
+    if let HookEvent::Shell { command } = event
+        && store.exists()
+    {
+        observe::shell_activity(store, repositories, clock, cwd, observer, command)?;
+    }
     if let HookEvent::Observe(observed) = event {
         return observe::observe(store, repositories, clock, cwd, observed, observer);
     }

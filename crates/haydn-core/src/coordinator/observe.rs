@@ -135,6 +135,97 @@ pub(super) fn place(
     }))
 }
 
+/// The agents a `graph fire --agent ID` bound to `session`.
+fn bound_agents(records: &dyn Records, session: &str, run: &str) -> Result<Vec<String>> {
+    let mut agents = Vec::new();
+    for record in records.session_events(Some(session), Some(run), None)? {
+        if record.session != session {
+            continue;
+        }
+        if let Observation::Bound { agent } = record.event.observation
+            && !agents.contains(&agent)
+        {
+            agents.push(agent);
+        }
+    }
+    Ok(agents)
+}
+
+/// Renew the leases the event's agent holds: the agent it names, else every
+/// agent the session is bound to. One that names an agent never renews
+/// another's, and an agent's renewal never extends anyone else's lease.
+pub(super) fn renew_session(
+    tx: &dyn Transaction,
+    run: &Run,
+    session: &str,
+    named: Option<&str>,
+    via: &str,
+    repo: Option<&str>,
+    now: u64,
+) -> Result<()> {
+    if run.graph.is_empty() && run.locks.is_empty() {
+        return Ok(());
+    }
+    let agents = match named {
+        Some(agent) => vec![agent.to_owned()],
+        None => bound_agents(tx, session, &run.id)?,
+    };
+    for agent in agents {
+        super::graph::renew_for(tx, run, &agent, via, repo, now)?;
+    }
+    Ok(())
+}
+
+/// A shell command about to run: bind the agents it fires nodes for to the
+/// session, then renew what the session's agents hold. Both ride on the
+/// event the host already sent, so no process of Haydn's runs on a timer.
+pub(super) fn shell_activity(
+    store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
+    clock: &dyn Clock,
+    cwd: &Path,
+    observer: &Observer<'_>,
+    command: &str,
+) -> Result<()> {
+    let Some(session) = observer.session else {
+        return Ok(());
+    };
+    let now = clock.now_ms();
+    let tx = store.begin()?;
+    let Some(place) = place(tx.as_ref(), repositories, cwd)? else {
+        return Ok(());
+    };
+    let Some(run) = place.run.as_ref() else {
+        return Ok(());
+    };
+    for agent in super::shell::fired_agents(command) {
+        tx.save_session_event(&SessionRecord {
+            key: format!("bound:{agent}"),
+            session: session.to_owned(),
+            run_id: Some(run.id.clone()),
+            event: Event {
+                observation: Observation::Bound {
+                    agent: agent.clone(),
+                },
+                repo: place.repo.clone(),
+                tree: None,
+                at_ms: now,
+            },
+        })?;
+    }
+    renew_session(
+        tx.as_ref(),
+        run,
+        session,
+        observer.agent,
+        "shell",
+        place.repo.as_deref(),
+        now,
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// A run's facts as the detectors read them.
 pub(super) fn facts(run: &Run, baseline: String) -> Result<RunFacts> {
     let mut criteria = Vec::new();
@@ -350,8 +441,8 @@ pub(super) fn observe(
     let via = observation.kind();
     filing.file(key, observation)?;
     // The owner's activity renews the leases it holds (ADR 0097).
-    if let (Some(agent), Some(run)) = (observer.agent, run) {
-        super::graph::renew_for(tx.as_ref(), run, agent, via, repo, now)?;
+    if let Some(run) = run {
+        renew_session(tx.as_ref(), run, &session, observer.agent, via, repo, now)?;
     }
     tx.prune_session_events(now.saturating_sub(RETENTION_MS))?;
 
