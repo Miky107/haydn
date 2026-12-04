@@ -155,7 +155,7 @@ pub struct Prepared {
     pub run_id: String,
     /// Whether this document needs a cold read before it is handed off.
     pub required: bool,
-    /// Send this to a fresh subagent, whole and nothing else, and name its
+    /// Send this to a fresh reader, whole and nothing else, and name its
     /// `brief` hash in the delegation.
     pub packet: Packet,
 }

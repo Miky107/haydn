@@ -21,6 +21,9 @@ Trigger → the skill to load before acting.
 - A claim about complexity, analyzer findings, tests or coverage cites a recorded `scripts/haydn check VERIFIER` run of a tool the repository declares → `haydn:measure`.
 - A costly or disputed design → `haydn:interrogate`.
 - Each acceptance criterion names the check that would fail without it → `haydn:red-green`.
+- An open question is a graph node, never a line in prose: `scripts/haydn graph add --kind decision [--parent ID] "QUESTION"`. Ask `graph next`'s `decisions` one at a time and answer with `graph decide --by ruling|record|operator`. What `graph plan` reports in fog is not planned; never size or start it.
+- A published or shared interface with consumers to move: expand, migrate each consumer, then contract (`graph add --kind expand|migrate|contract --migration ID`); contract cannot fire early.
+- A design that moves a boundary: `scripts/haydn design record --moves-boundary --seams WHERE` before any criterion, show the seams to the user, propose its edges as data and run `scripts/haydn design check --proposed FILE`.
 
 ## Playbooks
 
