@@ -35,7 +35,7 @@ Trigger → the skill to load before acting.
 | Independent review packet | [review assignment](references/review-assignment.md) |
 | Notes about the code | [notes](references/notes.md) |
 | Which role to delegate to | [roles](references/roles.md) |
-| Portable receipts, presets and extensions | [receipts](references/receipts.md), [catalogs](references/catalogs.md) |
+| Receipts, presets, project playbooks | [receipts](references/receipts.md), [catalogs](references/catalogs.md), [playbooks](references/playbooks.md) |
 
 ## Start a run and verify
 

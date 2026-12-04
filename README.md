@@ -59,7 +59,7 @@ Every command prints one JSON document. A refusal is evidence, not an obstacle: 
 | `principle-*` | Principles | Apply one engineering principle when it can change a decision; the model loads them, the slash menu does not show them. |
 | `worker` | Internal | Give every Haydn role the operator rules and the return contract. |
 
-`plugin/skills.toml` lists every skill with its kind; `scripts/validate-packages.py` holds each to its budget and checks that every skill a document names exists ([ADR 0067](docs/adr/0067-routers-and-leaf-skills.md)). A team adds its own method as a pinned extension, not as a new skill. Hosts that install all skills into one directory (OpenCode and `.agents/skills`) name them `haydn`, `haydn-plan`, `haydn-bugfix` and so on.
+`plugin/skills.toml` lists every skill with its kind; `scripts/validate-packages.py` holds each to its budget and checks that every skill a document names exists ([ADR 0067](docs/adr/0067-routers-and-leaf-skills.md)). A team adds its own method as a project playbook that changes a bundled one (`haydn playbook show`), not as a new skill. Hosts that install all skills into one directory (OpenCode and `.agents/skills`) name them `haydn`, `haydn-plan`, `haydn-bugfix` and so on.
 
 ### Try asking
 
@@ -243,7 +243,7 @@ python3 scripts/validate-packages.py          # core boundary, plugin source, bu
 python3 evals/routing.py                      # each request ranks its own skill
 python3 evals/behavior.py                     # real sessions graded from tool calls; spends tokens
 python3 evals/usage.py --since 14d            # how your own agent sessions used Haydn
-for suite in conformance discovery scope_revisions usage_report report_gates performance skill_packages triggers host_shims work_kinds arena levers run_graph interrogate resume; do
+for suite in conformance discovery scope_revisions usage_report report_gates performance skill_packages triggers host_shims work_kinds arena levers run_graph interrogate resume playbooks; do
   HAYDN_TEST_BINARY=dist/claude/haydn/libexec/haydn PYTHONPATH=tests python3 tests/$suite.py
 done
 ```

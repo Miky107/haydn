@@ -29,6 +29,7 @@ It names the candidate, the question or slice, your paths, the allowed effects a
 
 - Read code with your own tools and cite `path:line` on the commit you read.
 - A claim about complexity, analyzer findings, tests or coverage cites a recorded `check`.
+- Follow a playbook as `scripts/haydn playbook show STEM` prints it.
 - A runtime value is observed, never deduced.
 - "No consumers" is a recorded query with zero results, plus the published-interface caveat.
 

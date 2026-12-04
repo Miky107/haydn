@@ -36,8 +36,9 @@ Contents: [output size](#output-size) · [read-only facts](#read-only-facts) · 
 | Is a portable receipt intact, signed by a trusted key, and is its candidate still current? | `receipt verify FILE [--repo PATH] [--allowed-signers FILE]`, needs no store; see [receipts](receipts.md) |
 | What has a run spent, and which deadlines hold? | `budget --run RUN_UUID [--store PATH]` |
 | How do a run's design experiments compare? | `experiments --run RUN_UUID [--store PATH]` |
-| Which presets and extensions does a catalog offer? | `catalog list [--dir PATH \| --git URL --ref REF]`, then `catalog show NAME [--extension] [--version V] [--digest D]`; see [catalogs](catalogs.md) |
-| Which extensions does the root policy pin, and do they resolve? | `extension list\|check --repo . --policy-ref REF`; `extension show ID --repo . --policy-ref REF` prints its skills |
+| Which presets does a catalog offer? | `catalog list [--dir PATH \| --git URL --ref REF]`, then `catalog show NAME [--version V] [--digest D]`; see [catalogs](catalogs.md) |
+| Which project playbooks apply, and what does a bundled playbook say with their changes? | `playbook list [--kind KIND]`, `playbook show STEM [--kind KIND]`, `playbook check [--kind KIND]` (exit 1 when a change is unanchored), each with `--repo . --policy-ref REF`; see [playbooks](playbooks.md) |
+| Record that the run applies a playbook, or propose a change to one | `playbook use FILE [--run RUN_UUID]`; `playbook propose STEM --change after\|before\|replace\|in --anchor TEXT --text TEXT [--file NAME --when SENTENCE]` writes Haydn's home, never the repository |
 | Does text meant for a pull request, issue or comment leak anything internal? | `text check FILE\|- [--repo PATH] [--policy-ref REF]`; exits 1 on a finding |
 
 `doctor` through the wrapper also looks for each host executable the plugin supports.

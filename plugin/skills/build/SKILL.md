@@ -26,7 +26,7 @@ Trigger → the skill to load before acting.
 
 ## Playbooks
 
-First run `scripts/haydn extension list --repo . --policy-ref HEAD`; a team playbook that covers the request comes first.
+Before following one, `scripts/haydn playbook show STEM` prints it with the team's changes applied; follow that.
 
 | The request | Skill |
 | --- | --- |
