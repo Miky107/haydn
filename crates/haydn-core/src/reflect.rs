@@ -18,6 +18,7 @@ use crate::detect::{CheckResult, CriterionFacts, EntryKind, Event, Observation};
 use crate::generated::sha256_hex;
 use crate::lessons::Level;
 use crate::notes::Correction;
+use crate::playbook::{self, Document, Layer};
 
 /// What a candidate is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -644,23 +645,6 @@ struct TriggerFile {
 
 const LEVELS: [&str; 5] = ["doc", "test", "lint", "type", "architecture"];
 
-/// The playbooks a project playbook may extend.
-///
-/// Bridged from `task/playbooks` (`playbook::BUNDLED`), which owns the list
-/// and checks every anchor against the bundled steps.
-pub const PLAYBOOKS: [&str; 10] = [
-    "bugfix",
-    "feature",
-    "refactor",
-    "investigate",
-    "research",
-    "shape",
-    "ticket",
-    "review-change",
-    "security",
-    "performance",
-];
-
 const PROPOSAL_LIMIT: usize = 4096;
 
 fn printable(text: &str, limit: usize) -> bool {
@@ -757,88 +741,28 @@ impl Proposal {
     }
 }
 
-/// Why `text` is not a project playbook change, in words that name the fix.
-///
-/// The shape of `plugin/references/playbooks.md`: frontmatter with `extends`
-/// and `when`, then list items that start with a verb and a quoted anchor.
-/// Whether the anchor matches one step of the bundled playbook is
-/// `haydn playbook check`'s question once `task/playbooks` lands.
+/// Why `text` is not a project playbook change, in words that name the fix:
+/// what `haydn playbook check` finds in it, as a file of the project's home,
+/// and it changes something.
 pub fn playbook_problem(text: &str) -> Option<String> {
-    let mut lines = text.lines();
-    if lines.next().map(str::trim) != Some("---") {
-        return Some("a playbook change starts with `---`, then `extends:` and `when:`".to_owned());
-    }
-    let (mut extends, mut when) = (None, None);
-    let mut closed = false;
-    for line in lines.by_ref() {
-        let line = line.trim();
-        if line == "---" {
-            closed = true;
-            break;
-        }
-        match line.split_once(':') {
-            Some(("extends", value)) => extends = Some(value.trim().to_owned()),
-            Some(("when", value)) => when = Some(value.trim().to_owned()),
-            _ if line.is_empty() => {}
-            _ => {
-                return Some(format!(
-                    "the frontmatter takes `extends` and `when`, not `{line}`"
-                ));
-            }
-        }
-    }
-    if !closed {
-        return Some("close the frontmatter with `---`".to_owned());
-    }
-    let Some(extends) = extends.filter(|value| !value.is_empty()) else {
-        return Some("`extends:` names the playbooks it changes".to_owned());
+    let document = Document {
+        layer: Layer::Project,
+        file: "reflect.md".to_owned(),
+        path: String::new(),
+        text: text.to_owned(),
     };
-    for stem in extends.split(',').map(str::trim) {
-        if !PLAYBOOKS.contains(&stem) {
-            return Some(format!(
-                "`{stem}` is not a bundled playbook: {}",
-                PLAYBOOKS.join(", ")
-            ));
-        }
+    if let Some(problem) = playbook::check(std::slice::from_ref(&document), None, &[])
+        .playbooks
+        .into_iter()
+        .flat_map(|checked| checked.problems)
+        .next()
+    {
+        return Some(problem.detail);
     }
-    if !when.is_some_and(|value| printable(&value, 200)) {
-        return Some("`when:` is one sentence naming the requests it serves".to_owned());
-    }
-    let mut changes = 0;
-    for line in lines.map(str::trim).filter(|line| !line.is_empty()) {
-        if let Some(problem) = change_problem(line) {
-            return Some(problem);
-        }
-        changes += 1;
-    }
-    (changes == 0)
+    playbook::parse(text)
+        .changes
+        .is_empty()
         .then(|| "add at least one change: `- **After** \"words of a step\" text`".to_owned())
-}
-
-fn change_problem(line: &str) -> Option<String> {
-    let form = "each change is `- **After|Before|Replace|In** \"words of the step\" text`";
-    let Some(rest) = line.strip_prefix("- **") else {
-        return Some(form.to_owned());
-    };
-    let Some((verb, rest)) = rest.split_once("**") else {
-        return Some(form.to_owned());
-    };
-    if !matches!(verb, "After" | "Before" | "Replace" | "In") {
-        return Some(format!("`{verb}` is not After, Before, Replace or In"));
-    }
-    let Some(rest) = rest.trim_start().strip_prefix('"') else {
-        return Some("quote the words of the step the change is anchored to".to_owned());
-    };
-    let Some((anchor, text)) = rest.split_once('"') else {
-        return Some("close the quote around the anchor".to_owned());
-    };
-    if anchor.trim().is_empty() {
-        return Some("the anchor is the step's own words".to_owned());
-    }
-    if verb != "Replace" && text.trim().is_empty() {
-        return Some(format!("`{verb}` needs the text to add"));
-    }
-    None
 }
 
 // ---------------------------------------------------------------------
