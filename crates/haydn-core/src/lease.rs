@@ -152,19 +152,16 @@ pub struct Fenced {
     pub agent: String,
 }
 
-/// The anti-steal fence: releasing or finishing a lease that is live or in
-/// grace needs `--agent` to name the owner. Leaving the agent out does not
-/// pass. A lease past grace has no live owner to protect, so an action that
-/// names no agent passes; another agent still does not.
+/// The anti-steal fence: releasing or finishing a leased subject needs
+/// `--agent` to name the owner, at any standing. Leaving the agent out does
+/// not pass, and past grace only `reclaim` takes the subject from its owner.
 pub fn fence(reading: &Reading, agent: Option<&str>) -> Result<(), Fenced> {
-    let refused = |agent: &str| Fenced {
-        owner: reading.owner.clone(),
-        agent: agent.to_owned(),
-    };
     match agent {
-        Some(agent) if reading.owner != agent => Err(refused(agent)),
-        None if reading.standing != Standing::Orphaned => Err(refused("no agent")),
-        _ => Ok(()),
+        Some(agent) if reading.owner == agent => Ok(()),
+        other => Err(Fenced {
+            owner: reading.owner.clone(),
+            agent: other.unwrap_or("no agent").to_owned(),
+        }),
     }
 }
 
@@ -283,24 +280,21 @@ mod tests {
     }
 
     #[test]
-    fn the_fence_needs_the_owner_while_the_lease_is_live_or_in_grace() {
+    fn the_fence_needs_the_owner_at_every_standing() {
         let lease = lease();
-        let read = |at| lease.read(&[], at);
-        for at in [M, 60 * M, 90 * M] {
-            assert!(fence(&read(at), Some("a1")).is_ok());
+        for at in [M, 60 * M, 90 * M, 91 * M, 500 * M] {
+            let reading = lease.read(&[], at);
+            assert!(fence(&reading, Some("a1")).is_ok());
             assert_eq!(
-                fence(&read(at), Some("b")),
+                fence(&reading, Some("b")),
                 Err(Fenced {
                     owner: "a1".to_owned(),
                     agent: "b".to_owned()
                 })
             );
-            // Leaving --agent out is not a way around it.
-            assert!(fence(&read(at), None).is_err());
+            // Leaving --agent out is not a way around it, even past grace.
+            assert!(fence(&reading, None).is_err());
         }
-        // Past grace no live owner is left to protect; another agent still may not.
-        assert!(fence(&read(91 * M), None).is_ok());
-        assert!(fence(&read(91 * M), Some("b")).is_err());
     }
 
     #[test]

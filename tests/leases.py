@@ -265,8 +265,19 @@ class GuardTests(LeaseCase):
         self.at(0, "slot", "take", TARGET, "--agent", "i1", check=True)
         released = self.at(1, "slot", "release", TARGET)
         self.assertEqual(released["disposition"], "graph_refused", released)
-        # A node with no live owner left is not held: past grace the coordinator may act.
-        self.assertEqual(self.at(100, "done", "n1", check=True)["state"], "done")
+        # Past grace the node is orphaned: only reclaim takes it, with or without --agent.
+        for verb, extra in (("done", ()), ("fail", ("gave up",)), ("retire", ("no longer needed",))):
+            refused = self.at(100, verb, "n1", *extra)
+            self.assertEqual(refused["disposition"], "graph_refused", (verb, refused))
+            self.assertIn("graph reclaim n1", refused["reason"])
+            other = self.at(100, verb, "n1", *extra, "--agent", "a2")
+            self.assertEqual(other["disposition"], "graph_refused", (verb, other))
+        self.assertEqual(self.at(100, "slot", "release", TARGET)["disposition"], "graph_refused")
+        self.assertIn(f"graph reclaim slot:{TARGET}", self.at(100, "slot", "release", TARGET)["reason"])
+        self.assertEqual(self.state("n1"), "fired")
+        # After reclaim the node has no lease, and behaves as a node that never had one.
+        self.at(100, "reclaim", "n1", check=True)
+        self.assertEqual(self.at(101, "done", "n1", check=True)["state"], "done")
         # The owner passes.
         self.assertEqual(self.at(1, "slot", "release", TARGET, "--agent", "i1", check=True)["disposition"],
                          "graph_changed")

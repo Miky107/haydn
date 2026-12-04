@@ -925,6 +925,15 @@ fn refire(
     }
 }
 
+/// Past grace the way forward is `reclaim`.
+fn reclaim_hint(reading: &Reading, command: &str) -> String {
+    if lease::reclaimable(reading) {
+        format!("; take it with `{command}`")
+    } else {
+        String::new()
+    }
+}
+
 /// The anti-steal fence: `done`, a failure or a retirement of a node whose
 /// lease is live or in grace is refused unless `--agent` names its owner.
 fn fenced(
@@ -949,8 +958,11 @@ fn fenced(
             run,
             node,
             format!(
-                "node {node} is held by {} ({}), so {what} by {} is refused",
-                fenced.owner, reading.label, fenced.agent
+                "node {node} is held by {} ({}), so {what} by {} is refused{}",
+                fenced.owner,
+                reading.label,
+                fenced.agent,
+                reclaim_hint(&reading, &format!("graph reclaim {node}"))
             ),
             Vec::new(),
         )
@@ -1249,8 +1261,11 @@ pub(super) fn slot_release(
             run,
             target,
             format!(
-                "the slot of {target} is held by {} ({}), so a release by {} is refused",
-                fenced.owner, reading.label, fenced.agent
+                "the slot of {target} is held by {} ({}), so a release by {} is refused{}",
+                fenced.owner,
+                reading.label,
+                fenced.agent,
+                reclaim_hint(&reading, &format!("graph reclaim slot:{target}"))
             ),
             Vec::new(),
         ));
