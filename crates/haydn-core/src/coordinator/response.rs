@@ -120,6 +120,18 @@ pub(super) enum Disposition {
         verifier: String,
         decided_revision: String,
     },
+    /// What a verifier did on a tree with a seeded fault. `refused` says why
+    /// it qualifies nothing.
+    QualificationRecorded {
+        run_id: String,
+        verifier: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detected_by: Option<String>,
+        patch_digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
+        decided_revision: String,
+    },
     FindingDisposed {
         run_id: String,
         decided_revision: String,
@@ -512,6 +524,7 @@ impl Response {
             | FindingDisposed { run_id, .. }
             | CriterionRecorded { run_id, .. }
             | ReportRecorded { run_id, .. }
+            | QualificationRecorded { run_id, .. }
             | ExternalDrafted { run_id, .. }
             | ExternalApproved { run_id, .. }
             | ExternalPublished { run_id, .. }

@@ -665,6 +665,28 @@ pub fn variant_tree(directory: &Path, tree: &str, path: &str, bytes: &[u8]) -> R
     Ok(String::from_utf8(written)?.trim().to_owned())
 }
 
+/// The tree `tree` becomes when `patch` (a unified diff) is applied, built in
+/// a scratch index: neither the working copy nor the real index is touched.
+pub fn patched_tree(directory: &Path, tree: &str, patch: &[u8]) -> Result<String> {
+    validate_object(tree)?;
+    let root = git(directory, &["rev-parse", "--show-toplevel"], 4096)?;
+    let root = PathBuf::from(String::from_utf8(root)?.trim_end_matches('\n'));
+    let scratch = tempfile::tempdir()?;
+    let index = scratch.path().join("index");
+    let environment = [("GIT_INDEX_FILE", index.as_os_str())];
+    git_with(&root, &["read-tree", tree], &environment, None, 4096)?;
+    git_with(
+        &root,
+        &["apply", "--cached", "--whitespace=nowarn", "-"],
+        &environment,
+        Some(patch.to_vec()),
+        4096,
+    )
+    .map_err(|error| format!("the patch does not apply to the candidate tree: {error}"))?;
+    let written = git_with(&root, &["write-tree"], &environment, None, 4096)?;
+    Ok(String::from_utf8(written)?.trim().to_owned())
+}
+
 fn git_executable() -> &'static Path {
     #[cfg(target_os = "macos")]
     {

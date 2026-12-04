@@ -274,6 +274,9 @@ pub fn hint(reason: &str) -> &'static str {
         "report_debt" => {
             "A touched unit is over its bar and no better than on base; improve it, or the operator waives it with `haydn criterion waive`."
         }
+        "report_unqualified" => {
+            "The instrument was never shown to catch a fault in this form; run `haydn check VERIFIER --fault PATCH` with a patch that breaks what it guards."
+        }
         "criterion_unattested" => {
             "A person must confirm it on this candidate with `criterion attest`."
         }

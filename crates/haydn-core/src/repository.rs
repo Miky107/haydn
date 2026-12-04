@@ -1107,6 +1107,19 @@ impl Binding {
                 validate_path(input)?;
             }
         }
+        if let Some(report) = &self.report {
+            let mut seen = BTreeSet::new();
+            for input in &report.inputs {
+                validate_path(input)?;
+                if !seen.insert(input) {
+                    return Err(format!(
+                        "verifier {} lists report input {input} twice; remove one in {POLICY}",
+                        self.id
+                    )
+                    .into());
+                }
+            }
+        }
         validate_verifier_id(&self.id)?;
         if !matches!(self.stage.as_str(), "reproduce" | "verify") {
             return Err("unsupported verification stage".into());

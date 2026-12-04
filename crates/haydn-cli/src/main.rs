@@ -1497,7 +1497,9 @@ impl RunnerOptions {
 /// What a criterion may require of a verifier's report.
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum Require {
+    #[value(name = "no_regression")]
     NoRegression,
+    #[value(name = "boy_scout")]
     BoyScout,
 }
 
@@ -1621,6 +1623,12 @@ struct CheckArguments {
     /// run and its receipt records the open network.
     #[arg(long, requires = "source")]
     network: bool,
+    /// Qualify the verifier's instrument: apply this patch, which seeds a
+    /// fault, to an isolated copy of the candidate and run the verifier
+    /// there. It must fail or, for a verifier with a report, report a
+    /// regression. The working copy is never touched.
+    #[arg(long, value_name = "PATCH", conflicts_with_all = ["probe_file", "source", "network"])]
+    fault: Option<PathBuf>,
     /// Run on the candidate plus this local file at this repository path,
     /// as `LOCAL=PATH`; the checkout is not touched and the result is a
     /// probe, never evidence about the change.
@@ -1665,6 +1673,22 @@ struct CheckReport {
     /// receipt on the run's base tree (ADR 0069).
     #[serde(skip_serializing_if = "Option::is_none")]
     report: Option<serde_json::Value>,
+    /// For `--fault`: whether the instrument caught the seeded fault.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qualification: Option<Qualification>,
+}
+
+/// What `check --fault` recorded.
+#[derive(Serialize)]
+struct Qualification {
+    /// `qualified`, or `refused` with the reason.
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detected_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    patch_digest: String,
+    faulted_tree: String,
 }
 
 /// The longest `check` waits for a result before leaving it to `continue`.
@@ -1697,6 +1721,17 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
         subject = git::variant_tree(&checkout, &subject, path, &bytes)?;
     }
     let probe = !check.probe_file.is_empty();
+    if let Some(patch) = &check.fault {
+        return qualify(
+            &records,
+            check.store.as_deref(),
+            context,
+            &run,
+            &verifier,
+            &subject,
+            patch,
+        );
+    }
     // A verifier that declares a report is compared with its own receipt on
     // the run's base tree, which `check` obtains when the run has none.
     let compare = !documented && !probe && coordinator::declares_report(context, &run, &verifier)?;
@@ -1758,6 +1793,89 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
     Ok(checked)
 }
 
+/// `check --fault`: run the verifier on an isolated copy of the candidate
+/// with a seeded fault and record whether it noticed.
+fn qualify(
+    records: &SqliteRunStore,
+    store: Option<&Path>,
+    context: RunContext<'_>,
+    run: &str,
+    verifier: &str,
+    subject: &str,
+    patch: &Path,
+) -> Result<CheckReport> {
+    let bytes = std::fs::read(patch)
+        .map_err(|error| format!("cannot read the patch {}: {error}", patch.display()))?;
+    let here = std::env::current_dir()?;
+    let checkout = coordinator::working_checkout(context, run, &here)?;
+    let faulted = git::patched_tree(&checkout, subject, &bytes)?;
+    if !coordinator::declares_report(context, run, verifier)? {
+        // Nothing to compare: the faulted run must simply fail.
+    } else if let Some(tree) = coordinator::base_needed(context, run, verifier, &faulted)? {
+        let on_base = check_once(
+            records,
+            store,
+            run,
+            coordinator::CheckChoice::Declared(verifier.to_owned()),
+            &tree,
+            true,
+        )?;
+        if on_base
+            .attempt
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            != Some("finished")
+        {
+            return Ok(on_base);
+        }
+    }
+    let mut checked = check_once(
+        records,
+        store,
+        run,
+        coordinator::CheckChoice::Declared(verifier.to_owned()),
+        &faulted,
+        true,
+    )?;
+    if checked.refused.is_some()
+        || checked
+            .attempt
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            != Some("finished")
+    {
+        return Ok(checked);
+    }
+    let recorded = serde_json::to_value(coordinator::qualify_instrument(
+        context, run, verifier, subject, &faulted, &bytes,
+    )?)?;
+    let detected_by = recorded
+        .get("detected_by")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let reason = recorded
+        .get("refused")
+        .or_else(|| recorded.get("reason"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    checked.qualification = Some(Qualification {
+        status: if detected_by.is_some() {
+            "qualified"
+        } else {
+            "refused"
+        },
+        detected_by,
+        reason,
+        patch_digest: recorded
+            .get("patch_digest")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        faulted_tree: faulted,
+    });
+    Ok(checked)
+}
+
 fn check_choice(
     verifier: String,
     source: Option<String>,
@@ -1796,6 +1914,7 @@ fn check_once(
             stop: None,
             next_action: None,
             report: None,
+            qualification: None,
         });
     }
     let started = std::time::Instant::now();
@@ -1828,6 +1947,7 @@ fn check_once(
         stop: progress.get_mut("stop").map(serde_json::Value::take),
         next_action: progress.get_mut("next_action").map(serde_json::Value::take),
         report: None,
+        qualification: None,
     })
 }
 

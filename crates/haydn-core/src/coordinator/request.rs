@@ -240,6 +240,14 @@ pub(super) enum Input {
         verifier: String,
         subject: String,
     },
+    /// What a verifier did on a candidate with a seeded fault: the evidence
+    /// that its report can be trusted (ADR 0069).
+    Qualify {
+        verifier: String,
+        subject: String,
+        faulted: String,
+        patch_digest: String,
+    },
     /// The operator excuses a touched unit from improving. The agent never
     /// submits it: `waive_debt` asks the operator at the terminal.
     WaiveDebt {

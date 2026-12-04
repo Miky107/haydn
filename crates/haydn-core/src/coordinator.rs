@@ -110,7 +110,7 @@ pub use receipt::Outcome;
 use receipt::Receipt;
 pub use report_gate::{
     DebtLine, Section as ReportSection, SectionOutcome, WaivedLine, base_needed, compare_report,
-    declares_report, section as report_section, waive_debt,
+    declares_report, qualify_instrument, section as report_section, waive_debt,
 };
 pub use request::schema as request_schema;
 use request::{Input, Request};
@@ -221,6 +221,9 @@ struct Run {
     /// Touched units the operator excused from improving.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     report_waivers: Vec<report_gate::Waiver>,
+    /// Seeded faults the report verifiers did or did not catch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    qualifications: Vec<report_gate::Qualification>,
     /// The enforcement mode of each delivery gate.
     #[serde(default, skip_serializing_if = "GateModes::is_default")]
     gates: GateModes,
@@ -1187,6 +1190,7 @@ fn submit(
                 report_bars: discovery.report_bars,
                 report_gates: Vec::new(),
                 report_waivers: Vec::new(),
+                qualifications: Vec::new(),
                 verification: discovery.verification,
                 gates: discovery.gates,
                 hooks: discovery.hooks,
@@ -1390,6 +1394,20 @@ fn submit(
                     Input::CompareReport { verifier, subject } => {
                         report_gate::compare(context, tx.as_ref(), &mut run, &verifier, &subject)?
                     }
+                    Input::Qualify {
+                        verifier,
+                        subject,
+                        faulted,
+                        patch_digest,
+                    } => report_gate::qualify(
+                        context,
+                        tx.as_ref(),
+                        &mut run,
+                        &verifier,
+                        &subject,
+                        &faulted,
+                        &patch_digest,
+                    )?,
                     Input::WaiveDebt {
                         verifier,
                         debt,

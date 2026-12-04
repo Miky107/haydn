@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::reports::{self, Condition, Debt, Evaluation, Format, Shortfall};
+use crate::repository::RepositoryView;
 
 /// A candidate was compared with the base and, when that was impossible,
 /// why not.
@@ -18,6 +19,12 @@ pub(super) struct ReportGate {
     pub candidate_attempt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_attempt: Option<String>,
+    /// What the instrument was when it measured the candidate; a
+    /// qualification holds only for the same one.
+    #[serde(default)]
+    pub verifier_identity: String,
+    #[serde(default)]
+    pub environment_identity: String,
     pub result: GateResult,
 }
 
@@ -43,8 +50,10 @@ pub(super) const NOT_COMPARED: &str = "report_not_compared";
 pub(super) const INCOMPARABLE: &str = "report_incomparable";
 pub(super) const REGRESSED: &str = "report_regressed";
 pub(super) const DEBT: &str = "report_debt";
+pub(super) const UNQUALIFIED: &str = "report_unqualified";
 
 /// The verdict a gate gives on `condition`: the reason it is unmet, or `None`.
+/// A gate also needs a current qualification of its instrument.
 pub(super) fn shortfall(
     run: &Run,
     verifier: &str,
@@ -61,7 +70,46 @@ pub(super) fn shortfall(
             .map(|shortfall| match shortfall {
                 Shortfall::Regressed => REGRESSED,
                 Shortfall::Debt(_) => DEBT,
-            }),
+            })
+            .or_else(|| (qualification(run, gate) != Standing::Current).then_some(UNQUALIFIED)),
+    }
+}
+
+/// Whether the instrument that measured a gate was shown to catch a seeded fault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    /// A fault was caught by this verifier in this environment.
+    Current,
+    /// No fault was ever caught by this verifier.
+    Missing,
+    /// One was, but the verifier's command, report format or declared
+    /// inputs have changed since.
+    VerifierChanged,
+    /// One was, but the environment has changed since.
+    EnvironmentChanged,
+}
+
+fn qualification(run: &Run, gate: &ReportGate) -> Standing {
+    let caught: Vec<&Qualification> = run
+        .qualifications
+        .iter()
+        .filter(|found| found.verifier == gate.verifier && found.detected_by.is_some())
+        .collect();
+    if caught.is_empty() {
+        Standing::Missing
+    } else if caught.iter().any(|found| {
+        found.verifier_identity == gate.verifier_identity
+            && found.environment_identity == gate.environment_identity
+    }) {
+        Standing::Current
+    } else if caught
+        .iter()
+        .any(|found| found.verifier_identity == gate.verifier_identity)
+    {
+        Standing::EnvironmentChanged
+    } else {
+        Standing::VerifierChanged
     }
 }
 
@@ -144,26 +192,20 @@ pub(super) fn missing_base(run: &Run, verifier: &str) -> Option<String> {
         .then(|| run.baseline.clone())
 }
 
-/// Compare the candidate's receipt with the base's and record the result.
-pub(super) fn compare(
-    context: RunContext<'_>,
-    tx: &dyn Transaction,
-    run: &mut Run,
-    verifier: &str,
-    subject: &str,
-) -> Result<Response> {
-    let repository = repository_for_run(context.repositories, run)?;
-    let subject = repository.tree(subject)?;
-    let Some(attempt) = candidate(run, verifier, &subject) else {
-        return Ok(reject(format!(
-            "no finished attempt of {verifier} with a declared report is on this candidate; run `haydn check {verifier}`"
-        )));
-    };
+/// What `attempt`'s receipt shows against the base's: the comparison, or why
+/// there is none, with the base attempt it used.
+fn evaluate(
+    run: &Run,
+    repository: &dyn RepositoryView,
+    attempt: &Attempt,
+) -> Result<(GateResult, Option<String>, Format)> {
+    let verifier = &attempt.binding.id;
     let format = attempt
         .binding
         .report
+        .as_ref()
         .map(|report| report.format)
-        .ok_or("a candidate attempt names a report")?;
+        .ok_or("an attempt names a report")?;
     let base = base_of(run, &attempt.binding);
     let fix_check = format!("haydn check {verifier} --subject {}", run.baseline);
     let result = match base {
@@ -183,7 +225,7 @@ pub(super) fn compare(
                     let candidate_text = report_text(attempt)
                         .map_err(|reason| format!("the candidate receipt is unusable: {reason}"))?;
                     let changed =
-                        reports::lines::between(repository.as_ref(), &run.baseline, &subject)
+                        reports::lines::between(repository, &run.baseline, &attempt.subject)
                             .map_err(|error| {
                                 format!("the changed lines are unavailable: {error}")
                             })?;
@@ -211,14 +253,79 @@ pub(super) fn compare(
             }
         }
     };
+    Ok((result, base.map(|base| base.id.clone()), format))
+}
+
+/// What the instrument was: its command, report format and the content of
+/// its declared inputs on `tree`.
+fn verifier_identity(
+    repository: &dyn RepositoryView,
+    binding: &Binding,
+    tree: &str,
+) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let entries = repository.entries(tree)?;
+    let mut text = format!("{}\n", binding.argv.join("\u{1f}"));
+    if let Some(report) = &binding.report {
+        text.push_str(report.format.as_str());
+        let mut inputs = report.inputs.clone();
+        inputs.sort();
+        for input in inputs {
+            let object = entries
+                .iter()
+                .find(|entry| entry.path == input)
+                .map_or("absent", |entry| entry.object.as_str());
+            text.push_str(&format!("\n{input}={object}"));
+        }
+    }
+    Ok(format!("{:x}", Sha256::digest(text.as_bytes())))
+}
+
+/// What the attempt ran in: the runner and the repository's environment.
+fn environment_identity(attempt: &Attempt) -> String {
+    format!(
+        "{}|{}",
+        attempt.runner.as_deref().unwrap_or(""),
+        attempt
+            .environment
+            .as_ref()
+            .map_or("", |environment| environment.definition.as_str())
+    )
+}
+
+/// Compare the candidate's receipt with the base's and record the result.
+pub(super) fn compare(
+    context: RunContext<'_>,
+    tx: &dyn Transaction,
+    run: &mut Run,
+    verifier: &str,
+    subject: &str,
+) -> Result<Response> {
+    let repository = repository_for_run(context.repositories, run)?;
+    let subject = repository.tree(subject)?;
+    let Some(attempt) = candidate(run, verifier, &subject) else {
+        return Ok(reject(format!(
+            "no finished attempt of {verifier} with a declared report is on this candidate; run `haydn check {verifier}`"
+        )));
+    };
+    let (result, base_attempt, format) = evaluate(run, repository.as_ref(), attempt)?;
     let record = ReportGate {
         verifier: verifier.to_owned(),
         format,
         subject: subject.clone(),
         candidate_attempt: attempt.id.clone(),
-        base_attempt: base.map(|base| base.id.clone()),
+        base_attempt,
+        verifier_identity: verifier_identity(repository.as_ref(), &attempt.binding, &subject)?,
+        environment_identity: environment_identity(attempt),
         result,
     };
+    // A qualification the repository already earned for this very
+    // instrument and environment holds in this run too.
+    if qualification(run, &record) != Standing::Current
+        && let Some(earned) = inherited(tx, run, &record)?
+    {
+        run.qualifications.push(earned);
+    }
     run.report_gates
         .retain(|gate| !(gate.verifier == verifier && gate.subject == subject));
     run.report_gates.push(record);
@@ -229,6 +336,117 @@ pub(super) fn compare(
     Ok(Disposition::ReportRecorded {
         run_id: run.id.clone(),
         verifier: verifier.to_owned(),
+        decided_revision: run.revision.to_string(),
+    }
+    .into())
+}
+
+/// A seeded fault the verifier was shown to catch, or not (ADR 0069).
+#[derive(Deserialize, Serialize)]
+pub(super) struct Qualification {
+    pub verifier: String,
+    pub verifier_identity: String,
+    pub environment_identity: String,
+    /// Digest of the patch that seeded the fault.
+    pub patch_digest: String,
+    /// The candidate the patch was applied to, and the tree it made.
+    pub subject: String,
+    pub faulted: String,
+    pub attempt_id: String,
+    /// How the instrument noticed: `failed` (the command failed) or
+    /// `regressed` (its report was worse than the base's). Absent when it
+    /// noticed nothing, which qualifies nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_by: Option<String>,
+    pub at_ms: u64,
+}
+
+/// A qualification another run of the repository recorded for the same
+/// verifier and environment identity.
+fn inherited(records: &dyn Records, run: &Run, gate: &ReportGate) -> Result<Option<Qualification>> {
+    for (id, state) in records.runs()? {
+        if id == run.id {
+            continue;
+        }
+        let Ok(other) = serde_json::from_str::<Run>(&state) else {
+            continue;
+        };
+        if other.repository != run.repository {
+            continue;
+        }
+        if let Some(found) = other.qualifications.into_iter().rev().find(|found| {
+            found.verifier == gate.verifier
+                && found.detected_by.is_some()
+                && found.verifier_identity == gate.verifier_identity
+                && found.environment_identity == gate.environment_identity
+        }) {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+/// Record what the verifier did on a tree with a seeded fault.
+pub(super) fn qualify(
+    context: RunContext<'_>,
+    tx: &dyn Transaction,
+    run: &mut Run,
+    verifier: &str,
+    subject: &str,
+    faulted: &str,
+    patch_digest: &str,
+) -> Result<Response> {
+    let repository = repository_for_run(context.repositories, run)?;
+    let (subject, faulted) = (repository.tree(subject)?, repository.tree(faulted)?);
+    let Some(attempt) = run.attempts.iter().rev().find(|attempt| {
+        attempt.binding.id == verifier
+            && attempt.subject == faulted
+            && attempt.disposition == AttemptState::Finished
+            && attempt.input.is_none()
+    }) else {
+        return Ok(reject(format!(
+            "no finished attempt of {verifier} is on the faulted tree; run `haydn check {verifier} --fault PATCH`"
+        )));
+    };
+    let outcome = attempt.receipt.as_ref().map(|receipt| receipt.outcome);
+    let detected_by = match outcome {
+        Some(Outcome::CommandFailed) => Some("failed"),
+        Some(Outcome::CommandSucceeded) if attempt.binding.report.is_some() => {
+            match evaluate(run, repository.as_ref(), attempt)?.0 {
+                GateResult::Compared { evaluation } if evaluation.regression => Some("regressed"),
+                _ => None,
+            }
+        }
+        Some(Outcome::CommandSucceeded) => None,
+        _ => {
+            return Ok(reject(format!(
+                "the faulted run of {verifier} neither passed nor failed, so it shows nothing; run `haydn check {verifier} --fault PATCH` again"
+            )));
+        }
+    };
+    let record = Qualification {
+        verifier: verifier.to_owned(),
+        verifier_identity: verifier_identity(repository.as_ref(), &attempt.binding, &subject)?,
+        environment_identity: environment_identity(attempt),
+        patch_digest: patch_digest.to_owned(),
+        subject,
+        faulted,
+        attempt_id: attempt.id.clone(),
+        detected_by: detected_by.map(str::to_owned),
+        at_ms: context.clock.now_ms(),
+    };
+    run.qualifications.push(record);
+    let excess = run.qualifications.len().saturating_sub(32);
+    run.qualifications.drain(..excess);
+    record_run(tx, context.clock, run, "instrument_qualified")?;
+    Ok(Disposition::QualificationRecorded {
+        run_id: run.id.clone(),
+        verifier: verifier.to_owned(),
+        detected_by: detected_by.map(str::to_owned),
+        patch_digest: patch_digest.to_owned(),
+        refused: detected_by
+            .is_none()
+            .then(|| "the instrument did not detect the seeded fault".to_owned()),
         decided_revision: run.revision.to_string(),
     }
     .into())
@@ -291,8 +509,18 @@ pub struct Section {
     pub format: Format,
     pub base: Option<String>,
     pub candidate: String,
+    /// Whether the instrument was shown to catch a seeded fault.
+    pub qualification: Qualified,
     #[serde(flatten)]
     pub outcome: SectionOutcome,
+}
+
+#[derive(Serialize)]
+pub struct Qualified {
+    pub status: Standing,
+    /// The command that qualifies it, when it is not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -382,7 +610,16 @@ pub fn section(
             }
         }
     };
+    let standing = qualification(&run, gate);
     Ok(Some(Section {
+        qualification: Qualified {
+            status: standing,
+            fix: (standing != Standing::Current).then(|| {
+                format!(
+                    "haydn check {verifier} --fault PATCH, with a patch that breaks what {verifier} guards; it must fail or report a regression"
+                )
+            }),
+        },
         format: gate.format,
         base: gate.base_attempt.clone(),
         candidate: gate.candidate_attempt.clone(),
@@ -604,7 +841,10 @@ fn identity(binding: &Binding) -> String {
     format!(
         "{}|{}",
         binding.argv.join("\u{1f}"),
-        binding.report.map_or("", |report| report.format.as_str())
+        binding
+            .report
+            .as_ref()
+            .map_or("", |report| report.format.as_str())
     )
 }
 
@@ -674,4 +914,27 @@ pub(super) fn ratchet(
         }
     }
     Ok(held)
+}
+
+/// Record what `verifier` did on `faulted`, the candidate `subject` with the
+/// patch of digest `patch_digest` applied.
+pub fn qualify_instrument(
+    context: RunContext<'_>,
+    run_id: &str,
+    verifier: &str,
+    subject: &str,
+    faulted: &str,
+    patch: &[u8],
+) -> Result<Response> {
+    use sha2::{Digest, Sha256};
+    submit_now_report(
+        context,
+        run_id,
+        Input::Qualify {
+            verifier: verifier.to_owned(),
+            subject: subject.to_owned(),
+            faulted: faulted.to_owned(),
+            patch_digest: format!("{:x}", Sha256::digest(patch)),
+        },
+    )
 }

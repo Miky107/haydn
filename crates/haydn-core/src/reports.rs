@@ -46,10 +46,14 @@ impl Format {
 /// `report = { format = "..." }` on a verifier. The binding is part of the
 /// verifier a receipt records, so a receipt made under another format or
 /// command is never compared with this one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub format: Format,
+    /// Files the instrument is made of, such as its script. A qualification
+    /// (`check --fault`) goes stale when one of them changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
 }
 
 /// A parsed report.
