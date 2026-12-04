@@ -566,7 +566,9 @@ enum Command {
     /// decision is a reversible choice made instead of asking the user. A
     /// hypothesis says what the next unit of work should improve; Haydn
     /// closes it from the receipts that follow. A ruling quotes the user's
-    /// last turn, which Haydn copies itself.
+    /// last turn, which Haydn copies itself:
+    /// `--kind ruling --quote-last-user-turn --tag unattended` marks the work
+    /// as running without the user, and `--tag attended` ends that.
     Log {
         /// The entry; a ruling takes none.
         text: Option<String>,
@@ -601,9 +603,6 @@ enum Command {
         #[arg(long)]
         store: Option<PathBuf>,
         /// The run; the open one bound to this checkout and branch when
-        /// Quote the user's last turn as a ruling, in the user's words.
-        #[arg(long)]
-        quote_last_user_turn: bool,
         /// omitted, else the entry goes to the checkout's journal.
         #[arg(long)]
         run: Option<String>,
@@ -698,6 +697,25 @@ enum Command {
         request_id: String,
         #[arg(long)]
         reason: Option<String>,
+    },
+    /// Pause safely, only when the user asks to stop: with the work committed
+    /// (`wip:`), keep the files the user wants, record where the run goes next and
+    /// read that back from the store alone. It never pushes and never opens a
+    /// pull request. The operator's `pause` is another command.
+    Savepoint {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// The run; the open one bound to this checkout and branch when omitted.
+        #[arg(long)]
+        run: Option<String>,
+        /// A file to keep with the pause, by the digest of its bytes in
+        /// Haydn's home. Repeat for more.
+        #[arg(long)]
+        keep: Vec<PathBuf>,
+        /// Quote the user's last turn as the words that asked to pause. An
+        /// unattended run needs it, from a turn after the one that began the work.
+        #[arg(long)]
+        quote_last_user_turn: bool,
     },
     /// Cancel an attempt: retire it before launch or request a stop from its runner.
     Cancel {
@@ -1873,7 +1891,6 @@ impl From<TrailKind> for coordinator::TrailFormat {
     fn from(kind: TrailKind) -> Self {
         match kind {
             TrailKind::Tsv => Self::Tsv,
-    Ruling,
             TrailKind::Markdown => Self::Markdown,
         }
     }
@@ -1882,7 +1899,6 @@ impl From<TrailKind> for coordinator::TrailFormat {
 #[derive(Subcommand)]
 enum EvaluationAction {
     /// Release a pinned review packet after terminal confirmation.
-            LogKind::Ruling => Self::Ruling,
     Prepare {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -4360,6 +4376,42 @@ fn run(cli: Cli) -> Result<()> {
             }
             emit(&output)
         }
+        Command::Savepoint {
+            store,
+            run,
+            keep,
+            quote_last_user_turn,
+        } => {
+            let records = run_store(store.clone())?;
+            let here = std::env::current_dir()?;
+            let repository = git::GitRepositories.open(&here)?;
+            let tree = git::snapshot_working_tree(&here)?;
+            let head_tree = repository.tree("HEAD")?;
+            let commit = repository
+                .head()?
+                .ok_or("the checkout has no commit: make the `wip:` commit first")?;
+            let mut kept = Vec::new();
+            for file in &keep {
+                let bytes = read_bounded_file(file)?;
+                kept.push((file.to_string_lossy().into_owned(), bytes));
+            }
+            let artifacts = FsArtifactStore::beside(records.path())?;
+            emit(&coordinator::savepoint(
+                run_context(&records)?,
+                &artifacts,
+                &OciRunnerOptions,
+                store.as_deref(),
+                &here,
+                &coordinator::SavepointRequest {
+                    run,
+                    keep: &kept,
+                    tree: &tree,
+                    head_tree: &head_tree,
+                    commit: &commit,
+                    quote_last_user_turn,
+                },
+            )?)
+        }
         Command::Check(check) => {
             let store = check.store.clone();
             let checked = run_check(check)?;
@@ -4833,7 +4885,6 @@ fn run(cli: Cli) -> Result<()> {
                         if let (Some(below), Some(base)) = (&below, &review.base)
                             && below != base
                         {
-            quote_last_user_turn,
                             blockers
                                 .push("not built on the pull request below; rebase it".to_owned());
                         }
@@ -4848,7 +4899,6 @@ fn run(cli: Cli) -> Result<()> {
                     mergeable.push(name.clone());
                 }
                 entries.push(serde_json::json!({"change": name, "blockers": blockers}));
-                    quote_last_user_turn,
             }
             emit(&serde_json::json!({
                 "schema_version": 1,
@@ -6195,6 +6245,30 @@ fn read_patch(reader: impl Read) -> Result<Vec<u8>> {
     Ok(input)
 }
 
+/// A file to keep, up to the artifact limit.
+/// What `continue` prints: its report, and the resume point of a pause the
+/// user asked for, when there is one.
+#[derive(Serialize)]
+struct ContinueView<'a> {
+    #[serde(flatten)]
+    report: &'a coordinator::ContinueReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    savepoint: Option<coordinator::Savepoint>,
+}
+
+fn read_bounded_file(path: &Path) -> Result<Vec<u8>> {
+    let limit = haydn_core::artifacts::LIMIT;
+    let mut input = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut input)?;
+    if input.len() > limit {
+        return Err(format!("{} exceeds the artifact limit", path.display()).into());
+    }
+    Ok(input)
+}
+
 fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
     const LIMIT: u64 = 1024 * 1024;
     let mut input = Vec::new();
@@ -6242,6 +6316,9 @@ fn hook(
         answers,
         agent: input.agent_id.as_deref(),
         model: input.model.as_deref(),
+        runner: &OciRunnerOptions,
+        store_path: store.as_deref(),
+        conflicts: &|directory| git::unmerged_paths(directory).unwrap_or_default(),
     };
     let verdict = coordinator::hook(
         &records,
@@ -6258,6 +6335,3 @@ fn hook(
         None => Ok(()),
     }
 }
-        runner: &OciRunnerOptions,
-        store_path: store.as_deref(),
-        conflicts: &|directory| git::unmerged_paths(directory).unwrap_or_default(),
