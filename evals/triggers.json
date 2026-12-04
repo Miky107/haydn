@@ -577,6 +577,28 @@
    "what have I been eating this week"
   ]
  },
+ "autonomy": {
+  "should": [
+   "I'm going away for the day, keep working until it's done",
+   "don't stop until every criterion passes",
+   "this will take hours, keep going without me",
+   "I'll be offline, finish this and don't wait for me",
+   "keep iterating on this until the tests are green",
+   "don't ask me anything, just drive it to completion",
+   "I'm going to sleep; leave the run going",
+   "pause the run now and save where we are so I can resume tomorrow"
+  ],
+  "should_not": [
+   "work these three tickets in parallel",
+   "what does the stop hook do",
+   "how do I pause a CI pipeline",
+   "explain how long-running jobs are scheduled in cron",
+   "write tickets for the epic",
+   "what time zone is Tokyo in",
+   "summarize this paragraph",
+   "translate 'good morning' to French"
+  ]
+ },
  "parallel": {
   "should": [
    "work these three tickets in parallel",
