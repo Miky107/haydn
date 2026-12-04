@@ -20,6 +20,7 @@ Trigger → the skill to load before acting.
 - A pull request, its CI or its threads → `haydn:ship`. Pull requests open as drafts; marking one ready is the user's.
 - A reversible choice: make it and record it with `scripts/haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"`; never ask. Only waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes stop for the user.
 - Parallel slices → `haydn:parallel`. The user is away, or the work will run long → `haydn:autonomy`.
+- A stale-runs line at session start, or a `state` item in `doctor` (a branch or worktree git no longer has): `scripts/haydn runs prune --dry-run` lists what would be cancelled; `runs prune` without it is the operator's.
 - The user corrects you → `haydn:prevent`.
 - An [operator command](references/cli.md#operator-only-commands): never run it, answer it or pipe input into it. Show it once, say why, and wait.
 

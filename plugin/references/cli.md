@@ -18,7 +18,7 @@ Contents: [output size](#output-size) · [read-only facts](#read-only-facts) · 
 
 | Question | Command |
 | --- | --- |
-| Can this machine run haydn and the repository's verifiers? | `doctor [--repo PATH] [--store PATH]`; each item is `ok`, `warning` or `missing` with a `fix` |
+| Can this machine run haydn and the repository's verifiers? | `doctor [--repo PATH] [--store PATH]`; each item is `ok`, `warning` or `missing` with a `fix`; `state` items name runs, assignments and nodes whose branch or worktree git no longer has |
 | Which rules, verifiers, and instruction sources apply to a tree? | `discover --repo . --policy-ref REF [--scope PATH]... [--intent TERM] [--instruction-source PATH]...` |
 | Where does this project's policy, environment and notes live? Never in the repository: the command prints the project's Haydn home and creates it | `home [--repo PATH] [--json]`; write `policy.toml`, `Containerfile`, `environment.toml` and check scripts there |
 | What has been written down about this code, and is it still current? | `notes --repo . [--ref REF] [--query WORDS] [--path PATH]` |
@@ -142,7 +142,7 @@ A root policy may require provider approvals before delivery with `[delivery.ext
 
 `propose-restriction` records an advisory proposal; see [coordinator requests](coordinator.md#propose-a-restriction). It never changes the run's policy.
 
-`runs list` reports the next step for each run, or `transferred` when another store owns it. Use it to find a run the user names, not to choose one for them. `request show` recovers a lost response by its request ID. Every request input must be strict JSON: no duplicate or unknown members, no trailing data, valid UTF-8, and integers only up to 9007199254740991.
+`runs list` reports the next step for each run, `transferred` when another store owns it, or `cancelled` once `runs prune` cancelled it; a cancelled run stays readable and takes no more work. Use it to find a run the user names, not to choose one for them. `request show` recovers a lost response by its request ID. Every request input must be strict JSON: no duplicate or unknown members, no trailing data, valid UTF-8, and integers only up to 9007199254740991.
 
 `savepoint` refuses a tree with uncommitted changes (make the `wip:` commit with git first), stores each `--keep` file by digest in Haydn's home, records the resume point and reads it back from the store alone; it fails when a kept file or the next action is missing, and never pushes or opens a pull request. In an unattended run it needs the user's words from a later turn (`--quote-last-user-turn`). `continue` prints the latest one as `resume.savepoint`.
 
@@ -212,6 +212,7 @@ This is the full list. Every command here but `artifact prune` asks for confirma
 | Put every drafted reply to the user in one confirmation and record a verdict on each (approved, or rejected and kept as a draft), each by its own text | `external approve-group --run RUN_UUID` |
 | Hand a run to another store | `transfer export --run RUN_UUID --to-store STORE_ID --to NEW_PATH` |
 | Take a run handed to this store | `transfer import --from BUNDLE_PATH` |
+| Cancel this repository's runs idle for `--days` (default 14) that are early or lost their branch; nothing is deleted. `--dry-run` only lists them and is yours to run | `runs prune [--store PATH] [--days N] [--dry-run]` |
 | Close a settled run and clean up its containers | `run archive --run RUN_UUID [--container-client PATH --container-socket PATH]` |
 | Reclaim payloads and request records past their retention | `artifact prune [--store PATH]` |
 
