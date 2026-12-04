@@ -242,7 +242,7 @@ python3 scripts/validate-packages.py          # core boundary, plugin source, bu
 python3 evals/routing.py                      # each request ranks its own skill
 python3 evals/behavior.py                     # real sessions graded from tool calls; spends tokens
 python3 evals/usage.py --since 14d            # how your own agent sessions used Haydn
-for suite in conformance discovery scope_revisions usage_report report_gates skill_packages triggers host_shims work_kinds arena; do
+for suite in conformance discovery scope_revisions usage_report report_gates skill_packages triggers host_shims work_kinds arena levers; do
   HAYDN_TEST_BINARY=dist/claude/haydn/libexec/haydn PYTHONPATH=tests python3 tests/$suite.py
 done
 ```
