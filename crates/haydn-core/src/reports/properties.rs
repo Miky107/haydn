@@ -210,7 +210,7 @@ fn metrics_of(text: &str) -> Result<BTreeMap<String, Status>> {
                 .into_iter()
                 .flat_map(|scores| scores.values().filter_map(Value::as_f64))
                 .collect();
-            let status = if scores.iter().any(|score| *score == 1.0) {
+            let status = if scores.contains(&1.0) {
                 Status::Broken
             } else if !scores.is_empty() && scores.iter().all(|score| *score == 0.0) {
                 Status::Held

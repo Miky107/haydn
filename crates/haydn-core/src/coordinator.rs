@@ -34,6 +34,7 @@ mod policy;
 mod porcelain;
 pub mod ports;
 mod preview;
+mod properties;
 mod publish;
 mod receipt;
 mod report_gate;
@@ -139,10 +140,10 @@ pub use playbook::{PlaybookUsed, use_playbook};
 use policy::{PolicyRevision, apply_policy_change, workflow_step};
 pub use policy::{WorkflowStep, revise_policy};
 pub use porcelain::{
-    CheckChoice, add_arena_criterion, add_criterion, assign, attempt_excerpt, current_run,
-    decide_arena, judge_arena, latest_observation, latest_run, open_arena, printed_evidence,
-    report, report_arena_arm, reserve_check, retire_assignment, run_baseline, start_run,
-    verified_trees, working_checkout,
+    CheckChoice, add_arena_criterion, add_criterion, assign, attempt_excerpt, bind_criterion,
+    current_run, decide_arena, judge_arena, latest_observation, latest_run, open_arena,
+    printed_evidence, report, report_arena_arm, reserve_check, retire_assignment, run_baseline,
+    start_run, verified_trees, working_checkout,
 };
 pub use preview::{PreviewReport, preview};
 pub use publish::{PublishDecision, admit_publication, revoke_publication};
@@ -1606,6 +1607,12 @@ fn submit(
                         proof,
                         existing_behavior,
                     )?,
+                    Input::BindCriterion {
+                        criterion_id,
+                        verifier,
+                    } => {
+                        properties::bind(context, tx.as_ref(), &mut run, &criterion_id, &verifier)?
+                    }
                     Input::SettleCriterion {
                         criterion_id,
                         settlement,

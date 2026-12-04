@@ -277,6 +277,12 @@ pub(super) enum Input {
         criterion_id: String,
         settlement: super::criteria::Settlement,
     },
+    /// Bind a counterexample criterion to the verifier that reproduces it
+    /// on the real code (ADR 0087).
+    BindCriterion {
+        criterion_id: String,
+        verifier: String,
+    },
     /// Compare a report verifier's receipt on a candidate with its receipt
     /// on the run's base tree and record the delta (ADR 0069).
     CompareReport {

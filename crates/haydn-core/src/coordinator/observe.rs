@@ -740,6 +740,26 @@ pub fn record_log(
             at_ms: now,
         },
     })?;
+    // A decision that names the property of a counterexample criterion
+    // waiting for one retires it (ADR 0087).
+    if let (Some(id), EntryKind::Decision) = (&run, entry.kind)
+        && let Some(mut state) = super::load_run(tx.as_ref(), id)?
+    {
+        let now = context.clock.now_ms();
+        let found = [super::properties::Decision {
+            text: entry.text.clone(),
+            because: entry.because.clone(),
+            at_ms: now,
+        }];
+        if super::properties::decide(&mut state, &found) > 0 {
+            record_run(
+                tx.as_ref(),
+                context.clock,
+                &mut state,
+                "counterexample_decided",
+            )?;
+        }
+    }
     tx.commit()?;
     Ok(Logged {
         recorded: true,

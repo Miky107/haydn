@@ -337,6 +337,18 @@ pub fn hint(reason: &str) -> &'static str {
         "lever_verdict_unclear" => {
             "The reviewer could not tell from the driver's evidence; make it capture what shows the end state, drive again and have it judged again."
         }
+        "property_broken" => {
+            "The lever's report says the property broke; its counterexample is a code criterion, so fix the code, bind a verifier that reproduces it, then run the lever again."
+        }
+        "property_unchecked" => {
+            "The lever's report does not say the property held: it was skipped, bounded or left out. Make the model check it, or have the operator adopt a policy that drops it after a logged decision."
+        }
+        "counterexample_unbound" => {
+            "Bind a verifier that runs on the real code and fails on the baseline with `haydn criterion bind --id ID --check VERIFIER`; the fix must turn it green."
+        }
+        "counterexample_model_only" => {
+            "The property holds again but only the lever's own files changed, so the code is not shown fixed; reproduce the counterexample on the code, or log `haydn log --kind decision` naming the property and why the model was wrong."
+        }
         "criterion_unattested" => {
             "A person must confirm it on this candidate with `criterion attest`."
         }

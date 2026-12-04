@@ -41,6 +41,15 @@ pub(super) struct LeverGate {
     /// The evidence the attempt printed, with the digests of its bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifacts: Vec<Printed>,
+    /// The digest of the covered code without the lever's own files.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub code: String,
+    /// What the lever's report said about each declared property (ADR 0087).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<super::properties::Observed>,
+    /// Why the report could not be read, when it could not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
 }
 
 pub(super) fn latest<'a>(run: &'a Run, verifier: &str, subject: &str) -> Option<&'a LeverGate> {
@@ -283,6 +292,7 @@ pub(super) fn record(
             bytes: bytes.len(),
         })
         .collect();
+    let (properties, unreadable) = super::properties::read(run, lever, verifier, attempt);
     let record = LeverGate {
         verifier: verifier.to_owned(),
         subject: subject.clone(),
@@ -292,6 +302,9 @@ pub(super) fn record(
         coverage: coverage.digest,
         files: coverage.files,
         artifacts,
+        code: coverage.code,
+        properties,
+        unreadable,
     };
     // A qualification the repository earned for this instrument, this
     // environment and these very bytes holds in this run too.
@@ -307,6 +320,10 @@ pub(super) fn record(
     {
         run.qualifications.push(earned);
     }
+    // Each broken property is a criterion that the code reproduces it; a
+    // decision already logged for a model fix retires its own.
+    let decisions = super::properties::decisions(&tx.run_events(&run.id)?);
+    super::properties::on_recorded(run, &record, context.clock.now_ms(), &decisions);
     run.lever_gates
         .retain(|gate| !(gate.verifier == verifier && gate.subject == subject));
     run.lever_gates.push(record);
@@ -336,6 +353,51 @@ pub struct Section {
     pub qualification: super::report_gate::Qualified,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feature: Option<FeatureSection>,
+    /// A formal lever's declared properties and what its report said (ADR 0087).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<PropertyLine>,
+    /// The properties the report left unchecked: unverified, never green.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_checked: Vec<String>,
+    /// Why the report could not be read, when it could not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
+    /// The chart the lever printed for the person who decides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chart: Option<ArtifactLine>,
+    /// The attempt whose evidence holds the chart and the counterexamples:
+    /// `haydn evidence --attempt ATTEMPT --to DIR` writes them out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence_of: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct PropertyLine {
+    pub name: String,
+    /// `held`, `broken` or `unchecked`.
+    pub status: &'static str,
+    /// The statement of the criterion about it, in the reader's words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub statement: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counterexample: Option<CounterexampleLine>,
+}
+
+#[derive(Serialize)]
+pub struct CounterexampleLine {
+    /// What the lever printed under `PROPERTY.counterexample`, kept by digest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<ArtifactLine>,
+    /// The criterion that the code reproduces it.
+    pub criterion: String,
+    /// `met`, or why it is unmet.
+    pub state: String,
+    /// The verifier bound to reproduce it on the code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bound_to: Option<String>,
+    /// The decision that retired it, when only the model changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -365,6 +427,56 @@ pub(super) fn section_of(run: &Run, verifier: &str, subject: &str) -> Option<Sec
     let lever = binding(run, verifier)?;
     let gate = latest(run, verifier, subject)?;
     let state = standing(run, gate);
+    let line = |printed: &Printed| ArtifactLine {
+        name: printed.name.clone(),
+        digest: printed.digest.clone(),
+        bytes: printed.bytes,
+    };
+    let properties: Vec<PropertyLine> = gate
+        .properties
+        .iter()
+        .map(|observed| {
+            let linked = super::criteria::about_property(run, verifier, &observed.name, subject);
+            let statement = linked
+                .iter()
+                .find(|linked| linked.counterexample.is_none())
+                .map(|linked| linked.statement.clone());
+            let counterexample = linked.iter().rev().find_map(|linked| {
+                let (digest, bound) = linked.counterexample.clone()?;
+                Some(CounterexampleLine {
+                    artifact: digest.and_then(|digest| {
+                        gate.artifacts
+                            .iter()
+                            .find(|printed| printed.digest == digest)
+                            .map(line)
+                    }),
+                    criterion: linked.id.clone(),
+                    state: linked.state.clone(),
+                    bound_to: bound,
+                    decided: linked.decided.clone(),
+                })
+            });
+            PropertyLine {
+                name: observed.name.clone(),
+                status: observed.status.as_str(),
+                statement,
+                counterexample,
+            }
+        })
+        .collect();
+    let not_checked = gate
+        .properties
+        .iter()
+        .filter(|observed| observed.status == crate::reports::properties::Status::Unchecked)
+        .map(|observed| observed.name.clone())
+        .collect();
+    let chart = lever
+        .chart
+        .as_ref()
+        .and_then(|name| gate.artifacts.iter().find(|printed| printed.name == *name))
+        .map(line);
+    let evidence_of = (chart.is_some() || properties.iter().any(|p| p.counterexample.is_some()))
+        .then(|| gate.attempt_id.clone());
     let feature = lever.judged().then(|| {
         let receipt = run
             .attempts
@@ -423,6 +535,11 @@ pub(super) fn section_of(run: &Run, verifier: &str, subject: &str) -> Option<Sec
             }),
         },
         feature,
+        properties,
+        not_checked,
+        unreadable: gate.unreadable.clone(),
+        chart,
+        evidence_of,
     })
 }
 
@@ -508,6 +625,72 @@ pub(super) fn report_text(run: &Run, subject: &str) -> String {
             }
         }
         out.push('\n');
+        properties_text(&mut out, &section);
     }
     out
+}
+
+/// A formal lever's properties beside the chart and the counterexamples,
+/// each linked to the evidence that holds it.
+fn properties_text(out: &mut String, section: &Section) {
+    use std::fmt::Write as _;
+    if let Some(reason) = &section.unreadable {
+        let _ = writeln!(
+            out,
+            "  report unreadable: {reason}; every property is unchecked"
+        );
+    }
+    for property in &section.properties {
+        let _ = write!(out, "  - {} {}", property.name, property.status);
+        if let Some(statement) = &property.statement {
+            let _ = write!(out, ": {statement}");
+        }
+        out.push('\n');
+        let Some(found) = &property.counterexample else {
+            continue;
+        };
+        let _ = write!(out, "    counterexample ");
+        match &found.artifact {
+            Some(artifact) => {
+                let _ = write!(
+                    out,
+                    "{} ({}, {} bytes)",
+                    artifact.name, artifact.digest, artifact.bytes
+                );
+            }
+            None => out.push_str("not printed by the lever"),
+        }
+        let _ = write!(
+            out,
+            "; code criterion {} is {}",
+            found.criterion, found.state
+        );
+        if let Some(by) = &found.bound_to {
+            let _ = write!(out, " (verifier {by})");
+        }
+        if let Some(decided) = &found.decided {
+            let _ = write!(out, "; decided: {decided}");
+        }
+        out.push('\n');
+    }
+    if let Some(chart) = &section.chart {
+        let _ = writeln!(
+            out,
+            "  chart {} ({}, {} bytes)",
+            chart.name, chart.digest, chart.bytes
+        );
+    }
+    if let Some(attempt) = &section.evidence_of {
+        let _ = writeln!(
+            out,
+            "  evidence: haydn evidence --attempt {attempt} --to DIR"
+        );
+    }
+    if !section.not_checked.is_empty() {
+        let _ = writeln!(
+            out,
+            "  not checked (unverified, not green): {}",
+            section.not_checked.join(", ")
+        );
+    }
 }

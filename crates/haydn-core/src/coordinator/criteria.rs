@@ -9,7 +9,7 @@ use crate::cases::CaseState;
 use crate::reports::Condition;
 
 /// The most criteria one run holds.
-const LIMIT: usize = 50;
+pub(super) const LIMIT: usize = 50;
 
 /// What shows a criterion is met.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -35,6 +35,28 @@ pub enum Proof {
     /// An interrogation proved a break; its repro, run on the candidate with
     /// the repro files in place, passes (ADR 0076). Only a verdict adds it.
     Repro { finding: String },
+    /// A declared property of a formal lever held on the candidate, in the
+    /// report the lever printed there (ADR 0087).
+    Property { verifier: String, property: String },
+    /// The code reproduces a counterexample the lever printed for a broken
+    /// property. Haydn creates it when the property breaks; the agent binds
+    /// it to a verifier that runs on the real code, which must fail before
+    /// the fix and pass after it.
+    Counterexample {
+        /// The lever whose property broke.
+        verifier: String,
+        property: String,
+        /// The digest of the counterexample the lever printed, when it did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
+        /// The digest of the code the lever covers when it broke: a model
+        /// fix leaves it as it was.
+        code: String,
+        created_ms: u64,
+        /// The verifier that runs on the code.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -46,18 +68,34 @@ pub(super) struct Criterion {
     /// The behavior already held before the change, so its check need not
     /// have failed in this run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    existing_behavior: bool,
+    pub(super) existing_behavior: bool,
     /// Candidates the operator attested.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) attested: Vec<String>,
     /// Why the operator dropped it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) dropped: Option<String>,
+    /// The decision that retires a counterexample criterion when only the
+    /// model changed (ADR 0087).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) decided: Option<super::properties::Decided>,
 }
 
 impl Criterion {
     pub(super) fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(super) fn counterexample(id: String, statement: String, proof: Proof) -> Self {
+        Self {
+            id,
+            statement,
+            proof,
+            existing_behavior: false,
+            attested: Vec::new(),
+            dropped: None,
+            decided: None,
+        }
     }
 }
 
@@ -154,6 +192,24 @@ pub(super) fn add(
             return Ok(reject("name who attests, in 1 to 100 characters"));
         }
         Proof::Attestation { .. } => {}
+        Proof::Counterexample { .. } => {
+            return Ok(reject(
+                "Haydn adds a counterexample criterion when a declared property breaks; bind a verifier to it with `haydn criterion bind`",
+            ));
+        }
+        Proof::Property { verifier, property } => {
+            let declared = run
+                .bindings
+                .iter()
+                .find(|binding| binding.id == *verifier)
+                .and_then(|binding| binding.lever.as_deref())
+                .is_some_and(|lever| lever.properties.contains(property));
+            if !declared {
+                return Ok(reject(format!(
+                    "{verifier} declares no property {property}: list it in `properties` of the formal lever in [[verifications]] of .haydn.toml"
+                )));
+            }
+        }
         Proof::Comparison { comparison } => {
             if !run
                 .performance
@@ -178,6 +234,7 @@ pub(super) fn add(
         existing_behavior,
         attested: Vec::new(),
         dropped: None,
+        decided: None,
     });
     record_run(tx, context.clock, run, "criterion_added")?;
     Ok(Disposition::CriterionRecorded {
@@ -206,6 +263,7 @@ pub(super) fn add_repro(
         existing_behavior: false,
         attested: Vec::new(),
         dropped: None,
+        decided: None,
     });
     Ok(())
 }
@@ -312,6 +370,11 @@ impl Criterion {
             } if !self.existing_behavior && self.dropped.is_none() => {
                 Some((verifier, case.as_deref()))
             }
+            Proof::Counterexample { by: Some(by), .. }
+                if self.dropped.is_none() && self.decided.is_none() =>
+            {
+                Some((by, None))
+            }
             _ => None,
         }
     }
@@ -411,6 +474,8 @@ pub(super) fn verifiers(run: &Run) -> Vec<&str> {
         .filter(|criterion| criterion.dropped.is_none())
         .filter_map(|criterion| match &criterion.proof {
             Proof::Check { verifier, .. } => Some(verifier.as_str()),
+            Proof::Counterexample { by, .. } => by.as_deref(),
+            Proof::Property { verifier, .. } => Some(verifier.as_str()),
             Proof::Attestation { .. } | Proof::Comparison { .. } | Proof::Repro { .. } => None,
         })
         .collect();
@@ -473,42 +538,136 @@ pub(super) fn shortfall(
                 .or_else(|| super::lever_gate::shortfall(run, verifier, subject))
         }
         Proof::Check { verifier, case, .. } => {
-            let case = case.as_deref();
-            let mut passed = run.attempts.iter().filter(|attempt| {
-                !attempt.probe
-                    && Some(attempt.subject.as_str()) == subject
-                    && (attempt.source == ".haydn.toml" || run.bindings.is_empty())
-                    && observed(attempt, verifier, case) == Some(true)
-            });
-            let Some(first) = passed.next() else {
-                return Some(UNVERIFIED);
-            };
-            if let Some(reason) = super::lever_gate::shortfall(run, verifier, subject) {
-                return Some(reason);
-            }
             // A refactor keeps behavior and a oneliner is too small to show a
             // defect: neither needs its check to have failed first.
-            if criterion.existing_behavior
+            let exempt = criterion.existing_behavior
                 || matches!(
                     run.kind,
                     Some(crate::kinds::WorkKind::Oneliner | crate::kinds::WorkKind::Refactor)
-                )
+                );
+            check_shortfall(run, verifier, case.as_deref(), subject, exempt)
+        }
+        Proof::Property { verifier, property } => {
+            super::properties::shortfall(run, verifier, property, subject)
+        }
+        Proof::Counterexample {
+            verifier,
+            property,
+            code,
+            by,
+            ..
+        } => {
+            // The code reproduces it: a verifier on the real code failed
+            // before and passes now. Nothing is exempt from failing first.
+            let code_reason = match by {
+                Some(by) => check_shortfall(run, by, None, subject, false),
+                None => Some(super::properties::UNBOUND),
+            };
+            if code_reason.is_some()
+                && super::properties::model_only(run, verifier, property, code, subject)
             {
-                return None;
+                // The property turned green and the code is as it was: the
+                // model was changed, and the code is not shown fixed.
+                return criterion
+                    .decided
+                    .is_none()
+                    .then_some(super::properties::MODEL_ONLY);
             }
-            // A check that never failed shows nothing about new behavior, and
-            // only the very same command counts as the same check.
-            let failed = std::iter::once(first).chain(passed).any(|green| {
-                run.attempts.iter().any(|red| {
-                    Some(red.subject.as_str()) != subject
-                        && !red.probe
-                        && red.binding == green.binding
-                        && observed(red, verifier, case) == Some(false)
-                })
-            });
-            (!failed).then_some(NEVER_FAILED)
+            code_reason
         }
     }
+}
+
+/// Why the check `verifier` does not yet prove a criterion on `subject`:
+/// no pass there, an unqualified lever, or, unless `exempt`, no failure of
+/// the very same command on another tree.
+fn check_shortfall(
+    run: &Run,
+    verifier: &str,
+    case: Option<&str>,
+    subject: Option<&str>,
+    exempt: bool,
+) -> Option<&'static str> {
+    let mut passed = run.attempts.iter().filter(|attempt| {
+        !attempt.probe
+            && Some(attempt.subject.as_str()) == subject
+            && (attempt.source == ".haydn.toml" || run.bindings.is_empty())
+            && observed(attempt, verifier, case) == Some(true)
+    });
+    let Some(first) = passed.next() else {
+        return Some(UNVERIFIED);
+    };
+    if let Some(reason) = super::lever_gate::shortfall(run, verifier, subject) {
+        return Some(reason);
+    }
+    if exempt {
+        return None;
+    }
+    // A check that never failed shows nothing about new behavior, and
+    // only the very same command counts as the same check.
+    let failed = std::iter::once(first).chain(passed).any(|green| {
+        run.attempts.iter().any(|red| {
+            Some(red.subject.as_str()) != subject
+                && !red.probe
+                && red.binding == green.binding
+                && observed(red, verifier, case) == Some(false)
+        })
+    });
+    (!failed).then_some(NEVER_FAILED)
+}
+
+/// A criterion about one property of a formal lever, as the lever section
+/// and `haydn report` show it.
+pub(super) struct Linked {
+    pub id: String,
+    pub statement: String,
+    /// `met`, or why it is unmet on the candidate.
+    pub state: String,
+    /// For a counterexample criterion: the digest it reproduces, when the
+    /// lever printed one, and the verifier bound to it.
+    pub counterexample: Option<(Option<String>, Option<String>)>,
+    /// The words of the decision that retired it.
+    pub decided: Option<String>,
+}
+
+pub(super) fn about_property(
+    run: &Run,
+    verifier: &str,
+    property: &str,
+    subject: &str,
+) -> Vec<Linked> {
+    run.criteria
+        .iter()
+        .filter(|criterion| criterion.dropped.is_none())
+        .filter_map(|criterion| {
+            let counterexample = match &criterion.proof {
+                Proof::Property {
+                    verifier: lever,
+                    property: name,
+                } if lever == verifier && name == property => None,
+                Proof::Counterexample {
+                    verifier: lever,
+                    property: name,
+                    digest,
+                    by,
+                    ..
+                } if lever == verifier && name == property => Some((digest.clone(), by.clone())),
+                _ => return None,
+            };
+            Some(Linked {
+                id: criterion.id.clone(),
+                statement: criterion.statement.clone(),
+                state: shortfall(run, criterion, Some(subject))
+                    .unwrap_or("met")
+                    .to_owned(),
+                counterexample,
+                decided: criterion
+                    .decided
+                    .as_ref()
+                    .map(|decided| decided.text.clone()),
+            })
+        })
+        .collect()
 }
 
 /// The id and statement of every criterion the operator has not dropped.

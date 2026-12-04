@@ -325,6 +325,24 @@ pub fn add_criterion(
     )
 }
 
+/// Bind a counterexample criterion to the verifier that reproduces it on
+/// the real code (ADR 0087).
+pub fn bind_criterion(
+    context: RunContext<'_>,
+    run_id: &str,
+    criterion_id: String,
+    verifier: String,
+) -> Result<Response> {
+    submit_now(
+        context,
+        run_id,
+        Input::BindCriterion {
+            criterion_id,
+            verifier,
+        },
+    )
+}
+
 /// Reserve `check` on `subject`, reusing an unsettled attempt for the same
 /// check and tree, and retiring an unlaunched one for anything else.
 pub fn reserve_check(
