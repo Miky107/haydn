@@ -120,7 +120,9 @@
   "continue where we left off",
   "resume the run",
   "has an earlier run already tried this",
-  "what was the earlier decision on this"
+  "what was the earlier decision on this",
+  "catch me up on this project",
+  "where did I leave off"
  ],
  "parallel": [
   "work these three tickets in parallel",

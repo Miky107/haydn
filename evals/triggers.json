@@ -561,7 +561,11 @@
    "check the notes about this module first",
    "pick up the work from yesterday",
    "is there a known trap in this area",
-   "what did we learn last time about the importer"
+   "what did we learn last time about the importer",
+   "catch me up on this project",
+   "where did I leave off",
+   "what have I been working on",
+   "catch me up on what happened with the importer this week"
   ],
   "should_not": [
    "recall the plot of Hamlet",
@@ -572,7 +576,10 @@
    "retoma el trabajo donde lo dejamos con haydn",
    "write a haiku about autumn",
    "what time zone is Tokyo in",
-   "summarize this paragraph"
+   "summarize this paragraph",
+   "catch me up on today's news",
+   "where did I leave my keys",
+   "what have I been eating this week"
   ]
  },
  "parallel": {
