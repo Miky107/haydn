@@ -131,6 +131,41 @@ class StateHygieneTests(unittest.TestCase):
         self.assertIn(str(wt), found["run-worktree"]["detail"])
         self.assertTrue(all(item["state"] == "warning" for item in found.values()))
 
+    def graph(self, run, *argv):
+        done = self.fixture.cli("graph", *argv[:1], "--store", self.fixture.store, "--run", run,
+                                *argv[1:], env=self.env)
+        return json.loads(done.stdout)
+
+    def test_a_fired_node_whose_worktree_is_gone_is_reported_from_its_lease(self):
+        wt = self.worktree("node-wt", "task/node")
+        run = self.start("task/n")
+        self.fixture.git("switch", "-q", "main")
+        self.graph(run, "add", "--kind", "research", "--estimate", "1", "--id", "n1", "look")
+        self.graph(run, "fire", "n1", "--agent", "a1", "--worktree", str(wt))
+        self.assertEqual(self.doctor(), [])
+        self.fixture.git("worktree", "remove", "--force", str(wt))
+        found = {item["name"]: item for item in self.doctor()}
+        self.assertEqual(set(found), {"node-worktree"}, found)
+        self.assertIn("n1", found["node-worktree"]["detail"])
+        self.assertIn(str(wt), found["node-worktree"]["detail"])
+
+    def test_a_bundle_held_by_no_node_or_arena_entry_is_reported(self):
+        run = self.start("task/b")
+        self.fixture.git("switch", "-q", "main")
+        self.graph(run, "add", "--kind", "research", "--estimate", "1", "--id", "n1", "look")
+        self.graph(run, "retire", "n1", "wrong premise")
+        self.assertEqual(self.doctor(), [])
+        # A bundle whose node the run does not have, as one kept before its entry went.
+        with sqlite3.connect(self.fixture.store) as database:
+            state = json.loads(database.execute("SELECT state FROM runs WHERE id=?", (run,)).fetchone()[0])
+            state["bundles"] = [{
+                "subject": "node:ghost", "digest": "d", "size": 1, "base": "b", "head": "h",
+                "reason": "r", "created_ms": 1}]
+            database.execute("UPDATE runs SET state=? WHERE id=?", (json.dumps(state), run))
+        found = {item["name"]: item for item in self.doctor()}
+        self.assertEqual(set(found), {"bundle"}, found)
+        self.assertIn("node:ghost", found["bundle"]["detail"])
+
     def stale_runs(self):
         """Two runs that qualify at NOW + 20 days and two that do not."""
         idle = self.start("task/idle")

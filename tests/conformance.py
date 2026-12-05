@@ -1316,7 +1316,7 @@ exit "$failed"
             self.assertIn("store upgrade", refused.stderr)
 
             upgraded = json.loads(store("upgrade").stdout)
-            self.assertEqual((upgraded["from_format"], upgraded["to_format"]), (1, 19))
+            self.assertEqual((upgraded["from_format"], upgraded["to_format"]), (1, 20))
             self.assertEqual(upgraded["records"], {"runs": 2, "requests": 6, "events": 6})
             self.assertEqual(inspect(fixture.store), before)
             status = json.loads(store("status").stdout)

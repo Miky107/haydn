@@ -2363,7 +2363,7 @@ mod tests {
         upgrade_with(&path, &MIGRATIONS[..17])?;
         assert_eq!(status(&path)?.format, Some(18));
         let upgraded = upgrade(&path)?;
-        assert_eq!((upgraded.from_format, upgraded.to_format), (18, 19));
+        assert_eq!((upgraded.from_format, upgraded.to_format), (18, FORMAT));
         assert_eq!(status(&path)?.format, Some(FORMAT));
         Ok(())
     }

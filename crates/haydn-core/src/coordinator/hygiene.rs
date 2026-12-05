@@ -27,16 +27,44 @@ pub(super) fn refuse_cancelled(run: &Run, event: &str) -> Result<()> {
     Ok(())
 }
 
-/// Bridge: graph nodes that hold a worktree of their own, as (node, path).
-/// Nodes record no worktree yet; the leases work fills this in one place.
-fn node_worktrees(_run: &Run) -> Vec<(String, std::path::PathBuf)> {
-    Vec::new()
+/// The graph nodes whose owner said which worktree it works in, as (node,
+/// path): the lease a fired node holds records it (ADR 0097).
+fn node_worktrees(run: &Run) -> Vec<(String, std::path::PathBuf)> {
+    run.graph
+        .iter()
+        .filter_map(|node| match &node.progress {
+            crate::graph::Progress::Fired {
+                lease: Some(lease), ..
+            } => Some((
+                node.id.clone(),
+                std::path::PathBuf::from(lease.worktree.as_ref()?),
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
-/// Bridge: bundles held by neither a node nor an arena entry. Bundles are
-/// not in the run yet; the quality-extended work fills this in one place.
-fn unattached_bundles(_run: &Run) -> Vec<String> {
-    Vec::new()
+/// The bundles of rejected attempts that no graph node, assignment or arena
+/// arm of the run holds (ADR 0099).
+fn unattached_bundles(run: &Run) -> Vec<String> {
+    run.bundles
+        .iter()
+        .filter(|bundle| {
+            let held = match bundle.subject.split_once(':') {
+                Some(("node", id)) => run.graph.iter().any(|node| node.id == id),
+                Some(("assignment", id)) => run.assignments.iter().any(|item| item.id == id),
+                Some(("arm", arm)) => run.arenas.iter().any(|arena| {
+                    arena
+                        .arms
+                        .iter()
+                        .any(|held| format!("{}/{}", arena.experiment_id, held.id) == arm)
+                }),
+                _ => false,
+            };
+            !held
+        })
+        .map(|bundle| bundle.subject.clone())
+        .collect()
 }
 
 /// The footprints of this repository's open runs: neither archived,

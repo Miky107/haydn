@@ -563,10 +563,10 @@ class HookTests(GraphCase):
 
 
 class StoreTests(GraphCase):
-    def test_the_store_is_format_19(self):
+    def test_the_store_is_format_20(self):
         self.open_run()
         status = json.loads(self.fixture.cli("store", "status", "--store", self.fixture.store).stdout)
-        self.assertEqual((status["format"], status["current_format"]), (19, 19), status)
+        self.assertEqual((status["format"], status["current_format"]), (20, 20), status)
 
 
 if __name__ == "__main__":
