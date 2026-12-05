@@ -487,7 +487,10 @@ class AutomaticTests(ContinuityCase):
         result = self.fixture.cli(
             "continue", "--store", self.fixture.store, "--run", run,
             "--request-id", str(uuid.uuid4()), "--max-transitions", "10", env=self.env)
-        self.assertIn(".haydn/Containerfile", result.stderr)
+        # The one place the environment is written is the Haydn home, named by its path.
+        self.assertIn(str(self.fixture.home()), result.stderr)
+        self.assertIn("Containerfile", result.stderr)
+        self.assertNotIn(".haydn/Containerfile", result.stderr)
         self.assertEqual(self.status(run)["current_attempt"]["disposition"], "reserved")
 
     def test_a_declared_time_limit_stops_a_run_that_exceeds_it(self):

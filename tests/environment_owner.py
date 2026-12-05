@@ -14,6 +14,7 @@ import subprocess
 import unittest
 import uuid
 
+from conformance import docker_argv, request
 from continuity import ContinuityCase
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -115,6 +116,86 @@ class EnvironmentOwner(ContinuityCase):
         self.assertEqual(offenders, [])
         skill = (ROOT / "plugin/skills/environment/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("scripts/haydn home", skill)
+
+
+@unittest.skipUnless(os.environ.get("HAYDN_TEST_RUNNER"), "requires a local Docker runner")
+class BaseFollowsTheHome(ContinuityCase):
+    """A run's base is measured in the environment its candidates are (owner decision).
+
+    The base moves to the home's environment when that changed, so a comparison never mixes
+    environments and old receipts of the base stop counting; other home edits leave it alone.
+    """
+
+    def containerfile(self, label):
+        return f"FROM haydn-test-base:local\nLABEL version={label}\n"
+
+    def setUp(self):
+        super().setUp()
+        runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
+        image = dict(zip(runner[::2], runner[1::2]))["--runner-image"]
+        # A local tag, so the build needs no registry.
+        subprocess.check_call([*docker_argv(runner), "tag", image, "haydn-test-base:local"])
+        self.configure("")
+        self.commit()
+        self.branch("task/env")
+        self.fixture.write_home("Containerfile", self.containerfile(1))
+        self.fixture.adopt_home()
+        self.run_id = self.open()
+
+    def inspect(self):
+        return self.fixture.request(request("inspect", run_id=self.run_id))
+
+    def file(self, tree, name):
+        return self.fixture.git("cat-file", "blob", f"{tree}:{name}")
+
+    def check(self, *argv):
+        return self.fixture.cli(
+            "check", "--store", self.fixture.store, "--run", self.run_id, "unit", *argv,
+            check=False, env=self.env)
+
+    def test_the_base_and_a_candidate_are_both_checked_in_the_new_environment(self):
+        # The base is measured in the environment the run began with.
+        old_base = self.inspect()["baseline"]
+        self.assertEqual(json.loads(self.check("--subject", old_base).stdout)["attempt"]["state"],
+                         "finished")
+        before = self.inspect()["attempts"][-1]["environment"]["definition"]
+        # The home's environment changes mid-run.
+        self.fixture.write_home("Containerfile", self.containerfile(2))
+        (self.fixture.repo / "feature.txt").write_text("the change\n")
+        candidate = self.check()
+        self.assertIn("measures the run's base again", candidate.stderr)
+        base = self.inspect()["baseline"]
+        self.assertNotEqual(base, old_base, "the base did not follow the home's environment")
+        measured = self.check("--subject", base)
+        for done in (candidate, measured):
+            self.assertNotIn("environment_cause", done.stdout)
+            self.assertEqual(json.loads(done.stdout)["attempt"]["outcome"], "command_succeeded")
+        attempts = self.inspect()["attempts"]
+        candidate_attempt, base_attempt = attempts[-2], attempts[-1]
+        self.assertEqual(base_attempt["subject"], base)
+        self.assertNotEqual(candidate_attempt["subject"], base)
+        # Both ran in the new identity, and the old receipt is of the old one.
+        self.assertEqual(
+            candidate_attempt["environment"]["definition"],
+            base_attempt["environment"]["definition"])
+        self.assertNotEqual(base_attempt["environment"]["definition"], before)
+        self.assertIn("version=2", self.file(base_attempt["subject"], ".haydn/Containerfile"))
+        self.assertEqual(
+            self.file(base_attempt["subject"], ".haydn/home"),
+            self.file(candidate_attempt["subject"], ".haydn/home"))
+        # The base moving to the new environment is no change of the delivery target.
+        previewed = self.fixture.request(request(
+            "inspect", run_id=self.run_id, delivery_subject=candidate_attempt["subject"]))
+        self.assertNotIn("target", {b["requirement"] for b in previewed["evidence"]["blockers"]})
+
+    def test_it_is_said_once_and_a_home_edit_that_is_no_environment_leaves_the_base(self):
+        self.fixture.write_home("Containerfile", self.containerfile(2))
+        self.assertIn("measures the run's base again", self.check().stderr)
+        moved = self.inspect()["baseline"]
+        self.assertNotIn("measures the run's base again", self.check().stderr)
+        self.fixture.write_home("levers/note.txt", "not the environment\n")
+        self.assertNotIn("measures the run's base again", self.check().stderr)
+        self.assertEqual(self.inspect()["baseline"], moved)
 
 
 if __name__ == "__main__":

@@ -161,6 +161,7 @@ pub use honest_gate::{
 };
 pub use hook::{HookEvent, HookVerdict, bound_request, hook, unreadable_hooks};
 pub use hygiene::{PruneReport, footprints, prune_runs};
+pub use porcelain::BaseRehomed;
 
 /// Cancel the runs of `cwd`'s repository whose branch no longer exists, and
 /// say so to the agent. Nothing is deleted; `None` when there was none.
@@ -197,9 +198,9 @@ pub use policy::{WorkflowStep, revise_policy};
 pub use porcelain::{
     CheckChoice, add_arena_criterion, add_criterion, assign, attempt_excerpt, bind_criterion,
     current_run, decide_arena, judge_arena, judge_pairwise, judo_outcome, judo_packet,
-    latest_observation, latest_run, open_arena, printed_evidence, report, report_arena_arm,
-    reserve_check, retire_assignment, ruling_locator, run_baseline, start_run, verified_trees,
-    working_checkout,
+    latest_observation, latest_run, open_arena, printed_evidence, rehome_base, report,
+    report_arena_arm, reserve_check, retire_assignment, ruling_locator, run_baseline, start_run,
+    verified_trees, working_checkout,
 };
 pub use preview::{PreviewReport, preview};
 pub use publish::{PublishDecision, admit_publication, revoke_publication};

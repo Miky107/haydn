@@ -113,6 +113,47 @@ pub enum Moved {
     Refused(&'static str),
 }
 
+/// The digest a file is named by when a user is asked to approve it.
+pub fn digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
+/// What importing one policy file does, for the one who approves it.
+pub fn policy_changes(target: &str, bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let Ok(table) = text.parse::<toml::Table>() else {
+        return "adds a file the gates run or read".to_owned();
+    };
+    let verifiers: Vec<&str> = table
+        .get("verifications")
+        .and_then(toml::Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| item.get("id").and_then(toml::Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    let delivery = table.get("delivery").and_then(toml::Value::as_table);
+    let mut parts = vec![format!("adds {target}")];
+    if !verifiers.is_empty() {
+        parts.push(format!("declares the checks {}", verifiers.join(", ")));
+    }
+    if let Some(delivery) = delivery {
+        if let Some(target_ref) = delivery.get("target_ref").and_then(toml::Value::as_str) {
+            parts.push(format!("delivers to {target_ref}"));
+        }
+        if let Some(required) = delivery
+            .get("required_verifiers")
+            .and_then(toml::Value::as_array)
+        {
+            let names: Vec<&str> = required.iter().filter_map(toml::Value::as_str).collect();
+            parts.push(format!("requires {}", names.join(", ")));
+        }
+    }
+    parts.join("; ")
+}
+
 /// Where a legacy repository file goes in the home.
 pub fn moved(legacy: &str) -> Moved {
     if legacy == SNAPSHOT_POLICY {

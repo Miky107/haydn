@@ -458,7 +458,11 @@ pub(super) fn delivery_evidence(
     };
     match evidence.observed_target_tree.as_deref() {
         None => evidence.block("target", "target_unavailable"),
-        Some(tree) if tree != run.baseline => evidence.block("target", "target_changed"),
+        // The base may have moved to the current home's environment: it is the
+        // same project, so the target has not changed.
+        Some(tree) if !repository.same_project(tree, &run.baseline)? => {
+            evidence.block("target", "target_changed");
+        }
         Some(_) => {}
     }
     match evidence.observed_policy_tree.as_deref() {

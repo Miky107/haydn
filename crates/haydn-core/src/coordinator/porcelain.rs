@@ -347,6 +347,67 @@ pub fn run_baseline(context: RunContext<'_>, run_id: &str) -> Result<String> {
     Ok(run.baseline)
 }
 
+/// What `rehome_base` says when it moved the base.
+#[derive(Serialize)]
+pub struct BaseRehomed {
+    pub from: String,
+    pub to: String,
+    pub message: String,
+}
+
+/// The definition of the environment `tree` defines: what an attempt records.
+fn definition_of(repository: &dyn RepositoryView, policy_tree: &str, tree: &str) -> Option<String> {
+    crate::environment::environment(repository, policy_tree, tree)
+        .ok()
+        .flatten()
+        .map(|defined| defined.definition)
+}
+
+/// Make the run's base be measured in the home environment the candidate is:
+/// `rehomed` is the base's project composed with the home as it stands now.
+/// When its environment differs from the one the base carries, the base
+/// becomes it, so the receipts measured in the old one stop counting and
+/// the next check of the base runs again; a base and a candidate are never
+/// compared across environments. Returns what moved, once.
+pub fn rehome_base(
+    context: RunContext<'_>,
+    run_id: &str,
+    rehomed: &str,
+) -> Result<Option<BaseRehomed>> {
+    let (repository, run) = {
+        let records = context.store.read()?;
+        let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+        (repository_for_run(context.repositories, &run)?, run)
+    };
+    if run.cancelled.is_some() || rehomed == run.baseline {
+        return Ok(None);
+    }
+    let was = definition_of(repository.as_ref(), &run.policy_tree, &run.baseline);
+    let now = definition_of(repository.as_ref(), &run.policy_tree, rehomed);
+    if was == now || !repository.same_project(&run.baseline, rehomed)? {
+        return Ok(None);
+    }
+    let tx = context.store.begin()?;
+    let mut run = load_run(tx.as_ref(), run_id)?.ok_or("run disappeared")?;
+    let from = std::mem::replace(&mut run.baseline, rehomed.to_owned());
+    record_run(tx.as_ref(), context.clock, &mut run, "base_rehomed")?;
+    tx.commit()?;
+    Ok(Some(BaseRehomed {
+        message: format!(
+            "the home's environment changed ({} to {}), so Haydn measures the run's base again in it: its receipts from the old one no longer count for comparisons",
+            was.as_deref().map_or("none", short_digest),
+            now.as_deref().map_or("none", short_digest),
+        ),
+        from,
+        to: rehomed.to_owned(),
+    }))
+}
+
+fn short_digest(digest: &str) -> &str {
+    let digest = digest.strip_prefix("sha256:").unwrap_or(digest);
+    &digest[..digest.len().min(12)]
+}
+
 /// The checkout of `run`'s repository that holds `directory`, whose working
 /// copy a check there is about; the run's own checkout otherwise.
 pub fn working_checkout(

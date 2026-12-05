@@ -133,8 +133,13 @@ pub fn revise_policy(
         .iter()
         .map(|conflict| &conflict.verifier)
         .collect();
+    let files = adopted_files(
+        repository_for_run(context.repositories, &run)?.as_ref(),
+        &run.policy_tree,
+        &policy_tree,
+    )?;
     let presentation = format!(
-        "Confirm policy revision for the selected run.\nRepository: {:?}\nRun: {}\nRevision: {}\nScope: {:?}\nCurrent policy tree: {}\nRequested policy tree: {} ({:?})\nReason: {:?}\nAdded verifiers: {:?}\nRemoved verifiers: {:?}\nRemoved properties: {:?}\nChanged verifiers: {:?}\nVerifiers pending a policy conflict: {:?}\nRetiring attempts: {:?}\nAttempts to reconcile: {:?}",
+        "Confirm policy revision for the selected run.\nRepository: {:?}\nRun: {}\nRevision: {}\nScope: {:?}\nCurrent policy tree: {}\nRequested policy tree: {} ({:?})\nReason: {:?}\nPolicy and environment files adopted: {}\nAdded verifiers: {:?}\nRemoved verifiers: {:?}\nRemoved properties: {:?}\nChanged verifiers: {:?}\nVerifiers pending a policy conflict: {:?}\nRetiring attempts: {:?}\nAttempts to reconcile: {:?}",
         run.repository,
         run.id,
         revision,
@@ -143,6 +148,7 @@ pub fn revise_policy(
         policy_tree,
         policy_ref,
         reason,
+        files,
         change.added_verifiers,
         change.removed_verifiers,
         removed_properties,
@@ -156,6 +162,61 @@ pub fn revise_policy(
     }
     drop(conn);
     dispatch(context, request, None, true)
+}
+
+/// Whether a path of a policy tree is a policy or an environment file: what
+/// adopting the tree puts in force.
+fn is_adopted_file(path: &str) -> bool {
+    path != crate::home::MARKER
+        && (path == ".haydn.toml"
+            || path.ends_with("/.haydn.toml")
+            || crate::environment::owns(std::path::Path::new(path)))
+}
+
+/// Every policy and environment file that differs between two policy trees,
+/// as `added|changed|removed PATH (sha256:DIGEST)`, so the one who approves
+/// the revision sees what it puts in force. Nothing differing is "none".
+fn adopted_files(
+    repository: &dyn crate::repository::RepositoryView,
+    from: &str,
+    to: &str,
+) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let read = |tree: &str| -> Result<std::collections::BTreeMap<String, (String, String)>> {
+        let mut found = std::collections::BTreeMap::new();
+        for entry in repository.entries(tree)? {
+            if entry.is_regular() && is_adopted_file(&entry.path) {
+                // A file too large to read is named by its object identity.
+                let digest = match repository.blob(&entry.object, 1024 * 1024) {
+                    Ok(bytes) => format!("sha256:{:x}", Sha256::digest(&bytes)),
+                    Err(_) => format!("git:{}", entry.object),
+                };
+                found.insert(entry.path, (entry.object, digest));
+            }
+        }
+        Ok(found)
+    };
+    let (old, new) = (read(from)?, read(to)?);
+    let mut lines = Vec::new();
+    for (path, (_, digest)) in &new {
+        match old.get(path) {
+            None => lines.push(format!("added {path} ({digest})")),
+            Some((_, was)) if was != digest => {
+                lines.push(format!("changed {path} ({digest}, was {was})"));
+            }
+            Some(_) => {}
+        }
+    }
+    for (path, (_, digest)) in &old {
+        if !new.contains_key(path) {
+            lines.push(format!("removed {path} (was {digest})"));
+        }
+    }
+    Ok(if lines.is_empty() {
+        "none".to_owned()
+    } else {
+        lines.join("; ")
+    })
 }
 
 fn plan_policy_change(

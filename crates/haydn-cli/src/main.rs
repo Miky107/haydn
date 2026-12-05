@@ -3642,6 +3642,10 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
             },
         );
     }
+    // The base is measured in the environment the candidate is, before the
+    // comparison asks whether it has a receipt.
+    let checkout = coordinator::working_checkout(context, &run, &std::env::current_dir()?)?;
+    rehome_base(&records, &git::Repository::open(&checkout)?, &run)?;
     // A verifier that declares a report is compared with its own receipt on
     // the run's base tree, which `check` obtains when the run has none.
     let compare = !documented && !probe && coordinator::declares_report(context, &run, &verifier)?;
@@ -4114,6 +4118,25 @@ fn check_choice(
 }
 
 /// Reserve one check on `subject`, take its steps and wait for its result.
+/// Measure the run's base in the home's environment as it is now, saying so
+/// once when that moved it. Returns the run's base tree.
+fn rehome_base(
+    records: &SqliteRunStore,
+    repository: &git::Repository,
+    run: &str,
+) -> Result<String> {
+    let context = run_context(records)?;
+    let base = coordinator::run_baseline(context, run)?;
+    let rehomed = repository.with_working_home(&base)?;
+    match coordinator::rehome_base(context, run, &rehomed)? {
+        Some(moved) => {
+            eprintln!("haydn: {}", moved.message);
+            Ok(moved.to)
+        }
+        None => Ok(base),
+    }
+}
+
 fn check_once(
     records: &SqliteRunStore,
     store: Option<&Path>,
@@ -4125,12 +4148,13 @@ fn check_once(
     let context = run_context(records)?;
     // Every check of a run is made in one environment: the home's as it is
     // now, whatever tree the check is about (the working copy, a seeded
-    // fault). The run's base keeps the tree the run recorded: receipts and
-    // comparisons find it by that identity, and `status` shows when the
-    // environment it was checked in differs.
+    // fault). The run's base is measured in it too: it moves there when the
+    // home's environment changed, and stays the tree the run recorded
+    // otherwise, so its receipts and comparisons keep finding it.
     let checkout = coordinator::working_checkout(context, run, &std::env::current_dir()?)?;
     let repository = git::Repository::open(&checkout)?;
-    let subject = &if repository.tree(subject)? == coordinator::run_baseline(context, run)? {
+    let base = rehome_base(records, &repository, run)?;
+    let subject = &if repository.tree(subject)? == base {
         subject.to_owned()
     } else {
         repository.with_working_home(subject)?
@@ -5660,7 +5684,17 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Operator { action } => home::operator(action),
         Command::Home { action, repo, json } => match action {
-            Some(home::HomeAction::Import { repo }) => home::import(&repo),
+            Some(home::HomeAction::Import { repo }) => {
+                // The user confirms at a terminal or, with none, in the chat.
+                let store = run_store(None)?;
+                authority::authorized_at(
+                    &store,
+                    clock()?,
+                    None,
+                    git::project_working_tree,
+                    |operator| home::import(&repo, operator),
+                )
+            }
             Some(home::HomeAction::Tree { repo, reference }) => home::tree(&repo, &reference),
             None => home::show(&repo, json),
         },
@@ -6365,6 +6399,9 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(adopted) = home::adopt_legacy(&here) {
                 eprintln!("haydn: {adopted}");
             }
+            if let Some(asked) = home::request_policy(&records, clock()?, Some(&run), &here) {
+                eprintln!("haydn: {asked}");
+            }
             let advanced = advance(
                 &records,
                 store.as_deref(),
@@ -6509,8 +6546,17 @@ fn run(cli: Cli) -> Result<()> {
             )?)
         }
         Command::Check(check) => {
-            if let Some(adopted) = home::adopt_legacy(&std::env::current_dir()?) {
+            let here = std::env::current_dir()?;
+            if let Some(adopted) = home::adopt_legacy(&here) {
                 eprintln!("haydn: {adopted}");
+            }
+            if let Some(asked) = home::request_policy(
+                &run_store(check.store.clone())?,
+                clock()?,
+                check.run.as_deref(),
+                &here,
+            ) {
+                eprintln!("haydn: {asked}");
             }
             let store = check.store.clone();
             let checked = run_check(check)?;
@@ -8801,7 +8847,7 @@ fn hook(
     // Only a starting session imports the repository's legacy files: every
     // other event is on the hot path and costs no extra git process.
     let adopted = (event == haydn_core::hooks::HookPoint::SessionStart)
-        .then(|| home::adopt_legacy(&resolved(&cwd)))
+        .then(|| home::legacy_advice(&resolved(&cwd)))
         .flatten();
     let verdict = match (adopted, verdict) {
         (Some(adopted), coordinator::HookVerdict::Allow) => {

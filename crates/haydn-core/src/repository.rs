@@ -110,6 +110,11 @@ pub trait RepositoryView: SnapshotReader {
     fn root(&self) -> &Path;
     /// Resolve a reference to a tree object identity.
     fn tree(&self, reference: &str) -> Result<String>;
+    /// Whether two trees hold the same project files, whatever home each was
+    /// composed with.
+    fn same_project(&self, left: &str, right: &str) -> Result<bool> {
+        Ok(left == right)
+    }
     /// List every entry of a tree, recursively, with validated relative paths.
     fn entries(&self, tree: &str) -> Result<Vec<TreeEntry>>;
     /// Read one object, failing when it exceeds `limit` bytes.

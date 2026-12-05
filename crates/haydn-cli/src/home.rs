@@ -11,7 +11,7 @@ use haydn_adapters_sqlite::default_path;
 use haydn_core::home::{self, Moved};
 use haydn_core::{Result, notes};
 
-use super::{authorized, clock, emit, run_store};
+use super::emit;
 
 #[derive(Subcommand)]
 pub enum HomeAction {
@@ -122,18 +122,30 @@ pub fn show(repo: &Path, json: bool) -> Result<()> {
     }))
 }
 
-/// A repository that still carries the files Haydn once read from it (a
-/// Containerfile, the policy) while the home lacks them: copy them into the
-/// home and adopt them, deleting nothing, and say so to the agent. Where the
-/// home has a different file, the home wins and the message says which. Never
-/// fails the command it runs before; `None` when there is nothing to say.
-pub fn adopt_legacy(cwd: &Path) -> Option<String> {
-    let repository = git::Repository::open(cwd).ok()?;
-    let legacy = repository.legacy_files().ok()?;
-    let home = repository.home().ok()?;
+/// Whether a home file is part of the environment: what verifiers already run
+/// in. Everything else a repository carries sets the project's own gates.
+fn is_environment(target: &str) -> bool {
+    use haydn_core::environment::{DEFINITION, DOCKERFILE, SETTINGS};
+    [DEFINITION, DOCKERFILE, SETTINGS]
+        .iter()
+        .any(|path| path.strip_prefix(".haydn/") == Some(target))
+}
+
+/// A legacy file the home lacks, as (repository path, home path, bytes).
+type Legacy = (String, String, Vec<u8>);
+
+/// The legacy files the home lacks, and those it has differently.
+struct Found {
+    copies: Vec<Legacy>,
+    differing: Vec<(String, String)>,
+}
+
+/// What a repository still carries of the files Haydn once read from it: the
+/// ones the home lacks to copy, and the ones it has differently.
+fn legacy_files(repository: &git::Repository, home: &git::home::Home) -> Option<Found> {
     let mut copies = Vec::new();
     let mut differing = Vec::new();
-    for path in &legacy {
+    for path in &repository.legacy_files().ok()? {
         let Moved::File(target) = home::moved(path) else {
             continue;
         };
@@ -144,26 +156,49 @@ pub fn adopt_legacy(cwd: &Path) -> Option<String> {
             Err(_) => copies.push((path.clone(), target, bytes)),
         }
     }
+    Some(Found { copies, differing })
+}
+
+fn record(home: &git::home::Home, copies: &[Legacy], message: &str) -> Option<()> {
+    home.ensure().ok()?;
+    let mut recorded = Vec::new();
+    for (_, target, bytes) in copies {
+        home.write(target, bytes).ok()?;
+        recorded.push(target.clone());
+    }
+    commit_paths(&home.directory, &recorded, message).ok()?;
+    Some(())
+}
+
+/// A repository that still carries the environment Haydn once read from it
+/// (a Containerfile) while the home lacks it: copy it into the home and adopt
+/// it, deleting nothing, and say so to the agent. Verifiers already run the
+/// repository's code, so the environment needs no approval. Policy files are
+/// not imported here: they set the repository's own gates, which the user
+/// approves ([`import_policy`]). Where the home has a different file, the
+/// home wins and the message says which. Never fails the command it runs
+/// before; `None` when there is nothing to say.
+pub fn adopt_legacy(cwd: &Path) -> Option<String> {
+    let repository = git::Repository::open(cwd).ok()?;
+    let home = repository.home().ok()?;
+    let Found { copies, differing } = legacy_files(&repository, &home)?;
+    let environment: Vec<Legacy> = copies
+        .into_iter()
+        .filter(|(_, target, _)| is_environment(target))
+        .collect();
     let mut message = String::new();
-    if !copies.is_empty() {
-        home.ensure().ok()?;
-        let mut recorded = Vec::new();
-        for (_, target, bytes) in &copies {
-            home.write(target, bytes).ok()?;
-            recorded.push(target.clone());
-        }
-        commit_paths(
-            &home.directory,
-            &recorded,
-            "feat: import the repository's Haydn files",
-        )
-        .ok()?;
-        let moved: Vec<String> = copies
+    if !environment.is_empty() {
+        record(
+            &home,
+            &environment,
+            "feat: import the repository's environment",
+        )?;
+        let moved: Vec<String> = environment
             .iter()
             .map(|(path, target, _)| format!("{path} to {target}"))
             .collect();
         message = format!(
-            "Haydn moved the repository's own {} into the Haydn home {}, where the environment and policy live; the repository's copies are no longer read and nothing was deleted from the repository. Run the same check again.",
+            "Haydn moved the repository's own {} into the Haydn home {}, where the environment lives; the repository's copies are no longer read and nothing was deleted from the repository. Run the same check again.",
             moved.join(", "),
             home.directory.display()
         );
@@ -178,6 +213,120 @@ pub fn adopt_legacy(cwd: &Path) -> Option<String> {
         ));
     }
     (!message.is_empty()).then_some(message)
+}
+
+/// What a starting session is told of the repository's legacy files: the
+/// environment imported, and the policy files that wait for the user's
+/// approval, which the agent's next `check` asks for.
+pub fn legacy_advice(cwd: &Path) -> Option<String> {
+    let imported = adopt_legacy(cwd);
+    let policy = pending_policy(cwd);
+    let waiting = (!policy.is_empty()).then(|| {
+        format!(
+            "The repository carries policy files the home lacks ({}); they set gates, so Haydn imports them only when the user approves: run `haydn check` and it asks the user in the chat.",
+            policy.join(", ")
+        )
+    });
+    match (imported, waiting) {
+        (Some(imported), Some(waiting)) => Some(format!("{imported} {waiting}")),
+        (one, other) => one.or(other),
+    }
+}
+
+/// The policy files a repository still carries that the home lacks, by their
+/// repository paths: what `import_policy` asks about.
+pub fn pending_policy(cwd: &Path) -> Vec<String> {
+    let Ok(repository) = git::Repository::open(cwd) else {
+        return Vec::new();
+    };
+    let Ok(home) = repository.home() else {
+        return Vec::new();
+    };
+    legacy_files(&repository, &home)
+        .map(|found| {
+            found
+                .copies
+                .into_iter()
+                .filter(|(_, target, _)| !is_environment(target))
+                .map(|(path, _, _)| path)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Import the policy files a repository still carries into the home once the
+/// user approves them (ADR 0083): they set the repository's own gates, so
+/// the request lists each file with its digest and what it changes. Returns
+/// what the agent is told: the request to wait on, the refusal, or the
+/// import.
+pub fn import_policy(
+    operator: &dyn haydn_core::coordinator::ports::Operator,
+    cwd: &Path,
+) -> Result<Option<String>> {
+    let repository = git::Repository::open(cwd)?;
+    let home = repository.home()?;
+    let Some(Found { copies, .. }) = legacy_files(&repository, &home) else {
+        return Ok(None);
+    };
+    let mut policy: Vec<Legacy> = copies
+        .into_iter()
+        .filter(|(_, target, _)| !is_environment(target))
+        .collect();
+    if policy.is_empty() {
+        return Ok(None);
+    }
+    policy.sort();
+    let mut presentation = format!(
+        "Import the repository's policy files into the Haydn home {}. They set this project's gates once imported.\n",
+        home.directory.display()
+    );
+    for (path, target, bytes) in &policy {
+        presentation.push_str(&format!(
+            "{path} to {target} ({}): {}\n",
+            home::digest(bytes),
+            home::policy_changes(target, bytes)
+        ));
+    }
+    presentation.push_str("Nothing is deleted from the repository.");
+    operator.require_available()?;
+    let names: Vec<&str> = policy.iter().map(|(path, _, _)| path.as_str()).collect();
+    if !operator.confirm(&presentation, "import")? {
+        return Ok(Some(format!(
+            "The user declined importing the repository's policy files ({}), so they are not in force.",
+            names.join(", ")
+        )));
+    }
+    record(&home, &policy, "feat: import the repository's policy files")
+        .ok_or("the policy files could not be imported into the home")?;
+    Ok(Some(format!(
+        "The user approved: Haydn moved the repository's policy files ({}) into the Haydn home {}; the repository's copies are no longer read and nothing was deleted. Run the same check again.",
+        names.join(", "),
+        home.directory.display()
+    )))
+}
+
+/// `import_policy` for a command that has a store: the request goes to the
+/// user in the chat when there is no terminal. A request that waits for an
+/// answer is a message, never a failure of the command it precedes.
+pub fn request_policy(
+    store: &haydn_adapters_sqlite::SqliteRunStore,
+    clock: &dyn haydn_core::coordinator::ports::Clock,
+    run: Option<&str>,
+    cwd: &Path,
+) -> Option<String> {
+    if pending_policy(cwd).is_empty() {
+        return None;
+    }
+    match super::authority::authorized_at(
+        store,
+        clock,
+        run,
+        git::project_working_tree,
+        |operator| import_policy(operator, cwd),
+    ) {
+        Ok(message) => message,
+        Err(waiting) => Some(waiting.to_string()),
+    }
 }
 
 /// `haydn home tree`.
@@ -199,7 +348,7 @@ fn retired_private_notes(repository: &git::Repository) -> Result<PathBuf> {
         .join("notes.toml"))
 }
 
-pub fn import(repo: &Path) -> Result<()> {
+pub fn import(repo: &Path, operator: &dyn haydn_core::coordinator::ports::Operator) -> Result<()> {
     let repository = git::Repository::open(repo)?;
     let home = repository.home()?;
     let legacy = repository.legacy_files()?;
@@ -246,12 +395,8 @@ pub fn import(repo: &Path) -> Result<()> {
     presentation.push_str(
         "The policy, environment and checks copied become the project's adopted policy. No file is deleted from the repository.",
     );
-    let store = run_store(None)?;
-    let confirmed = authorized(&store, clock()?, None, |operator| {
-        operator.require_available()?;
-        operator.confirm(&presentation, "import")
-    })?;
-    if !confirmed {
+    operator.require_available()?;
+    if !operator.confirm(&presentation, "import")? {
         return Err("import declined".into());
     }
     home.ensure()?;

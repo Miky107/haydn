@@ -198,6 +198,16 @@ impl RepositoryView for Repository {
         self.snapshot(&tree, home)
     }
 
+    fn same_project(&self, left: &str, right: &str) -> Result<bool> {
+        if left == right {
+            return Ok(true);
+        }
+        if !self.project {
+            return Ok(false);
+        }
+        Ok(self.project_tree(left)? == self.project_tree(right)?)
+    }
+
     fn entries(&self, tree: &str) -> Result<Vec<TreeEntry>> {
         validate_object(tree)?;
         let output = git(

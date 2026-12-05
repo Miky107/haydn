@@ -4,6 +4,7 @@ Each host's pinned hook payloads (tests/fixtures/hooks) get their expected
 decision from a fixture run, and `[gates]` modes change what holds.
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -983,6 +984,12 @@ class DetectorTests(unittest.TestCase):
         self.assertNotIn("interactive terminal", result.stderr)
         return found.group(1), summary
 
+    def requested(self, result):
+        """The request a command filed and went on without: its id and the summary it quotes."""
+        found = re.search(r"Request (ap-[0-9a-f]{8})", result.stderr)
+        self.assertTrue(found, result.stderr)
+        return found.group(1), re.search(r"What it authorizes: (.*)", result.stderr).group(1)
+
     def approvals(self):
         with sqlite3.connect(self.fixture.store) as database:
             return database.execute(
@@ -1038,6 +1045,7 @@ class DetectorTests(unittest.TestCase):
         """The agent never hands the user a `revise-policy` to run: the command asks in the chat."""
         self.chat_ready()
         self.fixture.write_home("Containerfile", "FROM scratch\n")
+        self.fixture.write_home("environment.toml", "files = []\n")
         request_id = str(uuid.uuid4())
 
         def adopt():
@@ -1049,6 +1057,10 @@ class DetectorTests(unittest.TestCase):
 
         approval, summary = self.asked(adopt())
         self.assertIn("policy revision", summary.lower())
+        # What the user approves is every policy and environment file, by its digest.
+        for name, text in ((".haydn/Containerfile", "FROM scratch\n"), (".haydn/environment.toml", "files = []\n")):
+            digest = hashlib.sha256(text.encode()).hexdigest()
+            self.assertIn(f"added {name} (sha256:{digest})", summary)
         self.assertEqual(self.fixture.home().joinpath("Containerfile").read_text(), "FROM scratch\n")
         committed = subprocess.run(
             ["/usr/bin/git", "-C", self.fixture.home(), "ls-tree", "--name-only", "HEAD"],
@@ -1063,6 +1075,50 @@ class DetectorTests(unittest.TestCase):
             capture_output=True, text=True, check=True).stdout.split()
         self.assertIn("Containerfile", committed)
         self.assertEqual(self.states(), ["used"])
+
+    def test_a_legacy_policy_file_is_imported_only_when_the_user_approves_it_in_the_chat(self):
+        """Policy files set the repository's own gates, so they are never adopted silently (ADR 0083)."""
+        self.chat_ready()
+        legacy = "pkg/.haydn.toml"
+        text = ('schema_version = 1\n[[verifications]]\nid = "lint"\nstage = "verify"\n'
+                'argv = ["/bin/sh", "lint.sh"]\ncriterion = "CONTRIBUTING.md"\n')
+        (self.fixture.repo / "pkg").mkdir()
+        (self.fixture.repo / legacy).write_text(text)
+        self.fixture.git("add", "-f", legacy)
+        imported = self.fixture.home() / "scopes" / "pkg" / "policy.toml"
+
+        def check():
+            return self.fixture.cli("check", "--store", self.fixture.store, "--run", self.run,
+                                    "unit", check=False)
+
+        # The session start says what waits for the user, and nothing is imported.
+        decision, advice = self.hook("session-start", self.payload("SessionStart", source="startup"))
+        self.assertIn("pkg/.haydn.toml", advice or "")
+        self.assertIn("asks the user in the chat", advice)
+        request, summary = self.requested(check())
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        self.assertIn(f"pkg/.haydn.toml to scopes/pkg/policy.toml (sha256:{digest})", summary)
+        self.assertIn("declares the checks lint", summary)
+        self.assertFalse(imported.exists(), "nothing is imported before the user answers")
+        self.assertEqual(self.states(), ["pending"])
+        self.user_approves(request, summary)
+        done = check()
+        self.assertIn("The user approved", done.stderr)
+        self.assertEqual(imported.read_text(), text)
+        self.assertEqual(self.states(), ["used"])
+        self.assertTrue((self.fixture.repo / legacy).exists(), "nothing is deleted from the repository")
+
+    def test_a_refused_legacy_policy_stays_out_of_the_home(self):
+        self.chat_ready()
+        (self.fixture.repo / "pkg").mkdir()
+        (self.fixture.repo / "pkg/.haydn.toml").write_text("schema_version = 1\n")
+        self.fixture.git("add", "-f", "pkg/.haydn.toml")
+        request, summary = self.requested(self.fixture.cli(
+            "check", "--store", self.fixture.store, "--run", self.run, "unit", check=False))
+        self.user_approves(request, summary, answer=f"Deny {request}")
+        done = self.fixture.cli("check", "--store", self.fixture.store, "--run", self.run, "unit", check=False)
+        self.assertIn("declined", done.stderr)
+        self.assertFalse((self.fixture.home() / "scopes" / "pkg" / "policy.toml").exists())
 
     def test_an_approval_is_used_once(self):
         self.chat_ready()
