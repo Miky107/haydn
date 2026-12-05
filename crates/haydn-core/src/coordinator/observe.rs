@@ -635,6 +635,7 @@ pub(super) fn observe(
 
 /// File what each detector said, so it speaks once, and fold the verdicts
 /// into the hook's: a block first, then advice, then a release.
+/// hook-rule: advice
 fn speak(
     filing: &Filing<'_>,
     mut verdicts: Vec<Verdict>,
