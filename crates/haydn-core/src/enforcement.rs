@@ -55,7 +55,7 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         id: "operator-action",
-        held_early: "an operator command the agent runs, answered in the chat",
+        held_early: "a command the user confirms, which the agent runs and the user answers in the chat",
         boundary: &[
             "approve",
             "deliver",
@@ -63,7 +63,7 @@ pub const RULES: &[Rule] = &[
             "revise-policy",
             "decide",
         ],
-        boundary_holds: "an operator command refuses without a terminal or an answer the host reported (ADR 0083)",
+        boundary_holds: "a command the user confirms refuses without a terminal or an answer the host reported (ADR 0083)",
         host_only: None,
     },
     Rule {
@@ -84,14 +84,14 @@ pub const RULES: &[Rule] = &[
         id: "scope-edit",
         held_early: "an edit outside the paths the run admits",
         boundary: &["deliver", "revise-scope"],
-        boundary_holds: "`deliver` refuses a candidate that changes paths outside the run's scope until the operator revises it",
+        boundary_holds: "`deliver` refuses a candidate that changes paths outside the run's scope until the run's scope is revised with the user's approval in the chat",
         host_only: None,
     },
     Rule {
         id: "policy-edit",
         held_early: "an edit to a project's policy file outside a run",
         boundary: &["revise-policy"],
-        boundary_holds: "a policy change takes effect only when the operator adopts it with `revise-policy`",
+        boundary_holds: "a policy change takes effect only when `revise-policy` adopts it, which the user approves in the chat",
         host_only: None,
     },
     Rule {
