@@ -7,7 +7,9 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::assess::{MeasurementReport, PopulationStatus, Setup, Status, measure_value};
+use super::assess::{
+    MeasurementReport, PopulationStatus, Setup, Status, measure_value, paired_subject,
+};
 use super::selection::primary;
 use super::*;
 
@@ -312,8 +314,9 @@ pub fn noisy(protocol: &Protocol, machine: &Machine) -> bool {
     machine.start.per_core_bp() > limit || machine.end.per_core_bp() > limit
 }
 
-/// The sets and interval of the latest candidate's phase: the alternated
-/// pairs Haydn ran when there are enough, else the latest candidate against
+/// The sets and interval of the latest candidate's phase and base: the
+/// alternated pairs Haydn ran against that candidate's base when there are
+/// enough, else the latest candidate against
 /// the latest baseline with the interval its set records.
 fn basis(protocol: &Protocol, loaded: &[Loaded<'_>]) -> Basis {
     let Some(latest) = loaded
@@ -327,12 +330,17 @@ fn basis(protocol: &Protocol, loaded: &[Loaded<'_>]) -> Basis {
         };
     };
     let phase = loaded[latest].recording.phase;
+    let base = paired_subject(loaded, phase, loaded[latest].recording.round);
     let in_phase = |role: Role| -> Vec<usize> {
         loaded
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                item.set.is_some() && item.recording.role == role && item.recording.phase == phase
+                item.set.as_ref().is_some_and(|set| {
+                    item.recording.role == role
+                        && item.recording.phase == phase
+                        && (role != Role::Baseline || base.is_none_or(|base| set.subject == base))
+                })
             })
             .map(|(index, _)| index)
             .collect()

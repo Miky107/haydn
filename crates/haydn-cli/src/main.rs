@@ -1240,6 +1240,10 @@ enum PerformanceAction {
         /// The candidate tree; the working copy when omitted.
         #[arg(long)]
         subject: Option<String>,
+        /// The tree the candidate is compared with, such as its parent in a
+        /// climb; the run's baseline when omitted.
+        #[arg(long)]
+        base: Option<String>,
     },
 }
 
@@ -8111,9 +8115,17 @@ fn performance(action: PerformanceAction) -> Result<()> {
             variant,
             phase,
             subject,
+            base,
         } => {
-            let report =
-                performance_run(store, &run, &comparison, &variant, phase.into(), subject)?;
+            let report = performance_run(
+                store,
+                &run,
+                &comparison,
+                &variant,
+                phase.into(),
+                subject,
+                base,
+            )?;
             let stopped = report.stopped.is_some();
             emit(&report)?;
             if stopped {
@@ -8147,11 +8159,13 @@ fn performance_run(
     variant: &str,
     phase: haydn_core::performance::Phase,
     subject: Option<String>,
+    base: Option<String>,
 ) -> Result<coordinator::PerformanceRun> {
     use haydn_core::performance::{Execution, Identity, Machine, Role, executed_set, schedule};
     let records = run_store(store.clone())?;
     let context = run_context(&records)?;
     let plan = coordinator::measuring_plan(context, run, comparison)?;
+    let base = base.unwrap_or_else(|| plan.baseline.clone());
     let candidate = match subject {
         Some(subject) => subject,
         None => git::snapshot_working_tree(&coordinator::working_checkout(
@@ -8166,7 +8180,7 @@ fn performance_run(
     for turn in schedule(plan.protocol.samples()) {
         let round = plan.next_round - 1 + turn.round;
         let (tree, name) = match turn.role {
-            Role::Baseline => (&plan.baseline, "base"),
+            Role::Baseline => (&base, "base"),
             Role::Candidate => (&candidate, "cand"),
         };
         let stop = |reason: String, check: serde_json::Value| coordinator::Stopped {

@@ -666,6 +666,73 @@ fn alternated_pairs_give_the_interval_and_the_verdict() {
     assert_eq!(machine.start_load_per_core_bp, 2_500);
 }
 
+/// Alternated rounds `rounds` of a baseline on `subject` taking `before`
+/// and a candidate taking `after`, both run with `cache`, named by `tag`.
+fn ran_against(
+    tag: &str,
+    (subject, cache): (&str, &str),
+    rounds: std::ops::RangeInclusive<u32>,
+    before: u64,
+    after: u64,
+) -> Vec<MeasurementSet> {
+    let mut sets = Vec::new();
+    for round in rounds {
+        for (role, latency, name) in [(Role::Baseline, before, "b"), (Role::Candidate, after, "c")]
+        {
+            let mut one = set(
+                &format!("{tag}{name}{round}"),
+                if role == Role::Baseline {
+                    "main"
+                } else {
+                    "cand"
+                },
+                role,
+                Phase::Exploratory,
+            );
+            if role == Role::Baseline {
+                one.subject = subject.into();
+            }
+            one.conditions.insert("cache".into(), cache.into());
+            one.latencies.succeeded = vec![latency; 100];
+            one.executed_by = ExecutedBy::Haydn;
+            one.execution = Some(Execution {
+                round,
+                attempt_id: format!("attempt-{tag}{name}{round}"),
+                machine: machine(1_000, 1_000, 4),
+            });
+            sets.push(one);
+        }
+    }
+    sets
+}
+
+#[test]
+fn a_candidate_is_compared_only_with_the_base_it_was_paired_with() {
+    // The first climb step halves the base; the second beats its parent,
+    // which already took 50, by 10%.
+    let mut sets = ran_against("a", ("tree-root", "cold"), 1..=5, 100, 50);
+    sets.extend(ran_against("b", ("tree-parent", "warm"), 6..=10, 50, 45));
+    let report = assessed_with(
+        protocol(r#","objective":{"kind":"speed","measure":"p95"}"#),
+        sets,
+        Some(limiter()),
+    );
+    let observed = json(&report.verdict.observed);
+    assert!(
+        observed.contains(r#""low_bp":9000,"high_bp":9000"#),
+        "{observed}"
+    );
+    assert!(
+        observed.contains(r#""kind":"pairs","pairs":5"#),
+        "{observed}"
+    );
+    // Each candidate's setup is judged against its own base, not the latest.
+    for id in ["ac1", "bc6"] {
+        let setup = json(&measurement(&report, id).setup);
+        assert_eq!(setup, r#"{"kind":"comparable"}"#, "{id}");
+    }
+}
+
 #[test]
 fn a_loaded_machine_labels_the_set_and_noise_alone_is_inconclusive() {
     // Load 3.0 on 4 cores is 7500 basis points, over the default 5000.

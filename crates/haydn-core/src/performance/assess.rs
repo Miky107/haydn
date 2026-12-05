@@ -236,7 +236,7 @@ pub fn assess(comparison: &Comparison, loaded: &[Loaded<'_>]) -> ComparisonRepor
     let protocol = &comparison.protocol;
     let measurements: Vec<MeasurementReport> = loaded
         .iter()
-        .map(|item| measurement(protocol, item, baseline(loaded, item.recording.phase)))
+        .map(|item| measurement(protocol, item, baseline(loaded, item)))
         .collect();
     let preferences = preferences(protocol, loaded, &measurements);
     let selection = select(protocol, loaded, &measurements);
@@ -258,13 +258,34 @@ pub fn assess(comparison: &Comparison, loaded: &[Loaded<'_>]) -> ComparisonRepor
     }
 }
 
-/// The latest available baseline set of a phase.
-fn baseline<'a>(loaded: &'a [Loaded<'_>], phase: Phase) -> Option<&'a MeasurementSet> {
+/// The latest available baseline set of the item's phase and base: the
+/// base is the subject of the baseline Haydn ran in the item's round, so a
+/// candidate is never compared with a baseline of another subject.
+fn baseline<'a>(loaded: &'a [Loaded<'_>], item: &Loaded<'_>) -> Option<&'a MeasurementSet> {
+    let phase = item.recording.phase;
+    let subject = paired_subject(loaded, phase, item.recording.round);
     loaded
         .iter()
         .rev()
+        .filter(|other| other.recording.role == Role::Baseline && other.recording.phase == phase)
+        .filter_map(|other| other.set.as_ref())
+        .find(|set| subject.is_none_or(|subject| set.subject == subject))
+}
+
+/// The subject of the baseline Haydn ran in `round` of the phase: what that
+/// round's candidate was paired with. Absent for a set Haydn did not run.
+pub(super) fn paired_subject<'a>(
+    loaded: &'a [Loaded<'_>],
+    phase: Phase,
+    round: Option<u32>,
+) -> Option<&'a str> {
+    let round = round?;
+    loaded
+        .iter()
         .filter(|item| item.recording.role == Role::Baseline && item.recording.phase == phase)
-        .find_map(|item| item.set.as_ref())
+        .find(|item| item.recording.round == Some(round))
+        .and_then(|item| item.set.as_ref())
+        .map(|set| set.subject.as_str())
 }
 
 fn measurement(

@@ -559,6 +559,30 @@ class RunTests(unittest.TestCase):
             "status", "--store", self.fixture.store, "--run", self.run_id)["criteria"]}
         self.assertEqual(states["work"], "met")
 
+    def test_a_base_replaces_the_baseline_and_is_never_pooled_with_another(self):
+        self.declare("climb")
+        self.measure("climb")
+        # The next step of a climb compares with its parent, not the baseline.
+        git = self.fixture.git
+        work = self.fixture.repo / "src/work.txt"
+        trees = {}
+        for name, latency in (("parent", "75"), ("child", "70")):
+            work.write_text(f"{latency}\n", encoding="utf-8")
+            git("add", "src/work.txt")
+            trees[name] = git("write-tree")
+        done = self.cli("performance", "run", "--store", self.fixture.store, "--run", self.run_id,
+                        "--comparison", "climb", "--variant", "child", "--subject", trees["child"],
+                        "--base", trees["parent"], check=False)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout[:3000])
+        ran = json.loads(done.stdout)
+        self.assertEqual([item["tree"] for item in ran["executed"] if item["role"] == "baseline"],
+                         [trees["parent"]] * 5)
+        self.assertEqual(len(ran["report"]["measurements"]), 20)
+        # Only the 5 pairs against the parent decide: 70 / 75, not 70 / 100 or 50 / 100.
+        observed = ran["report"]["verdict"]["observed"]
+        self.assertEqual((observed["low_bp"], observed["high_bp"], observed["source"]["pairs"]),
+                         (9333, 9333, 5))
+
     def test_a_loaded_machine_labels_the_sets_noisy(self):
         self.declare("loaded")
         ran = self.measure("loaded", env={"HAYDN_TEST_LOAD": "3.0", "HAYDN_TEST_CORES": "2"})
