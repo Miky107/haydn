@@ -27,3 +27,7 @@ Skills call Haydn through `scripts/haydn`, which also passes the coding-agent in
 ## Commands the user confirms
 
 `approve`, `revise-scope`, `deliver` and the others `haydn COMMAND --help` marks are run by the agent. Where the host reports the user's answers, the command refuses with a request the agent puts to the user in the chat, then runs again once they approve. Without the link above, the agent runs the wrapper `skills/haydn/scripts/haydn` by its absolute path.
+
+## Settings
+
+`~/.config/haydn/config.toml` holds the user's settings. By default Haydn approves a container run and records a delivery that meets its policy without a question, and asks when a check would run on the user's machine, when the policy or environment changed, or when the change leaves the run's scope. To confirm more, set `approval = "manual"` under `[verification]`, `confirmation = "manual"` under `[delivery]`, or use `[automation]`. Run state lives in `~/.local/state/haydn/runs.sqlite3` unless the agent passes `--store`.

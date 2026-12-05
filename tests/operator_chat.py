@@ -101,6 +101,100 @@ class ShippedTextTests(unittest.TestCase):
             self.assertFalse(HANDED_OVER.search(fine), fine)
 
 
+# The README is read by someone who never runs Haydn: it must not tell them to
+# type a `haydn` command, use a terminal for it, or set up PATH or the wrapper.
+README_INSTRUCTION = re.compile("|".join(f"(?:{pattern})" for pattern in (
+    r"(?<![\w@./:-])haydn [a-z][a-z-]+",
+    r"/haydn [a-z-]+",
+    r"\bterminal\b",
+    r"\bPATH\b",
+    r"\bshell profile\b",
+    r"\bHAYDN_(BIN|NO_LINK)\b",
+    r"--(no-)?link\b",
+    r"\bstore upgrade\b",
+    r"\.local/bin",
+    r"\b(run|type) (it|them|this) yourself\b",
+)))
+
+LINK = re.compile(r'\]\(([^)\s]+)[^)]*\)|\b(?:src|href)="([^"]+)"')
+
+
+def prose_outside_fences(text):
+    """The README's lines with fenced blocks removed; commands there are install lines."""
+    kept, fenced = [], False
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced:
+            kept.append((number, line))
+    return kept
+
+
+def readme_instructions(text):
+    return [f"{number}: {found.group(0)}" for number, line in prose_outside_fences(text)
+            if (found := README_INSTRUCTION.search(line))]
+
+
+def readme_slugs(text):
+    """GitHub's anchors for the headings of a Markdown file."""
+    slugs = set()
+    for _, line in prose_outside_fences(text):
+        heading = re.match(r"#{1,6}\s+(.*?)\s*$", line)
+        if heading:
+            slugs.add(re.sub(r"[^\w\- ]", "", heading.group(1).lower()).replace(" ", "-"))
+    return slugs
+
+
+def broken_links(text, tracked):
+    """Relative links that do not name a tracked file, and anchors that name no heading."""
+    broken, slugs = [], readme_slugs(text)
+    for number, line in prose_outside_fences(text):
+        for found in LINK.finditer(line):
+            target = found.group(1) or found.group(2)
+            if re.match(r"[a-z][a-z0-9+.-]*:", target):
+                continue
+            path, _, anchor = target.partition("#")
+            path = path.rstrip("/")
+            if path and path not in tracked and not any(t.startswith(path + "/") for t in tracked):
+                broken.append(f"{number}: {target}")
+            elif not path and anchor not in slugs:
+                broken.append(f"{number}: {target}")
+    return broken
+
+
+class ReadmeTests(unittest.TestCase):
+    def setUp(self):
+        self.text = (ROOT / "README.md").read_text(encoding="utf-8")
+
+    def test_the_readme_never_tells_the_user_to_run_haydn_or_use_a_terminal_for_it(self):
+        self.assertEqual(readme_instructions(self.text), [])
+
+    def test_the_readme_scan_catches_what_it_was_written_for(self):
+        for wording in (
+            "Run `haydn store upgrade` after installing.",
+            "If ~/.local/bin is not on your PATH, add it.",
+            "Approvals run in your terminal.",
+            "Set HAYDN_BIN to use another executable.",
+            "Then type haydn status to see the run.",
+        ):
+            self.assertTrue(readme_instructions(wording), wording)
+        for fine in (
+            "Install it with `claude plugin install haydn@haydn`.",
+            "The `haydn` binary is built by haydn-cli; see crates/haydn-core.",
+            "Haydn asks you in the chat.",
+        ):
+            self.assertEqual(readme_instructions(fine), [], fine)
+
+    def test_every_relative_link_in_the_readme_names_a_tracked_file(self):
+        listing = subprocess.run(["git", "ls-files"], cwd=ROOT, check=True, text=True, capture_output=True)
+        self.assertEqual(broken_links(self.text, set(listing.stdout.splitlines())), [])
+
+    def test_the_link_scan_catches_what_it_was_written_for(self):
+        tracked = {"plugin/README.md", "assets/haydn.svg"}
+        text = "# Install\n[a](docs/x.md) [b](plugin/README.md#top) [c](#install) [d](#gone) [e](https://x.invalid)\n"
+        self.assertEqual(broken_links(text, tracked), ["2: docs/x.md", "2: #gone"])
+
+
 class Chat(unittest.TestCase):
     """A host that reports the user's answers, and a store of its own."""
 
