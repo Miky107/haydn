@@ -395,8 +395,15 @@ class Conformance(unittest.TestCase):
                 self.assertEqual(result["disposition"], "launch_claimed")
                 return attempt
 
+            rounds = []
+
             def evaluate(subject, attested=True):
-                released = fixture.confirm((*review_args(fixture, "prepare", run), "--subject", subject), "review")
+                # Past three rounds with a blocker standing, the loop asks to
+                # be continued on purpose (ADR 0098).
+                rounds.append(subject)
+                released = fixture.confirm(
+                    (*review_args(fixture, "prepare", run), "--subject", subject),
+                    "continue" if len(rounds) > 3 else "review")
                 self.assertEqual(released["disposition"], "evaluation_claimed")
                 recorded = submit_review(fixture, run, released["evaluation_id"], draft, attested=attested)
                 self.assertEqual(recorded["disposition"], "evaluation_recorded")
@@ -422,6 +429,9 @@ class Conformance(unittest.TestCase):
             self.assertEqual(reasons(with_finding), open_finding)
             draft["findings"] = []
             evaluate(with_finding)
+            # A later round that leaves the finding out, with no decision on it,
+            # has dropped it: still open, and named so (ADR 0098).
+            open_finding = {f"finding:{finding}": "finding_dropped"}
             self.assertEqual(reasons(with_finding), open_finding)
             attempt = run_verifier("export", candidate)
             self.assertEqual(reasons(), {**open_finding, "independent_review": "review_missing"})
