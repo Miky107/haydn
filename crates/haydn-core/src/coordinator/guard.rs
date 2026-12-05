@@ -401,6 +401,7 @@ fn root_of(repositories: &dyn RepositoryProvider, path: &Path) -> Option<PathBuf
 
 /// The verdict for `finding`: a hard denial where a bound run denied it
 /// before, an ask otherwise, a denial when nobody can confirm.
+/// hook-rule: destructive-command
 pub(super) fn verdict(
     finding: &Finding,
     run: Option<&str>,
@@ -429,6 +430,7 @@ pub(super) fn verdict(
 
 /// What an unattended run does with a question for the user: it cannot
 /// wait, so it is a denial that says why.
+/// hook-rule: destructive-command
 pub(super) fn unattended_denies(verdict: HookVerdict, unattended: bool) -> HookVerdict {
     match verdict {
         HookVerdict::Ask(said) if unattended => HookVerdict::Block(format!(

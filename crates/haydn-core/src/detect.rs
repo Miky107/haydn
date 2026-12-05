@@ -360,6 +360,11 @@ pub enum Observation {
         check: Option<String>,
         reason: String,
     },
+    /// A host hook ran in this checkout (ADR 0105): the latest one per
+    /// session. It says that the host's hooks fire, never what they decided.
+    HookSeen { event: String },
+    /// A run was opened in this checkout; the time hooks are expected after.
+    RunOpened,
     /// A `mutants` result, kept per run and per project, under the project's
     /// key as `repo`, so survivors stay open across runs (ADR 0099).
     Mutation { result: crate::quality::Mutation },
@@ -397,6 +402,8 @@ impl Observation {
             Self::Mutation { .. } => "mutation",
             Self::SurvivorResolved { .. } => "survivor_resolved",
             Self::Brief { .. } => "brief",
+            Self::HookSeen { .. } => "hook_seen",
+            Self::RunOpened => "run_opened",
         }
     }
 }

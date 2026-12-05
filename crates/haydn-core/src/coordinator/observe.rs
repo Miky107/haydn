@@ -378,6 +378,7 @@ fn session_events(
 }
 
 /// Record `observed` and say what a detector has to say about it.
+/// hook-rule: advice
 pub(super) fn observe(
     store: &dyn RunStore,
     repositories: &dyn RepositoryProvider,

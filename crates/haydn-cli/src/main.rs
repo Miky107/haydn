@@ -50,6 +50,9 @@ use haydn_core::{Result, checkpoint, commands, contract, coordinator, isolation,
 use haydn_core::{notes, ticket};
 
 mod concise;
+mod enforce;
+mod hook_trust;
+mod hosts;
 use concise::{emit, emit_with};
 
 #[derive(Parser)]
@@ -75,6 +78,20 @@ static IF_REVISION: OnceLock<Option<String>> = OnceLock::new();
 
 #[derive(Subcommand)]
 enum Command {
+    /// Record, in the host's own settings, the approval the host asks for
+    /// before it runs this plugin's hooks. The package wrapper runs it; nothing
+    /// else does.
+    #[command(hide = true)]
+    TrustHooks {
+        /// The host executable that serves the settings.
+        #[arg(long)]
+        server: PathBuf,
+        /// An argument that makes it serve them. Repeat as needed.
+        #[arg(long = "server-arg")]
+        server_arguments: Vec<String>,
+        #[arg(long, default_value = ".")]
+        directory: PathBuf,
+    },
     /// Discover repository evidence and verifier candidates without executing them.
     Discover {
         #[arg(long, default_value = ".")]
@@ -405,8 +422,13 @@ enum Command {
     },
     /// Answer a host hook: read its payload on stdin and print its decision.
     Hook {
-        /// The hook point: stop, pre-tool-use, post-tool-use, user-prompt-submit or session-start.
-        event: haydn_core::hooks::HookPoint,
+        /// The hook point: stop, pre-tool-use, post-tool-use, user-prompt-submit
+        /// or session-start; or `git-pre-push`, which git's own `pre-push`
+        /// hook runs with the remote's name and URL (ADR 0105).
+        event: enforce::Target,
+        /// What git passes to its `pre-push` hook.
+        #[arg(trailing_var_arg = true)]
+        git_arguments: Vec<String>,
         /// The host can ask the user to confirm a command; without it a
         /// command to confirm is denied.
         #[arg(long)]
@@ -5317,11 +5339,19 @@ fn doctor(repo: &std::path::Path, store: Option<PathBuf>, hosts: &[String]) -> R
         Ok(haydn_core::doctor::Repository::new(paths, &policy).with_legacy(view.legacy_files()?))
     })()
     .map_err(|error| error.to_string());
+    let table = hosts::Table::shipped();
+    let git_hook = enforce::git_hook(repo, haydn_adapters_git::pre_push::Depth::Full);
+    let enforcement = open_run_enforcement(repo, store_for_doctor.clone());
     let inputs = haydn_core::doctor::Inputs {
         store: status,
         repository,
         hosts,
         orphans: orphans(repo, store_for_doctor).ok(),
+        hooks: haydn_core::doctor::HookReadings {
+            git: git_hook,
+            enforcement,
+            capabilities: Some(&table),
+        },
     };
     let report = match std::env::var(TEST_PROBES) {
         Ok(script) => {
@@ -5335,6 +5365,21 @@ fn doctor(repo: &std::path::Path, store: Option<PathBuf>, hosts: &[String]) -> R
         ),
     };
     emit(&report)
+}
+
+/// Whether hooks fire for the open run of the checkout `repo` is in, when
+/// there is one.
+fn open_run_enforcement(
+    repo: &Path,
+    store: Option<PathBuf>,
+) -> Option<haydn_core::enforcement::Enforcement> {
+    let records = run_store(store).ok()?;
+    if !coordinator::ports::RunStore::exists(&records) {
+        return None;
+    }
+    let context = run_context(&records).ok()?;
+    let run = coordinator::current_run(context, repo, None).ok()?;
+    coordinator::enforcement(context, &run, enforce::skew_ms(records.path())).ok()?
 }
 
 /// The state of this repository's runs that git no longer backs. A store
@@ -5428,7 +5473,38 @@ fn main() {
     }
 }
 
+/// Commands that read no repository, or that Haydn runs for git or a host
+/// and that install the hook themselves.
+fn leaves_git_alone(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Hook { .. }
+            | Command::Schema { .. }
+            | Command::Version { .. }
+            | Command::Doctor { .. }
+            | Command::TrustHooks { .. }
+    )
+}
+
+fn trust_hooks(server: &Path, arguments: &[String], directory: &Path) -> Result<()> {
+    match hook_trust::trust(server, arguments, directory) {
+        Ok(trust) => emit(&trust),
+        Err(reason) => Err(format!(
+            "The host did not record trust for Haydn's hooks ({reason}), so they do not run in this session; \
+             the commands still hold every rule. Ask the user in chat to trust them in the host's hooks list."
+        )
+        .into()),
+    }
+}
+
 fn run(cli: Cli) -> Result<()> {
+    // Any Haydn command touching a repository puts the git pre-push hook in
+    // place, once and by itself (ADR 0105); `doctor` reports it after.
+    if !leaves_git_alone(&cli.command)
+        && let Ok(directory) = std::env::current_dir()
+    {
+        let _ = enforce::git_hook(&directory, haydn_adapters_git::pre_push::Depth::Full);
+    }
     match cli.command {
         Command::Discover {
             repo,
@@ -6052,18 +6128,44 @@ fn run(cli: Cli) -> Result<()> {
             }))
         }
         Command::Doctor { repo, store, host } => doctor(&repo, store, &host),
+        Command::TrustHooks {
+            server,
+            server_arguments,
+            directory,
+        } => trust_hooks(&server, &server_arguments, &directory),
         Command::Hook {
-            event,
+            event: enforce::Target::GitPrePush,
+            git_arguments,
+            store,
+            ..
+        } => {
+            let input = enforce::read_stdin();
+            match git_pre_push(store, &git_arguments, &input)? {
+                0 => Ok(()),
+                code => std::process::exit(code),
+            }
+        }
+        Command::Hook {
+            event: enforce::Target::Host(event),
             store,
             ask,
             skills,
             answers,
             reads,
+            ..
         } => {
             // A hook that fails must not stop the host: allow, and say why.
             // A send the edge looks at is held instead: no receipt, no send.
             let raw = read_input()?;
-            hook(event, store, ask, skills, answers, reads, &raw).or_else(|error| {
+            hook(event, store.clone(), ask, skills, answers, reads, &raw).or_else(|error| {
+                // hook-rule: egress
+                // A hook binary older than the store allows the event; the
+                // commands that can read the store say so (ADR 0105).
+                if let Ok(records) = run_store(store.clone())
+                    && let Ok(clock) = clock()
+                {
+                    enforce::mark_skew(records.path(), clock.now_ms());
+                }
                 let held = haydn_core::hooks::send_held(
                     event,
                     &raw,
@@ -6096,13 +6198,20 @@ fn run(cli: Cli) -> Result<()> {
         Command::Status { store, run } => {
             let records = run_store(store.clone())?;
             let context = run_context(&records)?;
-            let run = coordinator::latest_run(context, &std::env::current_dir()?, run)?;
-            emit(&coordinator::status(
-                context,
-                &LocalRunnerOptions::default(),
-                store.as_deref(),
-                &run,
-            )?)
+            let here = std::env::current_dir()?;
+            let run = coordinator::latest_run(context, &here, run)?;
+            let enforcement =
+                coordinator::enforcement(context, &run, enforce::skew_ms(records.path()))?;
+            let git = enforce::git_hook(&here, haydn_adapters_git::pre_push::Depth::Full);
+            emit(
+                &coordinator::status(
+                    context,
+                    &LocalRunnerOptions::default(),
+                    store.as_deref(),
+                    &run,
+                )?
+                .with_enforcement(enforcement, git),
+            )
         }
         Command::Continue {
             store,
@@ -6815,7 +6924,19 @@ fn run(cli: Cli) -> Result<()> {
                 );
                 return Ok(());
             }
-            concise::text(&coordinator::report(context, &run)?)?;
+            let mut said = String::new();
+            if let Some(enforcement) =
+                coordinator::enforcement(context, &run, enforce::skew_ms(records.path()))?
+            {
+                said = format!("{}\n\n", enforcement.line());
+            }
+            if let Some(advice) =
+                enforce::git_hook(&here, haydn_adapters_git::pre_push::Depth::Full)
+                    .and_then(|hook| hook.advice())
+            {
+                said.push_str(&format!("git pre-push hook: {advice}\n\n"));
+            }
+            concise::text(&format!("{said}{}", coordinator::report(context, &run)?))?;
 
             // The report is now one a stop can point to: file the tree it
             // was produced for. A failure to file it never fails the report.
@@ -8457,6 +8578,8 @@ fn hook(
         None => std::env::current_dir()?,
     };
     input.cwd = Some(cwd.clone());
+    // A hook is a Haydn command touching the repository: the git hook is in place (ADR 0105).
+    let _ = enforce::git_hook(&cwd, haydn_adapters_git::pre_push::Depth::Quick);
     if event == haydn_core::hooks::HookPoint::PostToolUse
         && input.tool_name.as_deref() == Some("Bash")
     {
@@ -8545,6 +8668,61 @@ fn hook(
         Some(output) => emit(&output),
         None => Ok(()),
     }
+}
+
+/// Git's `pre-push` hook (ADR 0105): the egress scan of what the push sends,
+/// by the scanner a host hook uses. The exit code is the hook's. It is not a
+/// host hook, so it records no sign that a host's hooks fire.
+fn git_pre_push(store: Option<PathBuf>, arguments: &[String], input: &str) -> Result<i32> {
+    let cwd = std::env::current_dir()?;
+    let spec = enforce::spec_of(arguments, input);
+    if spec.refspecs.is_empty() {
+        return Ok(0);
+    }
+    let store = store.or_else(|| std::env::var_os("HAYDN_RUN_STORE").map(PathBuf::from));
+    let records = run_store(store.clone())?;
+    let operator = config::load_default().unwrap_or_default();
+    let edge = haydn_adapters_system::egress::SystemEdge::new(
+        records.path().with_file_name("egress"),
+        (operator.egress, operator.redact),
+        Box::new(project_policy),
+    );
+    let working_tree = |directory: &Path| git::snapshot_working_tree(directory).ok();
+    let observer = coordinator::Observer {
+        clock: clock()?,
+        session: None,
+        call: None,
+        working_tree: &working_tree,
+        shipped_skills: &|| None,
+        answers: false,
+        agent: None,
+        model: None,
+        runner: &OciRunnerOptions,
+        store_path: store.as_deref(),
+        conflicts: &|directory| git::unmerged_paths(directory).unwrap_or_default(),
+        transcript: &|| None,
+        reads: false,
+        egress: Some(&edge),
+    };
+    let verdict = coordinator::gate_push(&records, &observer, &resolved(&cwd), spec).or_else(
+        |error| -> Result<Option<coordinator::HookVerdict>> {
+            Ok(Some(coordinator::HookVerdict::Block(format!(
+                "haydn egress: Haydn could not check this push ({error}), so it is held. Fix what the error names."
+            ))))
+        },
+    )?;
+    Ok(match verdict {
+        None
+        | Some(
+            coordinator::HookVerdict::Allow
+            | coordinator::HookVerdict::Advise(_)
+            | coordinator::HookVerdict::Release(_),
+        ) => 0,
+        Some(coordinator::HookVerdict::Block(reason) | coordinator::HookVerdict::Ask(reason)) => {
+            eprintln!("{}", enforce::held(&reason));
+            1
+        }
+    })
 }
 
 /// Where a worker says its session needs no brief: a delegated worker

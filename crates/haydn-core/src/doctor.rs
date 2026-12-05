@@ -36,6 +36,25 @@ pub struct Inputs<'a> {
     /// Haydn state whose git counterpart is gone, when it could be read
     /// (ADR 0103).
     pub orphans: Option<Orphans>,
+    /// What the checkout shows of the hooks that protect a result (ADR 0105).
+    pub hooks: HookReadings<'a>,
+}
+
+/// What the events of a host are, by executable and the version it printed:
+/// the host's name in the capability table and the events it delivers.
+pub trait Capabilities {
+    fn of(&self, executable: &str, version: &str) -> Option<(String, Vec<String>)>;
+}
+
+/// What the commands read about hooks before the report.
+#[derive(Default)]
+pub struct HookReadings<'a> {
+    /// Haydn's git `pre-push` hook for the checkout.
+    pub git: Option<crate::enforcement::GitHook>,
+    /// Whether the open run in the checkout has seen a host hook.
+    pub enforcement: Option<crate::enforcement::Enforcement>,
+    /// What each host delivers, for the hosts that answered.
+    pub capabilities: Option<&'a dyn Capabilities>,
 }
 
 /// The repository at HEAD, as far as the report needs it.
@@ -130,6 +149,8 @@ pub enum Check {
     Provider,
     /// Haydn state that git no longer backs (ADR 0103).
     State,
+    /// What holds a result when a host's hooks do not (ADR 0105).
+    Hooks,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -360,7 +381,8 @@ pub fn report(
             Some("start docker or podman to isolate verification in a container"),
         ),
     });
-    items.extend(hosts(inputs.hosts, tools));
+    items.extend(hosts(inputs.hosts, tools, inputs.hooks.capabilities));
+    items.extend(hook_items(&inputs.hooks));
     if let Some(orphans) = &inputs.orphans {
         items.extend(orphan_items(orphans));
     }
@@ -548,16 +570,27 @@ fn orphan_item(orphan: &Orphan) -> Item {
     )
 }
 
-fn hosts(names: &[String], tools: &dyn Toolchains) -> Vec<Item> {
-    let found = names
-        .iter()
-        .filter_map(|name| {
-            tools
-                .version(name, &["--version"])
-                .ok()
-                .map(|version| Item::new(Check::Host, name, State::Ok, version, None))
-        })
-        .collect::<Vec<_>>();
+fn hosts(
+    names: &[String],
+    tools: &dyn Toolchains,
+    capabilities: Option<&dyn Capabilities>,
+) -> Vec<Item> {
+    let mut found = Vec::new();
+    for name in names {
+        let Ok(version) = tools.version(name, &["--version"]) else {
+            continue;
+        };
+        found.push(Item::new(
+            Check::Host,
+            name,
+            State::Ok,
+            version.clone(),
+            None,
+        ));
+        if let Some((label, delivered)) = capabilities.and_then(|table| table.of(name, &version)) {
+            found.push(host_events(&label, &delivered));
+        }
+    }
     if !found.is_empty() {
         return found;
     }
@@ -575,6 +608,87 @@ fn hosts(names: &[String], tools: &dyn Toolchains) -> Vec<Item> {
             "install a host the plugin supports, or run doctor through the plugin's scripts/haydn",
         ),
     )]
+}
+
+/// What a host delivers of the hook events, and what its sessions are held
+/// by instead.
+fn host_events(label: &str, delivered: &[String]) -> Item {
+    let missing: Vec<&str> = crate::enforcement::EVENTS
+        .iter()
+        .copied()
+        .filter(|event| !delivered.iter().any(|have| have == event))
+        .collect();
+    let name = format!("hooks of {label}");
+    if delivered.is_empty() {
+        return Item::new(
+            Check::Hooks,
+            &name,
+            State::Warning,
+            format!(
+                "this host runs no Haydn hook. {} {}",
+                crate::enforcement::UNCOVERED_WITHOUT_HOOKS,
+                crate::enforcement::STILL
+            ),
+            Some(
+                "Hold each result at its command: run `check` for every criterion before you report.",
+            ),
+        );
+    }
+    if missing.is_empty() {
+        return Item::new(
+            Check::Hooks,
+            &name,
+            State::Ok,
+            format!("delivers {}", delivered.join(", ")),
+            None,
+        );
+    }
+    Item::new(
+        Check::Hooks,
+        &name,
+        State::Warning,
+        format!(
+            "delivers {}; does not deliver {}. {}",
+            delivered.join(", "),
+            missing.join(", "),
+            crate::enforcement::STILL
+        ),
+        None,
+    )
+}
+
+/// The git hook and the run's hooks, as items.
+fn hook_items(hooks: &HookReadings<'_>) -> Vec<Item> {
+    let mut items = Vec::new();
+    if let Some(git) = &hooks.git {
+        items.push(match (git, git.advice()) {
+            (crate::enforcement::GitHook::Installed, _) => Item::new(
+                Check::Hooks,
+                "git-pre-push",
+                State::Ok,
+                "Haydn's pre-push hook scans every push from this repository and its worktrees"
+                    .to_owned(),
+                None,
+            ),
+            (_, advice) => Item::new(
+                Check::Hooks,
+                "git-pre-push",
+                State::Warning,
+                "Haydn's pre-push hook is not what git runs".to_owned(),
+                advice.as_deref(),
+            ),
+        });
+    }
+    if let Some(found) = &hooks.enforcement {
+        items.push(Item::new(
+            Check::Hooks,
+            "enforcement",
+            State::Warning,
+            found.line(),
+            Some(&found.advice),
+        ));
+    }
+    items
 }
 
 #[cfg(test)]
@@ -662,6 +776,7 @@ mod tests {
                 repository: Ok(repository(paths(&["go.mod"]), Isolation::Process)),
                 hosts: &[],
                 orphans: None,
+                hooks: HookReadings::default(),
             },
             &tools,
             &tools,
@@ -684,6 +799,7 @@ mod tests {
                 repository: Ok(repository(Vec::new(), Isolation::Container)),
                 hosts: &[],
                 orphans: None,
+                hooks: HookReadings::default(),
             },
             &tools,
             &tools,
@@ -710,6 +826,7 @@ mod tests {
                     repository: Ok(repository),
                     hosts: &[],
                     orphans: None,
+                    hooks: HookReadings::default(),
                 },
                 &tools,
                 &tools,
@@ -747,6 +864,7 @@ mod tests {
                 repository: Err("none".to_owned()),
                 hosts: &[],
                 orphans: Some(orphans),
+                hooks: HookReadings::default(),
             },
             &tools,
             &tools,

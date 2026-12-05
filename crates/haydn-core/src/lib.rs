@@ -25,6 +25,7 @@ pub mod design;
 pub mod detect;
 pub mod doctor;
 pub mod egress;
+pub mod enforcement;
 pub mod environment;
 pub mod evidence;
 pub mod gate_integrity;

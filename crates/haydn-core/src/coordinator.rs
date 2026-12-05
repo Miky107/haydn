@@ -17,7 +17,9 @@ mod delivery;
 mod egress;
 #[cfg(test)]
 pub(crate) use egress::gate as egress_gate;
-pub use egress::is_send;
+pub use egress::{gate_push, is_send};
+mod enforcement;
+pub use enforcement::enforcement;
 mod evaluation;
 mod execution;
 mod experiments;
@@ -1484,6 +1486,7 @@ fn submit(
                 cancelled: None,
             };
             record_run(tx.as_ref(), context.clock, &mut run, "opened")?;
+            enforcement::file_opened(tx.as_ref(), &run, repo.root(), context.clock.now_ms())?;
             Disposition::Accepted {
                 run_id: run.id,
                 decided_revision: run.revision.to_string(),

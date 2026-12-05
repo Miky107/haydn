@@ -30,6 +30,7 @@ pub mod home;
 pub mod memory;
 pub mod operator;
 mod playbook_home;
+pub mod pre_push;
 mod snapshot;
 mod working;
 

@@ -440,6 +440,7 @@ pub fn reply(point: HookPoint, verdict: HookVerdict) -> Option<HookOutput> {
 
 /// The reply where the host can ask the user; elsewhere an ask is a deny,
 /// so a host that does not know the word never lets the command through.
+/// hook-rule: forwards
 pub fn reply_for(point: HookPoint, verdict: HookVerdict, can_ask: bool) -> Option<HookOutput> {
     // Whatever Haydn tells the agent passes the redactor (ADR 0101).
     let clean = |text: String| crate::redact::redact(&text).0;

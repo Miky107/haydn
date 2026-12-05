@@ -70,7 +70,27 @@ pub struct StatusReport {
     /// Each verifier's latency tier and whether it was measured or pinned.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     verifiers: Vec<crate::latency::Classified>,
+    /// Present when the host's hooks are not holding this run early
+    /// (ADR 0105): what is not held, and what still is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enforcement: Option<crate::enforcement::Enforcement>,
+    /// Haydn's git `pre-push` hook, when it is not in place (ADR 0105).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git_pre_push: Option<crate::enforcement::GitHook>,
     next_action: NextAction,
+}
+
+impl StatusReport {
+    /// The report with what the commands saw of the host's hooks.
+    pub fn with_enforcement(
+        mut self,
+        enforcement: Option<crate::enforcement::Enforcement>,
+        git: Option<crate::enforcement::GitHook>,
+    ) -> Self {
+        self.enforcement = enforcement;
+        self.git_pre_push = git.filter(|hook| *hook != crate::enforcement::GitHook::Installed);
+        self
+    }
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -425,6 +445,8 @@ pub fn status(
         standing_approvals: super::standing::summaries(&run),
         last_continuation: super::continuation::continuations(records.as_ref(), run_id)?.pop(),
         verifiers: super::latency::tiers(records.as_ref(), &run)?,
+        enforcement: None,
+        git_pre_push: None,
         next_action: next_action(records.as_ref(), &run, &ownership, runner, store)?,
         ownership,
     })

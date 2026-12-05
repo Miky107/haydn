@@ -1,0 +1,120 @@
+{
+  "events": [
+    "session-start",
+    "prompt",
+    "pre-tool",
+    "post-tool",
+    "stop",
+    "delegate-stop",
+    "answers"
+  ],
+  "hosts": {
+    "claude": {
+      "executable": "claude",
+      "hooks": {
+        "file": "hooks/hooks.json",
+        "declared_in": null
+      },
+      "events": [
+        "session-start",
+        "prompt",
+        "pre-tool",
+        "post-tool",
+        "stop",
+        "delegate-stop",
+        "answers"
+      ]
+    },
+    "codex": {
+      "executable": "codex",
+      "hooks": {
+        "file": "hooks/hooks.json",
+        "declared_in": {
+          "manifest": ".codex-plugin/plugin.json",
+          "key": [
+            "hooks"
+          ]
+        }
+      },
+      "events": [
+        "session-start",
+        "prompt",
+        "pre-tool",
+        "post-tool",
+        "stop",
+        "delegate-stop",
+        "answers"
+      ]
+    },
+    "omp": {
+      "executable": "omp",
+      "hooks": {
+        "file": "index.ts",
+        "declared_in": {
+          "manifest": "package.json",
+          "key": [
+            "omp",
+            "extensions"
+          ]
+        }
+      },
+      "events": [
+        "session-start",
+        "prompt",
+        "pre-tool",
+        "post-tool",
+        "stop"
+      ]
+    },
+    "opencode-1": {
+      "executable": "opencode",
+      "major_max": 1,
+      "hooks": {
+        "file": "plugins/haydn.ts",
+        "declared_in": null
+      },
+      "events": [
+        "session-start",
+        "prompt",
+        "pre-tool",
+        "post-tool",
+        "stop",
+        "answers"
+      ]
+    },
+    "opencode-2": {
+      "executable": "opencode",
+      "major_min": 2,
+      "hooks": {
+        "file": "plugins/haydn.ts",
+        "declared_in": null
+      },
+      "events": [
+        "session-start",
+        "pre-tool",
+        "post-tool",
+        "stop"
+      ]
+    },
+    "cursor": {
+      "executable": "cursor-agent",
+      "hooks": null,
+      "events": []
+    },
+    "agents": {
+      "hooks": null,
+      "events": []
+    }
+  },
+  "package": {
+    "claude": "claude",
+    "codex": "codex",
+    "omp": "omp",
+    "opencode": [
+      "opencode-1",
+      "opencode-2"
+    ],
+    "cursor": "cursor",
+    "agents": "agents"
+  }
+}

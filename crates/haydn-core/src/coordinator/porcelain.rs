@@ -658,6 +658,50 @@ pub fn attempt_excerpt(
     })))
 }
 
+/// Each acceptance criterion and whether a receipt on the candidate shows it
+/// met; one without a receipt reads as unverified, with or without a check.
+fn criteria_section(out: &mut String, records: &dyn Records, run: &Run) -> Result<()> {
+    use std::fmt::Write as _;
+    let criteria = super::criteria::states(run);
+    let rulings = super::rulings::quoted(records, &run.id)?;
+    if criteria.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "\n## Acceptance criteria\n")?;
+    for criterion in criteria {
+        let value = serde_json::to_value(&criterion)?;
+        let state = value["state"].as_str().unwrap_or_default();
+        let mark = if state == "met" { "x" } else { " " };
+        let reason = if state == "met" || state == "dropped" {
+            if state == "dropped" {
+                " (dropped)".to_owned()
+            } else {
+                String::new()
+            }
+        } else {
+            format!(" — {}", state.replace('_', " "))
+        };
+        writeln!(
+            out,
+            "- [{mark}] {}: {}{reason}",
+            value["id"].as_str().unwrap_or_default(),
+            value["statement"].as_str().unwrap_or_default()
+        )?;
+        // The user's own words that approved the rule, never restated.
+        if let Some(at) = value["ruling"].as_str()
+            && let Some(ruling) = rulings
+                .iter()
+                .find(|ruling| super::rulings::instant(ruling.at_ms) == at)
+        {
+            writeln!(out, "  Approved by the user ({at}):")?;
+            for line in ruling.text.lines() {
+                writeln!(out, "  > {line}")?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What the run shows about its latest candidate, for people: what was
 /// verified, how, and what is still open. Every line comes from records.
 pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
@@ -682,6 +726,7 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
     let Some(subject) = super::unmet::latest_subject(&run).map(str::to_owned) else {
         // Interrogation reruns are probes: they leave no candidate, but they have a story.
         out.push_str("Nothing was checked in this run yet.\n");
+        criteria_section(&mut out, records.as_ref(), &run)?;
         if let Some(text) = super::evaluation::independence_text(&run, None) {
             writeln!(out, "\n## Independent review\n\n{text}")?;
         }
@@ -770,42 +815,7 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
     for line in lines {
         writeln!(out, "{line}")?;
     }
-    let criteria = super::criteria::states(&run);
-    let rulings = super::rulings::quoted(records.as_ref(), &run.id)?;
-    if !criteria.is_empty() {
-        writeln!(out, "\n## Acceptance criteria\n")?;
-        for criterion in criteria {
-            let value = serde_json::to_value(&criterion)?;
-            let state = value["state"].as_str().unwrap_or_default();
-            let mark = if state == "met" { "x" } else { " " };
-            let reason = if state == "met" || state == "dropped" {
-                if state == "dropped" {
-                    " (dropped)".to_owned()
-                } else {
-                    String::new()
-                }
-            } else {
-                format!(" — {}", state.replace('_', " "))
-            };
-            writeln!(
-                out,
-                "- [{mark}] {}: {}{reason}",
-                value["id"].as_str().unwrap_or_default(),
-                value["statement"].as_str().unwrap_or_default()
-            )?;
-            // The user's own words that approved the rule, never restated.
-            if let Some(at) = value["ruling"].as_str()
-                && let Some(ruling) = rulings
-                    .iter()
-                    .find(|ruling| super::rulings::instant(ruling.at_ms) == at)
-            {
-                writeln!(out, "  Approved by the user ({at}):")?;
-                for line in ruling.text.lines() {
-                    writeln!(out, "  > {line}")?;
-                }
-            }
-        }
-    }
+    criteria_section(&mut out, records.as_ref(), &run)?;
     push_section(&mut out, &super::rules::report_text(&run, now));
     let open: Vec<String> = super::unmet::unmet(&run)
         .into_iter()

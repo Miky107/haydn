@@ -620,6 +620,7 @@ def check_package(host, package, version, roles, identities):
                             for path in carried), f"{host}: no skill carries the shared reviewer role")
     if host in HOOK_FILES:
         check_hooks(host, package, package / HOOK_FILES[host])
+    check_capabilities(host, package)
     if host == "agents":
         return
     for name, body in roles.items():
@@ -673,6 +674,55 @@ def check_hooks(host, package, path):
             f"{host}: hooks cover {sorted(events)}")
     require(wrappers == {str((package / "skills/haydn/scripts/haydn").resolve())},
             f"{host}: hooks must run skills/haydn/scripts/haydn, not {sorted(wrappers)}")
+
+
+# What each hook event of a JSON hook file reports, in the vocabulary of
+# plugin/hosts/capabilities.json.
+JSON_EVENTS = {"SessionStart": "session-start", "UserPromptSubmit": "prompt", "PreToolUse": "pre-tool",
+               "PostToolUse": "post-tool", "Stop": "stop", "SubagentStop": "delegate-stop"}
+
+
+def check_capabilities(host, package):
+    """The package records what its host delivers (ADR 0105), and a host whose
+    format supports hooks declares the hooks it ships: a hooks file that its
+    host's manifest never names runs nowhere, as Codex's did in 0.7.0."""
+    table = load(SOURCE / "hosts/capabilities.json")
+    recorded = load(package / "capabilities.json")
+    names = table["package"][host]
+    names = [names] if isinstance(names, str) else names
+    require(recorded == {"host": host, "hosts": {name: table["hosts"][name] for name in names}},
+            f"{host}: capabilities.json differs from plugin/hosts/capabilities.json")
+    for name in names:
+        row = table["hosts"][name]
+        unknown = set(row["events"]) - set(table["events"])
+        require(not unknown, f"{name}: capability table names unknown events {sorted(unknown)}")
+        hooks = row["hooks"]
+        if hooks is None:
+            require(not row["events"], f"{name}: delivers {row['events']} but ships no hooks")
+            continue
+        file = package / hooks["file"]
+        require(file.is_file(), f"{host}: {name} delivers {row['events']} but the package lacks {hooks['file']}")
+        declared = hooks["declared_in"]
+        if declared:
+            value = load(package / declared["manifest"])
+            for key in declared["key"]:
+                require(isinstance(value, dict) and key in value,
+                        f"{host}: {declared['manifest']} does not declare its hooks: "
+                        f"missing {'.'.join(declared['key'])} for {hooks['file']}")
+                value = value[key]
+            listed = [value] if isinstance(value, str) else value
+            require(hooks["file"] in {Path(entry).as_posix().removeprefix("./") for entry in listed},
+                    f"{host}: {declared['manifest']} {'.'.join(declared['key'])} names {listed}, "
+                    f"not the shipped {hooks['file']}")
+        if file.suffix == ".json":
+            wiring = json.loads(file.read_text())["hooks"]
+            seen = {JSON_EVENTS[event] for event in wiring}
+            if any("--answers" in hook["command"] for group in wiring.get("SessionStart", [])
+                   for hook in group["hooks"]):
+                seen.add("answers")
+            require(seen == set(row["events"]),
+                    f"{host}: {hooks['file']} reports {sorted(seen)} but the capability table says "
+                    f"{sorted(row['events'])}")
 
 
 def load(path):

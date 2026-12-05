@@ -42,6 +42,19 @@ pub enum HookEvent {
     SessionStart { compacted: bool, brief_cap: usize },
 }
 
+impl HookEvent {
+    /// The word the observation of this event is filed under.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Stop { .. } => "stop",
+            Self::Observe(_) => "tool",
+            Self::Answered(_) => "answer",
+            Self::Edit { .. } | Self::Shell { .. } => "pre-tool",
+            Self::SessionStart { .. } => "session-start",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum HookVerdict {
     Allow,
@@ -57,6 +70,7 @@ pub enum HookVerdict {
 
 /// The decision for `event`: the run's own enforcement first, then, where
 /// that allows, the detectors over what the session recorded.
+/// hook-rule: hook-self, egress
 pub fn hook(
     store: &dyn RunStore,
     repositories: &dyn RepositoryProvider,
@@ -67,6 +81,18 @@ pub fn hook(
     observer: &Observer<'_>,
 ) -> Result<HookVerdict> {
     let clock = observer.clock;
+    // A hook that ran is how the commands know the host's hooks fire at all
+    // (ADR 0105); filing it never changes what the hook decides.
+    if let Err(error) = super::enforcement::file_seen(
+        store,
+        repositories,
+        clock,
+        cwd,
+        observer.session,
+        event.name(),
+    ) {
+        eprintln!("haydn hook: could not record that a hook ran: {error}");
+    }
     if let HookEvent::Answered(reply) = event {
         // The same words settle an approval asked for in the chat and, when
         // the run waits for the operator, are kept verbatim as rulings.
@@ -200,6 +226,7 @@ pub fn hook(
     }
 }
 
+/// hook-rule: policy-edit, worktree, scope-edit, undelivered-commit, destructive-command, stop-hold
 fn enforce(
     store: &dyn RunStore,
     repositories: &dyn RepositoryProvider,
@@ -509,6 +536,7 @@ fn run_is_unattended(records: &dyn Records, run: &Run) -> bool {
 /// The guard for a session no run governs: it asks about what would be
 /// destroyed, or what reaches beyond the checkout, and says nothing about
 /// the rest.
+/// hook-rule: destructive-command
 fn guard_alone(
     repositories: &dyn RepositoryProvider,
     cwd: &Path,

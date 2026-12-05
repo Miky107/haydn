@@ -312,20 +312,7 @@ pub(crate) fn gate(
     let Some(edge) = observer.egress else {
         return Ok(None);
     };
-    let (operator, project) = (
-        edge.operator(),
-        edge.project(cwd)
-            .map(|text| tables(&text))
-            .unwrap_or_default(),
-    );
-    // The project's policy is in Haydn's home, which no repository sets
-    // (ADR 0071): what it declares, scanners included, adds to the
-    // operator's.
-    let defaults = edge.model_clis();
-    let base = Rules::merged(
-        &defaults,
-        [(&operator.0, &operator.1), (&project.0, &project.1)],
-    );
+    let base = rules(edge, cwd);
     let found: Vec<(Send, String)> = match event {
         HookEvent::Shell { command } => sends(command, &base.model_clis)
             .into_iter()
@@ -362,10 +349,54 @@ pub(crate) fn gate(
     send_all(store, observer, edge, cwd, &sources, found)
 }
 
+/// The rules a send is held to: the operator's and the project's.
+fn rules(edge: &dyn Edge, cwd: &Path) -> Rules {
+    let (operator, project) = (
+        edge.operator(),
+        edge.project(cwd)
+            .map(|text| tables(&text))
+            .unwrap_or_default(),
+    );
+    // The project's policy is in Haydn's home, which no repository sets
+    // (ADR 0071): what it declares, scanners included, adds to the
+    // operator's.
+    let defaults = edge.model_clis();
+    Rules::merged(
+        &defaults,
+        [(&operator.0, &operator.1), (&project.0, &project.1)],
+    )
+}
+
+/// The decision for a push the git `pre-push` hook reports (ADR 0105): the
+/// scan, the ledger and the operator's release are the host hook's, for a
+/// push made through any harness or none.
+pub fn gate_push(
+    store: &dyn RunStore,
+    observer: &Observer<'_>,
+    cwd: &Path,
+    spec: PushSpec,
+) -> Result<Option<HookVerdict>> {
+    // hook-rule: egress
+    let Some(edge) = observer.egress else {
+        return Ok(None);
+    };
+    let base = rules(edge, cwd);
+    let sources = Sources { base: &base };
+    send_all(
+        store,
+        observer,
+        edge,
+        cwd,
+        &sources,
+        vec![(Send::Push(spec), String::new())],
+    )
+}
+
 struct Sources<'a> {
     base: &'a Rules,
 }
 
+/// hook-rule: egress
 fn send_all(
     store: &dyn RunStore,
     observer: &Observer<'_>,

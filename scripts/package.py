@@ -193,6 +193,16 @@ def install_binaries(libexec, binaries, cargo_options):
         (libexec / name).chmod(0o755)
 
 
+def capabilities(host):
+    """What this host's package delivers: the events its hook wiring reports,
+    from the table in plugin/hosts/capabilities.json (ADR 0105). `haydn doctor`
+    prints the same table and validate-packages.py checks it against the wiring."""
+    table = json.loads((SOURCE / "hosts/capabilities.json").read_text())
+    names = table["package"][host]
+    names = [names] if isinstance(names, str) else names
+    return {"host": host, "hosts": {name: table["hosts"][name] for name in names}}
+
+
 def plugin_manifest():
     return json.loads((SOURCE / ".claude-plugin/plugin.json").read_text())
 
@@ -287,6 +297,8 @@ def package(host, output, binaries, cargo_options, bundle=True, checksums=None):
             # This host can ask the user to confirm a command; others deny it.
             text = target.read_text().replace("hook pre-tool-use\"", "hook pre-tool-use --ask\"")
             target.write_text(text)
+
+    write_json(destination / "capabilities.json", capabilities(host))
 
     if spec.get("manifests"):
         shutil.copytree(SOURCE / "assets", destination / "assets", symlinks=False)
