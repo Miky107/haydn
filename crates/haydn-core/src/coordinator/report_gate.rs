@@ -361,10 +361,14 @@ pub(super) fn missing_base(run: &Run, verifier: &str) -> Option<String> {
 
 /// What `attempt`'s receipt shows against the base's: the comparison, or why
 /// there is none, with the base attempt it used.
+///
+/// A qualification run (`keyed` false) damages the tree on purpose, its
+/// instrument's inputs included, so the key of its numbers is no question.
 fn evaluate(
     run: &Run,
     repository: &dyn RepositoryView,
     attempt: &Attempt,
+    keyed: bool,
 ) -> Result<(GateResult, Option<String>, Format)> {
     let verifier = &attempt.binding.id;
     let format = attempt
@@ -386,7 +390,11 @@ fn evaluate(
             ),
         },
         Some(base) => {
-            let mismatch = key_mismatch(repository, base, attempt).err();
+            let mismatch = if keyed {
+                key_mismatch(repository, base, attempt).err()
+            } else {
+                None
+            };
             let compared = mismatch
                 .map_or(Ok(()), Err)
                 .and_then(|()| {
@@ -516,7 +524,7 @@ pub(super) fn compare(
             "no finished attempt of {verifier} with a declared report is on this candidate; run `haydn check {verifier}`"
         )));
     };
-    let (result, base_attempt, format) = evaluate(run, repository.as_ref(), attempt)?;
+    let (result, base_attempt, format) = evaluate(run, repository.as_ref(), attempt, true)?;
     let record = ReportGate {
         verifier: verifier.to_owned(),
         format,
@@ -702,7 +710,7 @@ pub(super) fn qualify(
     }
     let command_passed = outcome == Some(Outcome::CommandSucceeded);
     let compared = if attempt.binding.report.is_some() && command_passed {
-        Some(evaluate(run, repository.as_ref(), attempt)?.0)
+        Some(evaluate(run, repository.as_ref(), attempt, false)?.0)
     } else {
         None
     };

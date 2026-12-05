@@ -896,7 +896,12 @@ exit "$failed"
                     time.sleep(0.01)
                 else:
                     self.fail("A coordinator did not claim launch")
-                late = submit("arm_checkpoint", verifier="check")
+                # The launching process records its execution right after the
+                # claim, so the revision read a moment ago may be stale.
+                for _ in range(10):
+                    late = submit("arm_checkpoint", verifier="check")
+                    if late["disposition"] != "stale":
+                        break
                 self.assertEqual(late["claimed_attempt_ids"], [attempt])
                 self.assertEqual(control(late["checkpoint_id"], "withdraw")["disposition"], "withdrawn")
                 self.assertEqual(control(first, "continue")["disposition"], "pending")
