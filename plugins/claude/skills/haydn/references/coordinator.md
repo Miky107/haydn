@@ -22,7 +22,7 @@ Provide the authorized repository-relative paths in `scope`. Use an empty array 
 
 To replay a kept input, add `"input":"sha256:HEX"` to a reserve with the verifier it was kept for. The attempt runs with that input read-only at `$HAYDN_INPUT` and judges only the input: it is not evidence about the subject.
 
-Use `scripts/haydn approve --run RUN_UUID --attempt ATTEMPT_UUID` in a local interactive terminal. Supply `--container-client`, `--container-socket`, and `--runner-image` to approval and launch, or save them once with `setup runner`. The client is the absolute path of a container client that takes the Docker command line, such as docker or podman; a bare name is rejected. The socket is a path, not a `unix://` URL; `setup runner` asks the client for it. The image is an already installed SHA-256 image ID and must include the repository command's runtime. The snapshot is read-only at `/repo` and the network is disabled. The command runs as user 65534 with `HOME=/tmp`, 256 MiB of memory, 64 processes and one CPU; the only writable path is a 64 MiB `/tmp` that cannot hold executables. A preset or a root-policy verifier can raise these with `[verifications.resources]`: `memory_mib`, `processes`, `tmp_mib`, and `work_mib` for a writable `/work` that can hold build output and executables, each up to a fixed maximum (8192 MiB of memory, 4096 processes, 4096 MiB of `/tmp`, 16384 MiB of `/work`). Approval shows the limits the operator approves, and the receipt records declared limits as `limits`. A command that writes build output under `/repo`, runs a binary it built, or is killed by a signal hit these limits: another attempt in the same container fails the same way, so report it to the operator. A container is recommended, not required: without the Docker flags approval uses `--runtime auto`, which falls back to a host process with a `container_isolation_recommended` warning when no container client responds; `--runtime process` asks for one directly, and is what the `await_approval` command offers when no container client responds. A host process runs in a scratch checkout with a scrubbed environment and the same deadline, under the limits the platform can apply: CPU time equal to the deadline, open files, a process allowance, memory where the kernel enforces it (Linux, not macOS, using `memory_mib` and so 256 MiB unless the verifier declares more) and no network where `unshare` (Linux) or `sandbox-exec` (macOS) works. The receipt lists each control as `enforcement`, and any it could not apply reads `not enforced` with the reason, so a process receipt never claims more than it did. Receipts, `status`, and `history` record the `isolation`, and a root policy with `[verification] isolation = "container"` blocks delivery on a process receipt with `isolation_below_required`.
+Use `scripts/haydn approve --run RUN_UUID --attempt ATTEMPT_UUID` in a local interactive terminal. Supply `--container-client`, `--container-socket`, and `--runner-image` to approval and launch, or save them once with `setup runner`. The client is the absolute path of a container client that takes the Docker command line, such as docker or podman; a bare name is rejected. The socket is a path, not a `unix://` URL; `setup runner` asks the client for it. The image is an already installed SHA-256 image ID and must include the repository command's runtime. The snapshot is read-only at `/repo` and the network is disabled. The command runs as user 65534 with `HOME=/tmp`, 256 MiB of memory, 64 processes and one CPU; the only writable path is a 64 MiB `/tmp` that cannot hold executables. A root-policy verifier can raise these with `[verifications.resources]`: `memory_mib`, `processes`, `tmp_mib`, and `work_mib` for a writable `/work` that can hold build output and executables, each up to a fixed maximum (8192 MiB of memory, 4096 processes, 4096 MiB of `/tmp`, 16384 MiB of `/work`). Approval shows the limits the operator approves, and the receipt records declared limits as `limits`. A command that writes build output under `/repo`, runs a binary it built, or is killed by a signal hit these limits: another attempt in the same container fails the same way, so report it to the operator. A container is recommended, not required: without the Docker flags approval uses `--runtime auto`, which falls back to a host process with a `container_isolation_recommended` warning when no container client responds; `--runtime process` asks for one directly, and is what the `await_approval` command offers when no container client responds. A host process runs in a scratch checkout with a scrubbed environment and the same deadline, under the limits the platform can apply: CPU time equal to the deadline, open files, a process allowance, memory where the kernel enforces it (Linux, not macOS, using `memory_mib` and so 256 MiB unless the verifier declares more) and no network where `unshare` (Linux) or `sandbox-exec` (macOS) works. The receipt lists each control as `enforcement`, and any it could not apply reads `not enforced` with the reason, so a process receipt never claims more than it did. Receipts, `status`, and `history` record the `isolation`, and a root policy with `[verification] isolation = "container"` blocks delivery on a process receipt with `isolation_below_required`.
 
 ```json
 {"schema_version":1,"operation":"launch","run_id":"RUN_UUID","request_id":"REQUEST_UUID","attempt_id":"ATTEMPT_UUID"}
@@ -48,8 +48,28 @@ Delivery waits for every criterion of a run. `criterion add --id ID (--check VER
 
 - A `check` proof needs a verifier that passes on the candidate, and the named `case` reported passed when you give one. The verifier is a declared one; only when the policy declares none, it is the name you give a documented command. For new behavior the same command must also have failed on another tree of the run: add the test first, run it, then implement. Set `"existing_behavior":true` for behavior the change must preserve.
 - What no check can settle takes `{"kind":"attestation","by":"ROLE"}`.
-- `status` lists each criterion and its `state`: `met`, `criterion_unverified`, `criterion_never_failed`, `criterion_unattested` or `dropped`. `attest_criteria` names the operator's commands.
+- `status` lists each criterion and its `state`: `met`, `criterion_unverified`, `criterion_never_failed`, `criterion_unattested`, `criterion_repro_failing` (a proven break whose repro still fails) or `dropped`. `attest_criteria` names the operator's commands.
 - You add criteria; you never drop, reword or attest one. If one is wrong, say why and show the operator `criterion drop`.
+
+## Work kinds
+
+`scripts/haydn start --kind KIND` records what the work is; the open request takes `"work_kind":"KIND"` and, for a oneliner, `"description":"what it changes"`. Declare the kind that is true. Haydn derives gates from it and reads them from receipts, so no playbook step is copied into the run and no skip needs a reason. `status` and `report` show the kind; a run without one keeps the gates every run has.
+
+| Kind | Delivery also needs |
+| --- | --- |
+| `bugfix` | a criterion whose check failed on the base tree and passes on the candidate, both recorded: `check VERIFIER --subject BASE_TREE`, then on the candidate (`kind:bugfix`) |
+| `feature` | each criterion's check failed before it passed (`kind:feature:ID`), and at least one criterion |
+| `refactor` | the checks the run declares passing on the base tree and on the candidate, no changed outcome in a JUnit delta, and the boy-scout gate; its checks need not fail first (`kind:refactor:VERIFIER`) |
+| `perf` | a baseline-versus-candidate measurement: `performance record` for both roles, or the same check twice on each tree (`kind:perf`) |
+| `oneliner` | only no-regression and boy-scout on touched units: no failing-first and no independent evaluation; delivery refuses it beyond one file or ten changed lines (`kind:oneliner`) |
+
+A policy changes the oneliner limit in the home's `policy.toml`: `[work_kinds]` with `oneliner_max_files` and `oneliner_max_lines`. Note what you observe with `scripts/haydn log "text"`, and a choice you made without asking with `scripts/haydn log --kind decision "choice" --because "reason" --instead "alternative"`.
+
+## Research first, and lessons that become structure
+
+`scripts/haydn log --kind finding "TEXT" --source SRC` records what you found before acting; SRC is a pull request (`owner/repo#N`), a commit, a URL, `path:line` or `transcript:SESSION_ID` (what an agent took from a host transcript: recall calls it an agent summary until a record or a commit confirms it). A commit and a line must exist in the repository, and a URL, pull request or transcript reference is kept as given. For a bugfix, feature, refactor or perf run, the first edit without a finding that has a source is reminded, and delivery needs one recorded before the run's first edit (`kind:research`: `research_missing`, `research_after_edit`). A oneliner is exempt. `report` lists the findings with their sources first, under Researched.
+
+A correction that says again what an earlier one said about the same paths is the second occurrence: the next edit is reminded to apply `haydn:prevent`. `check VERIFIER --fault-from COMMIT [--revert]` qualifies a check on a real past mistake (the commit's diff, or with `--revert` the inverse of the fix) and records the commit. The project's rules are `[[rules]]` entries of the policy (`text`, `level` of `architecture`, `type`, `lint`, `test` or `doc`, `check`, `qualification`); `rules list` shows them, flags the doc-only ones, and `rules add "text" --level L --check VERIFIER` proposes one in the run, printing the entry the operator adopts with `revise-policy`. When a correction restates a doc-only rule, delivery waits for that rule at an enforced level with a current qualification (`rule:ID`: `rule_not_raised`, `rule_unqualified`) unless the operator waives it with `criterion waive --rule ID --reason WHY [--expires YYYY-MM-DD]`. `criterion waive --verifier V --debt D` takes `--expires` too; a waiver that ends holds delivery again, and `report` lists the ones ending or ended.
 
 ## Budgets and deadlines
 
@@ -80,6 +100,22 @@ Open an experiment only when an unresolved observation can change a design choic
 ```
 
 Send each input in a `submit` request. Run an attempt only after `experiment_attempt_admitted`. Outcomes are `satisfied`, `violated`, `setup_failure`, `stopped` or `inconclusive`; report a missing dependency as `setup_failure`, not as a violation. Record every observation, including those after `experiment_stopped`. A write outside the grant or a met stop condition stops further admissions. Reconcile every live effect before concluding. A `preferred_arm` needs a qualifying satisfied attempt or a finished attempt of a `reused_checks` verifier in the basis. Read the comparison with `scripts/haydn experiments --run RUN_UUID`. Integration stays `pending_approval`: apply a prototype only through the normal approval, review and verification.
+
+## Competing arms
+
+An arena is a design experiment whose arms are whole implementations, each an assignment with its own worktree. The `arena` commands send these inputs; use `schema coordinator-request` for every field and `haydn experiments --run RUN_UUID` for the comparison.
+
+```json
+{"kind":"open_arena","spec":{"decision":"DECISION","task":"TASK","arms":[{"id":"ARM_ID","description":"APPROACH"},{"id":"OTHER_ID","description":"APPROACH"}],"author_family":"FAMILY","judgment":[{"id":"ID","statement":"STATEMENT"}]}}
+{"kind":"assign","target_ref":"refs/heads/TARGET","writes":["PATH"],"work_branch":"BRANCH","arm":{"experiment_id":"EXPERIMENT_UUID","arm":"ARM_ID"}}
+{"kind":"report_arena_arm","experiment_id":"EXPERIMENT_UUID","arm":"ARM_ID","commit":"COMMIT"}
+{"kind":"record_arena_judgment","experiment_id":"EXPERIMENT_UUID","judge":{"family":"FAMILY","session":"SESSION","evidence":"LOCATOR"},"scores":[{"label":"A","item":"criterion:ID","score":4,"reason":"WHY"}]}
+{"kind":"decide_arena","experiment_id":"EXPERIMENT_UUID","arm":"ARM_ID","reason":"WHY"}
+```
+
+Two arms are the default; a third needs `third_arm_reason`, more need the user's words in `user_request`. The rubric is the run's recorded criteria, the reports its verifiers declare and up to four `judgment` items; it is fixed when the first arm reports, and `add_criterion` is refused until the arena decides or concludes. An arm's report snapshots the hard filter (every recorded criterion met on its own tree) and each report verifier's delta against the base. The judge scores every arm by neutral label on every item from 1 to 5, and its `family` must differ from `author_family`. `verdict` is `awaiting_arms`, `awaiting_judgment`, `choose`, `no_arm_passes`, `reframe`, `decided` or `abandoned`. A `decide_arena` that is not the top of every ranking needs a `reason`; the arena concludes its experiment and retires the other arms, and only the chosen arm's assignment integrates.
+
+A judo arena (`arena open --judo CURRENT:ALT`) has exactly two arms: the implementation that exists and a simpler formulation of it. Both must meet every criterion before anything is judged; an arm that fails is out. `taste judge prepare` prints the request, the criteria, the taste rubric and both diffs in A/B and B/A order, never the trajectory; `taste judge record` sends `{"kind":"record_arena_pairwise","experiment_id":"EXPERIMENT_UUID","returned":{...},"standing":{...}}` (`schema coordinator-request` has every field). Orders that disagree are a tie and the current implementation stays. A judge that is not calibrated on this project's corpus (`taste calibrate`) is advisory: the alternative is adopted only when the simplicity delta, computed from the metric reports, is no worse on every measure and better on one. `decide_arena` is refused otherwise; the outcome becomes a corpus entry.
 
 ## Settle scope and review findings
 
@@ -133,6 +169,8 @@ The digest binds the answer to the presentation the operator saw. A stale digest
 
 Use the same run when the operator adopts another policy tree. Present the policy ref and reason. The operator confirms the revision at a local interactive terminal.
 
+A policy lives in the project's Haydn home, not in its repository (`scripts/haydn home` prints the directory). A run pins the home's last commit. What you write in the home afterwards is a proposal: it never binds a gate until the operator adopts it with `--adopt-home`, which records the files as a new commit of the home after the confirmation. `--policy-ref REF::home=COMMIT` pins a commit of the home that already exists.
+
 ```sh
 scripts/haydn revise-policy --run RUN_UUID --revision REVISION --request-id REQUEST_UUID \
   --policy-ref POLICY_REF --reason "OPERATOR_REASON"
@@ -140,7 +178,7 @@ scripts/haydn revise-policy --run RUN_UUID --revision REVISION --request-id REQU
 
 The result lists added, removed and changed verifiers. Unstarted attempts of verifiers the new policy no longer binds are retired; launched ones are reconciled. Reserve again under the new policy.
 
-A `.haydn.toml` in a subdirectory declares verifiers and a `[workflow]` for that directory. It replaces an outer verifier of the same id only when it governs the whole scope; otherwise the verifier is listed in `policy_conflicts` and reserving it stays `pending` until the operator revises the policy or the scope. When the policy declares `[workflow]` stages, `status` adds a `workflow_step` to `select_verifier`: the next declared check without a successful receipt. Reserve it yourself; the workflow launches nothing.
+A nested policy (`scopes/DIR/policy.toml` in the project's home) declares verifiers and a `[workflow]` for the directory `DIR`. It replaces an outer verifier of the same id only when it governs the whole scope; otherwise the verifier is listed in `policy_conflicts` and reserving it stays `pending` until the operator revises the policy or the scope. When the policy declares `[workflow]` stages, `status` adds a `workflow_step` to `select_verifier`: the next declared check without a successful receipt. Reserve it yourself; the workflow launches nothing.
 
 ## Propose a restriction
 
@@ -169,7 +207,7 @@ scripts/haydn propose-restriction --run RUN_UUID --revision REVISION --request-i
 
 ## Inspect configured case coverage
 
-For an approved repository binding that already emits flat TAP 13, a `[verifications.case_report]` table in `.haydn.toml` can declare case names and verifier input paths. A verifier in `required_verifiers` without this table satisfies delivery on a clean exit; its check reads `command_succeeded_without_case_detail`, and the delivery `evidence` and receipt record `case_detail` `none` for it. A verifier that declares the table must report every required case passing, with at least one verifier input, or delivery stays pending with `case_evidence_pending` or `verifier_inputs_unavailable`. `discover` names each required verifier without the table in `warnings` with `severity` `info`, and a missing verifier input with `blocking`. Adding the table is a policy change for the operator.
+For an approved repository binding that already emits flat TAP 13, a `[verifications.case_report]` table in `policy.toml` can declare case names and verifier input paths. A verifier in `required_verifiers` without this table satisfies delivery on a clean exit; its check reads `command_succeeded_without_case_detail`, and the delivery `evidence` and receipt record `case_detail` `none` for it. A verifier that declares the table must report every required case passing, with at least one verifier input, or delivery stays pending with `case_evidence_pending` or `verifier_inputs_unavailable`. `discover` names each required verifier without the table in `warnings` with `severity` `info`, and a missing verifier input with `blocking`. Adding the table is a policy change for the operator.
 
 ```toml
 [verifications.case_report]
@@ -194,7 +232,33 @@ An existing verifier that emits the versioned metric JSON report can declare the
 {"metric_report":{"schema_version":1,"provider":{"name":"PROVIDER_ID","version":"PROVIDER_VERSION","method":"METHOD_ID","configuration":"CONFIGURATION_ID"},"verifier_inputs":["VERIFIER_INPUT_PATH"]}}
 ```
 
-For a discovered command, submit the same proposal ID, source, and binding for the exact baseline and candidate trees, and use the usual approval path for each attempt. Read the comparison with `scripts/haydn complexity --base BASE_TREE --candidate CANDIDATE_TREE --run RUN_UUID`. Cite the attached attempt IDs and provider identity. Applicable declared metric bindings govern their scopes.
+For a discovered command, submit the same proposal ID, source, and binding for the exact baseline and candidate trees, and use the usual approval path for each attempt. Compare the metric reports the two receipts carry, read from each attempt's `inspect`. Cite both attempt IDs and the provider identity. Applicable declared metric bindings govern their scopes.
+
+## Duplicate pairs
+
+A verifier whose tool finds duplicated code declares `report = { format = "duplicates" }` and prints this JSON. Haydn detects nothing itself.
+
+```json
+{"schema_version":1,"tool":{"name":"TOOL","version":"VERSION"},"pairs":[{"id":"OPTIONAL_STABLE_ID","a":{"path":"src/x","start_line":3,"end_line":20},"b":{"path":"src/y","start_line":8,"end_line":25},"size":{"unit":"lines","value":18}}]}
+```
+
+`unit` is `lines` or `tokens`. A pair is the same pair on the base and candidate trees by its `id`, else by the tool, the two paths and the size, never by line numbers. A pair absent on the base is new; the gate fails only for a new pair with a region on added lines. Old pairs are listed and never block. Reports from different tools do not compare.
+
+## Test strength
+
+`mutants` keeps one history per project in Haydn's state, never in the repository. A survivor is keyed by path, the text of the mutated line and the operator, so it stays the same survivor when its line moves, and stays open across runs until it closes:
+
+- `killed`: a later `mutants` fails the check on it.
+- `equivalent`: a `haydn log --kind decision "SURVIVOR_ID why" --because "reason"` names its id.
+- `deleted`: its region no longer exists on the candidate.
+
+`mutants` and `haydn report` list the open survivors that touch the change. `[report.bars] mutation_survivors = N` makes more than N unwaived open survivors block delivery; the operator may waive one under verifier `mutants`. `[mutants] min_sites` (default 5) is the least number of killed plus survived sites that counts as evidence.
+
+`[quality] adapters = ["glob"]` names the thin shell around the logic. Adapters are exempt from mutation and from coverage-derived bars, and a change to an adapter path needs a criterion proved by an application check (a verifier with `lever = { kind = "driver", ... }`); delivery names the missing one as `application_check`.
+
+`criterion add --examples FILE --examples-format gherkin|csv|json --expect COLUMN` declares the acceptance examples a check reads. `mutants --examples CRITERION` changes each example's expected value in the copy the check reads; a row the check still passes on checks nothing, and is reported against the criterion.
+
+When a graph node fails or retires with `--branch`, or an arena branch loses, Haydn saves `git bundle create` of the attempt's commits against its base in its state, linked from the node or arm (`graph show`, `experiments`). The repository's refs do not change. Restore with `git fetch BUNDLE HEAD:BRANCH`; Haydn does not run it.
 
 ## Verifier checkpoints
 
@@ -219,6 +283,8 @@ Arm a checkpoint on a transition instead with `"transition":"delivery"` or `"tra
 `assignment add --into BRANCH --branch WORK_BRANCH --writes PATH...` and `assignment retire --assignment ID REASON` do this without a request. A sibling worktree on an active assignment's work branch may edit that assignment's writes when the `worktree` gate is `error`, which otherwise denies every sibling, and `check` and `status` there find the run.
 
 Split parallel work into assignments that declare the paths they write, inside the run's scope. An assignment is admitted only when its writes overlap no active assignment and every prerequisite assignment has integrated; otherwise `assignment_not_admitted` lists the overlaps and pending prerequisites, and nothing is recorded.
+
+An assignment may also declare `--reads PATH...`: it is not admitted while an active assignment writes an overlapping path (`pending_writers` names them). `haydn graph` builds on this: its nodes declare reads and writes, dependencies between them are inferred, and a node fires only when every input slot holds a receipt. `haydn graph plan` reports work, span and whether fanning out pays; `graph next` returns what to launch; `graph done` finishes a node only when its receipts exist.
 
 ```json
 {"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"assign","target_ref":"refs/heads/BRANCH","writes":["src/parser"],"resources":[],"prerequisites":[]}}

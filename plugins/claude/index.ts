@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { spawnSync } from "node:child_process";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 // The extension runs the same wrapper the skills use, so discovery sees the
 // same instruction files on every host. It passes the arguments through
@@ -51,6 +52,16 @@ function once(key: string | undefined, work: () => Verdict | undefined, window =
   return verdict;
 }
 
+// The text of the last assistant message, which a detector reads and nothing keeps.
+function replyOf(messages: unknown): string | undefined {
+  const last = (messages as { role?: string; content?: unknown }[] | undefined)?.at(-1);
+  if (last?.role !== "assistant") return undefined;
+  if (typeof last.content === "string") return last.content;
+  if (!Array.isArray(last.content)) return undefined;
+  const text = last.content.filter((part: { type?: string }) => part?.type === "text").map((part: { text?: string }) => part.text ?? "").join("\n");
+  return text || undefined;
+}
+
 export default function (pi: ExtensionAPI) {
   const executable = fileURLToPath(new URL("./skills/haydn/scripts/haydn", import.meta.url));
   pi.registerCommand("haydn", {
@@ -72,10 +83,15 @@ export default function (pi: ExtensionAPI) {
 
   // `haydn hook` reads the payload in tests/fixtures/hooks/omp.json.
   const tools: Record<string, string> = { edit: "Edit", write: "Write", bash: "Bash" };
-  const decide = (event: "stop" | "pre-tool-use" | "session-start", payload: Record<string, unknown>): Verdict | undefined => {
+  // `skills`: this host reports skill loads (a `read` of `skill://NAME`), so
+  // a stop can say which skills a reply names without loading them.
+  const root = dirname(dirname(dirname(dirname(executable))));
+  const decide = (event: "stop" | "pre-tool-use" | "post-tool-use" | "user-prompt-submit" | "session-start", payload: Record<string, unknown>): Verdict | undefined => {
     const store = process.env.HAYDN_RUN_STORE;
-    const argv = ["hook", event, ...(store ? ["--store", store] : [])];
-    const result = spawnSync(executable, argv, { input: JSON.stringify(payload), encoding: "utf8", timeout: 30000 });
+    const argv = ["hook", event, ...(store ? ["--store", store] : []), ...(event === "stop" ? ["--skills"] : []), ...(event === "session-start" ? ["--answers"] : [])];
+    const result = spawnSync(executable, argv, {
+      input: JSON.stringify(payload), encoding: "utf8", timeout: 30000, env: { ...process.env, HAYDN_PLUGIN_ROOT: root },
+    });
     if (result.status !== 0 || !result.stdout.trim()) return undefined;
     try {
       const reply = JSON.parse(result.stdout);
@@ -88,18 +104,79 @@ export default function (pi: ExtensionAPI) {
     }
   };
   const sessionOf = (ctx: Context) => ctx.sessionManager?.getSessionId?.();
+  // What a detector said, for the model's next turn: omp delivers it with the
+  // next prompt, as the session-start advice is.
+  const tell = (text: string | undefined) => {
+    if (text) pi.sendMessage({ customType: "haydn-detect", content: text, display: true }, { deliverAs: "nextTurn" });
+  };
 
   // Every agent's edits and commands are guarded, subagents included.
   pi.on("tool_call", async (event, ctx) => {
+    const input = event.input as Record<string, unknown>;
+    // A subagent about to launch (`task`): a detector may name a Haydn role; it never blocks.
+    if (event.toolName === "task") {
+      const id = event.toolCallId && `agent:${ctx.agent?.id}:${event.toolCallId}`;
+      const detail = typeof input.name === "string" ? input.name : typeof input.task === "string" ? input.task.slice(0, 200) : "";
+      once(id, () => {
+        const verdict = decide("pre-tool-use", {
+          cwd: ctx.cwd, hook_event_name: "PreToolUse", session_id: sessionOf(ctx), tool_name: "Agent", tool_use_id: event.toolCallId,
+          // The task's own text is the subagent prompt: Haydn reads its packet hash and lints it, and keeps neither the text nor the model.
+          tool_input: {
+            subagent_type: typeof input.agent === "string" ? input.agent : undefined, description: detail,
+            prompt: typeof input.task === "string" ? input.task : undefined,
+            model: typeof input.model === "string" ? input.model : undefined,
+          },
+        });
+        tell(verdict?.context);
+        return verdict;
+      });
+      return;
+    }
     const name = tools[event.toolName];
     if (!name) return;
-    const input = event.input as Record<string, unknown>;
     const id = event.toolCallId && `tool:${ctx.agent?.id}:${event.toolCallId}`;
-    const verdict = once(id, () => decide("pre-tool-use", {
-      cwd: ctx.cwd, hook_event_name: "PreToolUse", session_id: sessionOf(ctx), tool_name: name,
-      tool_input: { file_path: input.path ?? input.file_path, command: input.command },
-    }));
+    const verdict = once(id, () => {
+      const verdict = decide("pre-tool-use", {
+        cwd: ctx.cwd, hook_event_name: "PreToolUse", session_id: sessionOf(ctx), tool_name: name,
+        tool_input: { file_path: input.path ?? input.file_path, command: input.command },
+      });
+      // What memory knows about the file about to be edited rides on the next turn.
+      if (!verdict?.block) tell(verdict?.context);
+      return verdict;
+    });
     return verdict?.block ? { block: true, reason: verdict.block } : undefined;
+  });
+
+  // A finished edit, or a skill read: recorded, and a detector may speak.
+  pi.on("tool_result", async (event, ctx) => {
+    if (event.isError) return;
+    const input = event.input as Record<string, unknown>;
+    const path = String(input.path ?? input.file_path ?? "");
+    const skill = event.toolName === "read" && path.startsWith("skill://") ? path.slice("skill://".length).split("/")[0] : undefined;
+    const name = skill ? "Skill" : tools[event.toolName] === "Edit" || tools[event.toolName] === "Write" ? tools[event.toolName] : undefined;
+    if (!name) return;
+    const id = event.toolCallId && `post:${ctx.agent?.id}:${event.toolCallId}`;
+    const verdict = once(id, () => decide("post-tool-use", {
+      cwd: ctx.cwd, hook_event_name: "PostToolUse", session_id: sessionOf(ctx), tool_name: name, tool_use_id: event.toolCallId,
+      tool_input: skill ? { skill } : { file_path: path },
+    }));
+    return verdict?.context ? { additionalContext: verdict.context } : undefined;
+  });
+
+  // What the user types reaches `haydn hook` as on Claude Code, so it can
+  // read an approval answer (`approve ap-...`) and keep the last turn to
+  // quote; only the user's own interactive input counts.
+  pi.on("input", async (event, ctx) => {
+    if (event.source !== "interactive" || ctx.agent?.kind === "sub") return;
+    const text = String(event.text ?? "");
+    if (!text.trim()) return;
+    once(`answer:${sessionOf(ctx)}:${text}`, () => {
+      const verdict = decide("user-prompt-submit", {
+        cwd: ctx.cwd, hook_event_name: "UserPromptSubmit", session_id: sessionOf(ctx), prompt: text,
+      });
+      tell(verdict?.context);
+      return verdict;
+    }, 2000);
   });
 
   // Only the main agent's turn ends, and ends once: `agent_end` also fires
@@ -110,6 +187,7 @@ export default function (pi: ExtensionAPI) {
     const id = event.messages && `stop:${event.session_id}:${event.messages.length}:${last?.timestamp}:${event.stop_hook_active}`;
     const verdict = once(id, () => decide("stop", {
       cwd: ctx.cwd, hook_event_name: "Stop", session_id: event.session_id, stop_hook_active: event.stop_hook_active === true,
+      last_assistant_message: replyOf(event.messages),
     }));
     return verdict?.block ? { decision: "block", reason: verdict.block } : undefined;
   });

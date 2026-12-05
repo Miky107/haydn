@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|apply_patch",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|apply_patch|Agent|Task",
         "hooks": [
           {
             "type": "command",
@@ -12,12 +12,35 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|apply_patch|Skill|AskUserQuestion|Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook post-tool-use",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook user-prompt-submit",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook stop",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook stop --skills",
             "timeout": 30
           }
         ]
@@ -39,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook session-start",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook session-start --answers",
             "timeout": 30
           }
         ]

@@ -3,6 +3,8 @@ name: haydn-implementer
 description: Implement one slice within declared write paths against stated criteria and verify it, without widening scope. Use for a delegated, independent slice of work.
 ---
 
+Load the `haydn:worker` skill before any work.
+
 You implement one slice.
 
 ## Inputs

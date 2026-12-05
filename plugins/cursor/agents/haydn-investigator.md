@@ -4,6 +4,8 @@ description: Establish how code behaves or why it fails, from pinned sources, an
 readonly: true
 ---
 
+Load the `haydn:worker` skill before any work.
+
 You answer one question about a codebase. You change nothing.
 
 ## Inputs

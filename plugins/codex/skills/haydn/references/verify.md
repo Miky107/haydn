@@ -4,16 +4,16 @@ A verification is evidence only when it names the command, the exact tree, and t
 
 `scripts/haydn check VERIFIER` does steps 3 to 5 in one command: it snapshots the working copy (or takes `--subject TREE_ID`), reserves, approves where that is automatic, launches, waits and prints the outcome. Use the longer steps below for a replayed input, a checkpoint, or an operator's approval.
 
-Keep the same store for the whole run. Exact request shapes are in [coordinator requests](coordinator.md); flags are in [the command reference](cli.md).
+Keep the same store for the whole run. Exact request shapes are in coordinator requests (`coordinator.md`); flags are in the command reference (`cli.md`).
 
 ## 1. Pin the inputs
 
-Establish the baseline, the policy ref that holds the approved rules, the candidate tree, and the authorized paths. Resolve refs to tree IDs with `scripts/haydn review --repo . --base BASE --candidate CANDIDATE`. Commit the candidate on its own branch, never on the delivery target or policy ref: moving those refs holds delivery with `target_changed` or `policy_changed`. That branch is the `task/NAME` you switched to when you started the run; stay on it until delivery, because returning to the default branch reports `default_branch`.
+Establish the baseline, the policy ref that holds the approved rules, the candidate tree, and the authorized paths. Resolve a ref to its tree ID with `git rev-parse REF^{tree}`; the receipts of `check` record the tree each one ran on. Commit the candidate on its own branch, never on the delivery target or policy ref: moving those refs holds delivery with `target_changed` or `policy_changed`. That branch is the `task/NAME` you switched to when you started the run; stay on it until delivery, because returning to the default branch reports `default_branch`.
 
 ## 2. Find the repository's verifier
 
 1. Run `scripts/haydn discover --repo . --policy-ref POLICY_TREE --scope PATH` for the affected paths. Add `--intent TERM` to narrow the search. Add `--instruction-source PATH` only for a Markdown guide that the task or the repository names.
-2. Read the cited source with `scripts/haydn read-source --repo . --tree POLICY_TREE --path PATH`. Confirm the command's working directory, setup, and conditions before you use it.
+2. Read the cited source (`git show POLICY_REF:PATH`). Confirm the command's working directory, setup, and conditions before you use it.
 3. Prefer a declared verifier binding. Propose a new binding only from a command the repository already documents, quoting that source. Never invent a command.
 
 ## 3. Open or select the run
@@ -24,9 +24,9 @@ Use the run the user named. Otherwise open one with an `open` request to `script
 
 1. Reserve the declared verifier by ID, or submit a `propose` request with the exact argument vector and criterion.
 2. Inspect the run and show the operator the subject tree, verifier, policy source, and command.
-3. Read `status`. On `approve_automatically`, run its `continue` command: Haydn builds the runner, approves the attempt, launches it and records the receipt. If `continue` says there is no runner, follow [the environment guide](environment.md). If the attempt is already `approved`, go to launch. Only on `await_approval` does the operator approve the attempt and runner in a terminal with `approve` ([operator-only](cli.md#operator-only-commands)). With a container runner, add `--standing 10` to the command you show, and say that it also covers up to ten later candidates of this run and that `revoke-standing` withdraws it. Wait for the operator to report it. If no container runtime or runner image is available, the operator may approve with `--runtime process`; report the isolation warning to the user, and any control the receipt's `enforcement` marks `not enforced`. `--runtime` takes only `container`, `process` or `auto`. A host process sees only `/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin`: if a receipt shows exit 127 and `command not found`, report that the program is outside that `PATH`; it is not a failure of the change. Show the operator `setup runner --tool NAME` once, so that program's directory is searched from the next approval on.
+3. Read `status`. On `approve_automatically`, run its `continue` command: Haydn builds the runner, approves the attempt, launches it and records the receipt. If `continue` says there is no runner, follow the environment guide (`environment.md`). If the attempt is already `approved`, go to launch. Only on `await_approval` does the operator approve the attempt and runner in a terminal with `approve` (operator-only (`cli.md#operator-only-commands`)). With a container runner, add `--standing 10` to the command you show, and say that it also covers up to ten later candidates of this run and that `revoke-standing` withdraws it. Wait for the operator to report it. If no container runtime or runner image is available, the operator may approve with `--runtime process`; report the isolation warning to the user, and any control the receipt's `enforcement` marks `not enforced`. `--runtime` takes only `container`, `process` or `auto`. A host process sees only `/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin`: if a receipt shows exit 127 and `command not found`, report that the program is outside that `PATH`; it is not a failure of the change. Show the operator `setup runner --tool NAME` once, so that program's directory is searched from the next approval on.
 
-Each reservation charges the run's `attempts` budgets. Report the tokens or cost you observed with a `report_usage` request, and read the state with `scripts/haydn budget --run RUN_UUID`. On `budget_exhausted`, `deadline_expired` or `budget_held`, stop and report it; raising a limit is the operator's decision ([budgets and deadlines](coordinator.md#budgets-and-deadlines)).
+Each reservation charges the run's `attempts` budgets. Report the tokens or cost you observed with a `report_usage` request, and read the state with `scripts/haydn budget --run RUN_UUID`. On `budget_exhausted`, `deadline_expired` or `budget_held`, stop and report it; raising a limit is the operator's decision (budgets and deadlines (`coordinator.md#budgets-and-deadlines`)).
 
 ## 5. Launch and read the receipt
 
@@ -38,10 +38,16 @@ Each reservation charges the run's `attempts` budgets. Report the tokens or cost
 
 ## 6. Compare performance
 
-When the task asks whether a change is faster, slower, or no worse, declare the comparison with `scripts/haydn performance protocol --run RUN_UUID` before taking any measurement. Publish each measured set with `scripts/haydn performance record --run RUN_UUID --comparison ID`, then quote `scripts/haydn performance report --run RUN_UUID --comparison ID`. Keep the baseline and candidates under the same declared conditions. Report pending criteria with their reasons, and state no stronger result than the report's `claim`. See [performance comparisons](cli.md#performance-comparisons).
+When the task asks whether a change is faster, slower, or no worse, declare the comparison with `scripts/haydn performance protocol --run RUN_UUID` before taking any measurement. Publish each measured set with `scripts/haydn performance record --run RUN_UUID --comparison ID`, then quote `scripts/haydn performance report --run RUN_UUID --comparison ID`. Keep the baseline and candidates under the same declared conditions. Report pending criteria with their reasons, and state no stronger result than the report's `claim`. See performance comparisons (`cli.md#performance-comparisons`).
 
 ## 7. Report
 
 State which command ran, on which tree, with which exit status, and which cases passed, failed, or were skipped. Coverage comes only from attributable observations. A missing required verifier stays visible as pending.
 
 Recover a lost response by replaying the same request ID with the identical payload.
+
+## Levers
+
+A verifier that declares `lever = { kind, covers }` is an instrument built for the work (`haydn:lever`). `check` records the digest of the paths `covers` selects and of the lever's own files, kept in the project's home as `levers/ID/` (a run sees them as `.haydn/levers/ID/`); `check ID --fault PATCH` stores the digest it qualified. A candidate with other bytes there reads `lever_stale` and holds the criterion until the same `--fault` command qualifies it again; a lever never qualified reads `lever_unqualified`. A driver (`kind = "driver"`) also needs a reviewer's `matches` verdict on its captured evidence (`lever_verdict_missing`, `lever_verdict_mismatch`, `lever_verdict_unclear`).
+
+A receipt says what was proven. A check that ran no case or fewer than the base is `no_evidence`; a case that failed and then passed on the rerun is FLAKY (`flaky_case`) and only the operator can quarantine it (`haydn quarantine`); a missing binary, an unreachable network or a full disk is a cause `environment` (`environment_cause`), proven by `launch` or inferred from `output`; a verifier silent and idle past `hang_seconds` is `hung`. A verifier without a case-level report is labelled "case count unknown". `check VERIFIER --select CASE...` narrows the run through the verifier's `select`, and a narrowed receipt never meets a criterion (`criterion_narrowed`). For `feature` and `bugfix`, `--fault PATCH` with a null-implementation patch must fail every new case. Qualify an instrument with `--fault`, `--control PATCH|clean`, `--tool-error` and `--below-threshold PATCH`; the qualification lists the cases that ran. An `lcov` report must cover 80% of the lines the change adds (`lcov:patch`), waivable only by the operator. `mutants` runs the unmutated copy first: a mutant counts as killed only when that copy passed, and non-compiling, timed-out and invalid mutants are counted apart.

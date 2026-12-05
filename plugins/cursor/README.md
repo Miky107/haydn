@@ -4,21 +4,20 @@ This package gives a coding agent the `haydn` command and the skills that tell i
 
 ## Skills
 
-| Skill | Use it to |
-| --- | --- |
-| `haydn` | Continue a run: read its handoff and route to the next step. |
-| `design` | Develop a design decision from the repository's own rules and code. |
-| `investigate` | Collect facts about code or a failure before reasoning about it. |
-| `verify` | Find the repository's verifier, reserve it, and read the isolated receipt. |
-| `review` | Review a candidate tree with validated source locations. |
-| `deliver` | Check delivery requirements and have the operator record delivery. |
+| Skill | Kind | Use it to |
+| :--- | :--- | :--- |
+| `haydn`, `plan`, `build`, `review` | Routers | Enter an area of work: each lists its non-negotiable triggers, routes a request to its playbook, indexes the principles and states the report contract. |
+| `bugfix`, `feature`, `refactor`, `investigate`, `research`, `shape`, `ticket`, `review-change`, `security`, `performance` | Playbooks | Follow the numbered method for one kind of request. |
+| `how`, `why`, `impact`, `design`, `interrogate`, `evaluate`, `red-green`, `measure`, `prevent`, `recall`, `parallel`, `ship`, `environment`, `lever`, `drive`, `formal` | Techniques | Apply one technique on its own trigger, even when nobody asked for it. |
+| `principle-*` | Principles | Apply one engineering principle when it can change a decision; the model loads them, the slash menu does not show them. |
+| `worker` | Internal | Give every Haydn role the operator rules and the return contract. |
 
-Hosts that install skills into one shared directory (OpenCode, `.agents/skills`) name them `haydn-design`, `haydn-verify`, and so on. The `haydn-reviewer` role runs independent reviews from a released packet.
+`skills.toml` lists every skill and its kind. A skill names another as `haydn:NAME`; the package renders that as `haydn-NAME` for hosts that install skills into one shared directory (OpenCode, `.agents/skills`) and as `skill://NAME` for Oh My Pi. Every role loads `haydn:worker` first; `haydn-reviewer` runs independent reviews from a released packet.
 
 ## Layout
 
-- `skills/NAME/SKILL.md`: the skill. Each skill carries `scripts/haydn` and the references it links.
-- `agents/`: the reviewer role, in the host's native format.
+- `skills/NAME/SKILL.md`: the skill. A skill that calls Haydn carries `scripts/haydn`, and each carries the references it links.
+- `agents/`: the roles, in the host's native format.
 - `skills/NAME/scripts/install.sh`: downloads the release executables for this plugin's version, checked against `scripts/SHA256SUMS` when the package carries it.
 - `libexec/`: the Haydn executables, only in packages built from source.
 - `AGENTS.md`: a section to add to a repository's `AGENTS.md` for agents that cannot load skills. It is not part of any package.
@@ -27,7 +26,7 @@ Skills call Haydn through `scripts/haydn`, which also passes the coding-agent in
 
 ## Operator commands
 
-`approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`, `dispose-finding`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, and `external approve` ask for confirmation at an interactive terminal. The skills show you the exact command and wait; run it yourself. `haydn` in your terminal is the link above; without it, run the wrapper `skills/haydn/scripts/haydn` by its absolute path.
+`approve`, `revise-scope`, `revise-task`, `revise-policy`, `decide`, `dispose-finding`, `gates propose`, `gates approve`, `checkpoint`, `evaluate prepare`, an attested `evaluate record`, `deliver`, `external approve` and `external approve-group` ask for confirmation at an interactive terminal. The skills show you the exact command and wait; run it yourself. `haydn` in your terminal is the link above; without it, run the wrapper `skills/haydn/scripts/haydn` by its absolute path.
 
 An agent may record a restriction proposal with `propose-restriction` when an error recurs. Proposals are advisory; `restrictions` lists them, and you adopt one by running `revise-policy` on its candidate policy.
 

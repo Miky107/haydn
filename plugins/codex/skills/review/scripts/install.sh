@@ -30,7 +30,7 @@
 # choose another source, for mirrors and tests.
 set -eu
 
-HAYDN_VERSION="0.6.0"
+HAYDN_VERSION="0.7.0"
 
 repo="${HAYDN_REPO:-miguelcsx/haydn}"
 base="${HAYDN_RELEASE_BASE:-https://github.com/$repo/releases/download}"
@@ -163,9 +163,7 @@ if [ ! -x "$destination/bin/haydn" ]; then
     say "Installing Haydn $version ($target) into $destination"
     download "$asset"
     unpacked="$work/unpacked/$asset/haydn_${version}_${target}"
-    for name in haydn haydn-structural haydn-complexity haydn-go-complexity; do
-        [ -x "$unpacked/bin/$name" ] || fail "$asset does not contain bin/$name"
-    done
+    [ -x "$unpacked/bin/haydn" ] || fail "$asset does not contain bin/haydn"
     reported="$("$unpacked/bin/haydn" --version 2>/dev/null || true)"
     [ "$reported" = "haydn $version" ] || fail "$asset reports '$reported', expected 'haydn $version'"
     mkdir -p "$home"
