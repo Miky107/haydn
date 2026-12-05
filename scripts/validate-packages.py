@@ -539,6 +539,12 @@ def check_source(binary):
     if tree:
         require("hook" in tree["commands"], "the executable lacks `haydn hook`, which the hook wiring runs")
 
+    # A subagent's shell does not set the host's variable for the plugin directory, and
+    # its role file and the plugin's own references are the text it reads.
+    for path in [*(SOURCE / "agents").glob("*.md"), *(SOURCE / "references").glob("*.md"), SOURCE / "AGENTS.md"]:
+        require("CLAUDE_PLUGIN_ROOT" not in path.read_text(),
+                f"{path}: a subagent's shell does not set CLAUDE_PLUGIN_ROOT; use scripts/haydn as the skills do")
+
     fallback = (SOURCE / "AGENTS.md").read_text()
     if tree:
         check_commands(SOURCE / "AGENTS.md", fallback, tree)

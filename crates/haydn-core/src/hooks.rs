@@ -420,6 +420,19 @@ pub enum ContextHook {
     UserPromptSubmit,
 }
 
+/// What a refusal that names a `haydn` command adds: an agent that holds no
+/// skill has no wrapper on its path, and the host's variable for the plugin's
+/// directory is set for hooks, not for the shell an agent runs.
+const WHERE_HAYDN_IS: &str = " (`haydn` is the `haydn` skill's `scripts/haydn`.)";
+
+fn says_where_haydn_is(text: String) -> String {
+    if text.contains("`haydn ") || text.contains("`haydn`") {
+        text + WHERE_HAYDN_IS
+    } else {
+        text
+    }
+}
+
 /// The reply for a verdict at `point`; `None` prints nothing.
 pub fn reply(point: HookPoint, verdict: HookVerdict) -> Option<HookOutput> {
     reply_for(point, verdict, false)
@@ -431,9 +444,9 @@ pub fn reply_for(point: HookPoint, verdict: HookVerdict, can_ask: bool) -> Optio
     // Whatever Haydn tells the agent passes the redactor (ADR 0101).
     let clean = |text: String| crate::redact::redact(&text).0;
     let verdict = match verdict {
-        HookVerdict::Block(text) => HookVerdict::Block(clean(text)),
+        HookVerdict::Block(text) => HookVerdict::Block(says_where_haydn_is(clean(text))),
         HookVerdict::Advise(text) => HookVerdict::Advise(clean(text)),
-        HookVerdict::Ask(text) => HookVerdict::Ask(clean(text)),
+        HookVerdict::Ask(text) => HookVerdict::Ask(says_where_haydn_is(clean(text))),
         other => other,
     };
     let verdict = match verdict {

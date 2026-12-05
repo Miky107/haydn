@@ -161,7 +161,7 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(store["state"], "missing")
         self.assertIn("older than the store (format 99)", store["detail"])
         self.assertIn("enforcement is off", store["detail"])
-        self.assertIn("claude plugin update haydn@haydn", store["fix"])
+        self.assertIn("plugin update haydn@haydn", store["fix"])
         self.assertFalse(report["ready"])
 
     def test_no_finding_sends_the_user_to_a_terminal(self):

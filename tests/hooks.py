@@ -181,6 +181,14 @@ class HookTests(unittest.TestCase):
         self.graph("fail", "n1", "gave up", "--agent", "a1")
         self.assertEqual(self.subagent_stop("a1"), {"continue": True})
 
+    def test_a_hold_says_where_haydn_is_without_the_hosts_variable(self):
+        """PROD subagent L169: a subagent without the skill read the host's hook command and
+        called `${CLAUDE_PLUGIN_ROOT}/...`, which its shell does not set."""
+        self.open(policy())
+        _, reason = self.stop()
+        self.assertNotIn("PLUGIN_ROOT", reason)
+        self.assertIn("`haydn` is the `haydn` skill's `scripts/haydn`", reason)
+
     def test_a_payload_without_cwd_reads_the_process_directory(self):
         self.open(policy())
         decision, reason = self.hook("stop", {"stop_hook_active": False}, self.fixture.store)
@@ -1296,7 +1304,7 @@ class DetectorTests(unittest.TestCase):
             self.assertEqual(decision, "advise", event)
             self.assertIn("enforcement is off", text)
             self.assertIn("older than the run store", text)
-            self.assertIn("claude plugin update haydn@haydn", text, "the agent's own action")
+            self.assertIn("plugin update haydn@haydn", text, "the agent's own action")
             self.assertNotRegex(text, r"(?i)\b(operator|ask the user|user runs|you run)\b")
         # A tool call and a stop stay quiet, as every hook stays out of the way of a host.
         self.assertEqual(self.stop()[0], "proceed")

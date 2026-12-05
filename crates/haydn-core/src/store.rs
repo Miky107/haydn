@@ -76,17 +76,18 @@ impl std::fmt::Display for StoreNewer {
 impl std::error::Error for StoreNewer {}
 
 impl StoreNewer {
-    /// The agent's own step, for hosts that install plugins from a marketplace.
-    pub const UPGRADE: &'static str = "claude plugin update haydn@haydn";
+    /// The agent's own step, in words every host's plugin command fits.
+    pub const UPDATE: &'static str =
+        "Update the plugin: run your host's `plugin update haydn@haydn`";
 
     /// What a hook tells the agent: enforcement is off, and the step that
     /// turns it back on.
     pub fn notice(&self, release: &str) -> String {
         format!(
-            "Haydn enforcement is off in this session: this haydn (release {release}, run store format {}) is older than the run store (format {}), so no gate, hold or check applies and nothing is recorded. Run `{}` (or your host's plugin update for haydn); the new release applies from the next session. Until then, report anything unchecked as unverified.",
+            "Haydn enforcement is off in this session: this haydn (release {release}, run store format {}) is older than the run store (format {}), so no gate, hold or check applies and nothing is recorded. {}; the new release applies from the next session. Until then, report anything unchecked as unverified.",
             self.supported,
             self.format,
-            Self::UPGRADE,
+            Self::UPDATE,
         )
     }
 }

@@ -400,10 +400,6 @@ fn store(status: std::result::Result<StoreStatus, String>) -> Item {
             .format
             .map_or_else(|| "unknown".to_owned(), |format| format.to_string()),
     );
-    let upgrade = format!(
-        "update the haydn plugin with `{}` (or the host's plugin update for haydn)",
-        crate::store::StoreNewer::UPGRADE
-    );
     let (state, detail, fix) = match status.compatibility {
         Compatibility::Current => (State::Ok, "the store accepts work", None),
         Compatibility::Missing => (
@@ -416,7 +412,11 @@ fn store(status: std::result::Result<StoreStatus, String>) -> Item {
             "the store is in an older format and accepts no work",
             Some("run haydn store upgrade"),
         ),
-        Compatibility::Newer => (State::Missing, newer.as_str(), Some(upgrade.as_str())),
+        Compatibility::Newer => (
+            State::Missing,
+            newer.as_str(),
+            Some(crate::store::StoreNewer::UPDATE),
+        ),
         Compatibility::Foreign => (
             State::Missing,
             "the file is not a haydn run store",
