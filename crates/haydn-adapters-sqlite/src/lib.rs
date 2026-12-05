@@ -2044,6 +2044,7 @@ mod tests {
                 text: token.clone(),
                 source: haydn_core::detect::RulingSource::Marked,
                 asked: Some(token.clone()),
+                tag: None,
             },
         ))?;
         tx.commit()?;

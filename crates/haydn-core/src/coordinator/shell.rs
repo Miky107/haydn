@@ -166,7 +166,7 @@ fn git_call(command: Vec<String>) -> Option<(Vec<String>, String, Vec<String>)> 
 }
 
 /// Programs that run a script given as one word.
-pub(super) const SCRIPT_RUNNERS: [&str; 12] = [
+const SCRIPT_RUNNERS: [&str; 12] = [
     "sh",
     "bash",
     "zsh",

@@ -3604,6 +3604,11 @@ mod egress_gate {
             answers: true,
             agent: None,
             model: None,
+            runner: &Options,
+            store_path: None,
+            conflicts: &|_| Vec::new(),
+            transcript: &|| None,
+            reads: false,
             egress: Some(edge),
         };
         crate::coordinator::egress_gate(store, &observer, Path::new("/r"), event).unwrap()

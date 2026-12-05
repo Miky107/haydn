@@ -15,7 +15,7 @@ use super::chat_approval::{self, ChatOperator};
 use super::hook::{HookEvent, HookVerdict};
 use super::observe::{Observed, Observer};
 use super::ports::{Operator, RunStore};
-use super::shell::{SCRIPT_RUNNERS, commands, program};
+use super::shell::{commands, program};
 use super::*;
 use crate::artifacts::RetentionPolicy;
 use crate::egress::ledger::{self, Draft, Release};
@@ -54,23 +54,10 @@ impl Send {
 /// model providers. It reads words, not the shell's meaning: a command
 /// written to hide its program is no more caught here than by the guard.
 pub(super) fn sends(line: &str, model_clis: &[String]) -> Vec<Send> {
+    // The shell parser reads the scripts a shell is given as commands too.
     let mut found = Vec::new();
-    visit(line, model_clis, &mut found, 0);
-    found
-}
-
-fn visit(line: &str, model_clis: &[String], found: &mut Vec<Send>, depth: usize) {
     for command in commands(line) {
         let name = program(&command).to_owned();
-        if SCRIPT_RUNNERS.contains(&name.as_str()) && depth < 4 {
-            for script in command
-                .iter()
-                .skip(1)
-                .filter(|word| word.contains(char::is_whitespace))
-            {
-                visit(script, model_clis, found, depth + 1);
-            }
-        }
         match name.as_str() {
             "git" => found.extend(git_push(&command).map(Send::Push)),
             "gh" => found.extend(gh(&command)),
@@ -84,6 +71,7 @@ fn visit(line: &str, model_clis: &[String], found: &mut Vec<Send>, depth: usize)
             _ => {}
         }
     }
+    found
 }
 
 /// The options of `git push` that take their value as the next word.
