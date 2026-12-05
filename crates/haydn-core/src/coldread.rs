@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::kinds::WorkKind;
+use crate::protocol::packet_hash;
 
 /// What a document is, for deciding whether it needs a cold read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,14 +30,6 @@ pub fn required(kind: Option<WorkKind>, document: Document) -> bool {
         Document::Spec => true,
         Document::Ticket => kind == Some(WorkKind::Feature),
     }
-}
-
-/// The hash a packet carries. BRIDGE: this is the review protocol's rule
-/// (`protocol::packet_hash`: `sha256:` and the hex digest of the packet
-/// bytes), which is in flight on task/review-protocol. When it lands, this
-/// one function calls it.
-pub fn packet_hash(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
 /// What the fresh reader receives: the document, the question, and the hash

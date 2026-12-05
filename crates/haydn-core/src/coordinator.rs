@@ -145,8 +145,7 @@ pub use generation::generated_evidence;
 use generation::regeneration_check;
 pub use graph::{
     GraphView, Lending, NextReport, PlanReport, ReclaimPlan, SlotsReport, add_node, decide_node,
-    fail_node,
-    finish_node, fire_node, heartbeat, next, node_lease_state, packet, plan, prescribe,
+    fail_node, finish_node, fire_node, heartbeat, next, node_lease_state, packet, plan, prescribe,
     reclaim_orphans, reclaim_plan, release_slot, retire_node, show as show_graph, show_slots,
     take_slot,
 };

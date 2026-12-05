@@ -2328,13 +2328,25 @@ mod tests {
     }
 
     #[test]
+    fn a_format_18_store_upgrades_to_19_without_changing_its_tables() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = format_1(directory.path())?;
+        upgrade_with(&path, &MIGRATIONS[..17])?;
+        assert_eq!(status(&path)?.format, Some(18));
+        let upgraded = upgrade(&path)?;
+        assert_eq!((upgraded.from_format, upgraded.to_format), (18, 19));
+        assert_eq!(status(&path)?.format, Some(FORMAT));
+        Ok(())
+    }
+
+    #[test]
     fn a_format_17_store_upgrades_to_18_and_keeps_survivors_when_pruning() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = format_1(directory.path())?;
         upgrade_with(&path, &MIGRATIONS[..16])?;
         assert_eq!(status(&path)?.format, Some(17));
         let upgraded = upgrade(&path)?;
-        assert_eq!((upgraded.from_format, upgraded.to_format), (17, 18));
+        assert_eq!((upgraded.from_format, upgraded.to_format), (17, FORMAT));
         let record = |key: &str, observation: Observation| SessionRecord {
             key: key.into(),
             session: String::new(),
