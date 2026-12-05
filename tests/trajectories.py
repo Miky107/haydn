@@ -49,8 +49,8 @@ def audit(*entries, host="claude"):
         return session["signatures"]
 
 
-def tool(text, call_id="t"):
-    return [call(call_id, "Bash", command="x"), result(call_id, text)]
+def tool(text, call_id="t", command="haydn status"):
+    return [call(call_id, "Bash", command=command), result(call_id, text)]
 
 
 class SignatureTests(unittest.TestCase):
@@ -91,6 +91,16 @@ class SignatureTests(unittest.TestCase):
         report = [call("a", "Agent", prompt="x"), result("a", f"It said: {text}")]
         self.assertEqual(audit(*report), {})
         self.assertEqual(audit(said(text)), {})
+
+    def test_text_quoted_inside_another_commands_output_is_not_counted(self):
+        # PROD L2603: a script that read a transcript printed what it quoted.
+        quoted = "File exists (os error 17); the push is too large to scan; ready: false"
+        printing = f'{{"ready": false}} {quoted} newer than this release supports'
+        self.assertEqual(audit(*tool(printing, command="python3 - transcript.jsonl")), {})
+        self.assertEqual(audit(*tool(printing, command="cat notes.md")), {})
+        counted = audit(*tool(printing, command='H="x/scripts/haydn"; "$H" status'))
+        self.assertEqual(sorted(counted), ["doctor_unready", "os_error_without_path",
+                                           "store_newer_than_release", "too_large_to_scan"])
 
     def test_no_runner_beside_approve_automatically(self):
         both = '{"reason":"no_runner","next_action":{"action":"approve_automatically"}}'
@@ -140,13 +150,14 @@ class SignatureTests(unittest.TestCase):
     def test_the_command_lists_lines_and_strict_fails_on_a_signature(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "s.jsonl"
-            path.write_text(json.dumps(result("t", '"ready": false')) + "\n"
-                            + json.dumps(call("u", "Bash", command="x")) + "\n"
+            path.write_text(json.dumps(call("t", "Bash", command="haydn doctor")) + "\n"
+                            + json.dumps(result("t", '"ready": false')) + "\n"
+                            + json.dumps(call("u", "Bash", command="haydn doctor")) + "\n"
                             + json.dumps(result("u", '{"ready":false}')) + "\n")
             plain = subprocess.run([sys.executable, "-I", SCRIPT, folder], capture_output=True, text=True)
             self.assertEqual(plain.returncode, 0)
             self.assertIn("doctor_unready", plain.stdout)
-            self.assertIn("L1 L3", plain.stdout)
+            self.assertIn("L2 L4", plain.stdout)
             self.assertIn("1 of 1 sessions show a signature", plain.stdout)
             strict = subprocess.run([sys.executable, "-I", SCRIPT, "--strict", folder], capture_output=True)
             self.assertEqual(strict.returncode, 1)

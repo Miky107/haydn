@@ -11,8 +11,9 @@ at that line; sessions with none are left out unless `--show-clean`. `--strict` 
 1 when any signature is found, for a fixture that must stay clean.
 
 A signature is a text a real output carried, never a quotation of one: only what a
-hook printed, what a tool returned and what the agent called or said count, and a
-subagent's report to its parent does not (it quotes). Line numbers are the 1-based
+hook printed, what a haydn command returned and what the agent called or said count.
+What any other command prints (a transcript, a file, a search) and a subagent's report
+to its parent do not: they quote. Line numbers are the 1-based
 lines of the file. The standard library only.
 
 Signatures, each the way one defect showed itself:
@@ -81,6 +82,8 @@ RUN_ID = re.compile(r'"run_id"\s*:\s*"[0-9a-f-]{36}"')
 HAYDN_HOOK = re.compile(r"haydn[\"']?\s+hook\b")
 NOTHING = {"", "{}", '{"continue":true}'}
 SUBAGENT_TOOLS = {"Agent", "Task"}
+# A command that runs haydn: the word in command position, through a path or a variable.
+HAYDN_CALL = re.compile(r"haydn[\"']?(?:[\s;&|)]|$)")
 PLUGIN_ROOT = re.compile(r"\$\{?CLAUDE_PLUGIN_ROOT\b")
 
 
@@ -163,7 +166,10 @@ def claude(path):
                     if tools.get(block.get("tool_use_id")) in SUBAGENT_TOOLS:
                         continue
                     text = strings(block.get("content"))
-                    yield Record(number, "tool", text)
+                    # Only a haydn command's output is Haydn's word; what another command
+                    # prints, such as a transcript or a file, may quote anything.
+                    if HAYDN_CALL.search(calls.get(block.get("tool_use_id"), "")):
+                        yield Record(number, "tool", text)
                     # A command that went through the host's variable and failed.
                     if (block.get("is_error") or text.startswith("Exit code")) and PLUGIN_ROOT.search(
                             calls.get(block.get("tool_use_id"), "")):
@@ -183,12 +189,12 @@ def codex(path):
             continue
         what = item.get("type")
         if what == "CommandExecution":
-            yield Record(number, "call", strings(item.get("command")))
-            yield Record(number, "tool", strings(item.get("aggregated_output")))
+            command = strings(item.get("command"))
+            yield Record(number, "call", command)
+            if HAYDN_CALL.search(command):
+                yield Record(number, "tool", strings(item.get("aggregated_output")))
         elif what == "AgentMessage":
             yield Record(number, "assistant", strings(item.get("content")))
-        elif what in ("McpToolCall", "FileChange"):
-            yield Record(number, "tool", strings(item.get("result") or item.get("stdout")))
 
 
 def host(path):
