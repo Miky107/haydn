@@ -395,7 +395,22 @@ async function opencode() {
     await typed([{ type: "text", text: "approve ap-1a2b3c4d", synthetic: true }]);
     await typed([{ type: "text", text: "please continue" }]);
     await typed([{ type: "text", text: `${"x".repeat(300)} ap-1a2b3c4d` }]);
+    await typed([{ type: "text", text: "   " }]);
     await typed([{ type: "text", text: "deny ap-1a2b3c4d" }, { type: "file", url: "f" }]);
+    return { calls: asked(), said: spoke() };
+  });
+  await scenario("v1 questions answered", async () => {
+    answer("post-tool-use", "advise");
+    const main = open("ses_v8");
+    const child = open("ses_v9", main);
+    const ask = (id, session, questions) => event("question.asked", { id, sessionID: session, questions });
+    const reply = (id, session, answers) => event("question.replied", { sessionID: session, requestID: id, answers });
+    await ask("q1", main, [{ question: "Which color?" }, { question: "Which size?" }]);
+    await reply("q1", main, [["Blue"], ["S", "M"]]);
+    await reply("q1", main, [["Blue"], ["S", "M"]]);
+    await reply("q404", main, [["x"]]);
+    await ask("q2", child, [{ question: "Child?" }]);
+    await reply("q2", child, [["no"]]);
     return { calls: asked(), said: spoke() };
   });
   await scenario("v1 session created", async () => {

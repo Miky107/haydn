@@ -23,7 +23,8 @@ type Answer = { verdict: Verdict | undefined; expires: number };
 const shared = ((globalThis as Record<symbol, unknown>)[Symbol.for("haydn.opencode")] ??= {
   answers: new Map<string, Answer>(),
   held: new Set<string>(),
-}) as { answers: Map<string, Answer>; held: Set<string> };
+  questions: new Map<string, string[]>(),
+}) as { answers: Map<string, Answer>; held: Set<string>; questions: Map<string, string[]> };
 
 function once(key: string | undefined, work: () => Verdict | undefined, window = Infinity) {
   if (!key) return { verdict: work(), fresh: true };
@@ -115,14 +116,36 @@ function behaviour(host: Host) {
       }, host.answers), source === "startup" ? Infinity : 5000);
       if (fresh && verdict?.context) await host.say(sessionID, verdict.context, false);
     },
-    // What the user typed, read for `approve ap-...` or `deny ap-...`; nothing else counts.
+    // What the user typed reaches `haydn hook` as on Claude Code: an approval
+    // answer, and the last turn to quote.
     async answer(sessionID: string, text: string) {
-      if (text.length > 200 || !/ap-[0-9a-f]{8}/i.test(text)) return;
+      if (!text.trim()) return;
       const { main, directory } = await host.session(sessionID);
       if (!main) return;
       const { verdict, fresh } = once(`answer:${sessionID}:${text}`, () => decide("user-prompt-submit", {
         cwd: directory, hook_event_name: "UserPromptSubmit", session_id: sessionID, prompt: text,
       }), 2000);
+      if (fresh && verdict?.context) await host.say(sessionID, verdict.context, false);
+    },
+    // The user's answers to a question the agent asked (`question.asked`, then
+    // `question.replied`), recorded as the ruling an `AskUserQuestion` answer is.
+    async asked(requestID: string, questions: { question?: string }[]) {
+      shared.questions.set(requestID, questions.map((item) => String(item.question ?? "")));
+      if (shared.questions.size > 64) shared.questions.delete(shared.questions.keys().next().value!);
+    },
+    async replied(sessionID: string, requestID: string, replies: string[][]) {
+      const texts = shared.questions.get(requestID);
+      shared.questions.delete(requestID);
+      if (!texts) return;
+      const { main, directory } = await host.session(sessionID);
+      if (!main) return;
+      const answers: Record<string, string[]> = {};
+      texts.forEach((text, index) => { if (text && replies[index]) answers[text] = replies[index]; });
+      if (Object.keys(answers).length === 0) return;
+      const { verdict, fresh } = once(`question:${requestID}`, () => decide("post-tool-use", {
+        cwd: directory, hook_event_name: "PostToolUse", session_id: sessionID, tool_name: "AskUserQuestion", tool_use_id: requestID,
+        tool_input: { questions: texts.map((question) => ({ question })) }, tool_response: { answers },
+      }));
       if (fresh && verdict?.context) await host.say(sessionID, verdict.context, false);
     },
     // A main session going idle; a hold sends the reason back as the next turn.
@@ -177,6 +200,8 @@ async function setup(context: any) {
   (async () => {
     for await (const event of context.event.subscribe({ signal: stream.signal })) {
       if (event.type === "session.compaction.ended") await behave.start(event.data.sessionID, "compact");
+      else if (event.type === "question.asked") await behave.asked(event.data.id, event.data.questions ?? []);
+      else if (event.type === "question.replied") await behave.replied(event.data.sessionID, event.data.requestID, event.data.answers ?? []);
     }
   })().catch(() => undefined);
   return () => stream.abort();
@@ -208,6 +233,8 @@ async function server({ client, directory }: any) {
       if (event.type === "session.created") await behave.start(event.properties.info.id, "startup");
       else if (event.type === "session.compacted") await behave.start(event.properties.sessionID, "compact");
       else if (event.type === "session.idle") await behave.stop(event.properties.sessionID);
+      else if (event.type === "question.asked") await behave.asked(event.properties.id, event.properties.questions ?? []);
+      else if (event.type === "question.replied") await behave.replied(event.properties.sessionID, event.properties.requestID, event.properties.answers ?? []);
     },
   };
 }

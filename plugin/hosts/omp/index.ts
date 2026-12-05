@@ -163,13 +163,13 @@ export default function (pi: ExtensionAPI) {
     return verdict?.context ? { additionalContext: verdict.context } : undefined;
   });
 
-  // What the user types, read for an answer to an approval request
-  // (`approve ap-...` or `deny ap-...`); only the user's own input counts, and
-  // nothing else reaches `haydn hook` as one.
+  // What the user types reaches `haydn hook` as on Claude Code, so it can
+  // read an approval answer (`approve ap-...`) and keep the last turn to
+  // quote; only the user's own interactive input counts.
   pi.on("input", async (event, ctx) => {
     if (event.source !== "interactive" || ctx.agent?.kind === "sub") return;
     const text = String(event.text ?? "");
-    if (text.length > 200 || !/ap-[0-9a-f]{8}/i.test(text)) return;
+    if (!text.trim()) return;
     once(`answer:${sessionOf(ctx)}:${text}`, () => {
       const verdict = decide("user-prompt-submit", {
         cwd: ctx.cwd, hook_event_name: "UserPromptSubmit", session_id: sessionOf(ctx), prompt: text,
