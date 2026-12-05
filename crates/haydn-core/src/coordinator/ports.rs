@@ -52,6 +52,27 @@ pub trait RunnerOptions {
         let _ = repository;
         container_placeholders()
     }
+    /// Why an automatic approval of an attempt on `subject` would find no
+    /// environment to run in, when it would. `continue` says the same thing,
+    /// so the next action never offers an approval it would refuse.
+    fn missing_environment(
+        &self,
+        repository: &Path,
+        policy_tree: &str,
+        subject: &str,
+    ) -> Option<MissingEnvironment> {
+        let _ = (repository, policy_tree, subject);
+        None
+    }
+}
+
+/// What stops an automatic approval for want of an environment, and where the
+/// agent writes it.
+pub struct MissingEnvironment {
+    /// The project's Haydn home, the single place the environment lives.
+    pub home: String,
+    /// The agent's step, as one sentence that names the home.
+    pub reason: String,
 }
 
 /// Container runner flags with placeholders for the operator to fill in.

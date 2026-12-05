@@ -2680,6 +2680,25 @@ impl coordinator::ports::RunnerOptions for LocalRunnerOptions {
         automation
     }
 
+    fn missing_environment(
+        &self,
+        repository: &Path,
+        policy_tree: &str,
+        subject: &str,
+    ) -> Option<coordinator::ports::MissingEnvironment> {
+        // A runner the operator's config names runs without one.
+        if config::load_default()
+            .is_ok_and(|config| config.runner.choose(repository).container.is_some())
+        {
+            return None;
+        }
+        let view = git::GitRepositories.open(repository).ok()?;
+        match environment::environment(view.as_ref(), policy_tree, subject) {
+            Ok(None) => no_environment(repository).ok(),
+            _ => None,
+        }
+    }
+
     fn unapproved(&self, repository: &Path) -> Vec<String> {
         // A configured runner needs no flags. A config that cannot be read
         // is reported when `approve` loads it.
@@ -4104,6 +4123,11 @@ fn check_once(
     probe: bool,
 ) -> Result<CheckReport> {
     let context = run_context(records)?;
+    // Every check of a run is made in one environment: the home's as it is
+    // now, whatever tree the check is about (the working copy, a seeded
+    // fault, the run's base).
+    let checkout = coordinator::working_checkout(context, run, &std::env::current_dir()?)?;
+    let subject = &git::Repository::open(&checkout)?.with_working_home(subject)?;
     let reserved = coordinator::reserve_check(context, run, choice, subject, probe)?;
     if !reserved.is_reserved() {
         return Ok(CheckReport {
@@ -4973,12 +4997,7 @@ fn automatic_runner(
     let defined = environment::environment(view.as_ref(), &pending.policy_tree, &pending.subject)?;
     let Some(defined) = defined else {
         let Some((bin, socket, image)) = choice.container else {
-            return Err(format!(
-                "the candidate defines no environment. Writing it is the agent's step, not the user's: add {} (and {} for the files it copies and the limits it needs) from what the repository already uses, then run the same check again. No commit is needed",
-                environment::DEFINITION,
-                environment::SETTINGS
-            )
-            .into());
+            return Err(no_environment(&pending.repository)?.reason.into());
         };
         return Ok((OciBackend::new(OciCli::local(&bin, &socket, image)?), None));
     };
@@ -5000,6 +5019,20 @@ fn automatic_runner(
             resources: defined.resources,
         }),
     ))
+}
+
+/// What `continue` and `status` both say when a candidate defines no
+/// environment: the one place the agent writes it, named by its resolved path.
+fn no_environment(repository: &Path) -> Result<coordinator::ports::MissingEnvironment> {
+    let home = git::Repository::open(repository)?.home()?.directory;
+    let reason = format!(
+        "the candidate defines no environment. Writing it is your step: put Containerfile (and environment.toml for the files it copies and the limits it needs) in the Haydn home {}, from what the repository already uses, then run the same check again. Nothing goes into the repository and no commit is needed",
+        home.display()
+    );
+    Ok(coordinator::ports::MissingEnvironment {
+        home: home.display().to_string(),
+        reason,
+    })
 }
 
 /// The program a shell would run for `name`.
@@ -6319,6 +6352,9 @@ fn run(cli: Cli) -> Result<()> {
             let here = std::env::current_dir()?;
             let run = coordinator::current_run(run_context(&records)?, &here, run)?;
             let request_id = request_id.unwrap_or_else(|| system::RandomIds.new_id());
+            if let Some(adopted) = home::adopt_legacy(&here) {
+                eprintln!("haydn: {adopted}");
+            }
             let advanced = advance(
                 &records,
                 store.as_deref(),
@@ -6463,6 +6499,9 @@ fn run(cli: Cli) -> Result<()> {
             )?)
         }
         Command::Check(check) => {
+            if let Some(adopted) = home::adopt_legacy(&std::env::current_dir()?) {
+                eprintln!("haydn: {adopted}");
+            }
             let store = check.store.clone();
             let checked = run_check(check)?;
             emit_with(&checked, check_excerpt(store, &checked.run_id))?;
@@ -8749,6 +8788,19 @@ fn hook(
         );
     }
     let verdict = home::with_operator_lessons(event, verdict, &resolved(&cwd));
+    let verdict = match (
+        event == haydn_core::hooks::HookPoint::SessionStart,
+        home::adopt_legacy(&resolved(&cwd)),
+    ) {
+        (true, Some(adopted)) => match verdict {
+            coordinator::HookVerdict::Allow => coordinator::HookVerdict::Advise(adopted),
+            coordinator::HookVerdict::Advise(text) => {
+                coordinator::HookVerdict::Advise(format!("{text}\n{adopted}"))
+            }
+            other => other,
+        },
+        _ => verdict,
+    };
     let verdict = around(event, &input, &decision, verdict, &resolved(&cwd), &records);
     // The glossary only warns: a commit message that uses an avoided alias
     // is let through with the term to use.

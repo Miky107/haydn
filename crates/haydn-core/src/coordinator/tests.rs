@@ -1900,6 +1900,115 @@ impl super::ports::RunnerOptions for Options {
     }
 }
 
+/// An operator who allows automatic approval, for a repository whose
+/// candidate may or may not define an environment.
+struct Automatic {
+    missing: bool,
+}
+
+impl super::ports::RunnerOptions for Automatic {
+    fn arguments(&self, identity: &str) -> Option<Vec<String>> {
+        Options.arguments(identity)
+    }
+    fn automation(&self, _: &Path) -> crate::automation::Automation {
+        crate::automation::Automation {
+            approval: crate::automation::Mode::Automatic,
+            delivery: crate::automation::Mode::Manual,
+        }
+    }
+    fn missing_environment(
+        &self,
+        _: &Path,
+        _: &str,
+        _: &str,
+    ) -> Option<super::ports::MissingEnvironment> {
+        self.missing.then(|| super::ports::MissingEnvironment {
+            home: "/home/haydn/repos/app-1234".into(),
+            reason: "the candidate defines no environment; write it in /home/haydn/repos/app-1234"
+                .into(),
+        })
+    }
+}
+
+#[test]
+fn a_reserved_attempt_without_an_environment_is_never_offered_for_approval() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    world.reserve(&run, "reserve", "unit");
+    let next = |runner: &Automatic| {
+        let report = super::status(world.context(), runner, None, &run).unwrap();
+        serde_json::to_value(report).unwrap()["next_action"].clone()
+    };
+    // The same attempt, once its candidate defines an environment, is approved by `continue`.
+    assert_eq!(
+        next(&Automatic { missing: false })["action"],
+        "approve_automatically"
+    );
+    let defined = next(&Automatic { missing: true });
+    assert_eq!(defined["action"], "define_environment", "{defined}");
+    assert_eq!(defined["home"], "/home/haydn/repos/app-1234");
+    assert!(
+        defined["reason"]
+            .as_str()
+            .unwrap()
+            .contains("/home/haydn/repos/app-1234")
+    );
+    // What to run next is the check again, never `continue` or an approval.
+    assert_eq!(defined["command"]["argv"][1], "check");
+    assert_eq!(defined["command"]["actor"], "agent");
+    let stopped = super::continue_run(
+        world.context(),
+        &Automatic { missing: true },
+        None,
+        None,
+        &run,
+        "continue-1",
+        3,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&stopped).unwrap()["next_action"]["action"],
+        "define_environment"
+    );
+}
+
+#[test]
+fn status_shows_when_the_environment_the_checks_ran_in_changed() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    world.reserve(&run, "first", "unit");
+    let mut stored: serde_json::Value =
+        serde_json::from_str(&world.store.0.borrow().runs[&run]).unwrap();
+    let attempt = stored["attempts"][0].clone();
+    let with = |definition: &str, id: &str| {
+        let mut attempt = attempt.clone();
+        attempt["id"] = id.into();
+        attempt["environment"] = serde_json::json!({"definition": definition, "approved": true});
+        attempt
+    };
+    stored["attempts"] =
+        serde_json::json!([with("aaa", "a1"), with("aaa", "a2"), with("bbb", "a3")]);
+    world
+        .store
+        .0
+        .borrow_mut()
+        .runs
+        .insert(run.clone(), stored.to_string());
+    let report = status_of(&world, &run);
+    assert_eq!(
+        report["environment_changed"],
+        serde_json::json!({"from": "aaa", "to": "bbb", "attempt_id": "a3"})
+    );
+    stored["attempts"] = serde_json::json!([with("aaa", "a1"), with("aaa", "a2")]);
+    world
+        .store
+        .0
+        .borrow_mut()
+        .runs
+        .insert(run.clone(), stored.to_string());
+    assert!(status_of(&world, &run).get("environment_changed").is_none());
+}
+
 /// The status report as JSON, at the world's current clock reading.
 fn status_of(world: &World, run: &str) -> serde_json::Value {
     let report = super::status(world.context(), &Options, None, run).unwrap();

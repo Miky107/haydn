@@ -329,6 +329,24 @@ impl Repository {
         self.snapshot_in(&self.home()?, tree, home_part)
     }
 
+    /// `subject` as a tree that carries the home's working files: the one
+    /// environment and policy every check of a project is made in, whether it
+    /// runs the working copy, a seeded fault or the run's base. A subject
+    /// that names a home part itself (`REF::home=COMMIT`) keeps it.
+    pub fn with_working_home(&self, subject: &str) -> Result<String> {
+        use haydn_core::repository::RepositoryView as _;
+        let tree = self.tree(subject)?;
+        if split_reference(subject).1.is_some() {
+            return Ok(tree);
+        }
+        self.rehome_in(&self.home()?, &tree)
+    }
+
+    fn rehome_in(&self, home: &Home, tree: &str) -> Result<String> {
+        let project = self.project_tree(tree)?;
+        self.snapshot_in(home, &project, Some(WORKING))
+    }
+
     fn snapshot_in(&self, home: &Home, tree: &str, home_part: Option<&str>) -> Result<String> {
         if home_part.is_none() && self.composed(home, tree)? {
             return Ok(tree.to_owned());
@@ -823,6 +841,40 @@ mod tests {
             bare,
             "nothing is adopted until it is recorded"
         );
+    }
+
+    #[test]
+    fn every_tree_of_a_project_takes_the_home_as_it_is_now() {
+        let scratch = tempfile::tempdir().unwrap();
+        let repository = project(scratch.path());
+        let home = home_at(&repository, scratch.path());
+        home.write("policy.toml", b"schema_version = 1\n").unwrap();
+        home.write("Containerfile", b"FROM adopted\n").unwrap();
+        home.adopt("adopt").unwrap();
+        // The run pins its base while the home holds the adopted environment.
+        let pinned = repository
+            .snapshot_in(&home, &raw(&repository), None)
+            .unwrap();
+        // The agent then edits the environment in the home.
+        home.write("Containerfile", b"FROM edited\n").unwrap();
+        let working = repository
+            .snapshot_in(&home, &raw(&repository), Some(WORKING))
+            .unwrap();
+        let environment = |tree: &str| {
+            let entry = format!("{tree}:.haydn/Containerfile");
+            String::from_utf8(git(&repository.root, &["cat-file", "blob", &entry], 4096).unwrap())
+                .unwrap()
+        };
+        assert_eq!(environment(&pinned), "FROM adopted\n");
+        assert_eq!(environment(&working), "FROM edited\n");
+        // The base, a seeded fault and the working copy all run in one environment.
+        let base = repository.rehome_in(&home, &pinned).unwrap();
+        assert_eq!(environment(&base), "FROM edited\n");
+        assert_eq!(
+            base, working,
+            "the same project files in the same home are one tree"
+        );
+        assert_eq!(repository.rehome_in(&home, &working).unwrap(), working);
     }
 
     #[test]

@@ -65,6 +65,10 @@ pub struct StatusReport {
     /// Confirmations that still approve later attempts (ADR 0056).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     standing_approvals: Vec<super::standing::StandingSummary>,
+    /// The environment the checks ran in changed between two attempts: what
+    /// ran before it was not run in this one, so its results do not compare.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    environment_changed: Option<EnvironmentChange>,
     /// The latest recorded `continue` and why it stopped.
     last_continuation: Option<super::continuation::ContinuationSummary>,
     /// Each verifier's latency tier and whether it was measured or pinned.
@@ -91,6 +95,37 @@ impl StatusReport {
         self.git_pre_push = git.filter(|hook| *hook != crate::enforcement::GitHook::Installed);
         self
     }
+}
+
+/// One environment identity replaced by another between attempts.
+#[derive(Serialize, JsonSchema)]
+struct EnvironmentChange {
+    /// The digest of the definition the earlier attempts ran in.
+    from: String,
+    /// The digest of the definition from `attempt_id` on.
+    to: String,
+    /// The first attempt that ran in the new environment.
+    attempt_id: String,
+}
+
+/// The latest change of environment identity among the run's attempts.
+fn environment_change(run: &Run) -> Option<EnvironmentChange> {
+    let mut changed = None;
+    let mut before: Option<&str> = None;
+    for attempt in &run.attempts {
+        let Some(environment) = &attempt.environment else {
+            continue;
+        };
+        if let Some(from) = before.filter(|from| *from != environment.definition) {
+            changed = Some(EnvironmentChange {
+                from: from.to_owned(),
+                to: environment.definition.clone(),
+                attempt_id: attempt.id.clone(),
+            });
+        }
+        before = Some(&environment.definition);
+    }
+    changed
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -178,6 +213,7 @@ impl NextAction {
             | Self::AwaitApproval { command, .. }
             | Self::Launch { command, .. }
             | Self::ApproveAutomatically { command, .. }
+            | Self::DefineEnvironment { command, .. }
             | Self::ReconcileAttempt { command, .. }
             | Self::InterpretReceipt { command, .. } => vec![command],
             Self::CheckpointHeld { commands, .. }
@@ -249,6 +285,15 @@ pub enum NextAction {
     /// approves the attempt and runs it.
     ApproveAutomatically {
         attempt_id: String,
+        command: Invocation,
+    },
+    /// The candidate defines no environment, so nothing can run it: write it
+    /// in `home`, then run `command` again. Never `continue` or an approval.
+    DefineEnvironment {
+        attempt_id: String,
+        /// The project's Haydn home, where the environment lives.
+        home: String,
+        reason: String,
         command: Invocation,
     },
     Launch {
@@ -443,6 +488,7 @@ pub fn status(
         handoff: handoff_advice(records.as_ref(), &run, store)?,
         criteria: super::criteria::states(&run),
         standing_approvals: super::standing::summaries(&run),
+        environment_changed: environment_change(&run),
         last_continuation: super::continuation::continuations(records.as_ref(), run_id)?.pop(),
         verifiers: super::latency::tiers(records.as_ref(), &run)?,
         enforcement: None,
@@ -590,6 +636,28 @@ pub(super) fn next_action(
     let attempt_id = attempt.id.clone();
     Ok(match step {
         Next::SelectVerifier => line.select_verifier(records)?,
+        Next::AwaitApproval
+            if super::automatic::approves(run, runner)
+                && !super::automatic::needs_network(attempt)
+                && let Some(missing) = runner.missing_environment(
+                    &run.repository,
+                    &run.policy_tree,
+                    &attempt.subject,
+                ) =>
+        {
+            let mut argv = line.base("check");
+            argv.push(attempt.binding.id.clone());
+            NextAction::DefineEnvironment {
+                attempt_id,
+                home: missing.home,
+                reason: missing.reason,
+                command: Invocation {
+                    actor: Actor::Agent,
+                    argv,
+                    stdin: None,
+                },
+            }
+        }
         Next::AwaitApproval
             if super::automatic::approves(run, runner)
                 && !super::automatic::needs_network(attempt) =>

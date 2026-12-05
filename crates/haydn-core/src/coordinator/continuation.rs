@@ -190,6 +190,7 @@ pub fn continue_run(
             NextAction::SelectVerifier { .. }
             | NextAction::InterpretReceipt { .. }
             | NextAction::ApproveAutomatically { .. }
+            | NextAction::DefineEnvironment { .. }
             | NextAction::Deliver { .. }
             | NextAction::ResolveScope { .. }
             | NextAction::DisposeFindings { .. }

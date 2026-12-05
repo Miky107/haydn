@@ -122,6 +122,64 @@ pub fn show(repo: &Path, json: bool) -> Result<()> {
     }))
 }
 
+/// A repository that still carries the files Haydn once read from it (a
+/// Containerfile, the policy) while the home lacks them: copy them into the
+/// home and adopt them, deleting nothing, and say so to the agent. Where the
+/// home has a different file, the home wins and the message says which. Never
+/// fails the command it runs before; `None` when there is nothing to say.
+pub fn adopt_legacy(cwd: &Path) -> Option<String> {
+    let repository = git::Repository::open(cwd).ok()?;
+    let legacy = repository.legacy_files().ok()?;
+    let home = repository.home().ok()?;
+    let mut copies = Vec::new();
+    let mut differing = Vec::new();
+    for path in &legacy {
+        let Moved::File(target) = home::moved(path) else {
+            continue;
+        };
+        let bytes = repository.read_legacy(path).ok()?;
+        match std::fs::read(home.directory.join(&target)) {
+            Ok(existing) if existing == bytes => {}
+            Ok(_) => differing.push((path.clone(), target)),
+            Err(_) => copies.push((path.clone(), target, bytes)),
+        }
+    }
+    let mut message = String::new();
+    if !copies.is_empty() {
+        home.ensure().ok()?;
+        let mut recorded = Vec::new();
+        for (_, target, bytes) in &copies {
+            home.write(target, bytes).ok()?;
+            recorded.push(target.clone());
+        }
+        commit_paths(
+            &home.directory,
+            &recorded,
+            "feat: import the repository's Haydn files",
+        )
+        .ok()?;
+        let moved: Vec<String> = copies
+            .iter()
+            .map(|(path, target, _)| format!("{path} to {target}"))
+            .collect();
+        message = format!(
+            "Haydn moved the repository's own {} into the Haydn home {}, where the environment and policy live; the repository's copies are no longer read and nothing was deleted from the repository. Run the same check again.",
+            moved.join(", "),
+            home.directory.display()
+        );
+    }
+    for (path, target) in &differing {
+        if !message.is_empty() {
+            message.push(' ');
+        }
+        message.push_str(&format!(
+            "The repository's {path} differs from {}/{target}: the home's file is the one read, so edit it there.",
+            home.directory.display()
+        ));
+    }
+    (!message.is_empty()).then_some(message)
+}
+
 /// `haydn home tree`.
 pub fn tree(repo: &Path, reference: &str) -> Result<()> {
     use haydn_core::repository::RepositoryView as _;
