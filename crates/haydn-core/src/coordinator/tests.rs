@@ -571,6 +571,8 @@ struct Backend {
     keeps: bool,
     /// Observation reports the execution as still running.
     running: Cell<bool>,
+    /// Observation reports a container that never ran its command, with the runtime's reason.
+    never_started: RefCell<Option<String>>,
     calls: RefCell<Vec<String>>,
     /// The exit code and stdout an exited execution reports.
     exit: RefCell<Option<(i32, String)>>,
@@ -662,6 +664,9 @@ impl ExecutionBackend for Backend {
             .push(format!("observe {id} {attempt}"));
         if self.running.get() {
             return Ok(Observation::Pending("running".into()));
+        }
+        if let Some(reason) = self.never_started.borrow().clone() {
+            return Ok(Observation::NeverStarted(reason));
         }
         if let Some((exit_code, stdout)) = self.exit.borrow().clone() {
             let output = |bytes: Vec<u8>| Output {
@@ -1832,6 +1837,59 @@ fn an_expired_running_attempt_is_stopped_at_reconcile() {
     world.backend.running.set(false);
     reconcile("exited", Some(world.executor()));
     assert_eq!(world.receipt(&run).outcome, Outcome::DeadlineExceeded);
+}
+
+#[test]
+fn an_attempt_whose_container_never_started_settles_as_a_failed_launch() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    world.launch(&run, &attempt, Some(world.executor()));
+    let reason = "OCI runtime create failed: failed to create shim task (exit code 127)";
+    world.backend.running.set(true);
+    let reconcile = |request_id: &str| {
+        world.send(
+            Request::Reconcile {
+                schema_version: 1,
+                run_id: run.clone(),
+                request_id: request_id.into(),
+                attempt_id: attempt.clone(),
+            },
+            Some(world.executor()),
+        )
+    };
+    // A created container that is still starting is not a failure.
+    let waiting = reconcile("waiting");
+    assert!(matches!(waiting.disposition, Disposition::Pending { .. }));
+
+    world.backend.running.set(false);
+    *world.backend.never_started.borrow_mut() = Some(reason.into());
+    let settled = reconcile("settled");
+    assert!(
+        matches!(settled.disposition, Disposition::Observed { .. }),
+        "{}",
+        shown(&settled)
+    );
+    let receipt = world.receipt(&run);
+    assert_eq!(receipt.outcome, Outcome::LaunchUnavailable);
+    let super::receipt::Evidence::Launch { detail, .. } = receipt.evidence else {
+        panic!("a launch receipt is expected");
+    };
+    assert!(detail.contains(reason), "{detail}");
+    // The container is removed and a new check is not refused as "still running".
+    assert!(
+        world
+            .backend
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call.starts_with("remove "))
+    );
+    let next = world.reserve(&run, "again", "unit");
+    assert!(
+        matches!(next.disposition, Disposition::Reserved(_)),
+        "{}",
+        shown(&next)
+    );
 }
 
 struct Options;

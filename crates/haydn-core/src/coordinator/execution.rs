@@ -617,7 +617,14 @@ pub(super) fn observe_execution(
             ));
             cleanup = attempt.execution.clone();
             true
-        } else if let Some(error) = launch_error {
+        } else if let Some(error) = launch_error.or_else(|| match &observation {
+            // The runtime's own word that the command never ran settles the
+            // attempt as a failed launch, so nothing waits on it forever.
+            Observation::NeverStarted(reason) if same_execution => {
+                Some(LaunchError::Preparation(reason.clone()))
+            }
+            _ => None,
+        }) {
             let (state, outcome, error) = match error {
                 LaunchError::Preparation(error) => {
                     (AttemptState::Finished, Outcome::LaunchUnavailable, error)
@@ -626,6 +633,10 @@ pub(super) fn observe_execution(
                     (AttemptState::OutcomeUnknown, Outcome::Unknown, error)
                 }
             };
+            cleanup = attempt
+                .execution
+                .clone()
+                .filter(|_| state == AttemptState::Finished);
             attempt.disposition = state;
             run.supervision_handoff = None;
             attempt.receipt = Some(Receipt {
@@ -684,7 +695,7 @@ pub(super) fn observe_execution(
             .into()
         } else {
             let reason = match observation {
-                Observation::Pending(reason) => reason,
+                Observation::Pending(reason) | Observation::NeverStarted(reason) => reason,
                 Observation::Exited { .. } => "attempt changed during observation".to_owned(),
             };
             refuse(Disposition::Pending, &reason)

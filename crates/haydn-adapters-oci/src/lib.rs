@@ -69,6 +69,47 @@ struct ContainerState {
     status: String,
     exit_code: i32,
     started_at: String,
+    /// The runtime's reason a start failed, empty otherwise.
+    #[serde(default)]
+    error: String,
+}
+
+impl ContainerState {
+    fn never_ran(&self) -> bool {
+        self.started_at.is_empty() || self.started_at.starts_with("0001-")
+    }
+
+    /// The runtime's reason the command never ran, when it says so: a start it
+    /// refused leaves the container `created` with an error, or `exited`
+    /// without ever having started. A `created` container without an error
+    /// is still on its way to starting.
+    fn never_started(&self) -> Option<String> {
+        let failed = match self.status.as_str() {
+            "created" => !self.error.trim().is_empty(),
+            "exited" | "dead" => self.never_ran(),
+            _ => false,
+        };
+        failed.then(|| {
+            let reason = self.error.trim();
+            if reason.is_empty() {
+                format!(
+                    "the container is {} and never started (exit code {})",
+                    self.status, self.exit_code
+                )
+            } else {
+                format!(
+                    "the container is {} and never started (exit code {}): {reason}",
+                    self.status, self.exit_code
+                )
+            }
+        })
+    }
+}
+
+/// Whether a failed `inspect` or `rm` says the container is not there.
+fn is_missing(stderr: &str) -> bool {
+    let stderr = stderr.to_ascii_lowercase();
+    stderr.contains("no such container") || stderr.contains("no container with")
 }
 
 impl OciCli {
@@ -103,6 +144,7 @@ impl OciCli {
     }
 
     /// Remove a container, and the volume that held its tree when it had one.
+    /// A container that is already gone counts as removed.
     fn remove(&self, id: &str, force: bool) -> Result<()> {
         let volume = self
             .control(&[
@@ -121,7 +163,15 @@ impl OciCli {
             args.push("--force");
         }
         args.push(id);
-        check(&self.control(&args)?, "rm")?;
+        let removed = self.control(&args)?;
+        // A container that is already gone is removed.
+        if removed.exit_code != Some(0) && is_missing(&removed.stderr.text()) {
+            return match volume {
+                Some(name) => self.remove_volume(&name),
+                None => Ok(()),
+            };
+        }
+        check(&removed, "rm")?;
         match volume {
             Some(name) => self.remove_volume(&name),
             None => Ok(()),
@@ -522,6 +572,12 @@ impl ExecutionBackend for OciBackend {
         let output = self
             .cli
             .control(&["container", "inspect", "--format", "{{json .}}", id])?;
+        if output.exit_code != Some(0) && is_missing(&output.stderr.text()) {
+            return Ok(Observation::NeverStarted(format!(
+                "the runtime no longer holds the container: {}",
+                output.stderr.text().trim()
+            )));
+        }
         check(&output, "inspect")?;
         let container: Container = serde_json::from_slice(&output.stdout.bytes)?;
         if container.id != id
@@ -535,10 +591,10 @@ impl ExecutionBackend for OciBackend {
         {
             return Err("Docker observation does not match the recorded attempt".into());
         }
-        if container.state.status != "exited"
-            || container.state.started_at.is_empty()
-            || container.state.started_at.starts_with("0001-")
-        {
+        if let Some(reason) = container.state.never_started() {
+            return Ok(Observation::NeverStarted(reason));
+        }
+        if container.state.status != "exited" || container.state.never_ran() {
             return Ok(Observation::Pending(format!(
                 "Docker status: {}",
                 container.state.status
@@ -1111,5 +1167,120 @@ mod tests {
             Err("neither docker nor podman responded on PATH".to_owned())
         );
         Ok(())
+    }
+
+    /// A stand-in container client whose `inspect` and `rm` answer from files.
+    struct FakeEngine {
+        directory: tempfile::TempDir,
+        _socket: std::os::unix::net::UnixListener,
+        backend: OciBackend,
+    }
+
+    const CONTAINER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    impl FakeEngine {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let socket =
+                std::os::unix::net::UnixListener::bind(directory.path().join("s")).unwrap();
+            let docker = directory.path().join("docker");
+            fs::write(
+                &docker,
+                "#!/bin/sh\ncd \"$(dirname \"$0\")\"\ncase \"$3 $4\" in\n\
+                 \"container inspect\") cat inspect.json 2>/dev/null || { echo \"$(cat inspect.err)\" >&2; exit 1; } ;;\n\
+                 \"container rm\") echo \"$(cat rm.err)\" >&2; exit 1 ;;\nesac\n",
+            )
+            .unwrap();
+            fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+            let image = format!("sha256:{}", "a".repeat(64));
+            let cli = OciCli::local(&docker, &directory.path().join("s"), image).unwrap();
+            Self {
+                directory,
+                _socket: socket,
+                backend: OciBackend::new(cli),
+            }
+        }
+
+        fn inspect(&self, state: &str) {
+            let image = self.backend.cli.image();
+            fs::write(
+                self.directory.path().join("inspect.json"),
+                format!(
+                    r#"{{"Id":"{CONTAINER}","Image":"{image}","Config":{{"Labels":{{"org.haydn.attempt":"a1"}}}},"State":{state}}}"#
+                ),
+            )
+            .unwrap();
+        }
+
+        fn fail(&self, command: &str, stderr: &str) {
+            let _ = fs::remove_file(self.directory.path().join("inspect.json"));
+            fs::write(self.directory.path().join(format!("{command}.err")), stderr).unwrap();
+        }
+
+        fn observe(&self) -> Observation {
+            self.backend.observe(CONTAINER, "a1").unwrap()
+        }
+    }
+
+    #[test]
+    fn a_container_the_runtime_could_not_start_never_started() {
+        let engine = FakeEngine::new();
+        // PROD: created, exit code 127, "failed to create shim task".
+        engine.inspect(
+            r#"{"Status":"created","ExitCode":127,"StartedAt":"0001-01-01T00:00:00Z","Error":"failed to create shim task: OCI runtime create failed"}"#,
+        );
+        let Observation::NeverStarted(reason) = engine.observe() else {
+            panic!("a start the runtime refused must not stay pending");
+        };
+        assert!(reason.contains("failed to create shim task"), "{reason}");
+        assert!(reason.contains("127"), "{reason}");
+        engine.inspect(
+            r#"{"Status":"exited","ExitCode":125,"StartedAt":"0001-01-01T00:00:00Z","Error":""}"#,
+        );
+        assert!(matches!(engine.observe(), Observation::NeverStarted(_)));
+    }
+
+    #[test]
+    fn a_container_still_starting_or_running_is_pending() {
+        let engine = FakeEngine::new();
+        engine.inspect(
+            r#"{"Status":"created","ExitCode":0,"StartedAt":"0001-01-01T00:00:00Z","Error":""}"#,
+        );
+        assert!(matches!(engine.observe(), Observation::Pending(_)));
+        engine.inspect(
+            r#"{"Status":"running","ExitCode":0,"StartedAt":"2026-12-05T10:00:00Z","Error":""}"#,
+        );
+        assert!(matches!(engine.observe(), Observation::Pending(_)));
+    }
+
+    #[test]
+    fn a_container_the_runtime_no_longer_holds_never_started() {
+        let engine = FakeEngine::new();
+        for stderr in [
+            "Error response from daemon: No such container: 0123",
+            "Error: no container with name or ID \"0123\" found: no such container",
+        ] {
+            engine.fail("inspect", stderr);
+            let Observation::NeverStarted(reason) = engine.observe() else {
+                panic!("{stderr}");
+            };
+            assert!(
+                reason.to_lowercase().contains("no such container")
+                    || reason.contains("no container with"),
+                "{reason}"
+            );
+        }
+        // Another failure says nothing about the container.
+        engine.fail("inspect", "Cannot connect to the Docker daemon");
+        assert!(engine.backend.observe(CONTAINER, "a1").is_err());
+    }
+
+    #[test]
+    fn removing_a_container_that_is_gone_succeeds() {
+        let engine = FakeEngine::new();
+        engine.fail("rm", "Error response from daemon: No such container: 0123");
+        assert!(engine.backend.remove(CONTAINER).is_ok());
+        engine.fail("rm", "Error response from daemon: permission denied");
+        assert!(engine.backend.remove(CONTAINER).is_err());
     }
 }

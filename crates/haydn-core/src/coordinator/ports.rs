@@ -367,6 +367,9 @@ pub enum LaunchError {
 
 pub enum Observation {
     Pending(String),
+    /// The runtime holds the execution but it never ran its command, or no
+    /// longer holds it at all; the reason is the runtime's own.
+    NeverStarted(String),
     Exited {
         source: &'static str,
         exit_code: i32,

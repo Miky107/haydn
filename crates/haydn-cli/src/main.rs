@@ -7784,7 +7784,17 @@ fn run(cli: Cli) -> Result<()> {
             runner,
         } => {
             let store = run_store(store)?;
-            let execution = runner.resolve(&store)?;
+            // Without flags, the runner the attempt was approved with.
+            let backend = match runner.backend(&store)? {
+                Some(backend) => Some(backend),
+                None => coordinator::attempt_runner(run_context(&store)?, &run, &attempt)?
+                    .map_or(Ok(None), |identity| {
+                        RunnerOptions::approved(&store, &identity)
+                    })?,
+            };
+            let execution = backend
+                .map(|backend| LocalExecution::new(&store, backend))
+                .transpose()?;
             emit(&coordinator::cancel(
                 run_context(&store)?,
                 run,

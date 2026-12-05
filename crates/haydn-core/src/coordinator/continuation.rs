@@ -407,6 +407,25 @@ pub fn approved_runner(context: RunContext<'_>, run_id: &str) -> Result<Option<S
     })
 }
 
+/// The runner an attempt was approved with, so a command about the attempt
+/// needs no runner flags.
+pub fn attempt_runner(
+    context: RunContext<'_>,
+    run_id: &str,
+    attempt_id: &str,
+) -> Result<Option<String>> {
+    if !context.store.exists() {
+        return Ok(None);
+    }
+    let records = context.store.read()?;
+    Ok(load_run(records.as_ref(), run_id)?.and_then(|run| {
+        run.attempts
+            .into_iter()
+            .find(|attempt| attempt.id == attempt_id)
+            .and_then(|attempt| attempt.runner)
+    }))
+}
+
 /// The run's state apart from its revision and lease, with the step it
 /// calls for: the same fingerprint twice means no step changed anything.
 fn fingerprint(run: &mut Run, step: Step, attempt_id: &str) -> Result<String> {

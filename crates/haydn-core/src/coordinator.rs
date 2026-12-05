@@ -128,7 +128,7 @@ pub use chat_approval::{
     ChatApproval, ChatOperator, ChatState, LIFETIME_MS as APPROVAL_LIFETIME_MS, Reply, answer,
     settle as settle_chat_approvals,
 };
-pub use continuation::{ContinueReport, approved_runner, continue_run};
+pub use continuation::{ContinueReport, approved_runner, attempt_runner, continue_run};
 use criteria::Criterion;
 pub use criteria::{Proof, Settlement, settle_criterion};
 pub use delivery::deliver;
