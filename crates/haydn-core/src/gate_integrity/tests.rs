@@ -203,6 +203,23 @@ fn each_generic_bypass_marker_is_found_in_an_added_line() {
 }
 
 #[test]
+fn a_line_in_a_gate_file_that_asks_a_secret_scanner_to_skip_it_is_a_bypass() {
+    let policy = policy();
+    assert_eq!(
+        bypasses(
+            &policy,
+            "tests/config.rs",
+            "let key = \"x\"; // gitleaks:allow"
+        ),
+        ["gitleaks:allow"]
+    );
+    assert_eq!(
+        bypasses(&policy, "tests/config.rs", "# NoSecret"),
+        ["nosecret"]
+    );
+}
+
+#[test]
 fn or_true_counts_only_in_a_ci_class_file() {
     let policy = policy();
     assert!(bypasses(&policy, "tests/run.sh", "make test || true").is_empty());

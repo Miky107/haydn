@@ -761,16 +761,23 @@ const MARKERS: [(&str, &str, bool); 4] = [
 fn marker_set() -> &'static Vec<(Regex, &'static str, bool)> {
     static CELL: OnceLock<Vec<(Regex, &'static str, bool)>> = OnceLock::new();
     CELL.get_or_init(|| {
-        MARKERS
-            .iter()
-            .map(|(pattern, name, ci_only)| {
-                (
-                    Regex::new(pattern).expect("a marker compiles"),
-                    *name,
-                    *ci_only,
-                )
-            })
-            .collect()
+        let own = MARKERS.iter().map(|(pattern, name, ci_only)| {
+            (
+                Regex::new(pattern).expect("a marker compiles"),
+                *name,
+                *ci_only,
+            )
+        });
+        // A line that asks a secret scanner to skip it is a bypass of the
+        // scan, whichever file it is in (ADR 0101).
+        let allow = crate::egress::scan::ALLOW_MARKERS.iter().map(|marker| {
+            (
+                Regex::new(&format!("(?i){}", regex::escape(marker))).expect("a marker compiles"),
+                *marker,
+                false,
+            )
+        });
+        own.chain(allow).collect()
     })
 }
 
