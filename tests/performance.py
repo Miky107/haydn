@@ -412,6 +412,11 @@ class VerdictTests(Base):
         self.assertEqual(recorded["recording"]["executed_by"], "agent")
         self.assertEqual(self.report("latency")["measurements"][0]["executed_by"], "agent")
 
+    def test_a_confirmation_is_always_against_the_runs_baseline(self):
+        self.declare(protocol("latency", objective=SPEED, measuring={"verifier": "bench", "samples": 5}))
+        self.refused("drop --base or use --phase exploratory", "performance", "run", *self.scope(),
+                     "--comparison", "latency", "--phase", "confirmation", "--base", "tree-parent")
+
     def criteria(self):
         status = json.loads(self.at("status", "--store", self.fixture.store, "--run", self.run).stdout)
         return {item["id"]: item["state"] for item in status["criteria"]}

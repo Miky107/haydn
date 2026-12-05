@@ -8161,7 +8161,15 @@ fn performance_run(
     subject: Option<String>,
     base: Option<String>,
 ) -> Result<coordinator::PerformanceRun> {
-    use haydn_core::performance::{Execution, Identity, Machine, Role, executed_set, schedule};
+    use haydn_core::performance::{
+        Execution, Identity, Machine, Phase, Role, executed_set, schedule,
+    };
+    if base.is_some() && phase == Phase::Confirmation {
+        return Err(
+            "a confirmation is always against the run's baseline: drop --base or use --phase exploratory"
+                .into(),
+        );
+    }
     let records = run_store(store.clone())?;
     let context = run_context(&records)?;
     let plan = coordinator::measuring_plan(context, run, comparison)?;
