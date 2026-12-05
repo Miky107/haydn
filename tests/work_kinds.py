@@ -112,9 +112,14 @@ class DeclarationTests(KindCase):
 
     def test_a_description_without_a_kind_is_refused(self):
         self.commit(policy([PROBE]), files=FILES)
-        refused = self.json("start", "--store", self.fixture.store, "typo")
+        refused = self.json("start", "--store", self.fixture.store, "typo in the error's text")
         self.assertEqual(refused["disposition"], "rejected", refused)
-        self.assertIn("goes with a kind", json.dumps(refused))
+        # PROD L3943: the refusal shows the form it accepts, with the agent's own words in it.
+        self.assertEqual(
+            refused["reason"],
+            "a description goes with a kind; run `haydn start --kind oneliner 'typo in the error'\\''s text'`"
+            " (kinds: bugfix, feature, refactor, perf, oneliner)",
+        )
 
 
 @unittest.skipUnless(RUNNER, "requires a local Docker runner")

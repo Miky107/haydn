@@ -1371,10 +1371,8 @@ fn submit(
                     "opening a run takes no existing run or revision",
                 ));
             }
-            if description.is_some() && kind.is_none() {
-                return Ok(reject(
-                    "a description goes with a kind; run `haydn start --kind oneliner \"what it changes\"`",
-                ));
+            if let (Some(text), None) = (&description, &kind) {
+                return Ok(reject(&crate::kinds::kind_required(text)));
             }
             if kind == Some(crate::kinds::WorkKind::Oneliner) && description.is_none() {
                 return Ok(reject(

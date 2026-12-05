@@ -49,6 +49,17 @@ impl WorkKind {
     }
 }
 
+/// The refusal for a description given without a kind: the command that is
+/// accepted, with the description in it, and the kinds there are.
+pub fn kind_required(description: &str) -> String {
+    let quoted = format!("'{}'", description.replace('\'', "'\\''"));
+    let kinds: Vec<&str> = WorkKind::ALL.iter().map(|kind| kind.as_str()).collect();
+    format!(
+        "a description goes with a kind; run `haydn start --kind oneliner {quoted}` (kinds: {})",
+        kinds.join(", ")
+    )
+}
+
 /// What a `oneliner` may change before it is refused at delivery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
