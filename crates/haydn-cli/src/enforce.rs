@@ -6,6 +6,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use haydn_adapters_git::pre_push::{self, Depth};
+use haydn_adapters_system::pathfs;
 use haydn_core::egress::PushSpec;
 use haydn_core::enforcement::GitHook;
 
@@ -45,13 +46,13 @@ pub fn mark_skew(store: &Path, now_ms: u64) {
     let newer = haydn_adapters_sqlite::status(store)
         .is_ok_and(|status| status.compatibility == haydn_core::store::Compatibility::Newer);
     if newer {
-        let _ = std::fs::write(skew_marker(store), now_ms.to_string());
+        let _ = pathfs::write(skew_marker(store), now_ms.to_string());
     }
 }
 
 /// When a hook binary older than the store last failed to read it.
 pub fn skew_ms(store: &Path) -> Option<u64> {
-    std::fs::read_to_string(skew_marker(store))
+    pathfs::read_to_string(skew_marker(store))
         .ok()?
         .trim()
         .parse()

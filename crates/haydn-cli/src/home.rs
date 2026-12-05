@@ -150,7 +150,7 @@ fn legacy_files(repository: &git::Repository, home: &git::home::Home) -> Option<
             continue;
         };
         let bytes = repository.read_legacy(path).ok()?;
-        match std::fs::read(home.directory.join(&target)) {
+        match pathfs::read(home.directory.join(&target)) {
             Ok(existing) if existing == bytes => {}
             Ok(_) => differing.push((path.clone(), target)),
             Err(_) => copies.push((path.clone(), target, bytes)),

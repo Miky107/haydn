@@ -9,6 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use haydn_adapters_system::pathfs;
 use haydn_core::Result;
 use haydn_core::enforcement::GitHook;
 
@@ -46,20 +47,22 @@ fi
 /// The common git directory of the checkout `directory` is in, found from
 /// its files so a hook costs no Git process.
 fn common_dir(directory: &Path) -> Option<PathBuf> {
-    let directory = fs::canonicalize(directory).ok()?;
+    let directory = pathfs::canonicalize(directory).ok()?;
     let (root, dot) = directory.ancestors().find_map(|candidate| {
         let dot = candidate.join(".git");
-        fs::symlink_metadata(&dot).ok().map(|_| (candidate, dot))
+        pathfs::symlink_metadata(&dot)
+            .ok()
+            .map(|_| (candidate, dot))
     })?;
     if dot.is_dir() {
         return Some(dot);
     }
     // A linked worktree or a submodule: `.git` names its own directory, and
     // `commondir` names the one the worktrees share.
-    let text = fs::read_to_string(&dot).ok()?;
+    let text = pathfs::read_to_string(&dot).ok()?;
     let own = root.join(text.trim().strip_prefix("gitdir: ")?);
-    match fs::read_to_string(own.join("commondir")) {
-        Ok(common) => fs::canonicalize(own.join(common.trim())).ok(),
+    match pathfs::read_to_string(own.join("commondir")) {
+        Ok(common) => pathfs::canonicalize(own.join(common.trim())).ok(),
         Err(_) => Some(own),
     }
 }
@@ -85,7 +88,7 @@ fn hooks_path(directory: &Path) -> Option<GitHook> {
         .ok()
         .and_then(|output| String::from_utf8(output.stdout).ok())
         .map(|text| PathBuf::from(text.trim()))?;
-    let toplevel = fs::canonicalize(toplevel).ok()?;
+    let toplevel = pathfs::canonicalize(toplevel).ok()?;
     let expanded = match configured.strip_prefix("~/") {
         Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
         None => PathBuf::from(configured),
@@ -95,7 +98,7 @@ fn hooks_path(directory: &Path) -> Option<GitHook> {
     } else {
         toplevel.join(expanded)
     };
-    let resolved = fs::canonicalize(&absolute).unwrap_or(absolute);
+    let resolved = pathfs::canonicalize(&absolute).unwrap_or(absolute);
     Some(GitHook::HooksPath {
         path: configured.to_owned(),
         in_repository: resolved.starts_with(&toplevel),
@@ -118,13 +121,13 @@ pub fn ensure(directory: &Path, executable: &Path, depth: Depth) -> Option<GitHo
     let common = common_dir(directory)?;
     let wanted = script(executable);
     let hook = common.join("hooks/pre-push");
-    if fs::read_to_string(&hook).is_ok_and(|text| text == wanted) && depth == Depth::Quick {
+    if pathfs::read_to_string(&hook).is_ok_and(|text| text == wanted) && depth == Depth::Quick {
         return Some(GitHook::Installed);
     }
     if let Some(elsewhere) = hooks_path(directory) {
         return Some(elsewhere);
     }
-    if fs::read_to_string(&hook).is_ok_and(|text| text == wanted) {
+    if pathfs::read_to_string(&hook).is_ok_and(|text| text == wanted) {
         return Some(GitHook::Installed);
     }
     Some(match install(&common, &wanted) {
@@ -137,19 +140,19 @@ pub fn ensure(directory: &Path, executable: &Path, depth: Depth) -> Option<GitHo
 
 fn install(common: &Path, wanted: &str) -> Result<()> {
     let hooks = common.join("hooks");
-    fs::create_dir_all(&hooks)?;
+    pathfs::create_dir_all(&hooks)?;
     let hook = hooks.join("pre-push");
     let chained = hooks.join(CHAINED);
     // A `pre-push` that is not Haydn's keeps running, from where it is moved.
-    let current = fs::read_to_string(&hook);
-    let foreign = fs::symlink_metadata(&hook).is_ok()
+    let current = pathfs::read_to_string(&hook);
+    let foreign = pathfs::symlink_metadata(&hook).is_ok()
         && !current.as_ref().is_ok_and(|text| {
             text.lines()
                 .nth(1)
                 .is_some_and(|line| line.starts_with(MARKER))
         });
     if foreign {
-        if fs::symlink_metadata(&chained).is_ok() {
+        if pathfs::symlink_metadata(&chained).is_ok() {
             return Err(format!(
                 "{} and {} both exist; keep one",
                 hook.display(),
@@ -157,11 +160,11 @@ fn install(common: &Path, wanted: &str) -> Result<()> {
             )
             .into());
         }
-        fs::rename(&hook, &chained)?;
+        pathfs::rename(&hook, &chained)?;
     }
     let staged = tempfile::NamedTempFile::new_in(&hooks)?;
-    fs::write(staged.path(), wanted)?;
-    fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o755))?;
+    pathfs::write(staged.path(), wanted)?;
+    pathfs::set_permissions(staged.path(), fs::Permissions::from_mode(0o755))?;
     staged.persist(&hook).map_err(|error| error.error)?;
     Ok(())
 }

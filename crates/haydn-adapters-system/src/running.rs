@@ -4,7 +4,6 @@
 //! executable is one of the ancestors of this process, whether or not its
 //! directory is on `PATH`. Haydn asks the system rather than guess.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -58,11 +57,13 @@ fn named(path: &Path, name: &str) -> bool {
 /// The file a process runs: Linux names it in `/proc`, and `ps` gives the
 /// path of the command on the other systems.
 fn executable_of(pid: u32) -> Option<PathBuf> {
-    fs::read_link(format!("/proc/{pid}/exe")).ok().or_else(|| {
-        let command = ps(&["-o", "comm=", "-p", &pid.to_string()])?;
-        let path = PathBuf::from(command.trim());
-        path.is_absolute().then_some(path)
-    })
+    crate::pathfs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .or_else(|| {
+            let command = ps(&["-o", "comm=", "-p", &pid.to_string()])?;
+            let path = PathBuf::from(command.trim());
+            path.is_absolute().then_some(path)
+        })
 }
 
 fn parent_of(pid: u32) -> Option<u32> {
