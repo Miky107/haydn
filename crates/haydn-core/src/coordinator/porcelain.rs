@@ -469,8 +469,7 @@ pub fn reserve_check(
                                 && attempt.input.is_none()
                         }
                         CheckChoice::Replay { verifier, input } => {
-                            attempt.binding.id == *verifier
-                                && attempt.input.as_ref() == Some(input)
+                            attempt.binding.id == *verifier && attempt.input.as_ref() == Some(input)
                         }
                         CheckChoice::Documented { argv, .. } => attempt.binding.argv == *argv,
                     };
