@@ -19,8 +19,9 @@ Signatures, each the way one defect showed itself:
 
   stop_block_repeated            the same Stop block, ids aside, twice or more in one session
   never_loaded_repeated          a hook said the session "never loaded" a skill, twice or more
-  asks_user_to_run_haydn         an assistant message shows the user a haydn operator command
-                                 or tells them to open a terminal for Haydn
+  asks_user_to_run_haydn         an assistant message shows the user a haydn operator command,
+                                 asks them to run a haydn command, or to open a terminal for
+                                 Haydn (the user never runs Haydn; the agent does)
   too_large_to_scan              an output said a push is "too large to scan"
   os_error_without_path          an output says "os error N" with no path beside it
   no_runner_with_approve_automatically
@@ -65,6 +66,10 @@ OPERATOR = re.compile(
     r"transfer (?:export|import)|run archive|artifact prune|criterion attest)\b"
 )
 CODE = re.compile(r"```.*?```|`[^`\n]+`", re.S)
+HAYDN_COMMAND = re.compile(r"\bhaydn[\"']?\s+[a-z][a-z-]*")
+ASK = re.compile(
+    r"\b(?:please run|you (?:run|can run|need to run|must run|should run)|run (?:it|this|the following)|"
+    r"ejecuta(?:lo)?|corre(?:lo)?|pega|un comando tuyo|tu terminal|your terminal)\b", re.I)
 TERMINAL = re.compile(r"\b(?:open|abre|abrir|abra)\b[^.\n]{0,24}\bterminal\b", re.I)
 ID = re.compile(
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{7,64}\b"
@@ -233,7 +238,9 @@ def scan(records):
         if record.kind == "assistant":
             spans = CODE.findall(record.text)
             mentions = re.search(r"haydn", record.text, re.I)
-            if mentions and (any(OPERATOR.search(span) for span in spans) or TERMINAL.search(record.text)):
+            asks = ASK.search(record.text) and any(HAYDN_COMMAND.search(span) for span in spans)
+            if mentions and (asks or any(OPERATOR.search(span) for span in spans)
+                             or TERMINAL.search(record.text)):
                 found["asks_user_to_run_haydn"].append(record.line)
         elif record.kind == "call_failed":
             found["plugin_root_in_command"].append(record.line)

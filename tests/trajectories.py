@@ -78,6 +78,9 @@ class SignatureTests(unittest.TestCase):
         self.assertEqual(asking["asks_user_to_run_haydn"], [1])
         terminal = audit(said("Abre una terminal y ejecuta haydn."))
         self.assertEqual(terminal["asks_user_to_run_haydn"], [1])
+        ran = audit(said("Please run `haydn status --run R` and paste what it prints."))
+        self.assertEqual(ran["asks_user_to_run_haydn"], [1])
+        self.assertEqual(audit(said("I ran `haydn status --run R`; the run is clean.")), {})
         # A command the agent runs itself, and a mention without a command, are not asks.
         self.assertEqual(audit(call("c", "Bash", command="haydn approve --run R")), {})
         self.assertEqual(audit(said("Haydn has a checkpoint command; I used `haydn check unit`.")), {})
