@@ -29,9 +29,12 @@ impl PathTools {
 impl PathTools {
     fn run(&self, program: &str, args: &[&str]) -> std::result::Result<Capture, String> {
         let path = self.path.as_deref().unwrap_or_default();
+        // A host that runs Haydn is found above this process when its
+        // directory is not on PATH (ADR 0105).
         let Some(executable) = std::env::split_paths(path)
             .map(|directory| directory.join(program))
             .find(|candidate| candidate.is_file())
+            .or_else(|| crate::running::ancestor(program))
         else {
             return Err(format!("{program} is not on PATH"));
         };

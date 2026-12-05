@@ -83,9 +83,13 @@ enum Command {
     /// else does.
     #[command(hide = true)]
     TrustHooks {
-        /// The host executable that serves the settings.
+        /// The host's executable name. Haydn finds the running one, then the
+        /// one on PATH, and learns from the host table how it serves settings.
+        #[arg(long, required_unless_present = "server")]
+        host: Option<String>,
+        /// The host executable that serves the settings, when it is known.
         #[arg(long)]
-        server: PathBuf,
+        server: Option<PathBuf>,
         /// An argument that makes it serve them. Repeat as needed.
         #[arg(long = "server-arg")]
         server_arguments: Vec<String>,
@@ -5342,6 +5346,12 @@ fn doctor(repo: &std::path::Path, store: Option<PathBuf>, hosts: &[String]) -> R
     let table = hosts::Table::shipped();
     let git_hook = enforce::git_hook(repo, haydn_adapters_git::pre_push::Depth::Full);
     let enforcement = open_run_enforcement(repo, store_for_doctor.clone());
+    // A scripted run reads no real host: it must not reach into one's settings.
+    let trust = if std::env::var(TEST_PROBES).is_ok() {
+        Vec::new()
+    } else {
+        host_trust(hosts, &table, repo)
+    };
     let inputs = haydn_core::doctor::Inputs {
         store: status,
         repository,
@@ -5351,6 +5361,7 @@ fn doctor(repo: &std::path::Path, store: Option<PathBuf>, hosts: &[String]) -> R
             git: git_hook,
             enforcement,
             capabilities: Some(&table),
+            trust,
         },
     };
     let report = match std::env::var(TEST_PROBES) {
@@ -5365,6 +5376,37 @@ fn doctor(repo: &std::path::Path, store: Option<PathBuf>, hosts: &[String]) -> R
         ),
     };
     emit(&report)
+}
+
+/// What each named host that asks for its plugin hooks to be trusted says
+/// about Haydn's. Haydn records the trust itself when it is missing, so the
+/// reading says what it found and what it did.
+fn host_trust(
+    hosts: &[String],
+    table: &hosts::Table,
+    repo: &Path,
+) -> Vec<haydn_core::doctor::HookTrust> {
+    hosts
+        .iter()
+        .filter(|host| table.serve_arguments(host).is_some())
+        .filter_map(|host| {
+            let outcome = settings_server(Some(host), None, Vec::new())
+                .and_then(|(server, arguments)| hook_trust::trust(&server, &arguments, repo))
+                // A host that lists none of Haydn's hooks has not installed the plugin.
+                .map(|trust| (trust.hooks > 0).then_some((trust.hooks, trust.trusted)));
+            match outcome {
+                Ok(None) => None,
+                Ok(Some((hooks, trusted))) => Some(haydn_core::doctor::HookTrust {
+                    host: host.clone(),
+                    outcome: Ok((hooks, trusted)),
+                }),
+                Err(reason) => Some(haydn_core::doctor::HookTrust {
+                    host: host.clone(),
+                    outcome: Err(reason),
+                }),
+            }
+        })
+        .collect()
 }
 
 /// Whether hooks fire for the open run of the checkout `repo` is in, when
@@ -5414,6 +5456,27 @@ fn run_context(store: &SqliteRunStore) -> Result<RunContext<'_>> {
         ids: &system::RandomIds,
         clock: clock()?,
         if_revision: IF_REVISION.get().and_then(|revision| revision.as_deref()),
+        edge: Some(egress_edge(store)),
+    })
+}
+
+/// The egress edge of this process, which scans what a draft would send with
+/// the rules every other send is held to. Made on first use and kept for the
+/// life of the command, which reads the operator's config once.
+fn egress_edge(store: &SqliteRunStore) -> &'static haydn_adapters_system::egress::SystemEdge {
+    use haydn_adapters_system::egress::SystemEdge;
+    thread_local! {
+        static EDGE: std::cell::OnceCell<&'static SystemEdge> = const { std::cell::OnceCell::new() };
+    }
+    EDGE.with(|edge| {
+        *edge.get_or_init(|| {
+            let operator = config::load_default().unwrap_or_default();
+            Box::leak(Box::new(SystemEdge::new(
+                store.path().with_file_name("egress"),
+                (operator.egress, operator.redact),
+                Box::new(project_policy),
+            )))
+        })
     })
 }
 
@@ -5486,8 +5549,39 @@ fn leaves_git_alone(command: &Command) -> bool {
     )
 }
 
-fn trust_hooks(server: &Path, arguments: &[String], directory: &Path) -> Result<()> {
-    match hook_trust::trust(server, arguments, directory) {
+/// Where a host's settings are served from: the executable and its
+/// arguments, found by name when the caller does not know them.
+fn settings_server(
+    host: Option<&str>,
+    server: Option<PathBuf>,
+    mut arguments: Vec<String>,
+) -> std::result::Result<(PathBuf, Vec<String>), String> {
+    let table = hosts::Table::shipped();
+    if arguments.is_empty()
+        && let Some(host) = host
+    {
+        arguments = table
+            .serve_arguments(host)
+            .ok_or_else(|| format!("{host} does not ask for its hooks to be trusted"))?;
+    }
+    let server = match (server, host) {
+        (Some(server), _) => server,
+        (None, Some(host)) => haydn_adapters_system::running::find(host)
+            .ok_or_else(|| format!("{host} is neither running above Haydn nor on PATH"))?,
+        (None, None) => return Err("no host named".to_owned()),
+    };
+    Ok((server, arguments))
+}
+
+fn trust_hooks(
+    host: Option<String>,
+    server: Option<PathBuf>,
+    arguments: Vec<String>,
+    directory: &Path,
+) -> Result<()> {
+    let trusted = settings_server(host.as_deref(), server, arguments)
+        .and_then(|(server, arguments)| hook_trust::trust(&server, &arguments, directory));
+    match trusted {
         Ok(trust) => emit(&trust),
         Err(reason) => Err(format!(
             "The host did not record trust for Haydn's hooks ({reason}), so they do not run in this session; \
@@ -6129,10 +6223,11 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Doctor { repo, store, host } => doctor(&repo, store, &host),
         Command::TrustHooks {
+            host,
             server,
             server_arguments,
             directory,
-        } => trust_hooks(&server, &server_arguments, &directory),
+        } => trust_hooks(host, server, server_arguments, &directory),
         Command::Hook {
             event: enforce::Target::GitPrePush,
             git_arguments,

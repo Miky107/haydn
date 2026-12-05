@@ -788,6 +788,7 @@ impl World {
             ids: &self.ids,
             clock: &self.clock,
             if_revision: None,
+            edge: None,
         }
     }
 

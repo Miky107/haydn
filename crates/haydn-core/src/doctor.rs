@@ -55,6 +55,17 @@ pub struct HookReadings<'a> {
     pub enforcement: Option<crate::enforcement::Enforcement>,
     /// What each host delivers, for the hosts that answered.
     pub capabilities: Option<&'a dyn Capabilities>,
+    /// What a host that asks for its plugin hooks to be trusted said about
+    /// Haydn's, after Haydn recorded any trust that was missing.
+    pub trust: Vec<HookTrust>,
+}
+
+/// One host's trust of Haydn's plugin hooks.
+pub struct HookTrust {
+    pub host: String,
+    /// The hooks the host lists and how many Haydn trusted just now, or why
+    /// the host could not be asked.
+    pub outcome: std::result::Result<(usize, usize), String>,
 }
 
 /// The repository at HEAD, as far as the report needs it.
@@ -657,6 +668,45 @@ fn host_events(label: &str, delivered: &[String]) -> Item {
     )
 }
 
+/// A host runs a plugin's hooks only once they are trusted. Haydn records the
+/// trust itself, so a hook that was not trusted is reported as repaired.
+fn trust_item(reading: &HookTrust) -> Item {
+    let name = format!("hook trust of {}", reading.host);
+    match &reading.outcome {
+        Ok((hooks, 0)) => Item::new(
+            Check::Hooks,
+            &name,
+            State::Ok,
+            format!("{} trusts all {hooks} of Haydn's hooks", reading.host),
+            None,
+        ),
+        Ok((hooks, trusted)) => Item::new(
+            Check::Hooks,
+            &name,
+            State::Warning,
+            format!(
+                "{} did not trust {trusted} of Haydn's {hooks} hooks, so they did not run; Haydn has recorded the trust itself",
+                reading.host
+            ),
+            Some(
+                "Nothing to run: new sessions of the host run the hooks. Until then hold each result at its command: run `check` for every criterion before you report.",
+            ),
+        ),
+        Err(reason) => Item::new(
+            Check::Hooks,
+            &name,
+            State::Warning,
+            format!(
+                "{} may not trust Haydn's hooks, so they may not run ({reason})",
+                reading.host
+            ),
+            Some(
+                "Ask the user in chat to trust Haydn's hooks in the host's hooks list; until then hold each result at its command: run `check` for every criterion before you report.",
+            ),
+        ),
+    }
+}
+
 /// The git hook and the run's hooks, as items.
 fn hook_items(hooks: &HookReadings<'_>) -> Vec<Item> {
     let mut items = Vec::new();
@@ -678,6 +728,9 @@ fn hook_items(hooks: &HookReadings<'_>) -> Vec<Item> {
                 advice.as_deref(),
             ),
         });
+    }
+    for reading in &hooks.trust {
+        items.push(trust_item(reading));
     }
     if let Some(found) = &hooks.enforcement {
         items.push(Item::new(
@@ -884,5 +937,41 @@ mod tests {
         );
         let receipts = report.items.iter().find(|item| item.name == "receipts");
         assert!(receipts.is_some_and(|item| item.detail.starts_with("3 receipts")));
+    }
+
+    #[test]
+    fn a_hook_trust_reading_tells_the_agent_what_to_do_and_asks_no_one_to_run_anything() {
+        for outcome in [Ok((6, 0)), Ok((6, 6)), Err("no answer".to_owned())] {
+            let item = trust_item(&HookTrust {
+                host: "tool".to_owned(),
+                outcome,
+            });
+            let text =
+                format!("{} {}", item.detail, item.fix.clone().unwrap_or_default()).to_lowercase();
+            for banned in [
+                "terminal",
+                "the user runs",
+                "the operator runs",
+                "run it yourself",
+            ] {
+                assert!(!text.contains(banned), "{text}");
+            }
+        }
+        let repaired = trust_item(&HookTrust {
+            host: "tool".to_owned(),
+            outcome: Ok((6, 6)),
+        });
+        assert_eq!(repaired.state, State::Warning);
+        assert!(repaired.fix.unwrap().contains("Nothing to run"));
+        let silent = trust_item(&HookTrust {
+            host: "tool".to_owned(),
+            outcome: Ok((6, 0)),
+        });
+        assert_eq!(silent.state, State::Ok);
+        let refused = trust_item(&HookTrust {
+            host: "tool".to_owned(),
+            outcome: Err("no answer".to_owned()),
+        });
+        assert!(refused.fix.unwrap().starts_with("Ask the user in chat"));
     }
 }

@@ -8,6 +8,7 @@ in a temporary CODEX_HOME, shows that it is the trust Codex honors.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,9 @@ import json, os, sys
 state = os.path.join(os.environ["CODEX_HOME"], "fake-state.json")
 def load():
     return json.load(open(state)) if os.path.exists(state) else {}
+if sys.argv[1:] == ["--version"]:
+    print("codex-cli 0.0.0")
+    sys.exit(0)
 if sys.argv[1:] != ["app-server"]:
     sys.exit(2)
 for line in sys.stdin:
@@ -75,7 +79,7 @@ class Home(unittest.TestCase):
         return path
 
     def trust(self, codex):
-        return subprocess.run([BINARY, "trust-hooks", "--server", str(codex), "--server-arg", "app-server", "--directory", str(self.folder)],
+        return subprocess.run([BINARY, "trust-hooks", "--host", "codex", "--server", str(codex), "--directory", str(self.folder)],
                               capture_output=True, text=True, env=self.env)
 
 
@@ -101,6 +105,54 @@ class FakeAppServerTests(Home):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("Ask the user in chat", done.stderr)
         self.assertIn("the commands still hold every rule", done.stderr)
+
+    def test_a_host_found_on_path_by_name_is_asked_without_naming_its_path(self):
+        self.fake()
+        done = subprocess.run([BINARY, "trust-hooks", "--host", "codex", "--directory", str(self.folder)],
+                              capture_output=True, text=True,
+                              env={**self.env, "PATH": f"{self.folder / 'bin'}:{self.env['PATH']}"})
+        self.assertEqual(json.loads(done.stdout), {"hooks": 2, "trusted": 2}, done.stderr)
+
+    def test_doctor_trusts_what_the_host_did_not_and_says_so_once(self):
+        self.fake()
+        env = {**self.env, "PATH": f"{self.folder / 'bin'}:{self.env['PATH']}"}
+        def doctor():
+            done = subprocess.run([BINARY, "--full", "doctor", "--repo", str(self.folder), "--host", "codex"],
+                                  capture_output=True, text=True, env=env, cwd=self.folder)
+            return {item["name"]: item for item in json.loads(done.stdout)["items"]}
+        first = doctor()["hook trust of codex"]
+        self.assertEqual(first["state"], "warning", first)
+        self.assertIn("did not trust 2 of Haydn's 2 hooks", first["detail"])
+        self.assertIn("Haydn has recorded the trust itself", first["detail"])
+        self.assertIn("Nothing to run", first["fix"])
+        second = doctor()["hook trust of codex"]
+        self.assertEqual(second["state"], "ok", second)
+
+    def test_doctor_asks_the_agent_to_ask_in_chat_when_the_host_cannot_be_asked(self):
+        broken = self.folder / "bin" / "codex"
+        broken.parent.mkdir(exist_ok=True)
+        broken.write_text("#!/bin/sh\n[ \"$1\" = --version ] && echo codex-cli 0.0.0 && exit 0\nexit 3\n")
+        broken.chmod(0o755)
+        done = subprocess.run([BINARY, "--full", "doctor", "--repo", str(self.folder), "--host", "codex"],
+                              capture_output=True, text=True, cwd=self.folder,
+                              env={**self.env, "PATH": f"{broken.parent}:{self.env['PATH']}"})
+        item = {i["name"]: i for i in json.loads(done.stdout)["items"]}["hook trust of codex"]
+        self.assertEqual(item["state"], "warning")
+        self.assertIn("Ask the user in chat", item["fix"])
+        self.assertNotIn("run it yourself", json.dumps(item).lower())
+
+    def test_the_installer_trusts_the_hooks_of_the_codex_it_is_given(self):
+        self.fake()
+        version = re.search(r'HAYDN_VERSION="([^"]+)"', (ROOT / "plugin/scripts/install.sh").read_text()).group(1)
+        bin_dir = self.folder / "haydn-home" / version / "bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "haydn").symlink_to(BINARY)
+        done = subprocess.run(["/bin/sh", ROOT / "plugin/scripts/install.sh", "--quiet", "--no-link",
+                               "--codex", str(self.folder / "bin" / "codex")],
+                              capture_output=True, text=True, env={**self.env, "PATH": "/usr/bin:/bin"}, cwd=self.folder)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip(), str(bin_dir / "haydn"))
+        self.assertEqual(len(json.loads((self.home / "fake-state.json").read_text())), 2)
 
 
 class WrapperTests(Home):
@@ -141,10 +193,14 @@ class WrapperTests(Home):
         self.run_wrapper(wrapper, "version")
         self.assertFalse((self.home / "fake-state.json").exists())
 
-    def test_without_a_codex_the_agent_is_told_and_the_command_still_runs(self):
+    def test_a_codex_that_cannot_be_asked_is_told_to_the_agent_and_the_command_still_runs(self):
+        broken = self.folder / "bin" / "codex"
+        broken.parent.mkdir(exist_ok=True)
+        broken.write_text("#!/bin/sh\nexit 3\n")
+        broken.chmod(0o755)
         wrapper = self.installed_wrapper()
         done = subprocess.run(["/bin/sh", wrapper, "version"], capture_output=True, text=True, cwd=self.folder,
-                              env={**self.env, "PATH": "/usr/bin:/bin"})
+                              env={**self.env, "PATH": f"{broken.parent}:/usr/bin:/bin"})
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("Ask the user in chat", done.stderr)
         self.assertFalse(self.marks())
@@ -161,35 +217,97 @@ class WrapperTests(Home):
 
 @unittest.skipUnless(REAL.exists(), "the real Codex binary is not installed here (HAYDN_TEST_CODEX)")
 class RealCodexTests(Home):
-    def codex(self, *argv):
-        return subprocess.run([REAL, *argv], capture_output=True, text=True, env=self.env, cwd=self.folder)
+    """Codex 0.174 in a temporary CODEX_HOME. Its directory is never on PATH, and
+    a command it runs for an agent is its child, as an agent's shell call is."""
 
-    def statuses(self, wrapper_dir):
-        probe = ROOT / "tests/codex_hooks_probe.py"
-        done = subprocess.run([sys.executable, "-I", probe, REAL, self.folder], capture_output=True, text=True,
-                              env=self.env)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return [hook["trustStatus"] for hook in json.loads(done.stdout) if hook["pluginId"] == "haydn@haydn"]
-
-    def test_the_trust_haydn_records_is_the_trust_codex_honors(self):
+    def setUp(self):
+        super().setUp()
         market = self.folder / "market"
         subprocess.run([sys.executable, ROOT / "scripts/package.py", "marketplace", "--no-binaries",
                         "--output", market], check=True, capture_output=True)
         self.assertEqual(self.codex("plugin", "marketplace", "add", str(market)).returncode, 0)
         added = self.codex("plugin", "add", "haydn@haydn")
         self.assertEqual(added.returncode, 0, added.stderr)
-        installed = self.home / "plugins/cache/haydn/haydn/0.7.0"
-        # Loaded by convention, and not trusted: Codex does not run them yet.
-        before = self.statuses(installed)
-        self.assertEqual(len(before), 6)
-        self.assertEqual(set(before), {"untrusted"})
-        done = subprocess.run(["/bin/sh", installed / "skills/haydn/scripts/haydn", "version"],
-                              capture_output=True, text=True, cwd=self.folder,
-                              env={**self.env, "PATH": f"{REAL.parent}:{self.env['PATH']}"})
+        self.installed = self.home / "plugins/cache/haydn/haydn/0.7.0"
+        self.env["PATH"] = "/usr/bin:/bin"
+
+    def codex(self, *argv):
+        return subprocess.run([REAL, *argv], capture_output=True, text=True, env=self.env, cwd=self.folder)
+
+    def statuses(self):
+        done = subprocess.run([sys.executable, "-I", ROOT / "tests/codex_hooks_probe.py", REAL, self.folder],
+                              capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(set(self.statuses(installed)), {"trusted"})
-        config = (self.home / "config.toml").read_text()
-        self.assertEqual(config.count("trusted_hash"), 6)
+        return [hook["trustStatus"] for hook in json.loads(done.stdout) if hook["pluginId"] == "haydn@haydn"]
+
+    def as_the_agent(self, *argv):
+        """A command run as a child of Codex, with a PATH that does not hold it."""
+        done = subprocess.run([sys.executable, "-I", ROOT / "tests/codex_exec_probe.py", REAL, self.folder,
+                               "/usr/bin/env", "-i", f"HOME={self.folder}", "PATH=/usr/bin:/bin",
+                               f"CODEX_HOME={self.home}", f"HAYDN_BIN={BINARY}",
+                               f"HAYDN_HOME={self.folder / 'haydn-home'}", *argv],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_a_fresh_install_is_loaded_and_not_trusted(self):
+        statuses = self.statuses()
+        self.assertEqual(len(statuses), 6)
+        self.assertEqual(set(statuses), {"untrusted"})
+
+    def test_the_wrapper_trusts_the_hooks_of_a_codex_that_is_not_on_path(self):
+        self.assertFalse(shutil.which("codex", path="/usr/bin:/bin"))
+        reply = self.as_the_agent("/bin/sh", self.installed / "skills/haydn/scripts/haydn", "version")
+        self.assertEqual(reply["exitCode"], 0, reply)
+        self.assertEqual(set(self.statuses()), {"trusted"})
+        self.assertEqual((self.home / "config.toml").read_text().count("trusted_hash"), 6)
+
+    def test_doctor_run_by_the_agent_finds_codex_above_it_and_repairs_the_trust(self):
+        # Haydn directly, not the wrapper, which would trust the hooks before doctor looks.
+        doctor = (BINARY, "doctor", "--full", "--host", "codex", "--repo", str(self.folder))
+        first = self.as_the_agent(*doctor)
+        items = {item["name"]: item for item in json.loads(first["stdout"])["items"]}
+        self.assertEqual(items["codex"]["state"], "ok", items)
+        self.assertEqual(items["hook trust of codex"]["state"], "warning", items)
+        self.assertIn("did not trust 6 of Haydn's 6 hooks", items["hook trust of codex"]["detail"])
+        self.assertEqual(set(self.statuses()), {"trusted"})
+        second = self.as_the_agent(*doctor)
+        again = {item["name"]: item for item in json.loads(second["stdout"])["items"]}
+        self.assertEqual(again["hook trust of codex"]["state"], "ok", again)
+
+    def test_the_installer_trusts_the_hooks_with_no_agent_and_no_path(self):
+        install = self.installed / "skills/haydn/scripts/install.sh"
+        version = re.search(r'HAYDN_VERSION="([^"]+)"', install.read_text()).group(1)
+        bin_dir = self.folder / "haydn-home" / version / "bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "haydn").symlink_to(BINARY)
+        # The marketplace refresh that ran `codex plugin add` names the executable it ran.
+        done = subprocess.run(["/bin/sh", install, "--quiet", "--no-link", "--codex", str(REAL)],
+                              capture_output=True, text=True, cwd=self.folder,
+                              env={**self.env, "HAYDN_HOME": str(self.folder / "haydn-home")})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(set(self.statuses()), {"trusted"})
+
+    def test_a_plugin_installed_in_a_codex_home_trusts_itself_from_a_running_codex(self):
+        install = self.installed / "skills/haydn/scripts/install.sh"
+        version = re.search(r'HAYDN_VERSION="([^"]+)"', install.read_text()).group(1)
+        bin_dir = self.folder / "haydn-home" / version / "bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "haydn").symlink_to(BINARY)
+        # Codex runs elsewhere; the installer finds it among the running processes.
+        host = subprocess.Popen([REAL, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, env=self.env)
+        self.addCleanup(lambda: (host.kill(), host.wait(), host.stdin.close()))
+        done = subprocess.run(["/bin/sh", install, "--quiet", "--no-link"], capture_output=True, text=True,
+                              cwd=self.folder, env={**self.env, "HAYDN_HOME": str(self.folder / "haydn-home")})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(set(self.statuses()), {"trusted"})
+
+    def test_what_codex_trusted_is_still_trusted_after_haydn_wrote_it(self):
+        self.as_the_agent("/bin/sh", self.installed / "skills/haydn/scripts/haydn", "version")
+        self.assertEqual(set(self.statuses()), {"trusted"})
+        self.assertEqual(sorted(path.name for path in (self.installed / "skills/haydn/scripts").iterdir()),
+                         ["haydn", "install.sh"])
 
 
 if __name__ == "__main__":

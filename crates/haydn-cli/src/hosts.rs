@@ -25,6 +25,20 @@ impl Table {
         })
     }
 
+    /// The arguments that make a host executable serve its settings, when the
+    /// host asks for its plugin hooks to be trusted before it runs them.
+    pub fn serve_arguments(&self, executable: &str) -> Option<Vec<String>> {
+        self.0["hosts"].as_object()?.values().find_map(|row| {
+            let serve = row["trust_hooks"]["serve"].as_array()?;
+            (row["executable"] == executable).then(|| {
+                serve
+                    .iter()
+                    .filter_map(|argument| argument.as_str().map(str::to_owned))
+                    .collect()
+            })
+        })
+    }
+
     /// The row for a host executable and the version it printed: the row whose
     /// `executable` matches and whose `major_min` and `major_max` hold the
     /// version's major number.
@@ -71,6 +85,27 @@ mod tests {
         assert_eq!(table.of("split", "split 2.0.0").unwrap().0, "new");
         assert!(table.of("split", "none").is_none());
         assert!(table.of("unknown", "1").is_none());
+    }
+
+    #[test]
+    fn a_host_that_wants_its_hooks_trusted_says_how_to_reach_its_settings() {
+        let table = Table(serde_json::json!({"hosts": {
+            "asks": {"executable": "tool", "trust_hooks": {"serve": ["serve", "--stdio"]}},
+            "plain": {"executable": "other"},
+        }}));
+        assert_eq!(
+            table.serve_arguments("tool"),
+            Some(vec!["serve".to_owned(), "--stdio".to_owned()])
+        );
+        assert_eq!(table.serve_arguments("other"), None);
+        assert_eq!(table.serve_arguments("unknown"), None);
+        assert!(
+            Table::shipped().0["hosts"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|row| row["trust_hooks"].is_object())
+        );
     }
 
     #[test]

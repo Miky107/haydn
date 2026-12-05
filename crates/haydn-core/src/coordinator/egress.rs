@@ -392,6 +392,36 @@ pub fn gate_push(
     )
 }
 
+/// The secrets a body holds before it is drafted for sending (ADR 0105):
+/// the egress floor scan with the same rules every send is held to (the
+/// built-in patterns, the operator's and the project's), and no ledger entry,
+/// because nothing leaves the machine. What `external draft` accepts is what
+/// the operator approves and what `record-published` must match, so the body
+/// that is sent is the body that was scanned.
+pub(super) fn scan_body(
+    edge: Option<&dyn Edge>,
+    cwd: &Path,
+    label: &'static str,
+    body: &str,
+) -> Vec<String> {
+    // hook-rule: egress
+    let (base, environment) = match edge {
+        Some(edge) => (
+            rules(edge, cwd),
+            redact::Rules::from_environment(edge.environment()),
+        ),
+        None => (
+            Rules::default(),
+            redact::Rules::from_environment(Vec::new()),
+        ),
+    };
+    let secrets = environment.with_patterns(base.patterns.iter().cloned());
+    let mut findings = scan::floor(&Content::text(label, body), &secrets, &base.allow_markers);
+    findings.sort();
+    findings.dedup();
+    findings.iter().map(ToString::to_string).collect()
+}
+
 struct Sources<'a> {
     base: &'a Rules,
 }

@@ -15,6 +15,10 @@ pub struct RunContext<'a> {
     pub clock: &'a dyn Clock,
     /// `--if-revision`: the run revision the caller saw (ADR 0097).
     pub if_revision: Option<&'a str>,
+    /// The egress edge, whose rules scan a body before it is drafted for
+    /// sending: the same patterns the hook and the git `pre-push` hook
+    /// apply (ADR 0105). Without one, the built-in patterns alone apply.
+    pub edge: Option<&'a dyn crate::egress::Edge>,
 }
 
 /// Source of fresh identifiers for runs, attempts, checkpoints, evaluations and deliveries.

@@ -385,6 +385,34 @@ class BoundaryTests(Scene):
         self.assertEqual(clean.returncode, 0, clean.stderr)
 
 
+    def draft(self, run, revision, request_id, text):
+        return self.cli(
+            "external", "draft", "--store", self.store, "--run", run, "--revision", revision,
+            "--request-id", request_id, "--target", "pr_comment", "--target-ref", "#1",
+            payload=text, check=False)
+
+    def test_a_draft_is_held_to_the_project_patterns_egress_holds_a_push_to(self):
+        home = Path(self.cli("home").stdout.strip())
+        (home / "policy.toml").write_text(
+            'schema_version = 1\n[[redact.patterns]]\nname = "acme"\nprefix = "acme_tok-"\nmin_length = 12\n',
+            encoding="utf-8")
+        run = self.start()
+        revision = self.status(run)["revision"]
+        value = "acme_tok-0123456789abcdef"
+        done = self.draft(run, revision, "33333333-3333-4333-8333-333333333333", f"see {value}\n")
+        refused = json.loads(done.stdout)
+        self.assertEqual(refused["disposition"], "rejected", refused)
+        self.assertIn("acme", done.stdout)
+        self.assertNotIn(value, done.stdout + done.stderr)
+        # The same pattern holds the push, which is the one owner of the rule.
+        self.commit({"leak.txt": f"v={value}\n"}, "leak")
+        pushed = self.git("push", "origin", "HEAD:refs/heads/task/leak", check=False)
+        self.assertNotEqual(pushed.returncode, 0, pushed.stderr)
+        self.assertIn("acme", pushed.stderr)
+        clean = self.draft(run, revision, "44444444-4444-4444-8444-444444444444", "nothing here\n")
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+
+
 # The test that shows each rule's boundary holds with no host, by rule id of
 # enforcement::RULES. A rule a hook enforces that is not here fails the next test.
 PROOFS = {

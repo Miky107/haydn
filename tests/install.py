@@ -163,16 +163,25 @@ class InstallTests(unittest.TestCase):
                          str(self.data / PLUGIN_VERSION / "bin" / "haydn"))
         self.assertFalse(os.path.lexists(self.link()))
 
-    def test_a_bin_directory_off_path_is_reported_once_with_the_line_to_add(self):
+    def test_a_bin_directory_off_path_asks_nothing_of_anyone(self):
         first = self.install("--quiet")
-        [notice] = first.stderr.splitlines()
-        self.assertIn(f'export PATH="{self.bin}:$PATH"', notice)
+        self.assertEqual(first.stderr, "")
         self.assertEqual(self.install("--quiet").stderr, "")
         self.assertEqual(self.wrapper(PLUGIN_VERSION, "--version").stderr, "")
         self.assertEqual(sorted(p.name for p in self.home.iterdir()), [".local"])
         quiet = self.root / "quiet"
         self.assertEqual(self.install("--quiet", "--link", str(quiet), path_has_bin=True,
                                       PATH=f"{quiet}:/usr/bin:/bin").stderr, "")
+
+    def test_no_installer_text_asks_a_person_to_run_haydn(self):
+        # The agent runs every command; the installer's words are for the agent (ADR 0083).
+        banned = ("shell profile", "in a terminal", "by hand", "operator can run", "operator commands run",
+                  "run it yourself", "your terminal")
+        for name in ("install.sh", "haydn"):
+            text = (SOURCE / name).read_text().lower()
+            for phrase in banned:
+                self.assertNotIn(phrase, text, f"{name}: {phrase}")
+        self.assertNotIn("terminal", self.install("--quiet").stderr.lower())
 
     def test_a_hook_downloads_and_links_nothing(self):
         # Nothing installed: the hook allows without fetching anything.

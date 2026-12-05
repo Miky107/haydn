@@ -3,6 +3,8 @@
 //! publishes it with its own tools and records where. Haydn never
 //! publishes.
 
+use std::path::Path;
+
 use super::*;
 use crate::artifacts::{digest, validate_digest};
 
@@ -92,15 +94,22 @@ fn check_url(url: &str) -> std::result::Result<(), &'static str> {
 
 /// Why a draft must be refused for carrying a secret, if it does. A draft
 /// is refused, not redacted: what the operator approves is what is
-/// published. The secret itself is not repeated.
-pub(super) fn secret_refusal(target_ref: &str, body: &str) -> Option<String> {
-    let mut found = crate::redact::secrets(target_ref);
-    crate::redact::merge(&mut found, crate::redact::secrets(body));
+/// published. The secret itself is not repeated. The scan is the egress
+/// edge's, so a draft is held to the patterns every other send is.
+pub(super) fn secret_refusal(
+    edge: Option<&dyn crate::egress::Edge>,
+    cwd: &Path,
+    target_ref: &str,
+    body: &str,
+) -> Option<String> {
+    let mut found = super::egress::scan_body(edge, cwd, "target", target_ref);
+    found.extend(super::egress::scan_body(edge, cwd, "body", body));
+    found.sort();
+    found.dedup();
     (!found.is_empty()).then(|| {
-        let kinds: Vec<&str> = found.iter().map(|found| found.kind.as_str()).collect();
         format!(
             "the draft contains a secret ({}); remove it and draft again",
-            kinds.join(", ")
+            found.join("; ")
         )
     })
 }

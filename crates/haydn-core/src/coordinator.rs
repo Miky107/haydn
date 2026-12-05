@@ -1324,10 +1324,17 @@ fn submit(
     if let Input::DraftExternal {
         target_ref, body, ..
     } = &input
-        && let Some(refusal) = external::secret_refusal(target_ref, body)
     {
-        // Refused before the request log, which would keep the secret.
-        return Ok(reject(refusal));
+        let repository = match run_id {
+            Some(id) => load_run(context.store.read()?.as_ref(), id)?
+                .map_or_else(|| PathBuf::from("."), |run| run.repository),
+            None => PathBuf::from("."),
+        };
+        if let Some(refusal) = external::secret_refusal(context.edge, &repository, target_ref, body)
+        {
+            // Refused before the request log, which would keep the secret.
+            return Ok(reject(refusal));
+        }
     }
     if matches!(input, Input::WaiveRule { .. }) && !operator_confirmed {
         return Ok(reject(

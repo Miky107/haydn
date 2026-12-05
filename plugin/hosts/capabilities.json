@@ -44,7 +44,12 @@
         "stop",
         "delegate-stop",
         "answers"
-      ]
+      ],
+      "trust_hooks": {
+        "serve": [
+          "app-server"
+        ]
+      }
     },
     "omp": {
       "executable": "omp",

@@ -19,6 +19,7 @@ pub mod load;
 pub mod pathfs;
 pub mod probes;
 pub mod process;
+pub mod running;
 pub mod signing;
 pub mod staging;
 pub mod supervisor;
