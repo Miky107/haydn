@@ -216,6 +216,59 @@ class EdgeTests(unittest.TestCase):
         s.commit({"new.txt": "clean\n"}, "clean")
         self.assertEqual(s.shell("git push origin main")[0], "allow")
 
+    def big(self, name="big.bin", mib=65, text=False):
+        """A tracked file past the scan limit. A binary file is only read
+        whole in a snapshot; a text one is read in the commit's diff too."""
+        path = self.scene.repo / name
+        path.write_bytes(("x" * 63 + "\n").encode() * (mib << 14) if text else b"\0" * (mib << 20))
+        self.scene.git("add", "--", name)
+
+    def test_a_new_branch_scans_the_commits_the_remote_lacks_not_the_whole_tree(self):
+        s = self.scene
+        legacy = token("l")
+        s.commit({"old/legacy.txt": f"key: {legacy}\n"}, "legacy, already on the remote")
+        self.big()
+        s.git("commit", "-q", "-m", "a large file")
+        s.git("push", "-q", "origin", "main")
+        s.git("fetch", "-q", "origin")
+        s.git("checkout", "-q", "-b", "topic")
+        s.commit({"src/new.txt": "clean\n"}, "clean change on a new branch")
+        verdict, reason = s.shell("git push origin topic")
+        self.assertEqual(verdict, "allow", reason)
+        # What it sends is the branch's own commits: a secret there is found, one on the remote is not.
+        secret = token("n")
+        s.commit({"src/key.txt": f"a\nkey = {secret}\n"}, "token on the new branch")
+        verdict, reason = s.shell("git push origin topic")
+        self.assertEqual(verdict, "deny", reason)
+        self.assertIn("src/key.txt:2", reason)
+        self.assertNotIn("old/legacy.txt", reason)
+        self.assertNotIn(secret, reason)
+
+    def test_a_push_too_large_to_scan_says_what_was_measured_and_the_fix_that_applies(self):
+        s = self.scene
+        s.git("checkout", "-q", "-b", "topic")
+        self.big("big.txt", text=True)
+        s.git("commit", "-q", "-m", "a large file on a new branch")
+        verdict, reason = s.shell("git push origin topic")
+        self.assertEqual(verdict, "deny", reason)
+        self.assertIn("1 commit", reason)
+        self.assertIn("MiB", reason)
+        self.assertIn("64 MiB", reason)
+        self.assertIn("git push origin COMMIT:refs/heads/topic", reason)
+        self.assertNotIn("split it", reason)
+
+    def test_a_remote_with_no_refs_is_scanned_as_a_whole_snapshot(self):
+        s = self.scene
+        secret = token("e")
+        empty = s.root / "empty.git"
+        subprocess.run([GIT, "init", "-q", "--bare", "-b", "main", empty], check=True, env=s.env)
+        s.git("remote", "add", "empty", empty)
+        s.commit({"src/key.txt": f"key = {secret}\n"}, "token")
+        verdict, reason = s.shell("git push empty main")
+        self.assertEqual(verdict, "deny", reason)
+        self.assertIn("src/key.txt:1", reason)
+        self.assertEqual(s.shell("git push empty main:other")[0], "deny")
+
     def test_nothing_in_a_commit_or_the_environment_skips_the_scan(self):
         s = self.scene
         secret = token("c")

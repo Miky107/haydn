@@ -145,6 +145,17 @@ impl Edge for SystemEdge {
         } else {
             Vec::new()
         };
+        let remote_has_refs = named
+            && git_ok(
+                &root,
+                &[
+                    "for-each-ref",
+                    "--count=1",
+                    "--format=%(refname)",
+                    &format!("refs/remotes/{remote}"),
+                ],
+            )
+            .is_some();
         let mut content = Content::default();
         let mut changed = Vec::new();
         let mut destinations = Vec::new();
@@ -165,15 +176,47 @@ impl Edge for SystemEdge {
                     )
                 })
                 .flatten();
-            let basis = match tracking {
+            // What the remote lacks: the commits after its tracking ref of
+            // this branch, else those no ref of the remote reaches.
+            let (listing, base) = match tracking {
                 Some(base) if base == tip => continue,
-                Some(base) => {
-                    let range = git(&root, &["rev-list", "--reverse", &format!("{base}..{tip}")])?;
-                    let commits: Vec<&str> = range.lines().collect();
+                Some(base) => (
+                    Some(git(
+                        &root,
+                        &["rev-list", "--reverse", &format!("{base}..{tip}")],
+                    )?),
+                    Some(base),
+                ),
+                None if remote_has_refs => (
+                    Some(git(
+                        &root,
+                        &[
+                            "rev-list",
+                            "--reverse",
+                            &tip,
+                            "--not",
+                            &format!("--remotes={remote}"),
+                        ],
+                    )?),
+                    None,
+                ),
+                None => (None, None),
+            };
+            let reading = |snapshot: Option<&str>, commits: usize| Reading {
+                remote: &remote,
+                destination: &destination,
+                commits,
+                snapshot: snapshot.map(str::to_owned),
+            };
+            let basis = match listing {
+                Some(listing) => {
+                    let commits: Vec<&str> = listing.lines().collect();
                     if commits.is_empty() {
                         continue;
                     }
-                    let boundary = shallow_commits.contains(&base)
+                    let boundary = base
+                        .as_ref()
+                        .is_some_and(|base| shallow_commits.contains(base))
                         || commits
                             .iter()
                             .any(|commit| shallow_commits.contains(&(*commit).to_owned()));
@@ -183,18 +226,26 @@ impl Edge for SystemEdge {
                                 .to_owned(),
                         }
                     } else {
+                        let reading = reading(None, commits.len());
                         for commit in &commits {
-                            add_commit(&root, commit, &mut content, &mut changed, &mut size)?;
+                            add_commit(&root, commit, &mut content, &mut changed, &mut size)
+                                .map_err(|error| reading.explain(error))?;
                         }
-                        Basis::Range { base }
+                        match base {
+                            Some(base) => Basis::Range { base },
+                            None => Basis::Unpushed {
+                                remote: remote.clone(),
+                            },
+                        }
                     }
                 }
                 None => Basis::Snapshot {
-                    reason: format!("there is no remote-tracking ref for {remote}/{destination}"),
+                    reason: format!("{remote} has no refs here to tell what it already holds"),
                 },
             };
-            if matches!(basis, Basis::Snapshot { .. }) {
-                snapshot(&root, &tip, &remote, &mut content, &mut size)?;
+            if let Basis::Snapshot { reason } = &basis {
+                snapshot(&root, &tip, &remote, &mut content, &mut size)
+                    .map_err(|error| reading(Some(reason), 0).explain(error))?;
             }
             destinations.push(format!("{remote}/{destination}"));
             first.get_or_insert(basis);
@@ -380,12 +431,79 @@ fn targets(root: &Path, spec: &PushSpec, branch: Option<&str>) -> Result<Vec<(St
     Ok(targets)
 }
 
+/// A push read past [`LIMIT`]: `bytes` is how far reading got.
+#[derive(Debug)]
+struct TooLarge {
+    bytes: usize,
+}
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "the push is too large to scan: reading stopped at {} MiB, past the limit of {} MiB",
+            self.bytes >> 20,
+            LIMIT >> 20
+        )
+    }
+}
+
+impl std::error::Error for TooLarge {}
+
 fn charge(size: &mut usize, more: usize) -> Result<()> {
     *size += more;
     if *size > LIMIT {
-        return Err("the push is too large to scan; split it".into());
+        return Err(Box::new(TooLarge { bytes: *size }));
     }
     Ok(())
+}
+
+/// What was being read for one ref when the push proved too large to scan.
+struct Reading<'a> {
+    remote: &'a str,
+    destination: &'a str,
+    /// The commits the remote lacks, when they were what was read.
+    commits: usize,
+    /// Why the whole snapshot was read instead.
+    snapshot: Option<String>,
+}
+
+impl Reading<'_> {
+    /// `error`, with what was measured and the fix that applies to it,
+    /// when it is the size limit; any other error as it was.
+    fn explain(&self, error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+        let Some(large) = error.downcast_ref::<TooLarge>() else {
+            return error;
+        };
+        let (remote, destination) = (self.remote, self.destination);
+        let (measured, fix) = match &self.snapshot {
+            None => (
+                format!(
+                    "the {} not on {remote} yet",
+                    match self.commits {
+                        1 => "1 commit".to_owned(),
+                        count => format!("{count} commits"),
+                    }
+                ),
+                format!(
+                    "push them in parts, oldest first (`git push {remote} COMMIT:refs/heads/{destination}`), or take the large files out of them"
+                ),
+            ),
+            Some(reason) => (
+                format!("the whole tracked tree at the tip, because {reason}"),
+                if reason.contains("shallow") {
+                    format!(
+                        "run `git fetch --unshallow {remote}`, so that only the commits {remote} lacks are read"
+                    )
+                } else {
+                    format!(
+                        "push an ancestor with a smaller tree first (`git push {remote} ANCESTOR:refs/heads/{destination}`), or stop tracking the large files"
+                    )
+                },
+            ),
+        };
+        format!("{large}. Read: {measured}. To fix: {fix}").into()
+    }
 }
 
 /// The lines one commit adds, and its message.

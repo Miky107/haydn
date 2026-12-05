@@ -158,6 +158,9 @@ pub struct PushSpec {
 pub enum Basis {
     /// The commits after the remote-tracking ref.
     Range { base: String },
+    /// The commits no ref of the remote reaches, for a branch the remote
+    /// has no tracking ref of.
+    Unpushed { remote: String },
     /// The whole tracked snapshot, for the reason given.
     Snapshot { reason: String },
 }
