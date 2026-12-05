@@ -5416,6 +5416,7 @@ fn ambient_rules() -> haydn_core::redact::Rules {
 fn main() {
     haydn_core::redact::install_lazy(ambient_rules);
     let matches = confirming::mark(Cli::command()).get_matches();
+    confirming::running(&matches);
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     concise::configure(&matches, cli.full);
     let _ = IF_REVISION.set(cli.if_revision.clone());

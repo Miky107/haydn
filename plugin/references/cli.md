@@ -192,6 +192,7 @@ Run these yourself; `haydn COMMAND --help` ends with "Needs the user's confirmat
 | Decision | Command |
 | --- | --- |
 | Quarantine a flaky case; excuse a touched unit or a rule from improving or being raised | `quarantine ...`; `criterion waive ...` |
+| Add a note that takes the project's notes over their budget, on purpose | `notes add --over-budget ...`; without the flag it asks for nothing |
 | Keep the agent's accepted reflections in Haydn's home | `reflect apply` |
 | Declare which text of the repository is agent-facing | `text propose --glob GLOB...` |
 | Admit the agent publishing the run's branch and its draft pull request | `publish admit [--run RUN_UUID]` |

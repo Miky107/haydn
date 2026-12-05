@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use crate::confirming;
 use haydn_adapters_git as git;
 use haydn_adapters_sqlite::SqliteRunStore;
 use haydn_adapters_system::terminal::TerminalOperator;
@@ -112,7 +113,7 @@ pub fn authorized_at<T>(
     let authority = Authority::open(store, clock, &cwd, run, &|directory| {
         working_tree(directory).ok()
     })?;
-    let outcome = act(&authority);
+    let outcome = act(&confirming::Listed::new(confirming::current(), &authority));
     authority.settle(store, clock)?;
     outcome
 }

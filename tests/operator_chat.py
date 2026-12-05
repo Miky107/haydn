@@ -175,6 +175,30 @@ class SetupRunnerTests(Chat):
         self.assertFalse((self.config / "haydn" / "config.toml").exists())
 
 
+class NotesTests(Chat):
+    """`notes add --over-budget` asks only in that form, and was once missing from the list."""
+
+    def test_a_note_over_the_budget_is_added_after_the_user_approves_in_the_chat(self):
+        repo = self.fixture.repo
+        (repo / "src").mkdir()
+        (repo / "src" / "a.py").write_text("a = 1\n")
+        identity = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+        self.fixture.git("add", "--", "src/a.py")
+        commit = subprocess.run(
+            ["/usr/bin/git", "-C", repo, "commit-tree", self.fixture.git("write-tree"), "-m", "base"],
+            check=True, capture_output=True, text=True, env={**os.environ, **identity}).stdout.strip()
+        self.fixture.git("update-ref", "HEAD", commit)
+        add = lambda text, *flags: self.haydn(
+            "notes", "add", "--kind", "trap", *flags, "--locus", "src/a.py", text)
+        self.host()
+        self.assertEqual(add("x" * 15_990).returncode, 0)
+        refused = add("y" * 20)
+        self.assertIn("16010 of 16000", refused.stderr)
+        summary, done = self.approve(lambda: add("y" * 20, "--over-budget"))
+        self.assertIn("notes budget", summary)
+
+
 class TransferTests(Chat):
     def test_a_run_is_handed_over_after_the_user_approves_in_the_chat(self):
         tree = self.fixture.tree({
