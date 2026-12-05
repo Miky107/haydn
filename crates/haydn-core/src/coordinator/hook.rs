@@ -333,6 +333,16 @@ fn enforce(
     })
 }
 
+/// What a hold is about: the next action and each unmet requirement with the
+/// reason it is unmet. A reason that changed is new information, so it is a
+/// new hold.
+pub(super) fn hold_key<'a>(next: &str, unmet: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    let unmet: Vec<String> = unmet
+        .map(|(requirement, reason)| format!("{requirement}:{reason}"))
+        .collect();
+    format!("{next}|{}", unmet.join(","))
+}
+
 /// What holds a stop in `cwd`, as the facts the detector judges. The session's
 /// own stop is held for the delivery gates of the run that its agent can act
 /// on, naming the next action. A delegated agent's stop is a report to its
@@ -410,14 +420,11 @@ fn stop_hold(
         })
         .collect();
     let summary = format!("unmet delivery gates {}", unmet.join(", "));
-    let key = format!(
-        "{}|{}",
-        super::autonomy::describe(&next),
+    let key = hold_key(
+        &super::autonomy::describe(&next),
         holding
             .iter()
-            .map(|unmet| unmet.requirement.as_str())
-            .collect::<Vec<_>>()
-            .join(",")
+            .map(|unmet| (unmet.requirement.as_str(), unmet.reason.as_str())),
     );
     let Some(command) = commands
         .iter()

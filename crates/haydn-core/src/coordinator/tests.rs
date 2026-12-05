@@ -3911,6 +3911,49 @@ mod stop_holds {
     }
 
     #[test]
+    fn the_same_requirement_with_a_new_reason_is_a_new_hold() {
+        use crate::coordinator::hook::hold_key;
+        use crate::detect::{
+            Acts, Binding, Decision, Detector, Event, Hold, Observation, Situation, delivery_hold,
+        };
+        let key = |reason| hold_key("deliver", [("criterion:C1", reason)].into_iter());
+        assert_eq!(key("report_unqualified"), key("report_unqualified"));
+        assert_ne!(key("report_unqualified"), key("report_debt"));
+        // Held for the first reason, the stop is held again for the second.
+        let situation = Situation {
+            repo: Some(ROOT.into()),
+            tree: Some("t1".into()),
+            binding: Binding::None,
+        };
+        let hold = |reason| Hold {
+            run: "r".into(),
+            next: key(reason),
+            summary: String::new(),
+            step: String::new(),
+            reason: reason.into(),
+            acts: Acts::Agent,
+        };
+        let first = delivery_hold(&situation, &[], &hold("report_unqualified"));
+        let told = [Event {
+            observation: Observation::Decision {
+                detector: Detector::DeliveryHold,
+                scope: first.scope.clone(),
+            },
+            repo: None,
+            tree: None,
+            at_ms: 0,
+        }];
+        assert!(matches!(
+            delivery_hold(&situation, &told, &hold("report_unqualified")).decision,
+            Decision::Release(_)
+        ));
+        assert!(matches!(
+            delivery_hold(&situation, &told, &hold("report_debt")).decision,
+            Decision::BlockOnce(_)
+        ));
+    }
+
+    #[test]
     fn a_delegated_agent_is_never_held_by_the_runs_gates() {
         let world = World::with_policy(Backend::default(), &delivering_policy());
         world.backend.running.set(true);
