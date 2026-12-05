@@ -4125,9 +4125,16 @@ fn check_once(
     let context = run_context(records)?;
     // Every check of a run is made in one environment: the home's as it is
     // now, whatever tree the check is about (the working copy, a seeded
-    // fault, the run's base).
+    // fault). The run's base keeps the tree the run recorded: receipts and
+    // comparisons find it by that identity, and `status` shows when the
+    // environment it was checked in differs.
     let checkout = coordinator::working_checkout(context, run, &std::env::current_dir()?)?;
-    let subject = &git::Repository::open(&checkout)?.with_working_home(subject)?;
+    let repository = git::Repository::open(&checkout)?;
+    let subject = &if repository.tree(subject)? == coordinator::run_baseline(context, run)? {
+        subject.to_owned()
+    } else {
+        repository.with_working_home(subject)?
+    };
     let reserved = coordinator::reserve_check(context, run, choice, subject, probe)?;
     if !reserved.is_reserved() {
         return Ok(CheckReport {
@@ -8791,18 +8798,19 @@ fn hook(
         );
     }
     let verdict = home::with_operator_lessons(event, verdict, &resolved(&cwd));
-    let verdict = match (
-        event == haydn_core::hooks::HookPoint::SessionStart,
-        home::adopt_legacy(&resolved(&cwd)),
-    ) {
-        (true, Some(adopted)) => match verdict {
-            coordinator::HookVerdict::Allow => coordinator::HookVerdict::Advise(adopted),
-            coordinator::HookVerdict::Advise(text) => {
-                coordinator::HookVerdict::Advise(format!("{text}\n{adopted}"))
-            }
-            other => other,
-        },
-        _ => verdict,
+    // Only a starting session imports the repository's legacy files: every
+    // other event is on the hot path and costs no extra git process.
+    let adopted = (event == haydn_core::hooks::HookPoint::SessionStart)
+        .then(|| home::adopt_legacy(&resolved(&cwd)))
+        .flatten();
+    let verdict = match (adopted, verdict) {
+        (Some(adopted), coordinator::HookVerdict::Allow) => {
+            coordinator::HookVerdict::Advise(adopted)
+        }
+        (Some(adopted), coordinator::HookVerdict::Advise(text)) => {
+            coordinator::HookVerdict::Advise(format!("{text}\n{adopted}"))
+        }
+        (_, verdict) => verdict,
     };
     let verdict = around(event, &input, &decision, verdict, &resolved(&cwd), &records);
     // The glossary only warns: a commit message that uses an avoided alias

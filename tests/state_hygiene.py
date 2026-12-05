@@ -117,7 +117,9 @@ class StateHygieneTests(unittest.TestCase):
         self.assertEqual(set(found), {"run-branch"})
         self.assertIn(branch_run, found["run-branch"]["detail"])
         self.assertIn("task/a", found["run-branch"]["detail"])
-        self.assertIn("runs prune", found["run-branch"]["fix"])
+        # Haydn cancels such a run by itself at the next session start or `status`.
+        self.assertIn("cancels the run by itself", found["run-branch"]["fix"])
+        self.assertNotIn("runs prune", found["run-branch"]["fix"])
 
         # A remote-tracking ref of the same name keeps the branch.
         self.fixture.git("update-ref", "refs/remotes/origin/task/a", "main")
@@ -230,11 +232,17 @@ class StateHygieneTests(unittest.TestCase):
             ).stdout
             return json.loads(output)["hookSpecificOutput"]["additionalContext"] if output.strip() else ""
 
-        line = "2 stale runs: `haydn runs prune --dry-run"
-        self.assertIn(line, brief("s1"))
+        # The run whose branch is gone is cancelled by Haydn at the first start and said once;
+        # the idle one is the stale run the agent is told how to list.
+        line = "1 stale run: `haydn runs prune --dry-run"
+        first = brief("s1")
+        self.assertIn(line, first)
+        self.assertIn("Haydn cancelled 1 run whose branch no longer exists", first)
         self.assertNotIn("stale run", brief("s1", "resume"))
         self.assertNotIn("stale run", brief("s2", "compact"))
-        self.assertIn(line, brief("s3"))
+        third = brief("s3")
+        self.assertIn(line, third)
+        self.assertNotIn("cancelled 1 run", third)
         # A repository whose runs are all recent has nothing to say.
         self.assertNotIn("stale run", self.fixture.cli(
             "hook", "session-start", "--store", self.fixture.store, env=self.at(self.now),
