@@ -169,7 +169,7 @@ The digest binds the answer to the presentation the operator saw. A stale digest
 
 Use the same run when another policy tree is adopted. Run `revise-policy` with the policy ref and reason; the user confirms the revision in the chat.
 
-A policy lives in the project's Haydn home, not in its repository (`scripts/haydn home` prints the directory). A run pins the home's last commit. What you write in the home afterwards is a proposal: it never binds a gate until `revise-policy --adopt-home` adopts it, which asks the user in the chat and records the files as a new commit of the home after the confirmation. `--policy-ref REF::home=COMMIT` pins a commit of the home that already exists.
+A policy lives in the project's Haydn home, not in its repository (`scripts/haydn home` prints the directory). A run pins the home's last commit. What you write in the home afterwards is a proposal: it never binds a gate until `revise-policy --adopt-home` adopts it, which records the files as a new commit of the home after the user confirms in the chat. `--policy-ref REF::home=COMMIT` pins a commit of the home that already exists.
 
 ```sh
 scripts/haydn revise-policy --run RUN_UUID --revision REVISION --request-id REQUEST_UUID \

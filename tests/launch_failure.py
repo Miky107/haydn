@@ -51,10 +51,7 @@ case "$3 $4" in
   [ -f "$d/gone" ] && { echo "Error response from daemon: No such container: x" >&2; exit 1; }
   label=$([ -f "$d/label" ] && cat "$d/label" || cat "$d/attempt")
   echo "{\"Id\":\"%(id)s\",\"Image\":\"%(image)s\",\"Config\":{\"Labels\":{\"org.haydn.attempt\":\"$label\"}},\"State\":$(cat "$d/state")}" ;;
-"container rm")
-  # Only the attempt's own container counts: the helper that unpacks the tree is removed at every launch.
-  case "$*" in *%(id)s*) ;; *) exit 0 ;; esac
-  [ -f "$d/gone" ] && { echo "Error response from daemon: No such container: x" >&2; exit 1; }; touch "$d/removed" ;;
+"container rm") [ -f "$d/gone" ] && { echo "Error response from daemon: No such container: x" >&2; exit 1; }; echo "$*" >> "$d/removed" ;;
 "container kill") touch "$d/killed" ;;
 esac
 """ % {"id": CONTAINER, "image": IMAGE}
@@ -126,6 +123,8 @@ class LaunchFailure(unittest.TestCase):
         receipt = self.settle(attempt)
         self.assertEqual(receipt["outcome"], "launch_unavailable", receipt)
         self.assertIn("failed to create shim task", json.dumps(receipt))
+        # The container Haydn made is removed once the attempt is settled.
+        self.assertIn(CONTAINER, (self.engine / "removed").read_text())
         # A new check is not refused as "another attempt is still running".
         again = self.fixture.request(request(
             "submit", run_id=self.run_id, expected_revision=self.inspect()["revision"],
@@ -161,7 +160,10 @@ class LaunchFailure(unittest.TestCase):
         receipt = self.settle(attempt)
         self.assertEqual(receipt["outcome"], "launch_unavailable", receipt)
         self.assertIn("is not this attempt's", json.dumps(receipt))
-        self.assertFalse((self.engine / "removed").exists(), "a container that is not Haydn's was removed")
+        removed = (self.engine / "removed")
+        self.assertNotIn(
+            CONTAINER, removed.read_text() if removed.exists() else "",
+            "a container that is not Haydn's was removed")
 
     def test_cancel_uses_the_runner_the_attempt_recorded(self):
         self.engine_says(RUNNING)

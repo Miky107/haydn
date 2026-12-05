@@ -203,7 +203,7 @@ Run these yourself; `haydn COMMAND --help` ends with "Needs the user's confirmat
 | Change the requested outcome and criteria | `revise-task --run RUN_UUID --revision REV --request-id UUID --outcome TEXT [--criterion TEXT...] --reason TEXT` |
 | Move the run to another policy tree; `--adopt-home` adopts the policy files the home has now, recording them as a new commit of the home | `revise-policy --run RUN_UUID --revision REV --request-id UUID --policy-ref REF [--adopt-home] --reason TEXT` |
 | Copy the policy, environment and notes a repository still carries into the home, and adopt them; the user approves in the chat; it deletes nothing | `home import [--repo PATH]` |
-| Import the policy files a repository still carries and the home lacks; only a `check` that finds such files asks, listing each with its digest | `check ... VERIFIER` |
+| Import the policy files a repository still carries, which set its gates: `check` and `continue` ask by themselves when the home lacks them; without any, they ask for nothing | `check ...`; `continue ...` |
 | Answer a decision on held work | `decide --run RUN_UUID --decision DECISION_UUID --digest SHA256 --option N --request-id UUID` |
 | Continue a pause or control a held checkpoint | `checkpoint --run RUN_UUID --hold HOLD_UUID --revision REV --request-id UUID (continue \| withdraw \| step --attempt ATTEMPT_UUID)` |
 | Refute or defer a review finding | `dispose-finding --run RUN_UUID --finding FINDING_ID --criterion PATH --revision REV --request-id UUID (refute --reason TEXT (--attempt ATTEMPT_UUID \| --evaluation EVALUATION_UUID) \| defer --reason TEXT --scope TEXT --revisit TEXT)` |
