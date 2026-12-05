@@ -3,7 +3,7 @@
 
     python3 scripts/package.py claude
     python3 evals/triggers.py [--skill NAME]... [--runs 3] [--model MODEL]
-        [--real-env] [--jobs 4] [--max-tools 3] [--json FILE]
+        [--real-env] [--jobs 4] [--max-tools 6] [--json FILE]
 
 evals/triggers.json gives, for every skill except the internal ones, queries
 that should load it and near misses that should not. Each query runs `claude
