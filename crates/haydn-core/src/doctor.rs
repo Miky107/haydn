@@ -43,6 +43,8 @@ pub struct Repository {
     pub paths: Vec<String>,
     /// The isolation the root policy requires.
     pub isolation: Isolation,
+    /// The command each verifier of the policy runs.
+    pub verifiers: Vec<Vec<String>>,
     pub diagnostics: Vec<String>,
     /// How firmly the policy asks the provider for approvals, when it does.
     pub provider_approvals: Option<GateMode>,
@@ -59,6 +61,11 @@ impl Repository {
                 .verification
                 .map(|verification| verification.isolation)
                 .unwrap_or_default(),
+            verifiers: policy
+                .verifications
+                .iter()
+                .map(|binding| binding.argv.clone())
+                .collect(),
             diagnostics: policy.diagnostics.clone(),
             provider_approvals: policy
                 .delivery
@@ -83,9 +90,18 @@ impl Repository {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct DoctorReport {
     pub schema_version: u32,
-    /// No item is `missing`.
+    /// No item is `missing`. A toolchain only a build file calls for, and
+    /// that no verifier runs, is a `warning`.
     pub ready: bool,
+    /// The items that keep the repository from being ready.
+    pub missing: Vec<Missing>,
     pub items: Vec<Item>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Missing {
+    pub name: String,
+    pub detail: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -261,6 +277,7 @@ pub fn report(
         Ok(Repository {
             paths,
             isolation,
+            verifiers,
             diagnostics,
             provider_approvals,
             legacy,
@@ -304,7 +321,7 @@ pub fn report(
                 ));
             }
             for need in needs(&paths) {
-                items.push(toolchain(&need, tools));
+                items.push(toolchain(&need, &verifiers, tools));
             }
             items.extend(provider_approvals.map(|mode| provider(mode, tools)));
             isolation
@@ -315,7 +332,7 @@ pub fn report(
                 "repository",
                 State::Missing,
                 error,
-                Some("run doctor inside a git repository or pass --repo"),
+                Some("run doctor inside a git repository or with --repo set"),
             ));
             Isolation::Process
         }
@@ -347,9 +364,18 @@ pub fn report(
     if let Some(orphans) = &inputs.orphans {
         items.extend(orphan_items(orphans));
     }
+    let missing: Vec<Missing> = items
+        .iter()
+        .filter(|item| item.state == State::Missing)
+        .map(|item| Missing {
+            name: item.name.clone(),
+            detail: item.detail.clone(),
+        })
+        .collect();
     DoctorReport {
         schema_version: VERSION,
-        ready: items.iter().all(|item| item.state != State::Missing),
+        ready: missing.is_empty(),
+        missing,
         items,
     }
 }
@@ -363,10 +389,21 @@ fn store(status: std::result::Result<StoreStatus, String>) -> Item {
                 "store",
                 State::Missing,
                 error,
-                Some("check that the store path is readable, or pass --store"),
+                Some("check that the store path is readable, or run doctor again with --store set"),
             );
         }
     };
+    let newer = format!(
+        "this release (format {}) is older than the store (format {}): enforcement is off",
+        status.current_format,
+        status
+            .format
+            .map_or_else(|| "unknown".to_owned(), |format| format.to_string()),
+    );
+    let upgrade = format!(
+        "update the haydn plugin with `{}` (or the host's plugin update for haydn)",
+        crate::store::StoreNewer::UPGRADE
+    );
     let (state, detail, fix) = match status.compatibility {
         Compatibility::Current => (State::Ok, "the store accepts work", None),
         Compatibility::Missing => (
@@ -379,20 +416,16 @@ fn store(status: std::result::Result<StoreStatus, String>) -> Item {
             "the store is in an older format and accepts no work",
             Some("run haydn store upgrade"),
         ),
-        Compatibility::Newer => (
-            State::Missing,
-            "a newer release wrote the store",
-            Some("install the release that wrote it"),
-        ),
+        Compatibility::Newer => (State::Missing, newer.as_str(), Some(upgrade.as_str())),
         Compatibility::Foreign => (
             State::Missing,
             "the file is not a haydn run store",
-            Some("pass --store with a run store path"),
+            Some("run doctor again with --store set to a run store path"),
         ),
         Compatibility::Snapshot => (
             State::Missing,
             "the store is an inspection-only backup",
-            Some("pass --store with a live run store"),
+            Some("run doctor again with --store set to a live run store"),
         ),
     };
     Item::new(
@@ -404,7 +437,25 @@ fn store(status: std::result::Result<StoreStatus, String>) -> Item {
     )
 }
 
-fn toolchain(need: &Need, tools: &dyn Toolchains) -> Item {
+/// Whether a verifier runs `program`: it is the command, or a word of a
+/// shell line the command is given.
+fn runs(verifiers: &[Vec<String>], program: &str) -> bool {
+    let word = |text: &str| {
+        text.split(|c: char| c.is_whitespace() || ";&|()".contains(c))
+            .any(|word| word.rsplit('/').next() == Some(program))
+    };
+    verifiers
+        .iter()
+        .any(|argv| argv.iter().any(|part| word(part)))
+}
+
+fn toolchain(need: &Need, verifiers: &[Vec<String>], tools: &dyn Toolchains) -> Item {
+    // A build file asks for a toolchain; only a verifier that runs it needs it.
+    let absent = if runs(verifiers, need.program) {
+        State::Missing
+    } else {
+        State::Warning
+    };
     match tools.version(need.program, need.args) {
         Ok(version) => Item::new(
             Check::Toolchain,
@@ -416,7 +467,7 @@ fn toolchain(need: &Need, tools: &dyn Toolchains) -> Item {
         Err(error) => Item::new(
             Check::Toolchain,
             need.program,
-            State::Missing,
+            absent,
             format!("{error}; {} calls for {}", need.marker, need.language),
             Some(&format!(
                 "install {} and put it on PATH before verifying",
@@ -577,11 +628,28 @@ mod tests {
     }
 
     #[test]
+    fn only_a_command_a_verifier_runs_is_needed() {
+        let argv = |parts: &[&str]| vec![parts.iter().map(|part| (*part).to_owned()).collect()];
+        assert!(runs(&argv(&["go", "test"]), "go"));
+        assert!(runs(&argv(&["/usr/bin/cargo", "test"]), "cargo"));
+        assert!(runs(
+            &argv(&["/bin/sh", "-c", "cd web && yarn test; true"]),
+            "yarn"
+        ));
+        assert!(!runs(
+            &argv(&["cargo", "test", "--package", "yarn-lock"]),
+            "yarn"
+        ));
+        assert!(!runs(&argv(&["cargo", "test"]), "node"));
+    }
+
+    #[test]
     fn a_required_container_is_missing_and_an_optional_one_warns() {
         let tools = Fake(BTreeMap::from([("git", "git version 2.45.0")]));
         let repository = |paths, isolation| Repository {
             paths,
             isolation,
+            verifiers: vec![vec!["go".to_owned(), "test".to_owned()]],
             diagnostics: Vec::new(),
             provider_approvals: None,
             legacy: Vec::new(),
@@ -629,6 +697,7 @@ mod tests {
             let repository = Repository {
                 paths: Vec::new(),
                 isolation: Isolation::Process,
+                verifiers: Vec::new(),
                 diagnostics: Vec::new(),
                 provider_approvals: mode,
                 legacy: Vec::new(),

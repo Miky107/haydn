@@ -450,7 +450,7 @@ impl RunStore for SqliteRunStore {
         let connection = open(&self.0, Mode::Read)?;
         let (app, format) = markers(&connection)?;
         if !matches!(app, APP_ID | SNAPSHOT_APP_ID) || !(1..=FORMAT).contains(&format) {
-            return Err(refusal(&classify(&connection, app, format)?, format).into());
+            return Err(refusal(&classify(&connection, app, format)?, format));
         }
         Ok(Box::new(Session(connection)))
     }
@@ -1054,7 +1054,7 @@ fn upgrade_with(path: &Path, steps: &[Step]) -> Result<StoreUpgrade> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (app, from) = markers(&tx)?;
     if app != APP_ID || !(1..=target).contains(&from) {
-        return Err(refusal(&classify(&tx, app, from)?, from).into());
+        return Err(refusal(&classify(&tx, app, from)?, from));
     }
     let before = History::read(&tx)?;
     let mut applied = Vec::new();
@@ -1111,7 +1111,7 @@ pub fn backup(source: &Path, destination: &Path) -> Result<StoreBackup> {
     let _owner = maintenance_lock(source)?;
     let (app, format) = markers(&connection)?;
     if app != APP_ID || !(1..=FORMAT).contains(&format) {
-        return Err(refusal(&classify(&connection, app, format)?, format).into());
+        return Err(refusal(&classify(&connection, app, format)?, format));
     }
     let copy = tempfile::Builder::new()
         .prefix(".haydn-backup")
@@ -1292,7 +1292,7 @@ fn wal(connection: &Connection) -> Result<()> {
 fn admit(connection: &Connection, path: &Path) -> Result<()> {
     let (app, format) = markers(connection)?;
     if app != APP_ID || format != FORMAT {
-        return Err(refusal(&classify(connection, app, format)?, format).into());
+        return Err(refusal(&classify(connection, app, format)?, format));
     }
     if maintenance(connection, path)?.is_some_and(|intent| intent.active) {
         return Err("run store is under maintenance; state-changing work stays pending".into());
@@ -1300,13 +1300,16 @@ fn admit(connection: &Connection, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn refusal(compatibility: &Compatibility, format: u32) -> String {
+fn refusal(compatibility: &Compatibility, format: u32) -> Box<dyn std::error::Error> {
     match compatibility {
+        // Typed, so a hook can tell the agent that nothing is enforced.
+        Compatibility::Newer => Box::new(haydn_core::store::StoreNewer {
+            format,
+            supported: FORMAT,
+        }),
         Compatibility::UpgradeAvailable => {
             format!("run store format {format} needs `haydn store upgrade` before it accepts work")
-        }
-        Compatibility::Newer => {
-            format!("run store format {format} is newer than this release supports ({FORMAT})")
+                .into()
         }
         Compatibility::Snapshot => {
             "run store is an inspection-only snapshot; it cannot admit or launch work".into()

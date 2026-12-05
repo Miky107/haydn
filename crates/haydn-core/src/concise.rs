@@ -272,7 +272,7 @@ pub const SPECS: &[Spec] = &[
     },
     Spec {
         command: "doctor",
-        keep: &[],
+        keep: &["missing"],
     },
     Spec {
         command: "graph show",

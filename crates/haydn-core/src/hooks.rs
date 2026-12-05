@@ -27,6 +27,13 @@ pub enum HookPoint {
     UserPromptSubmit,
 }
 
+impl HookPoint {
+    /// Where a notice reaches the agent once per turn, not once per tool call.
+    pub fn announces_enforcement(self) -> bool {
+        matches!(self, Self::SessionStart | Self::UserPromptSubmit)
+    }
+}
+
 impl FromStr for HookPoint {
     type Err = String;
 

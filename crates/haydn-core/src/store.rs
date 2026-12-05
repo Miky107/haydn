@@ -55,6 +55,42 @@ pub struct Maintenance {
     pub active: bool,
 }
 
+/// The store was written by a newer release than this one, which therefore
+/// cannot read or enforce anything from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreNewer {
+    pub format: u32,
+    pub supported: u32,
+}
+
+impl std::fmt::Display for StoreNewer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "run store format {} is newer than this release supports ({})",
+            self.format, self.supported
+        )
+    }
+}
+
+impl std::error::Error for StoreNewer {}
+
+impl StoreNewer {
+    /// The agent's own step, for hosts that install plugins from a marketplace.
+    pub const UPGRADE: &'static str = "claude plugin update haydn@haydn";
+
+    /// What a hook tells the agent: enforcement is off, and the step that
+    /// turns it back on.
+    pub fn notice(&self, release: &str) -> String {
+        format!(
+            "Haydn enforcement is off in this session: this haydn (release {release}, run store format {}) is older than the run store (format {}), so no gate, hold or check applies and nothing is recorded. Run `{}` (or your host's plugin update for haydn); the new release applies from the next session. Until then, report anything unchecked as unverified.",
+            self.supported,
+            self.format,
+            Self::UPGRADE,
+        )
+    }
+}
+
 /// Where an inspection-only snapshot came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Snapshot {

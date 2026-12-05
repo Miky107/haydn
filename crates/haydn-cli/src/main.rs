@@ -6073,9 +6073,17 @@ fn run(cli: Cli) -> Result<()> {
                     )
                 });
                 eprintln!("haydn hook: {error}; {}", if held.is_some() { "holding" } else { "allowing" });
-                let verdict = match held {
-                    Some(reason) => coordinator::HookVerdict::Block(reason),
-                    None => coordinator::HookVerdict::Allow,
+                // An older release cannot enforce a newer store: tell the agent
+                // where the host shows it, once per prompt.
+                let newer = error
+                    .downcast_ref::<haydn_core::store::StoreNewer>()
+                    .filter(|_| event.announces_enforcement());
+                let verdict = match (held, newer) {
+                    (Some(reason), _) => coordinator::HookVerdict::Block(reason),
+                    (None, Some(newer)) => coordinator::HookVerdict::Advise(
+                        newer.notice(env!("CARGO_PKG_VERSION")),
+                    ),
+                    (None, None) => coordinator::HookVerdict::Allow,
                 };
                 match haydn_core::hooks::reply(event, verdict) {
                     Some(output) => emit(&output),

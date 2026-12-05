@@ -1279,6 +1279,29 @@ class DetectorTests(unittest.TestCase):
                                                "model": "opus", "call": f"call-{self.calls}", "prompt_reported": True})
         self.assertNotIn("SECRET-PROMPT", json.dumps(self.rows()))
 
+    # An older binary against a newer store (CONG L2289-2338)
+
+    def newer_store(self):
+        self.open_run()
+        with sqlite3.connect(self.fixture.store) as database:
+            database.execute("PRAGMA user_version=99")
+
+    def test_an_older_binary_tells_the_agent_that_enforcement_is_off(self):
+        self.newer_store()
+        for event, payload, extra in (
+            ("session-start", self.payload("SessionStart", source="startup"), ("--answers",)),
+            ("user-prompt-submit", self.payload("UserPromptSubmit", prompt="continue"), ("--answers",)),
+        ):
+            decision, text = self.hook(event, payload, extra)
+            self.assertEqual(decision, "advise", event)
+            self.assertIn("enforcement is off", text)
+            self.assertIn("older than the run store", text)
+            self.assertIn("claude plugin update haydn@haydn", text, "the agent's own action")
+            self.assertNotRegex(text, r"(?i)\b(operator|ask the user|user runs|you run)\b")
+        # A tool call and a stop stay quiet, as every hook stays out of the way of a host.
+        self.assertEqual(self.stop()[0], "proceed")
+        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+
 
 if __name__ == "__main__":
     unittest.main()
