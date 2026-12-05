@@ -979,6 +979,8 @@ class DetectorTests(unittest.TestCase):
         found = re.search(r"Request (ap-[0-9a-f]{8})", result.stderr)
         self.assertTrue(found, result.stderr)
         summary = re.search(r"What it authorizes: (.*)", result.stderr).group(1)
+        self.assertNotIn("run it themselves", result.stderr)
+        self.assertNotIn("interactive terminal", result.stderr)
         return found.group(1), summary
 
     def approvals(self):

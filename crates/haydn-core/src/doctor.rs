@@ -510,7 +510,9 @@ fn provider(mode: GateMode, tools: &dyn Toolchains) -> Item {
             "gh",
             blocked,
             format!("{version}; {error}; {need}"),
-            Some("run gh auth login"),
+            Some(
+                "ask the user in the chat to sign in with `gh auth login` (it opens their browser), then run doctor again",
+            ),
         ),
     }
 }
