@@ -6059,7 +6059,7 @@ fn run(cli: Cli) -> Result<()> {
                 )
                 .map(|_| {
                     format!(
-                        "haydn egress: Haydn could not check this send ({error}), so it is held. Fix what the error names, or ask the operator."
+                        "haydn egress: Haydn could not check this send ({error}), so it is held. Fix what the error names and send again."
                     )
                 });
                 eprintln!("haydn hook: {error}; {}", if held.is_some() { "holding" } else { "allowing" });

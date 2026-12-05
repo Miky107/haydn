@@ -345,6 +345,60 @@ class EdgeTests(unittest.TestCase):
         self.assertEqual(s.ledger()[1]["destination"], "agent reviewer (sonnet)")
         self.assertEqual(s.shell("git push origin main")[0], "allow")  # nothing to send
 
+    def test_a_glab_body_with_a_token_is_denied_like_a_gh_one(self):
+        s = self.scene
+        stubs = s.root / "bin"
+        stubs.mkdir()
+        glab = stubs / "glab"
+        glab.write_text(f"#!/bin/sh\ntouch {s.root}/glab-ran\nexit 99\n")
+        glab.chmod(0o755)
+        env = {"PATH": f"{stubs}:{os.environ['PATH']}"}
+        secret = token("g")
+        for command in (
+            f"glab mr create --title t --description 'the key is {secret}'",
+            f"glab mr update 4 -d '{secret}'",
+            f"glab mr note 4 -m 'see {secret}'",
+            f"glab issue create -t x -d \"$(cat <<'EOF'\nlogs: {secret}\nEOF\n)\"",
+            f"glab issue note 9 --message '{secret}'",
+            f"glab issue update 9 -d '{secret}'",
+            f"glab api projects/1/merge_requests/4/notes -f 'body={secret}'",
+            f"glab api -X PUT projects/1/issues/9 -F 'description={secret}'",
+            f"sh -c \"glab mr note 4 -m {secret}\"",
+        ):
+            verdict, reason = s.shell(command, env=env)
+            self.assertEqual(verdict, "deny", command)
+            self.assertIn("github_token at body, offset", reason)
+            self.assertNotIn(secret, reason)
+            # Every refusal names what the agent does, not a hand-off to the operator.
+            self.assertNotRegex(reason, r"(?i)ask the operator|run it yourself|publish admit")
+        self.assertFalse((s.root / "glab-ran").exists())
+        # A clean body is recorded; a read is no send.
+        self.assertEqual(s.shell("glab mr note 4 -m 'looks good'", env=env)[0], "allow")
+        self.assertEqual(s.shell("glab mr view 4", env=env)[0], "allow")
+        self.assertEqual(s.shell("glab api projects/1/merge_requests", env=env)[0], "allow")
+        self.assertEqual([entry["sink"] for entry in s.ledger()], ["glab"])
+
+    def test_every_refusal_names_the_agents_fix_and_hands_nothing_to_the_operator(self):
+        s = self.scene
+        secret = token("r")
+        s.commit({"src/a.txt": f"key = {secret}\n"}, "token")
+        refusals = [s.shell("git push origin main")[1]]
+        refusals.append(s.shell(f"gh pr comment 4 --body '{secret}'")[1])
+        # A host that holds the send for a decision asks in the chat.
+        for reason in refusals:
+            self.assertIn("Remove the secret", reason)
+            self.assertIn("What it authorizes:", reason)
+            self.assertNotRegex(reason, r"(?i)ask the operator|run it yourself|the operator confirms|at an interactive terminal")
+        # A push that cannot be read names the error's own fix.
+        s.git("checkout", "-q", "-b", "topic")
+        (s.repo / "big.txt").write_bytes(("x" * 63 + "\n").encode() * (65 << 14))
+        s.git("add", "big.txt")
+        s.git("commit", "-q", "-m", "large")
+        verdict, reason = s.shell("git push origin topic")
+        self.assertEqual(verdict, "deny")
+        self.assertIn("Fix what the error names and send again.", reason)
+        self.assertNotRegex(reason, r"(?i)operator")
+
     def test_another_providers_tool_is_scanned_by_policy(self):
         s = self.scene
         secret = token("e")

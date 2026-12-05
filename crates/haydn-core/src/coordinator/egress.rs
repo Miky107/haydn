@@ -60,7 +60,8 @@ pub(super) fn sends(line: &str, model_clis: &[String]) -> Vec<Send> {
         let name = program(&command).to_owned();
         match name.as_str() {
             "git" => found.extend(git_push(&command).map(Send::Push)),
-            "gh" => found.extend(gh(&command)),
+            "gh" => found.extend(forge(&command, GH)),
+            "glab" => found.extend(forge(&command, GLAB)),
             tool if model_clis.iter().any(|known| known == tool) => found.push(Send::Text {
                 sink: "model_cli",
                 destination: tool.to_owned(),
@@ -122,7 +123,10 @@ fn git_push(command: &[String]) -> Option<PushSpec> {
     Some(spec)
 }
 
-fn gh(command: &[String]) -> Option<Send> {
+/// A write through a forge's command-line tool: `gh` (GitHub) or `glab`
+/// (GitLab). Both name the repository with `-R`, and write through `api`
+/// with the same options, so one reading serves both.
+fn forge(command: &[String], tool: Forge) -> Option<Send> {
     let mut repository = None;
     let mut words: Vec<&str> = Vec::new();
     let mut rest = command.iter().skip(1);
@@ -141,14 +145,11 @@ fn gh(command: &[String]) -> Option<Send> {
             .filter(|word| !word.starts_with('-'))
             .map_or(String::new(), |target| format!(" {target}"))
     };
+    let name = tool.name;
     match words.as_slice() {
-        [
-            group @ ("pr" | "issue"),
-            action @ ("create" | "edit" | "comment" | "review"),
-            ..,
-        ] if *group == "pr" || *action != "review" => Some(Send::Text {
-            sink: "gh",
-            destination: format!("gh {group} {action}{}{in_repository}", target(&words)),
+        [group, action, ..] if tool.writes(group, action) => Some(Send::Text {
+            sink: name,
+            destination: format!("{name} {group} {action}{}{in_repository}", target(&words)),
             label: "body",
             files: body_files(&words),
             also: Vec::new(),
@@ -170,8 +171,8 @@ fn gh(command: &[String]) -> Option<Send> {
                         .is_some_and(|value| method(&value.to_ascii_uppercase()))
             });
             writes.then(|| Send::Text {
-                sink: "gh_api",
-                destination: format!("gh api {}{in_repository}", endpoint(&words)),
+                sink: tool.api_sink,
+                destination: format!("{name} api {}{in_repository}", endpoint(&words)),
                 label: "body",
                 files: body_files(&words),
                 also: Vec::new(),
@@ -180,6 +181,42 @@ fn gh(command: &[String]) -> Option<Send> {
         _ => None,
     }
 }
+
+/// A forge's command-line tool: its name, the sink of its API writes and
+/// the commands that carry text.
+#[derive(Clone, Copy)]
+struct Forge {
+    name: &'static str,
+    api_sink: &'static str,
+    /// `(group, actions that carry text)`.
+    commands: &'static [(&'static str, &'static [&'static str])],
+}
+
+impl Forge {
+    fn writes(&self, group: &str, action: &str) -> bool {
+        self.commands
+            .iter()
+            .any(|(known, actions)| *known == group && actions.contains(&action))
+    }
+}
+
+const GH: Forge = Forge {
+    name: "gh",
+    api_sink: "gh_api",
+    commands: &[
+        ("pr", &["create", "edit", "comment", "review"]),
+        ("issue", &["create", "edit", "comment"]),
+    ],
+};
+
+const GLAB: Forge = Forge {
+    name: "glab",
+    api_sink: "glab_api",
+    commands: &[
+        ("mr", &["create", "new", "update", "note", "comment"]),
+        ("issue", &["create", "new", "update", "note", "comment"]),
+    ],
+};
 
 /// The endpoint of a `gh api` call: the first word that is no option and
 /// no option's value.
@@ -347,7 +384,7 @@ fn send_all(
                     Ok(None) => continue,
                     Err(error) => {
                         return Ok(Some(HookVerdict::Block(format!(
-                            "haydn egress: Haydn could not read what this push would send ({error}), so it cannot tell that no secret leaves. Fix what the error names, or ask the operator."
+                            "haydn egress: Haydn could not read what this push would send ({error}), so it cannot tell that no secret leaves. Fix what the error names and send again."
                         ))));
                     }
                 };
@@ -441,7 +478,7 @@ fn send_all(
         };
         let failed = |error: Box<dyn std::error::Error>| {
             HookVerdict::Block(format!(
-                "haydn egress: Haydn could not write the egress ledger ({error}), and a send leaves no receipt without it, so it is held. Fix what the error names, or ask the operator."
+                "haydn egress: Haydn could not write the egress ledger ({error}), and a send leaves no receipt without it, so it is held. Fix what the error names and send again."
             ))
         };
         if findings.is_empty() {
@@ -465,7 +502,7 @@ fn send_all(
             Ok(known) => known,
             Err(error) => {
                 return Ok(Some(HookVerdict::Block(format!(
-                    "haydn egress: this {sink} to {destination} would send {}, and Haydn cannot read its approvals ({error}), so it is held. Remove the secret, or ask the operator.",
+                    "haydn egress: this {sink} to {destination} would send {}, and Haydn cannot read its approvals ({error}), so it is held. Remove the secret and send again.",
                     listed.join("; ")
                 ))));
             }
@@ -482,7 +519,7 @@ fn send_all(
         let changes = operator.changes();
         if let Err(error) = chat_approval::settle(store, observer.clock, &changes) {
             return Ok(Some(HookVerdict::Block(format!(
-                "haydn egress: this {sink} to {destination} would send {}, and Haydn cannot record the approval request ({error}), so it is held. Remove the secret, or ask the operator.",
+                "haydn egress: this {sink} to {destination} would send {}, and Haydn cannot record the approval request ({error}), so it is held. Remove the secret and send again.",
                 listed.join("; ")
             ))));
         }
@@ -503,13 +540,13 @@ fn send_all(
             }
             Ok(false) => {
                 return Ok(Some(HookVerdict::Block(format!(
-                    "haydn egress: the operator refused to release this {sink} to {destination}. Remove {} and send again.",
+                    "haydn egress: the user refused to release this {sink} to {destination}. Remove {} and send again.",
                     listed.join("; ")
                 ))));
             }
             Err(request) => {
                 return Ok(Some(HookVerdict::Block(format!(
-                    "haydn egress: this {sink} to {destination} would send {}: {}. Haydn names where and what kind, never the value. Remove the secret (and rotate it if it was ever real) and send again; or, if a finding is a false positive, the operator confirms exactly this content, once.\n{request}",
+                    "haydn egress: this {sink} to {destination} would send {}: {}. Haydn names where and what kind, never the value. Remove the secret (and rotate it if it was ever real) and send again. If a finding is a false positive, put the request below to the user and, once they approve, send exactly the same content again.\n{request}",
                     if findings.len() == 1 {
                         "a secret".to_owned()
                     } else {
@@ -624,6 +661,58 @@ mod tests {
             ["c.txt", "d.json"]
         );
         assert!(files("gh pr create --body-file -").is_empty());
+    }
+
+    #[test]
+    fn glab_writes_are_found_like_gh_ones_and_reads_are_not() {
+        assert_eq!(
+            kinds("glab mr create --title t --description 'x'"),
+            ["glab: glab mr create"]
+        );
+        assert_eq!(kinds("glab mr update 5 -d x"), ["glab: glab mr update 5"]);
+        assert_eq!(kinds("glab mr note 5 -m hi"), ["glab: glab mr note 5"]);
+        assert_eq!(
+            kinds("glab issue create -t x -d y"),
+            ["glab: glab issue create"]
+        );
+        assert_eq!(
+            kinds("glab -R g/p issue note 7 -m hi"),
+            ["glab: glab issue note 7 in g/p"]
+        );
+        assert_eq!(
+            kinds("glab issue update 7 -d y"),
+            ["glab: glab issue update 7"]
+        );
+        assert_eq!(
+            kinds("glab api projects/1/merge_requests/5/notes -f body=x"),
+            ["glab_api: glab api projects/1/merge_requests/5/notes"]
+        );
+        assert_eq!(
+            kinds("glab api -X PUT projects/1/issues/2 --input b.json"),
+            ["glab_api: glab api projects/1/issues/2"]
+        );
+        assert_eq!(
+            kinds("sh -c 'glab mr note 5 -m x'"),
+            ["glab: glab mr note 5"]
+        );
+        for read in [
+            "glab mr view 1",
+            "glab mr list",
+            "glab issue view 2",
+            "glab api projects/1/merge_requests",
+            "glab mr merge 3",
+            "glab mr approve 3",
+        ] {
+            assert!(kinds(read).is_empty(), "{read}");
+        }
+        let files = |line: &str| match sends(line, &[]).remove(0) {
+            Send::Text { files, .. } => files,
+            Send::Push(_) => unreachable!(),
+        };
+        assert_eq!(
+            files("glab api x -F body=@c.txt --input=d.json"),
+            ["c.txt", "d.json"]
+        );
     }
 
     #[test]
