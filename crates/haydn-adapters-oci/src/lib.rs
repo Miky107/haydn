@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 
-use haydn_adapters_system::process::{Capture, capture};
+use haydn_adapters_system::process::{Capture, capture, capture_with_bytes};
 use haydn_core::Result;
 use haydn_core::coordinator::ports::{
     Container as Named, ContainerRuntime, ExecutionBackend, Observation, RunnerOptions,
@@ -36,6 +36,19 @@ const SAMPLE: Duration = Duration::from_secs(5);
 const GRACE: Duration = Duration::from_secs(5);
 /// The longest a runner image may take to build.
 const BUILD_LIMIT: Duration = Duration::from_secs(900);
+/// Names the volume that holds an attempt's tree, so removing the container removes it too.
+const VOLUME_LABEL: &str = "org.haydn.volume";
+/// The longest unpacking a tree into its volume may take.
+const UNPACK_LIMIT: Duration = Duration::from_secs(120);
+
+/// Where the command finds its repository at `/repo`.
+#[derive(Clone, Copy)]
+enum Tree<'a> {
+    /// A directory on the host, bind-mounted read-only.
+    Directory(&'a Path),
+    /// A named volume the runtime filled from a tar archive of the tree.
+    Volume(&'a str),
+}
 
 #[derive(Debug)]
 pub struct OciCli {
@@ -106,8 +119,84 @@ impl OciCli {
         capture(command, Duration::from_secs(8), 256 * 1024, 256 * 1024)
     }
 
-    fn remove(&self, id: &str) -> Result<()> {
-        check(&self.control(&["container", "rm", id])?, "rm")
+    /// Remove a container, and the volume that held its tree when it had one.
+    fn remove(&self, id: &str, force: bool) -> Result<()> {
+        let volume = self
+            .control(&[
+                "container",
+                "inspect",
+                "--format",
+                &format!("{{{{index .Config.Labels \"{VOLUME_LABEL}\"}}}}"),
+                id,
+            ])
+            .ok()
+            .filter(|labelled| labelled.exit_code == Some(0) && !labelled.timed_out)
+            .map(|labelled| labelled.stdout.text().trim().to_owned())
+            .filter(|name| !name.is_empty());
+        let mut args = vec!["container", "rm"];
+        if force {
+            args.push("--force");
+        }
+        args.push(id);
+        check(&self.control(&args)?, "rm")?;
+        match volume {
+            Some(name) => self.remove_volume(&name),
+            None => Ok(()),
+        }
+    }
+
+    fn remove_volume(&self, name: &str) -> Result<()> {
+        check(
+            &self.control(&["volume", "rm", "--force", name])?,
+            "remove tree volume",
+        )
+    }
+
+    /// A volume named for the attempt, holding the tree `archive` carries.
+    /// It is unpacked by the runtime into a container that is never started,
+    /// so no file system on the host holds the tree.
+    fn volume_with(&self, attempt: &str, archive: &[u8]) -> Result<String> {
+        let volume = format!("haydn-{attempt}");
+        let helper = format!("haydn-{attempt}-tree");
+        check(
+            &self.control(&[
+                "volume",
+                "create",
+                "--label",
+                &format!("org.haydn.attempt={attempt}"),
+                &volume,
+            ])?,
+            "create tree volume",
+        )?;
+        let unpacked = (|| -> Result<()> {
+            check(
+                &self.control(&[
+                    "container",
+                    "create",
+                    "--pull=never",
+                    "--network=none",
+                    "--name",
+                    &helper,
+                    "--mount",
+                    &format!("type=volume,source={volume},target=/repo,volume-nocopy"),
+                    "--entrypoint",
+                    "/bin/true",
+                    &self.image,
+                ])?,
+                "create tree container",
+            )?;
+            let mut command = self.command();
+            command.args(["container", "cp", "-", &format!("{helper}:/repo")]);
+            let copied = capture_with_bytes(command, archive.to_vec(), UNPACK_LIMIT, 4096, 8192)?;
+            check(&copied, "copy the tree")
+        })();
+        let removed = self.control(&["container", "rm", "--force", &helper]);
+        if let Err(error) = unpacked {
+            let _ = self.remove_volume(&volume);
+            return Err(error);
+        }
+        check(&removed?, "remove tree container")?;
+        Ok(volume)
     }
 
     pub fn image(&self) -> &str {
@@ -132,7 +221,7 @@ impl OciCli {
         let command = self.isolated_command(
             &["run", "--rm", "--interactive"],
             &attempt,
-            snapshot,
+            Tree::Directory(snapshot),
             None,
             argv,
             &Limits::DEFAULT,
@@ -189,7 +278,7 @@ impl OciCli {
         &self,
         operation: &[&str],
         attempt: &str,
-        snapshot: &Path,
+        tree: Tree<'_>,
         input: Option<&Path>,
         argv: &[String],
         limits: &Limits,
@@ -206,12 +295,24 @@ impl OciCli {
         let volumes: Option<HashMap<String, IgnoredAny>> =
             serde_json::from_slice(&metadata.stdout.bytes)?;
         let covers = volume_covers(volumes.into_iter().flat_map(HashMap::into_keys))?;
-        let mount_path = mount_source(snapshot, "snapshot")?;
+        let (mount, volume) = match tree {
+            Tree::Directory(snapshot) => {
+                let source = mount_source(snapshot, "snapshot")?;
+                pathfs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))?;
+                (
+                    format!("type=bind,source={source},target=/repo,readonly"),
+                    None,
+                )
+            }
+            Tree::Volume(name) => (
+                format!("type=volume,source={name},target=/repo,readonly"),
+                Some(format!("--label={VOLUME_LABEL}={name}")),
+            ),
+        };
         let input = input
             .map(|input| mount_source(input, "input"))
             .transpose()?;
         let (program, arguments) = argv.split_first().ok_or("empty verifier command")?;
-        pathfs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))?;
         let name = format!("haydn-{attempt}");
         let label = format!("org.haydn.attempt={attempt}");
         let mut command = self.command();
@@ -242,14 +343,11 @@ impl OciCli {
         if let Some(cpu) = limits.hang_milli_cpu {
             command.arg(format!("--label={HANG_CPU_LABEL}={cpu}"));
         }
-        command.args(limit_flags(limits)).args(covers).args([
-            "--name",
-            &name,
-            "--label",
-            &label,
-            "--mount",
-            &format!("type=bind,source={mount_path},target=/repo,readonly"),
-        ]);
+        command
+            .args(limit_flags(limits))
+            .args(covers)
+            .args(["--name", &name, "--label", &label, "--mount", &mount]);
+        command.args(volume);
         if let Some(input) = input {
             command.args([
                 "--mount",
@@ -351,6 +449,26 @@ impl OciBackend {
     pub fn cli(&self) -> &OciCli {
         &self.cli
     }
+
+    fn create_with(
+        &self,
+        attempt: &str,
+        tree: Tree<'_>,
+        input: Option<&Path>,
+        argv: &[String],
+        limits: &Limits,
+    ) -> Result<String> {
+        let command = self
+            .cli
+            .isolated_command(&["create"], attempt, tree, input, argv, limits)?;
+        let created = capture(command, Duration::from_secs(15), 4096, 8192)?;
+        check(&created, "create")?;
+        let id = created.stdout.text().trim().to_owned();
+        if !is_digest(&id) {
+            return Err("Docker did not return a full container ID".into());
+        }
+        Ok(id)
+    }
 }
 
 impl ExecutionBackend for OciBackend {
@@ -375,16 +493,26 @@ impl ExecutionBackend for OciBackend {
         argv: &[String],
         limits: &Limits,
     ) -> Result<String> {
-        let command =
-            self.cli
-                .isolated_command(&["create"], attempt, snapshot, input, argv, limits)?;
-        let created = capture(command, Duration::from_secs(15), 4096, 8192)?;
-        check(&created, "create")?;
-        let id = created.stdout.text().trim().to_owned();
-        if !is_digest(&id) {
-            return Err("Docker did not return a full container ID".into());
-        }
-        Ok(id)
+        self.create_with(attempt, Tree::Directory(snapshot), input, argv, limits)
+    }
+
+    fn takes_tar(&self) -> bool {
+        true
+    }
+
+    fn create_from_tar(
+        &self,
+        attempt: &str,
+        tree: &[u8],
+        input: Option<&Path>,
+        argv: &[String],
+        limits: &Limits,
+    ) -> Result<String> {
+        let volume = self.cli.volume_with(attempt, tree)?;
+        self.create_with(attempt, Tree::Volume(&volume), input, argv, limits)
+            .inspect_err(|_| {
+                let _ = self.cli.remove_volume(&volume);
+            })
     }
 
     fn start(&self, id: &str) -> Result<()> {
@@ -517,7 +645,7 @@ impl ExecutionBackend for OciBackend {
     }
 
     fn remove(&self, id: &str) -> Result<()> {
-        self.cli.remove(id)
+        self.cli.remove(id, false)
     }
 }
 
@@ -797,10 +925,7 @@ impl ContainerRuntime for OciRuntime {
         if !is_digest(id) {
             return Err("container removal requires a full container ID".into());
         }
-        check(
-            &self.cli.control(&["container", "rm", "--force", id])?,
-            "remove attempt container",
-        )
+        self.cli.remove(id, true)
     }
 }
 

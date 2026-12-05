@@ -280,6 +280,24 @@ pub trait ExecutionBackend {
         argv: &[String],
         limits: &crate::isolation::Limits,
     ) -> Result<String>;
+    /// Whether the runtime takes the tree as a tar archive, so that the tree is never
+    /// written to the host (`create_from_tar`). A runtime that does not is given a
+    /// directory the tree was placed in, which the host file system may refuse.
+    fn takes_tar(&self) -> bool {
+        false
+    }
+    /// As `create`, with the tree as the tar archive of what Git stores, unpacked by the
+    /// runtime where the command sees it as `/repo` or its own working directory.
+    fn create_from_tar(
+        &self,
+        _attempt: &str,
+        _tree: &[u8],
+        _input: Option<&Path>,
+        _argv: &[String],
+        _limits: &crate::isolation::Limits,
+    ) -> Result<String> {
+        Err("this runtime cannot take the tree as an archive".into())
+    }
     /// Return after the bounded start call. Waiting for completion takes place separately.
     fn start(&self, execution_id: &str) -> Result<()>;
     /// Wait up to the backend deadline. `true` means the deadline passed before the command exited.

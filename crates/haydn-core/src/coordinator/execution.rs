@@ -167,21 +167,35 @@ pub(super) fn launch(
         let tx = store.begin()?;
         obligations::learn(tx.as_ref(), run_id, attempt_id, None, Some(snapshot.path()))?;
         tx.commit()?;
-        context
-            .repositories
-            .open(&repository)?
-            .materialize(&subject, snapshot.path())?;
+        let repository = context.repositories.open(&repository)?;
+        // A runtime that takes an archive gets the tree exactly as Git stores
+        // it; otherwise the tree is placed on the host file system.
+        let tar = if executor.backend.takes_tar() {
+            Some(crate::tree_archive::tar(repository.as_ref(), &subject)?)
+        } else {
+            repository.materialize(&subject, snapshot.path())?;
+            None
+        };
         let staged = match &input {
             Some(input) => Some(snapshot.stage_input(&kept_bytes(executor, input)?)?),
             None => None,
         };
-        let execution_id = executor.backend.create(
-            attempt_id,
-            snapshot.path(),
-            staged.as_deref(),
-            &argv,
-            &limits,
-        )?;
+        let execution_id = match &tar {
+            Some(tar) => executor.backend.create_from_tar(
+                attempt_id,
+                tar,
+                staged.as_deref(),
+                &argv,
+                &limits,
+            )?,
+            None => executor.backend.create(
+                attempt_id,
+                snapshot.path(),
+                staged.as_deref(),
+                &argv,
+                &limits,
+            )?,
+        };
         let execution = Execution {
             execution_id,
             snapshot: snapshot.path().to_owned(),

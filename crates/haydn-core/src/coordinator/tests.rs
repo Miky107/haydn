@@ -578,6 +578,8 @@ struct Backend {
     process: bool,
     /// The controls a host process reports having enforced.
     enforcement: Option<crate::isolation::Enforcement>,
+    /// Takes the tree as a tar archive instead of a directory.
+    takes_tar: bool,
 }
 
 impl ExecutionBackend for Backend {
@@ -614,6 +616,32 @@ impl ExecutionBackend for Backend {
             argv.join(" "),
             input.unwrap_or_default(),
             limits.unwrap_or_default()
+        ));
+        Ok("execution-1".into())
+    }
+    fn takes_tar(&self) -> bool {
+        self.takes_tar
+    }
+    fn create_from_tar(
+        &self,
+        attempt: &str,
+        tree: &[u8],
+        _: Option<&Path>,
+        argv: &[String],
+        _: &crate::isolation::Limits,
+    ) -> Result<String> {
+        let names: Vec<_> = tree
+            .chunks(512)
+            .filter(|block| block.first().is_some_and(|byte| *byte != 0))
+            .filter_map(|block| {
+                let name = block[..100].split(|byte| *byte == 0).next()?;
+                (block[156] == b'0').then(|| String::from_utf8_lossy(name).into_owned())
+            })
+            .collect();
+        self.calls.borrow_mut().push(format!(
+            "create_from_tar {attempt} [{}] {}",
+            names.join(" "),
+            argv.join(" ")
         ));
         Ok("execution-1".into())
     }
@@ -920,6 +948,36 @@ pub(super) fn finished_run() -> Run {
 
 fn shown(response: &Response) -> String {
     serde_json::to_string(response).unwrap()
+}
+
+#[test]
+fn a_runtime_that_takes_an_archive_gets_the_tree_without_it_touching_the_host() {
+    let world = World::new(Backend {
+        takes_tar: true,
+        ..Backend::default()
+    });
+    let (run, attempt) = world.approved_attempt();
+
+    let launched = world.launch(&run, &attempt, Some(world.executor()));
+    assert!(
+        matches!(launched.disposition, Disposition::LaunchClaimed(_)),
+        "{}",
+        shown(&launched)
+    );
+    assert!(
+        world.repositories.0.materialized.borrow().is_empty(),
+        "no snapshot directory holds the tree"
+    );
+    let calls = world.backend.calls.borrow();
+    let created = calls
+        .iter()
+        .find(|call| call.starts_with("create_from_tar"))
+        .unwrap_or_else(|| panic!("{calls:?}"));
+    assert!(
+        created.contains("[.haydn.toml CONTRIBUTING.md Makefile]"),
+        "{created}"
+    );
+    assert!(calls.iter().all(|call| !call.starts_with("create ")));
 }
 
 #[test]

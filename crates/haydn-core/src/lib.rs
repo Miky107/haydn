@@ -72,6 +72,7 @@ pub mod subject;
 pub mod taste;
 pub mod ticket;
 pub mod transfer;
+pub mod tree_archive;
 pub mod user_config;
 pub mod worktree;
 
