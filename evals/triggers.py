@@ -179,7 +179,7 @@ def main():
     parser.add_argument("--model")
     parser.add_argument("--real-env", action="store_true", help="keep the user's settings and plugins")
     parser.add_argument("--jobs", type=int, default=4)
-    parser.add_argument("--max-tools", type=int, default=3)
+    parser.add_argument("--max-tools", type=int, default=6)
     parser.add_argument("--package", type=Path, default=PACKAGE)
     parser.add_argument("--json", type=Path, help="write the full report here")
     args = parser.parse_args()
