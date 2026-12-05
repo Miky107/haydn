@@ -2,7 +2,7 @@
 
 ## Resume a run
 
-Follow [the run playbook](playbook.md) from start to delivery.
+Follow the run playbook (`playbook.md`) from start to delivery.
 
 1. The commands below use the only run bound to this checkout and branch; pass `--run RUN_UUID` for another. Take that ID from the user or from the latest output. If it is ambiguous, ask. Do not pick the most recent run on your own; `scripts/haydn runs list` shows the runs a store holds so the user can choose. Use `--store FILE.sqlite3` if the run used a non-default store; a new store must be a `.sqlite3` file.
 2. Run `scripts/haydn status`, or `scripts/haydn continue` to take the run's own launch and reconcile steps first. Follow its `next_action` as described below.
@@ -31,16 +31,16 @@ When you would wait for a run to move on, never sleep, sleep in a loop, poll on 
 
 ## Operator decisions stay with the operator
 
-Commands that ask for confirmation at an interactive terminal, and `artifact prune`, are the operator's; [the command reference](cli.md#operator-only-commands) lists them. Do not run them yourself, answer their prompts, or pipe input into them. Show the exact command and wait for the operator to report the result.
+Commands that ask for confirmation at an interactive terminal, and `artifact prune`, are the operator's; the command reference (`cli.md#operator-only-commands`) lists them. Do not run them yourself, answer their prompts, or pipe input into them. Show the exact command and wait for the operator to report the result.
 
 The plugin links `${XDG_BIN_HOME:-~/.local/bin}/haydn` to its version, so the operator can usually run `haydn` as shown. When `command -v haydn` is missing or `haydn --version` does not report this plugin's version, replace the leading `haydn` with the absolute path of this skill's `scripts/haydn`. Keep `--store` if the run uses one.
 
-You may still `pause` a run, `cancel` an attempt, read `history`, and report usage with `report_usage` yourself. Assign parallel work with `assign`, `integrate` its commit, and `retire_assignment` when `status` reports `assignment_held` ([parallel assignments](coordinator.md#parallel-assignments)).
+You may still `pause` a run, `cancel` an attempt, read `history`, and report usage with `report_usage` yourself. Assign parallel work with `assign`, `integrate` its commit, and `retire_assignment` when `status` reports `assignment_held` (parallel assignments (`coordinator.md#parallel-assignments`)).
 
 ## Comment or update a ticket only through a draft
 
-Before you post a pull request comment, an issue comment or a ticket update, record its exact body with `scripts/haydn external draft` and show the operator the `external approve` command that `status` lists, or `external approve-group` to approve every reply in one confirmation (`haydn:ship`). Publish only after approval, with your own tools and the exact approved body, then record the URL with `external record-published` ([the command reference](cli.md#run-state)). Never publish a draft twice. Never put a credential in a draft: haydn refuses it. When the policy requires provider approvals, run `external approvals --change OWNER/REPO#N` after you push the candidate and after each review; only approvals on the current head count. It reads GitHub through `gh`; on `provider_unavailable`, tell the operator the `reason` instead of retrying.
+Before you post a pull request comment, an issue comment or a ticket update, record its exact body with `scripts/haydn external draft` and show the operator the `external approve` command that `status` lists, or `external approve-group` to approve every reply in one confirmation (`haydn:ship`). Publish only after approval, with your own tools and the exact approved body, then record the URL with `external record-published` (the command reference (`cli.md#run-state`)). Never publish a draft twice. Never put a credential in a draft: haydn refuses it. When the policy requires provider approvals, run `external approvals --change OWNER/REPO#N` after you push the candidate and after each review; only approvals on the current head count. It reads GitHub through `gh`; on `provider_unavailable`, tell the operator the `reason` instead of retrying.
 
 ## Propose a restriction for a recurring error
 
-When the same error recurs, propose the restriction that would prevent it with `scripts/haydn propose-restriction` ([coordinator requests](coordinator.md#propose-a-restriction)). The proposal is advisory. Never adopt it yourself: show the operator the `revise-policy` command for its candidate policy and wait.
+When the same error recurs, propose the restriction that would prevent it with `scripts/haydn propose-restriction` (coordinator requests (`coordinator.md#propose-a-restriction`)). The proposal is advisory. Never adopt it yourself: show the operator the `revise-policy` command for its candidate policy and wait.

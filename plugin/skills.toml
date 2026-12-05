@@ -31,10 +31,7 @@ listing = 8000
 [references]
 # References that still link another reference. A debt, not a licence: the list
 # only shrinks, and the validator fails on a name that no longer nests.
-nested = [
-  "app-checks.md", "cases-design.md", "cli.md", "deliver.md",
-  "playbook.md", "review-assignment.md", "run.md", "verify.md",
-]
+nested = []
 
 [skills]
 haydn                            = { type = "router" }
