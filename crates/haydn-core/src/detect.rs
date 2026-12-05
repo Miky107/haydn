@@ -58,10 +58,15 @@ pub enum Detector {
     /// An edit outside the run's declared scope (ADR 0089).
     SideFix,
     EnforceNotProse,
+    /// A stop held for the next action of a run's unmet gates, or of what a
+    /// delegated agent holds (ADR 0089).
+    DeliveryHold,
 }
 
-/// A detector's decision and what it was about. A decision with a scope
-/// is not repeated for the same scope; an empty scope is never recorded.
+/// A detector's decision and what it was about. A decision is not repeated
+/// for the same scope, so a block or a release has a scope that stays the
+/// same while what it is about does: never empty. Only an inject meant to
+/// repeat, such as the lint of each delegation, has none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
     pub detector: Detector,
@@ -476,10 +481,20 @@ impl Situation {
         }
     }
 
-    fn tree(&self) -> &str {
-        self.tree.as_deref().unwrap_or_default()
+    /// What a decision about "this tree" is scoped to: the tree, and while
+    /// it cannot be read (a bare repository, no work tree) the checkout, so
+    /// a decision still speaks once.
+    pub fn tree_scope(&self) -> String {
+        match (&self.tree, &self.repo) {
+            (Some(tree), _) => tree.clone(),
+            (None, Some(repo)) => format!("checkout:{repo}"),
+            (None, None) => UNREADABLE.to_owned(),
+        }
     }
 }
+
+/// The scope of a decision made where neither a tree nor a checkout is known.
+const UNREADABLE: &str = "unreadable";
 
 fn short(tree: &str) -> &str {
     tree.get(..12).unwrap_or(tree)
@@ -611,7 +626,7 @@ pub fn missing_evaluation(situation: &Situation, events: &[Event]) -> Verdict {
     let Some(run) = situation.run() else {
         return Verdict::allow(SELF);
     };
-    let scope = situation.tree().to_owned();
+    let scope = situation.tree_scope();
     if run.criteria.is_empty()
         || !run.criteria.iter().all(|criterion| criterion.met)
         || run.evaluated
@@ -622,7 +637,7 @@ pub fn missing_evaluation(situation: &Situation, events: &[Event]) -> Verdict {
     Verdict {
         detector: SELF,
         decision: Decision::BlockOnce(format!(
-            "Haydn run {id}: every acceptance criterion is met on tree {tree}, and no independent evaluation is recorded for it. Ask the operator to run `haydn evaluate prepare --run {id} --subject {tree} --request-id NEW_UUID` (an operator command), launch the `haydn-evaluator` role on the packet it releases, and report its verdicts before you say the work is done.",
+            "Haydn run {id}: every acceptance criterion is met on tree {tree}, and no independent evaluation is recorded for it. Run `haydn evaluate prepare --run {id} --subject {tree} --request-id NEW_UUID`, which needs the user's approval: ask for it in the chat as the command says. Then launch the `haydn-evaluator` role on the packet it releases, and report its verdicts before you say the work is done.",
             id = run.id,
             tree = situation.tree.as_deref().unwrap_or("TREE"),
         )),
@@ -703,18 +718,14 @@ pub fn skill_key(name: &str) -> &str {
 }
 
 /// A stop whose reply names a skill the session never loaded. `shipped`
-/// is what the plugin ships; without it nothing can be said.
-pub fn cited_without_loading(
-    situation: &Situation,
-    events: &[Event],
-    reply: &str,
-    shipped: Option<&[String]>,
-) -> Verdict {
+/// is what the plugin ships; without it nothing can be said. Each skill is
+/// held for once in the session, whatever the tree: a later reply that
+/// names it again, even only to describe it, passes.
+pub fn cited_without_loading(events: &[Event], reply: &str, shipped: Option<&[String]>) -> Verdict {
     const SELF: Detector = Detector::CitedWithoutLoading;
     let Some(shipped) = shipped else {
         return Verdict::allow(SELF);
     };
-    let scope = situation.tree().to_owned();
     let loaded: BTreeSet<&str> = events
         .iter()
         .filter_map(|event| match &event.observation {
@@ -722,24 +733,42 @@ pub fn cited_without_loading(
             _ => None,
         })
         .collect();
-    let missing: Vec<String> = cited_skills(reply)
-        .into_iter()
-        .filter(|name| {
-            let key = skill_key(name);
-            shipped.iter().any(|skill| skill_key(skill) == key) && !loaded.contains(key)
+    let told: BTreeSet<&str> = events
+        .iter()
+        .filter_map(|event| match &event.observation {
+            Observation::Decision { detector, scope } if *detector == SELF => Some(scope),
+            _ => None,
         })
-        .map(|name| format!("`{name}`"))
+        .flat_map(|scope| scope.split(','))
         .collect();
-    if missing.is_empty() || events.iter().any(|event| event.decided(SELF, &scope)) {
+    let mut missing: Vec<(String, String)> = Vec::new();
+    for name in cited_skills(reply) {
+        let key = skill_key(&name).to_owned();
+        if shipped.iter().any(|skill| skill_key(skill) == key)
+            && !loaded.contains(key.as_str())
+            && !told.contains(key.as_str())
+            && !missing.iter().any(|(seen, _)| *seen == key)
+        {
+            missing.push((key, format!("`{name}`")));
+        }
+    }
+    if missing.is_empty() {
         return Verdict::allow(SELF);
     }
+    missing.sort();
+    let scope = missing
+        .iter()
+        .map(|(key, _)| key.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let names: Vec<&str> = missing.iter().map(|(_, name)| name.as_str()).collect();
     Verdict {
         detector: SELF,
         scope,
         decision: Decision::BlockOnce(format!(
             "Your reply names {} but this session never loaded {}. Load each with the Skill tool and follow it, or remove the reference.",
-            missing.join(", "),
-            if missing.len() == 1 { "it" } else { "them" }
+            names.join(", "),
+            if names.len() == 1 { "it" } else { "them" }
         )),
     }
 }
@@ -774,7 +803,7 @@ pub fn says_it_chose(reply: &str) -> bool {
 /// decision logged. Matching prose is not exact, so this only reminds.
 pub fn unrecorded_choice(situation: &Situation, events: &[Event], reply: &str) -> Verdict {
     const SELF: Detector = Detector::UnrecordedChoice;
-    let scope = situation.tree().to_owned();
+    let scope = situation.tree_scope();
     let edited = events
         .iter()
         .any(|event| matches!(event.observation, Observation::Edit { .. }));
@@ -1209,6 +1238,80 @@ pub fn after_edit(situation: &Situation, events: &[Event]) -> Vec<Verdict> {
     .collect()
 }
 
+/// What `references/cli.md` tells the agent about a held stop. The text is
+/// kept here, beside the detector that keeps the promise, and a test reads
+/// the shipped reference for it, so prose and behavior cannot drift apart.
+pub const HOLD_RULE: &str = "A stop is held at most once for each run, tree and next action. When the next action is unchanged since that hold, `continue` already reported it `repeated`, or it is the user's decision, the stop passes with a `systemMessage` that names who acts and what, once; the user's decision is a question you ask in the chat, never a command for them to run. A delegated agent's stop is held only for the nodes and slots whose lease it holds, never for the run's gates.";
+
+/// Who takes the next step of a hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Acts {
+    /// The agent can: the hold names the command.
+    Agent,
+    /// It is the user's decision. `ask` tells the agent how to put it to
+    /// them in the chat (ADR 0083); the user is never asked to run anything.
+    User { ask: String },
+    /// `continue` already reported the step repeated: it waits on something
+    /// outside this session, and nothing the agent runs moves it.
+    Waits,
+}
+
+/// What holds a stop: the next action of a run's unmet gates, or of what a
+/// delegated agent holds the lease for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hold {
+    pub run: String,
+    /// The next action, as a value that stays the same while it does.
+    pub next: String,
+    /// What is unmet, in a few words.
+    pub summary: String,
+    /// The step an agent that can take it takes, in words.
+    pub step: String,
+    /// The hold's words for an agent that can take the step.
+    pub reason: String,
+    pub acts: Acts,
+}
+
+/// A stop held for a [`Hold`]. It blocks at most once for each run, tree and
+/// next action. When the step is the user's, was already tried, or is
+/// unchanged since the last hold, the stop passes with one message naming
+/// who acts and what, and nothing after it: an agent is never held, or
+/// told, again for what it cannot move.
+pub fn delivery_hold(situation: &Situation, events: &[Event], hold: &Hold) -> Verdict {
+    const SELF: Detector = Detector::DeliveryHold;
+    let held = format!("{}:{}:{}", hold.run, situation.tree_scope(), hold.next);
+    let released = format!("release:{held}");
+    let said = match &hold.acts {
+        Acts::Agent if !events.iter().any(|event| event.decided(SELF, &held)) => {
+            return Verdict {
+                detector: SELF,
+                scope: held,
+                decision: Decision::BlockOnce(hold.reason.clone()),
+            };
+        }
+        Acts::Agent => format!(
+            "Haydn run {}: {}. The next step is yours and unchanged since the last hold: {}. The stop passes; take it, or tell the user plainly why it waits and what you need from them.",
+            hold.run, hold.summary, hold.step
+        ),
+        Acts::User { ask } => format!(
+            "Haydn run {}: {}, and the next step is the user's. {ask} The stop passes; say plainly that you are waiting for the answer.",
+            hold.run, hold.summary
+        ),
+        Acts::Waits => format!(
+            "Haydn run {}: {}. `haydn continue` reported the next step repeated: it waits on something outside this session, and nothing you run moves it. The stop passes; tell the user plainly what is pending.",
+            hold.run, hold.summary
+        ),
+    };
+    if events.iter().any(|event| event.decided(SELF, &released)) {
+        return Verdict::allow(SELF);
+    }
+    Verdict {
+        detector: SELF,
+        scope: released,
+        decision: Decision::Release(said),
+    }
+}
+
 /// What to say when the agent stops. The blocks are the detectors that
 /// hold the stop, once each; the injects wait for a hook that can reach
 /// the model, because a stop that is not held ends the turn.
@@ -1217,12 +1320,17 @@ pub fn at_stop(
     events: &[Event],
     reply: Option<&str>,
     shipped: Option<&[String]>,
+    hold: Option<&Hold>,
 ) -> Vec<Verdict> {
     let reply = reply.unwrap_or_default();
     [
+        hold.map_or_else(
+            || Verdict::allow(Detector::DeliveryHold),
+            |hold| delivery_hold(situation, events, hold),
+        ),
         missing_evaluation(situation, events),
         stale_report(situation, events),
-        cited_without_loading(situation, events, reply, shipped),
+        cited_without_loading(events, reply, shipped),
         unrecorded_choice(situation, events, reply),
         no_record(events, reply),
         crate::autonomy::unattended_stop(situation, events),
@@ -1495,10 +1603,8 @@ mod tests {
         let shipped: Vec<String> = ["build", "review", "principle-simplicity", "haydn"]
             .map(str::to_owned)
             .into();
-        let situation = with(Binding::None, Some("t"));
         let reply = "I followed haydn:build and principle-simplicity; haydn-core is a crate.";
-        let verdict =
-            cited_without_loading(&situation, &[skill("haydn:review")], reply, Some(&shipped));
+        let verdict = cited_without_loading(&[skill("haydn:review")], reply, Some(&shipped));
         let Decision::BlockOnce(text) = &verdict.decision else {
             panic!("{verdict:?}");
         };
@@ -1506,15 +1612,223 @@ mod tests {
         assert!(!text.contains("haydn-core") && !text.contains("haydn:review"));
         assert_eq!(
             verdict,
-            cited_without_loading(&situation, &[skill("haydn:review")], reply, Some(&shipped))
+            cited_without_loading(&[skill("haydn:review")], reply, Some(&shipped))
         );
         // A load under another spelling counts, and so does a loaded set.
         let loaded = [skill("build"), skill("principle-simplicity")];
-        assert!(cited_without_loading(&situation, &loaded, reply, Some(&shipped)).allows());
-        let told = [decided(Detector::CitedWithoutLoading, "t")];
-        assert!(cited_without_loading(&situation, &told, reply, Some(&shipped)).allows());
+        assert!(cited_without_loading(&loaded, reply, Some(&shipped)).allows());
+        let told = [decided(Detector::CitedWithoutLoading, &verdict.scope)];
+        assert!(cited_without_loading(&told, reply, Some(&shipped)).allows());
         // Without the plugin's skills nothing can be said.
-        assert!(cited_without_loading(&situation, &[], reply, None).allows());
+        assert!(cited_without_loading(&[], reply, None).allows());
+    }
+
+    #[test]
+    fn a_skill_is_held_once_for_the_session_whatever_the_tree_and_a_new_one_is_held_alone() {
+        let shipped: Vec<String> = ["build", "review"].map(str::to_owned).into();
+        let first = cited_without_loading(&[], "It describes haydn:build.", Some(&shipped));
+        assert_eq!(
+            first.scope, "build",
+            "the scope names the skill, not a tree"
+        );
+        let told = [decided(Detector::CitedWithoutLoading, &first.scope)];
+        // The same skill passes in a later reply, described again or cited again.
+        for later in ["haydn:build again.", "haydn-build is described here."] {
+            assert!(
+                cited_without_loading(&told, later, Some(&shipped)).allows(),
+                "{later}"
+            );
+        }
+        // Another skill is its own first mention, and the held one is not named again.
+        let second = cited_without_loading(&told, "haydn:build and haydn:review.", Some(&shipped));
+        let Decision::BlockOnce(text) = &second.decision else {
+            panic!("{second:?}");
+        };
+        assert!(
+            text.contains("`haydn:review`") && !text.contains("`haydn:build`"),
+            "{text}"
+        );
+        assert_eq!(second.scope, "review");
+        // Two at once are told together and then both are done.
+        let both = cited_without_loading(&[], "haydn:review, haydn:build", Some(&shipped));
+        assert_eq!(both.scope, "build,review");
+        let told = [decided(Detector::CitedWithoutLoading, &both.scope)];
+        assert!(cited_without_loading(&told, "haydn:review, haydn:build", Some(&shipped)).allows());
+    }
+
+    #[test]
+    fn a_decision_has_a_scope_that_holds_when_the_working_tree_cannot_be_read() {
+        let shipped: Vec<String> = ["build"].map(str::to_owned).into();
+        let reply = "I chose to follow haydn:build.";
+        // No tree, with or without a checkout: the bare repository of the session that found this.
+        for (repo, tree) in [(Some("/bare"), None), (None, None)] {
+            let situation = Situation {
+                repo: repo.map(str::to_owned),
+                tree: tree.map(str::to_owned),
+                binding: Binding::Bound(run(vec![criterion("c1", true, &[])], false)),
+            };
+            let edited = [edit("a.rs", None)];
+            let mut events = edited.to_vec();
+            let spoken = at_stop(&situation, &events, Some(reply), Some(&shipped), None);
+            assert_eq!(
+                spoken.iter().map(|v| v.detector).collect::<Vec<_>>(),
+                [
+                    Detector::MissingEvaluation,
+                    Detector::CitedWithoutLoading,
+                    Detector::UnrecordedChoice
+                ]
+            );
+            for verdict in &spoken {
+                assert!(!verdict.scope.is_empty(), "{verdict:?} has no scope");
+                events.push(decided(verdict.detector, &verdict.scope));
+            }
+            // Each spoke once: the same stop is let through.
+            let again = at_stop(&situation, &events, Some(reply), Some(&shipped), None);
+            assert!(again.is_empty(), "{repo:?}: {again:?}");
+        }
+    }
+
+    fn hold(acts: Acts) -> Hold {
+        Hold {
+            run: "run-1".to_owned(),
+            next: "reconcile".to_owned(),
+            summary: "unmet delivery gates criteria L1 (criterion_unverified)".to_owned(),
+            step: "`haydn coordinator` with its request on stdin".to_owned(),
+            reason: "haydn run run-1 has unmet delivery gates. Next action: reconcile".to_owned(),
+            acts,
+        }
+    }
+
+    fn say(verdict: &Verdict) -> &str {
+        match &verdict.decision {
+            Decision::BlockOnce(text) | Decision::Release(text) => text,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_hold_blocks_once_for_a_run_tree_and_next_action_then_releases_once() {
+        let situation = with(Binding::None, Some("t1"));
+        let pending = hold(Acts::Agent);
+        let first = delivery_hold(&situation, &[], &pending);
+        assert!(
+            matches!(first.decision, Decision::BlockOnce(_)),
+            "{first:?}"
+        );
+        assert_eq!(first.scope, "run-1:t1:reconcile");
+        // The agent stops again with nothing changed: released, with what and who, once.
+        let mut events = vec![decided(first.detector, &first.scope)];
+        let second = delivery_hold(&situation, &events, &pending);
+        let Decision::Release(text) = &second.decision else {
+            panic!("{second:?}");
+        };
+        assert!(
+            text.contains("unchanged since the last hold") && text.contains("yours"),
+            "{text}"
+        );
+        assert!(text.contains("`haydn coordinator`"), "{text}");
+        events.push(decided(second.detector, &second.scope));
+        assert!(delivery_hold(&situation, &events, &pending).allows());
+        // A tree that moved, or another next action, is a new situation: held once more.
+        let moved = with(Binding::None, Some("t2"));
+        assert!(matches!(
+            delivery_hold(&moved, &events, &pending).decision,
+            Decision::BlockOnce(_)
+        ));
+        let other = Hold {
+            next: "deliver".to_owned(),
+            ..pending.clone()
+        };
+        assert!(matches!(
+            delivery_hold(&situation, &events, &other).decision,
+            Decision::BlockOnce(_)
+        ));
+        // Another run's hold is not this one's.
+        let elsewhere = Hold {
+            run: "run-2".to_owned(),
+            ..pending
+        };
+        assert!(matches!(
+            delivery_hold(&situation, &events, &elsewhere).decision,
+            Decision::BlockOnce(_)
+        ));
+    }
+
+    #[test]
+    fn a_step_the_user_decides_or_that_waits_outside_the_session_never_blocks() {
+        let situation = with(Binding::None, None);
+        let ask = "Ask the user in the chat to decide it: run `haydn approve`.".to_owned();
+        for acts in [Acts::User { ask: ask.clone() }, Acts::Waits] {
+            let verdict = delivery_hold(&situation, &[], &hold(acts.clone()));
+            let Decision::Release(text) = &verdict.decision else {
+                panic!("{acts:?}: {verdict:?}");
+            };
+            assert!(!verdict.scope.is_empty());
+            match acts {
+                Acts::User { .. } => {
+                    assert!(text.contains(&ask) && text.contains("the user's"), "{text}")
+                }
+                _ => assert!(
+                    text.contains("repeated") && text.contains("nothing you run moves it"),
+                    "{text}"
+                ),
+            }
+            // Said once, then silent, held or not before.
+            let told = [decided(verdict.detector, &verdict.scope)];
+            assert!(delivery_hold(&situation, &told, &hold(acts)).allows());
+        }
+    }
+
+    #[test]
+    fn the_shipped_reference_states_the_rule_the_hold_keeps() {
+        let reference = include_str!("../../../plugin/references/cli.md");
+        assert!(
+            reference.contains(HOLD_RULE),
+            "plugin/references/cli.md must carry detect::HOLD_RULE verbatim"
+        );
+    }
+
+    #[test]
+    fn a_hold_scope_is_never_empty_even_with_no_tree_and_no_checkout() {
+        let nowhere = Situation {
+            repo: None,
+            ..with(Binding::None, None)
+        };
+        let verdict = delivery_hold(&nowhere, &[], &hold(Acts::Agent));
+        assert_eq!(verdict.scope, "run-1:unreadable:reconcile");
+        let bare = with(Binding::None, None);
+        assert_eq!(bare.tree_scope(), "checkout:/r");
+    }
+
+    #[test]
+    fn what_a_stop_says_never_tells_the_user_or_operator_to_run_anything() {
+        // The agent runs every command; the user is asked a question in the chat.
+        let situation = with(Binding::None, Some("t"));
+        let user = hold(Acts::User {
+            ask: "Ask the user in the chat to decide it.".into(),
+        });
+        let mut said = vec![
+            say(&delivery_hold(&situation, &[], &user)).to_owned(),
+            say(&delivery_hold(&situation, &[], &hold(Acts::Waits))).to_owned(),
+            say(&delivery_hold(&situation, &[], &hold(Acts::Agent))).to_owned(),
+        ];
+        let told = [decided(Detector::DeliveryHold, "run-1:t:reconcile")];
+        said.push(say(&delivery_hold(&situation, &told, &hold(Acts::Agent))).to_owned());
+        let met = bound(vec![criterion("c1", true, &[])], false, "t");
+        said.push(say(&missing_evaluation(&met, &[])).to_owned());
+        for text in said {
+            let lowered = text.to_lowercase();
+            for banned in [
+                "ask the operator",
+                "operator command",
+                "the operator runs",
+                "run it themselves",
+                "user can run",
+                "user runs",
+            ] {
+                assert!(!lowered.contains(banned), "`{banned}` in: {text}");
+            }
+        }
     }
 
     /// A delegation with a model and a clean prompt, so only the role matters.
@@ -1738,7 +2052,7 @@ mod tests {
     #[test]
     fn the_stop_and_edit_aggregates_keep_only_what_speaks() {
         let situation = bound(vec![criterion("c1", true, &[])], false, "tree-1");
-        let verdicts = at_stop(&situation, &[reported("tree-1")], Some("done"), None);
+        let verdicts = at_stop(&situation, &[reported("tree-1")], Some("done"), None, None);
         assert_eq!(
             verdicts.iter().map(|v| v.detector).collect::<Vec<_>>(),
             [Detector::MissingEvaluation]
@@ -1955,7 +2269,7 @@ mod tests {
     #[test]
     fn the_stop_aggregate_includes_the_no_record_reminder() {
         let none = with(Binding::None, None);
-        let verdicts = at_stop(&none, &[], Some("There is no record of it."), None);
+        let verdicts = at_stop(&none, &[], Some("There is no record of it."), None, None);
         assert_eq!(
             verdicts.iter().map(|v| v.detector).collect::<Vec<_>>(),
             [Detector::NoRecord]

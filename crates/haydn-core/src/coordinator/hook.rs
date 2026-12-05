@@ -104,21 +104,28 @@ pub fn hook(
     match (event, verdict) {
         (
             HookEvent::Stop {
-                delegated: false,
+                active,
+                delegated,
                 reply,
-                ..
             },
             HookVerdict::Allow,
-        ) if store.exists() => observe::observe(
-            store,
-            repositories,
-            clock,
-            cwd,
-            &Observed::Stopped {
-                reply: reply.clone(),
-            },
-            observer,
-        ),
+        ) if store.exists() => {
+            let hold = stop_hold(
+                store, runner, observer, store_path, cwd, *active, *delegated,
+            )?;
+            observe::observe(
+                store,
+                repositories,
+                clock,
+                cwd,
+                &Observed::Stopped {
+                    reply: reply.clone(),
+                    hold,
+                    delegated: *delegated,
+                },
+                observer,
+            )
+        }
         (
             HookEvent::SessionStart {
                 brief_cap,
@@ -295,50 +302,8 @@ fn enforce(
         }
     }
     Ok(match event {
-        HookEvent::Stop { active, .. } => {
-            let holding = unmet::holding(&run);
-            if *active || !run.hooks.stop || holding.is_empty() {
-                return Ok(HookVerdict::Allow);
-            }
-            let ownership = Ownership::from_records(&records.transfers(id)?);
-            let next = next_action(records.as_ref(), &run, &ownership, runner, store_path)?;
-            let commands = next.commands();
-            let Some(command) = commands
-                .into_iter()
-                .find(|command| matches!(command.actor, Actor::Agent))
-            else {
-                return Ok(HookVerdict::Allow);
-            };
-            let unmet: Vec<_> = holding
-                .iter()
-                .map(|unmet| {
-                    format!(
-                        "{} {} ({})",
-                        unmet.gate.as_str(),
-                        unmet.requirement,
-                        unmet.reason
-                    )
-                })
-                .collect();
-            let step = match &next {
-                // Settled by running a check, which needs no request.
-                NextAction::SelectVerifier { .. } | NextAction::InterpretReceipt { .. } => {
-                    "fix what is unmet, then run the `haydn` skill's `check VERIFIER`".to_owned()
-                }
-                _ => {
-                    let stdin = if command.stdin.is_some() {
-                        " with its request on stdin"
-                    } else {
-                        ""
-                    };
-                    format!("`{}`{stdin}", command.argv.join(" "))
-                }
-            };
-            HookVerdict::Block(format!(
-                "haydn run {id} has unmet delivery gates: {}. Next action: {step}; `haydn status --run {id}` shows it in full.",
-                unmet.join(", "),
-            ))
-        }
+        // What holds a stop is judged by the detectors, so it speaks once.
+        HookEvent::Stop { .. } => HookVerdict::Allow,
         HookEvent::Edit { paths } if run.hooks.scope_edits => {
             let outside: Vec<_> = paths
                 .iter()
@@ -366,6 +331,145 @@ fn enforce(
         }
         _ => HookVerdict::Allow,
     })
+}
+
+/// What holds a stop in `cwd`, as the facts the detector judges. The session's
+/// own stop is held for the delivery gates of the run that its agent can act
+/// on, naming the next action. A delegated agent's stop is a report to its
+/// caller: only the nodes and slots whose lease it holds can hold it, never
+/// the parent's gates.
+fn stop_hold(
+    store: &dyn RunStore,
+    runner: &dyn RunnerOptions,
+    observer: &Observer<'_>,
+    store_path: Option<&Path>,
+    cwd: &Path,
+    active: bool,
+    delegated: bool,
+) -> Result<Option<crate::detect::Hold>> {
+    use crate::detect::{Acts, Hold};
+    let records = store.read()?;
+    let Some(run) = active_run(records.as_ref(), cwd)? else {
+        return Ok(None);
+    };
+    // A stop a hook already held in this turn is not held again.
+    if active || !run.hooks.enabled || !run.hooks.stop {
+        return Ok(None);
+    }
+    // A waiver that ends is judged now, as delivery and the report judge it.
+    run.as_of_ms.set(Some(observer.clock.now_ms()));
+    let id = run.id.clone();
+    if delegated {
+        let Some(agent) = observer.agent else {
+            return Ok(None);
+        };
+        let held = super::graph::held_by(&run, agent);
+        if held.is_empty() {
+            return Ok(None);
+        }
+        let steps: Vec<String> = held
+            .iter()
+            .map(|subject| match subject.split_once(':') {
+                Some(("slot", target)) => format!("`haydn graph slot release {target} --agent {agent}`"),
+                Some((_, node)) => format!("`haydn graph done {node} --agent {agent}` (it names the receipts it lacks) or `haydn graph fail {node} REASON --agent {agent}`"),
+                None => subject.clone(),
+            })
+            .collect();
+        return Ok(Some(Hold {
+            summary: format!("{} held by {agent}", held.join(", ")),
+            step: steps.join("; "),
+            reason: format!(
+                "haydn run {id}: you hold {} and have not finished with it. Settle each before you report: {}; or say in your report why it stays held.",
+                held.join(", "),
+                steps.join("; "),
+            ),
+            next: format!("{agent}:{}", held.join(",")),
+            run: id,
+            acts: Acts::Agent,
+        }));
+    }
+    let holding = unmet::holding(&run);
+    if holding.is_empty() {
+        return Ok(None);
+    }
+    let ownership = Ownership::from_records(&records.transfers(&id)?);
+    let next = next_action(records.as_ref(), &run, &ownership, runner, store_path)?;
+    let commands = next.commands();
+    if commands.is_empty() {
+        return Ok(None);
+    }
+    let unmet: Vec<_> = holding
+        .iter()
+        .map(|unmet| {
+            format!(
+                "{} {} ({})",
+                unmet.gate.as_str(),
+                unmet.requirement,
+                unmet.reason
+            )
+        })
+        .collect();
+    let summary = format!("unmet delivery gates {}", unmet.join(", "));
+    let key = format!(
+        "{}|{}",
+        super::autonomy::describe(&next),
+        holding
+            .iter()
+            .map(|unmet| unmet.requirement.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let Some(command) = commands
+        .iter()
+        .find(|command| matches!(command.actor, Actor::Agent))
+    else {
+        let run_it = commands
+            .iter()
+            .map(|command| format!("`haydn {}`", command.argv.join(" ")))
+            .collect::<Vec<_>>()
+            .join(" or ");
+        return Ok(Some(Hold {
+            run: id,
+            next: key,
+            summary,
+            step: run_it.clone(),
+            reason: String::new(),
+            acts: Acts::User {
+                ask: format!(
+                    "Ask the user in the chat to decide it: run {run_it}, which files the request to put to them as a question, and run it again once they answer."
+                ),
+            },
+        }));
+    };
+    let step = match &next {
+        // Settled by running a check, which needs no request.
+        NextAction::SelectVerifier { .. } | NextAction::InterpretReceipt { .. } => {
+            "fix what is unmet, then run the `haydn` skill's `check VERIFIER`".to_owned()
+        }
+        _ => {
+            let stdin = if command.stdin.is_some() {
+                " with its request on stdin"
+            } else {
+                ""
+            };
+            format!("`{}`{stdin}", command.argv.join(" "))
+        }
+    };
+    let acts = if super::continuation::repeated_now(records.as_ref(), &run)? {
+        Acts::Waits
+    } else {
+        Acts::Agent
+    };
+    Ok(Some(Hold {
+        reason: format!(
+            "haydn run {id} has {summary}. Next action: {step}; `haydn status --run {id}` shows it in full."
+        ),
+        run: id,
+        next: key,
+        summary,
+        step,
+        acts,
+    }))
 }
 
 /// The parse error of the open run's `[hooks]` policy for `cwd`, if it has

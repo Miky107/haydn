@@ -366,6 +366,14 @@ pub(super) fn continuations(
     Ok(found)
 }
 
+/// The run's latest `continue` stopped as a repeat and nothing has changed
+/// since: its next step waits on something outside the session.
+pub(super) fn repeated_now(records: &dyn Records, run: &Run) -> Result<bool> {
+    Ok(continuations(records, &run.id)?.last().is_some_and(|last| {
+        matches!(last.stop, Stop::Repeated { .. }) && last.revision == run.revision.to_string()
+    }))
+}
+
 fn summary(report: ContinueReport) -> ContinuationSummary {
     ContinuationSummary {
         from_revision: report.transitions.first().map_or_else(

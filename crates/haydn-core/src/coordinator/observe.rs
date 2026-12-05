@@ -80,8 +80,14 @@ pub enum Observed {
     /// A read tool finished on these absolute paths. Only the paths that are
     /// agent text are kept (ADR 0094).
     Read(Vec<PathBuf>),
-    /// The agent claims to be done.
-    Stopped { reply: Option<String> },
+    /// The agent claims to be done. `delegated` is a delegated agent's stop,
+    /// which is judged only for what `hold` says it owns and is never filed
+    /// as the session's own stop.
+    Stopped {
+        reply: Option<String>,
+        hold: Option<detect::Hold>,
+        delegated: bool,
+    },
 }
 
 /// The place a session works in, and the run it works under.
@@ -411,6 +417,38 @@ pub(super) fn observe(
         Observed::Stopped { .. } => (observer.working_tree)(cwd),
         _ => None,
     };
+    // A delegated agent's report is its caller's to read: it leaves no stop, and
+    // only what the agent itself holds can hold it.
+    if let Observed::Stopped {
+        hold,
+        delegated: true,
+        ..
+    } = observed
+    {
+        let situation = Situation {
+            repo: place.repo.clone(),
+            tree,
+            binding: Binding::None,
+        };
+        let events = session_events(tx.as_ref(), &session, run.map(|run| run.id.as_str()), repo)?;
+        let Some(verdict) = hold
+            .as_ref()
+            .map(|hold| detect::delivery_hold(&situation, &events, hold))
+        else {
+            return Ok(HookVerdict::Allow);
+        };
+        let filing = Filing {
+            tx: tx.as_ref(),
+            session: &session,
+            run,
+            repo,
+            tree: situation.tree.as_deref(),
+            at_ms: now,
+        };
+        let spoken = speak(&filing, vec![verdict], observed)?;
+        tx.commit()?;
+        return Ok(spoken);
+    }
     let observation = match observed {
         Observed::Edited(paths) => {
             let root = repo.map(Path::new);
@@ -550,9 +588,15 @@ pub(super) fn observe(
         Observed::Stopped { .. } if place.run.as_ref().is_some_and(|run| !run.hooks.stop) => {
             Vec::new()
         }
-        Observed::Stopped { reply } => {
+        Observed::Stopped { reply, hold, .. } => {
             let shipped = (observer.shipped_skills)();
-            detect::at_stop(&situation, &events, reply.as_deref(), shipped.as_deref())
+            detect::at_stop(
+                &situation,
+                &events,
+                reply.as_deref(),
+                shipped.as_deref(),
+                hold.as_ref(),
+            )
         }
         Observed::Skill(_) | Observed::Read(_) => Vec::new(),
     };
@@ -577,6 +621,24 @@ pub(super) fn observe(
     if place.run.is_none() && !hooks_enabled(repositories, cwd) {
         return Ok(HookVerdict::Allow);
     }
+    let spoken = speak(&filing, verdicts, observed)?;
+    tx.commit()?;
+    Ok(match (spoken, framed) {
+        (HookVerdict::Allow | HookVerdict::Release(_), Some(framed)) => HookVerdict::Advise(framed),
+        (HookVerdict::Advise(said), Some(framed)) => {
+            HookVerdict::Advise(format!("{said}\n{framed}"))
+        }
+        (spoken, _) => spoken,
+    })
+}
+
+/// File what each detector said, so it speaks once, and fold the verdicts
+/// into the hook's: a block first, then advice, then a release.
+fn speak(
+    filing: &Filing<'_>,
+    mut verdicts: Vec<Verdict>,
+    observed: &Observed,
+) -> Result<HookVerdict> {
     // A stop that is held says nothing of why it would pass: that is said at
     // the stop that does pass.
     if verdicts
@@ -589,16 +651,19 @@ pub(super) fn observe(
     let mut injects = Vec::new();
     let mut releases = Vec::new();
     for verdict in verdicts {
-        if !verdict.scope.is_empty() {
+        // Only advice meant to repeat, as a lint of each delegation is, has no
+        // scope; a hold without one would hold at every stop.
+        let scope = match (verdict.scope.is_empty(), &verdict.decision) {
+            (true, Decision::Inject(_)) => None,
+            (true, _) => Some("session".to_owned()),
+            (false, _) => Some(verdict.scope.clone()),
+        };
+        if let Some(scope) = scope {
             filing.file(
-                format!(
-                    "decision:{}:{}",
-                    detector_name(verdict.detector),
-                    verdict.scope
-                ),
+                format!("decision:{}:{scope}", detector_name(verdict.detector)),
                 Observation::Decision {
                     detector: verdict.detector,
-                    scope: verdict.scope.clone(),
+                    scope,
                 },
             )?;
         }
@@ -611,8 +676,6 @@ pub(super) fn observe(
             Decision::Inject(_) | Decision::Allow => {}
         }
     }
-    injects.extend(framed);
-    tx.commit()?;
     Ok(if !blocks.is_empty() {
         HookVerdict::Block(blocks.join("\n"))
     } else if !injects.is_empty() {

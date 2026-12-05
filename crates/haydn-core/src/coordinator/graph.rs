@@ -2116,17 +2116,9 @@ fn file_heartbeat(
 /// renewed to the window's resolution, never past what the events show.
 const HEARTBEAT_WINDOW_MS: u64 = 1_000;
 
-/// A hook event attributed to `agent` renews every lease the agent holds in
-/// the run: its fired nodes and its slots. Another agent's lease is never
-/// touched. Returns how many it renewed.
-pub(super) fn renew_for(
-    tx: &dyn Transaction,
-    run: &Run,
-    agent: &str,
-    via: &str,
-    repo: Option<&str>,
-    now: u64,
-) -> Result<usize> {
+/// The subjects (`node:ID`, `slot:TARGET`) whose lease `agent` holds in the
+/// run: its fired nodes and its slots.
+pub(super) fn held_by(run: &Run, agent: &str) -> Vec<String> {
     let mut subjects = Vec::new();
     for node in &run.graph {
         if let Progress::Fired {
@@ -2142,6 +2134,21 @@ pub(super) fn renew_for(
             subjects.push(slot_subject(&lock.target));
         }
     }
+    subjects
+}
+
+/// A hook event attributed to `agent` renews every lease the agent holds in
+/// the run: its fired nodes and its slots. Another agent's lease is never
+/// touched. Returns how many it renewed.
+pub(super) fn renew_for(
+    tx: &dyn Transaction,
+    run: &Run,
+    agent: &str,
+    via: &str,
+    repo: Option<&str>,
+    now: u64,
+) -> Result<usize> {
+    let subjects = held_by(run, agent);
     for subject in &subjects {
         file_heartbeat(tx, &run.id, subject, agent, via, repo, now)?;
     }

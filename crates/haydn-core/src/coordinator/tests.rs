@@ -3801,3 +3801,134 @@ mod egress_gate {
         assert_eq!(gate(&store, &edge, &clock, &bare), None);
     }
 }
+
+mod stop_holds {
+    use super::*;
+    use crate::coordinator::{HookEvent, HookVerdict, Observer, hook};
+
+    /// The host's stop in `session`, from `agent` when a delegated agent stops,
+    /// with the working tree `tree` (`None` when it cannot be read).
+    fn stop(
+        world: &World,
+        session: &str,
+        tree: Option<&'static str>,
+        agent: Option<&str>,
+    ) -> HookVerdict {
+        let working_tree = move |_: &Path| tree.map(str::to_owned);
+        let observer = Observer {
+            clock: &world.clock,
+            session: Some(session),
+            call: None,
+            working_tree: &working_tree,
+            shipped_skills: &|| None,
+            answers: false,
+            agent,
+            model: None,
+            runner: &Options,
+            store_path: None,
+            conflicts: &|_| Vec::new(),
+            transcript: &|| None,
+            reads: false,
+            egress: None,
+        };
+        let event = HookEvent::Stop {
+            active: false,
+            delegated: agent.is_some(),
+            reply: None,
+        };
+        hook(
+            &world.store,
+            &world.repositories,
+            &Options,
+            None,
+            Path::new(ROOT),
+            &event,
+            &observer,
+        )
+        .unwrap()
+    }
+
+    fn blocked(verdict: HookVerdict) -> String {
+        match verdict {
+            HookVerdict::Block(reason) => reason,
+            other => panic!("expected a hold, got {other:?}"),
+        }
+    }
+
+    fn released(verdict: HookVerdict) -> String {
+        match verdict {
+            HookVerdict::Release(said) => said,
+            other => panic!("expected a release, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_step_that_continue_reported_repeated_releases_the_stop_instead_of_holding_it() {
+        let world = World::with_policy(Backend::default(), &delivering_policy());
+        world.backend.running.set(true);
+        let (run, _) = world.approved_attempt();
+        // Before anything was tried the step is the agent's to take.
+        assert!(blocked(stop(&world, "before", Some("t1"), None)).contains(&run));
+        let report = continued(&world, &run, 8, Some(world.executor()));
+        assert_eq!(report["stop"]["reason"], "repeated");
+        assert_eq!(report["next_action"]["action"], "reconcile_attempt");
+        // Now it is not: nothing the agent runs moves it, and it is told so once.
+        let said = released(stop(&world, "after", Some("t1"), None));
+        assert!(said.contains("repeated") && said.contains(&run), "{said}");
+        assert!(!said.to_lowercase().contains("operator"), "{said}");
+        assert_eq!(stop(&world, "after", Some("t1"), None), HookVerdict::Allow);
+    }
+
+    #[test]
+    fn a_hold_blocks_once_and_releases_once_even_when_the_tree_cannot_be_read() {
+        let world = World::with_policy(Backend::default(), &delivering_policy());
+        world.backend.running.set(true);
+        world.approved_attempt();
+        for tree in [Some("t1"), None] {
+            let first = blocked(stop(&world, "s", tree, None));
+            assert!(first.contains("unmet delivery gates"), "{first}");
+            let again = released(stop(&world, "s", tree, None));
+            assert!(again.contains("unchanged since the last hold"), "{again}");
+            assert_eq!(stop(&world, "s", tree, None), HookVerdict::Allow);
+        }
+    }
+
+    #[test]
+    fn a_step_that_is_the_users_releases_the_stop_with_a_question_for_the_chat() {
+        let world = World::with_policy(Backend::default(), &delivering_policy());
+        let run = world.opened(Vec::new(), Vec::new());
+        let reserved = world.reserve(&run, "reserve", "unit");
+        assert!(matches!(reserved.disposition, Disposition::Reserved(_)));
+        assert_eq!(
+            status_of(&world, &run)["next_action"]["action"],
+            "await_approval"
+        );
+        let said = released(stop(&world, "s", Some("t1"), None));
+        assert!(said.contains("Ask the user in the chat"), "{said}");
+        assert!(said.contains("haydn approve"), "{said}");
+        assert!(!said.to_lowercase().contains("operator"), "{said}");
+        assert_eq!(stop(&world, "s", Some("t1"), None), HookVerdict::Allow);
+    }
+
+    #[test]
+    fn a_delegated_agent_is_never_held_by_the_runs_gates() {
+        let world = World::with_policy(Backend::default(), &delivering_policy());
+        world.backend.running.set(true);
+        world.approved_attempt();
+        assert!(matches!(
+            stop(&world, "s", Some("t1"), None),
+            HookVerdict::Block(_)
+        ));
+        for _ in 0..2 {
+            assert_eq!(
+                stop(&world, "s", Some("t1"), Some("reader")),
+                HookVerdict::Allow
+            );
+        }
+        // The caller's own hold was not spent by the agent's stop, and is still once.
+        assert!(matches!(
+            stop(&world, "s", Some("t1"), None),
+            HookVerdict::Release(_)
+        ));
+    }
+}

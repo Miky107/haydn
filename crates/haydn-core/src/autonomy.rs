@@ -190,7 +190,7 @@ pub fn unattended_stop(situation: &Situation, events: &[Event]) -> Verdict {
             detector: SELF,
             scope,
             decision: Decision::Release(format!(
-                "Haydn run {}: the run is unattended and criteria {} are not met, and the next step is the user's: {} ({}). The stop passes; say plainly that you are waiting for it.",
+                "Haydn run {}: the run is unattended and criteria {} are not met, and the next step is the user's: {} ({}). Ask the user in the chat for it if you have not, with the request the command files; the stop passes, so say plainly that you are waiting for the answer.",
                 run.id,
                 open.join(", "),
                 waiting.kind.as_str(),

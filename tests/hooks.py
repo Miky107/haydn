@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 import uuid
@@ -106,6 +107,79 @@ class HookTests(unittest.TestCase):
         self.assertEqual(decision, "hold")
         self.assertIn("verification unit (receipt_missing)", reason)
         self.assertIn("then run the `haydn` skill's `check VERIFIER`", reason)
+
+    def stop_reply(self, **fields):
+        """The host's reply to a stop in one session, as the JSON the hook printed."""
+        payload = {"cwd": str(self.fixture.repo), "stop_hook_active": False, "hook_event_name": "Stop",
+                   "session_id": "s-holds", **fields}
+        output = self.fixture.cli("hook", "stop", "--store", self.fixture.store,
+                                  payload=json.dumps(payload)).stdout
+        return json.loads(output) if output.strip() else {}
+
+    def subagent_stop(self, agent, **fields):
+        return self.stop_reply(hook_event_name="SubagentStop", agent_id=agent,
+                               last_assistant_message="Report.", **fields)
+
+    def test_a_hold_blocks_once_for_the_same_run_tree_and_next_action(self):
+        self.open(policy())
+        # With a commit the working tree can be read, and it moves with an edit.
+        self.fixture.git("update-ref", "HEAD", self.fixture.git("commit-tree", self.fixture.git("write-tree"), "-m", "c"))
+        first = self.stop_reply()
+        self.assertEqual(first["decision"], "block", first)
+        # The next turn stops with nothing changed: the same words are not said again as a block.
+        again = self.stop_reply()
+        self.assertNotIn("decision", again, again)
+        self.assertEqual(again["continue"], True)
+        self.assertIn("unchanged since the last hold", again["systemMessage"])
+        self.assertIn("`haydn", again["systemMessage"])
+        # Said once as a release, then silent.
+        self.assertEqual(self.stop_reply(), {"continue": True})
+        # A tree that moved is a new situation: held once more.
+        (self.fixture.repo / "src" / "lib.rs").write_text("fn moved() {}\n")
+        self.assertEqual(self.stop_reply()["decision"], "block")
+        self.assertNotIn("decision", self.stop_reply())
+
+    def test_a_next_action_that_is_the_users_releases_the_stop_with_a_question_for_the_chat(self):
+        self.open(policy())
+        reserved = self.submit("reserve", verifier="unit", subject=self.baseline)
+        self.assertEqual(reserved["disposition"], "reserved", reserved)
+        stop = self.stop_reply()
+        self.assertNotIn("decision", stop, stop)
+        self.assertEqual(stop["continue"], True)
+        # The user is asked a question in the chat; no command is left for them to run.
+        said = stop["systemMessage"]
+        self.assertIn("Ask the user in the chat", said)
+        self.assertIn("haydn approve", said)
+        self.assertNotIn("operator", said.lower())
+        self.assertEqual(self.stop_reply(), {"continue": True})
+
+    def graph(self, *argv):
+        return self.fixture.cli("graph", argv[0], "--store", self.fixture.store, "--run", self.run, *argv[1:])
+
+    def test_a_subagent_is_never_held_by_the_runs_gates(self):
+        self.open(policy())
+        self.assertEqual(self.stop_reply()["decision"], "block")
+        for _ in range(2):
+            reply = self.subagent_stop("reader")
+            self.assertEqual(reply, {"continue": True}, reply)
+        # The parent's own hold was not spent by the subagent.
+        self.assertNotIn("decision", self.stop_reply())
+
+    def test_a_subagent_is_held_once_for_the_node_it_holds_the_lease_for(self):
+        self.open(policy())
+        self.graph("add", "--kind", "research", "--estimate", "1", "--id", "n1", "look")
+        self.graph("fire", "n1", "--agent", "a1")
+        reader = self.subagent_stop("a2")
+        self.assertEqual(reader, {"continue": True}, reader)
+        held = self.subagent_stop("a1")
+        self.assertEqual(held["decision"], "block", held)
+        self.assertIn("n1", held["reason"])
+        self.assertIn("graph done n1 --agent a1", held["reason"])
+        self.assertNotIn("decision", self.subagent_stop("a1"))
+        # A node it finished is no obligation.
+        self.graph("fire", "n1", "--agent", "a1")
+        self.graph("fail", "n1", "gave up", "--agent", "a1")
+        self.assertEqual(self.subagent_stop("a1"), {"continue": True})
 
     def test_a_payload_without_cwd_reads_the_process_directory(self):
         self.open(policy())
@@ -631,6 +705,29 @@ class DetectorTests(unittest.TestCase):
         self.hook("post-tool-use", self.payload("PostToolUse", tool_name="Skill",
                                                 tool_input={"skill": "review"}))
         self.assertEqual(self.stop("I used haydn-build and haydn:review.")[0], "proceed")
+
+    def test_a_skill_named_again_is_not_held_again_whatever_the_tree(self):
+        self.commit()
+        self.edit("src/lib.rs")
+        reply = "I followed haydn:build."
+        self.assertEqual(self.stop(reply)[0], "hold")
+        (self.fixture.repo / "src" / "lib.rs").write_text("fn moved() {}\n")
+        self.assertEqual(self.stop(reply)[0], "proceed")
+        # Another skill is its own first mention, and the held one is not named again.
+        decision, reason = self.stop("I followed haydn:build and haydn:review.")
+        self.assertEqual(decision, "hold", reason)
+        self.assertIn("`haydn:review`", reason)
+        self.assertNotIn("`haydn:build`", reason)
+
+    def test_a_hold_is_once_when_the_working_tree_cannot_be_read(self):
+        bare = self.folder / "bare.git"
+        subprocess.run(["/usr/bin/git", "init", "-q", "--bare", bare], check=True)
+        # The session has done something the store knows of; the tree is what cannot be read.
+        self.hook("post-tool-use", self.payload("PostToolUse", tool_name="Skill", cwd=str(bare),
+                                                tool_input={"skill": "haydn:review"}))
+        reply = "I followed haydn:build."
+        self.assertEqual(self.stop(reply, cwd=str(bare))[0], "hold")
+        self.assertEqual(self.stop(reply, cwd=str(bare))[0], "proceed")
 
     def test_without_the_skills_flag_nothing_is_said_about_skills(self):
         self.commit()

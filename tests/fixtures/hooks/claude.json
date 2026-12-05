@@ -5,7 +5,7 @@
   {"name": "stop after a hold", "event": "stop", "expect": "proceed",
    "payload": {"session_id": "s1", "transcript_path": "/tmp/s1.jsonl", "cwd": "$REPO", "hook_event_name": "Stop",
                "permission_mode": "default", "stop_hook_active": true, "last_assistant_message": "Done."}},
-  {"name": "delegated agent stop", "event": "stop", "expect": "hold",
+  {"name": "delegated agent stop holding no lease", "event": "stop", "expect": "proceed",
    "payload": {"session_id": "s1", "transcript_path": "/tmp/s1.jsonl", "cwd": "$REPO/src", "hook_event_name": "SubagentStop",
                "stop_hook_active": false, "agent_id": "a1", "agent_type": "general-purpose",
                "agent_transcript_path": "/tmp/a1.jsonl", "last_assistant_message": "Done."}},

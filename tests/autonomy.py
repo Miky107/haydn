@@ -211,6 +211,7 @@ class StopTests(AutonomyCase):
         message = self.passed(stop)
         self.assertIsNotNone(message, stop)
         self.assertIn("the next step is the user's", message)
+        self.assertIn("Ask the user in the chat", message)
         self.assertIn("an approval", message)
         self.assertIn("ap-", message)
         # It says so once; the stop after it passes without repeating.
