@@ -896,14 +896,21 @@ exit "$failed"
                     time.sleep(0.01)
                 else:
                     self.fail("A coordinator did not claim launch")
-                # The launching process records its execution right after the
-                # claim, so the revision read a moment ago may be stale.
-                for _ in range(10):
-                    late = submit("arm_checkpoint", verifier="check")
-                    if late["disposition"] != "stale":
-                        break
+                # The launching process records its execution after the claim,
+                # once the tree is in the container, so a revision read a moment
+                # ago may be stale; each retry reads the current one.
+                def fresh(write):
+                    for _ in range(100):
+                        written = write()
+                        if written["disposition"] != "stale":
+                            return written
+                        time.sleep(0.05)
+                    return written
+
+                late = fresh(lambda: submit("arm_checkpoint", verifier="check"))
                 self.assertEqual(late["claimed_attempt_ids"], [attempt])
-                self.assertEqual(control(late["checkpoint_id"], "withdraw")["disposition"], "withdrawn")
+                self.assertEqual(
+                    fresh(lambda: control(late["checkpoint_id"], "withdraw"))["disposition"], "withdrawn")
                 self.assertEqual(control(first, "continue")["disposition"], "pending")
                 self.assertEqual(
                     {task.result()["disposition"] for task in pending},
