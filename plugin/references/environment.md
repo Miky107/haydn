@@ -22,7 +22,7 @@ tmp_mib = 512           # default 64, at most 4096
 work_mib = 4096         # a writable, executable /work; none by default
 ```
 
-4. Run the same `check` again: it takes the home's files as they are, as a proposal, and retires the attempt that had no runner. Nothing goes into the repository. The files bind other runs only after `revise-policy --adopt-home` adopts them.
+4. Run the same `check` again: it takes the home's files as they are, as a proposal, and retires the attempt that had no runner. Nothing goes into the repository. The files bind other runs only after `revise-policy --adopt-home` adopts them, which asks the user in the chat.
 
 ## How the run sees it
 
