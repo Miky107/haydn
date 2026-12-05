@@ -183,6 +183,12 @@ pub fn add(
     allowance: &Allowance,
 ) -> Result<Added> {
     let mut file = parse(existing, label)?;
+    // A note outlives the session and the operator's memory carries it to
+    // other projects: no secret is kept in it (ADR 0101).
+    let note = NewNote {
+        text: crate::redact::redact(&note.text).0,
+        ..note
+    };
     if note.text.trim().is_empty() {
         return Err("a note needs a text".into());
     }
@@ -1524,6 +1530,21 @@ text = "Prefer plain functions."
             (file.note.len(), file.manifest.map(|m| m.count)),
             (4, Some(4))
         );
+    }
+
+    #[test]
+    fn a_secret_in_a_note_is_never_written() {
+        let token = format!("{}{}", "ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6");
+        let added = add(
+            "",
+            NOTES,
+            note(&format!("deploy with {token}"), Kind::Trap, &[]),
+            stamped("tree"),
+            &room(),
+        )
+        .unwrap();
+        assert!(!added.written.contains(&token));
+        assert!(added.written.contains("[redacted:github_token]"));
     }
 
     #[test]
