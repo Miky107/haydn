@@ -10,6 +10,7 @@ skipped without one.
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unicodedata
@@ -78,6 +79,19 @@ class RunnerStreamTests(unittest.TestCase):
         receipt = self.run_verifier(tree)
         self.assertEqual(receipt.get("stdout", {}).get("text"), "2\n", receipt)
         self.assertEqual(receipt["exit_code"], 0, receipt)
+
+
+class OneOwnerTests(unittest.TestCase):
+    """The archive is the one way a tree reaches a container: the OCI adapter
+    has no second path that bind-mounts a directory the host materialized."""
+
+    def test_the_oci_adapter_mounts_a_tree_only_as_a_volume(self):
+        source = (Path(__file__).resolve().parent.parent
+                  / "crates/haydn-adapters-oci/src/lib.rs").read_text(encoding="utf-8")
+        production = source.split("#[cfg(test)]")[0]
+        mounts = re.findall(r"type=(\w+),[^\"]*target=/repo", production)
+        self.assertEqual(mounts, ["volume", "volume"], mounts)
+        self.assertNotIn("run_session", production)
 
 
 if __name__ == "__main__":

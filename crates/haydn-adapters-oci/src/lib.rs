@@ -1,7 +1,7 @@
 //! Execution adapter for a local, Docker-compatible OCI command-line client.
 //!
-//! [`OciCli`] owns the hardened container invocation shared by verifier attempts and
-//! analysis sessions. [`OciBackend`] implements the core [`ExecutionBackend`] port on top of it.
+//! [`OciCli`] owns the hardened container invocation of a verifier attempt, whose tree
+//! arrives as an archive unpacked into a volume, never as a host directory. [`OciBackend`] implements the core [`ExecutionBackend`] port on top of it.
 
 use haydn_adapters_system::pathfs;
 use std::collections::{BTreeSet, HashMap};
@@ -14,7 +14,7 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::{Deserialize, de::IgnoredAny};
 
 use haydn_adapters_system::process::{Capture, capture, capture_with_bytes};
 use haydn_core::Result;
@@ -41,28 +41,11 @@ const VOLUME_LABEL: &str = "org.haydn.volume";
 /// The longest unpacking a tree into its volume may take.
 const UNPACK_LIMIT: Duration = Duration::from_secs(120);
 
-/// Where the command finds its repository at `/repo`.
-#[derive(Clone, Copy)]
-enum Tree<'a> {
-    /// A directory on the host, bind-mounted read-only.
-    Directory(&'a Path),
-    /// A named volume the runtime filled from a tar archive of the tree.
-    Volume(&'a str),
-}
-
 #[derive(Debug)]
 pub struct OciCli {
     docker: PathBuf,
     socket: PathBuf,
     image: String,
-}
-
-/// The runtime the operator approves for an analysis session.
-#[derive(Serialize)]
-pub struct OciBinding<'a> {
-    executable: &'a Path,
-    socket: &'a Path,
-    image: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -203,65 +186,6 @@ impl OciCli {
         &self.image
     }
 
-    pub fn binding(&self) -> OciBinding<'_> {
-        OciBinding {
-            executable: &self.docker,
-            socket: &self.socket,
-            image: &self.image,
-        }
-    }
-
-    pub fn run_session<T>(
-        &self,
-        snapshot: &Path,
-        argv: &[String],
-        observe: impl FnOnce(Command) -> Result<T>,
-    ) -> Result<T> {
-        let attempt = uuid::Uuid::new_v4().to_string();
-        let command = self.isolated_command(
-            &["run", "--rm", "--interactive"],
-            &attempt,
-            Tree::Directory(snapshot),
-            None,
-            argv,
-            &Limits::DEFAULT,
-        )?;
-        observe(command).or_else(|error| {
-            self.remove_session(&attempt).map_err(|cleanup| {
-                format!(
-                    "{error}\nContainer cleanup for {attempt} could not be confirmed: {cleanup}"
-                )
-            })?;
-            Err(error)
-        })
-    }
-
-    fn remove_session(&self, attempt: &str) -> Result<()> {
-        let filter = format!("name=^/haydn-{attempt}$");
-        let listed = self.control(&[
-            "container",
-            "ls",
-            "--all",
-            "--quiet",
-            "--no-trunc",
-            "--filter",
-            &filter,
-        ])?;
-        check(&listed, "list analysis container")?;
-        let output = listed.stdout.text();
-        let id = output.trim();
-        if id.is_empty() {
-            return Ok(());
-        }
-        if !is_digest(id) {
-            return Err("Docker returned an invalid analysis container ID".into());
-        }
-        check(
-            &self.control(&["container", "rm", "--force", id])?,
-            "remove analysis container",
-        )
-    }
-
     /// The command-line flags that select this client again in a re-executed process.
     pub fn cli_args(&self) -> Vec<OsString> {
         vec![
@@ -278,7 +202,7 @@ impl OciCli {
         &self,
         operation: &[&str],
         attempt: &str,
-        tree: Tree<'_>,
+        volume: &str,
         input: Option<&Path>,
         argv: &[String],
         limits: &Limits,
@@ -295,20 +219,7 @@ impl OciCli {
         let volumes: Option<HashMap<String, IgnoredAny>> =
             serde_json::from_slice(&metadata.stdout.bytes)?;
         let covers = volume_covers(volumes.into_iter().flat_map(HashMap::into_keys))?;
-        let (mount, volume) = match tree {
-            Tree::Directory(snapshot) => {
-                let source = mount_source(snapshot, "snapshot")?;
-                pathfs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))?;
-                (
-                    format!("type=bind,source={source},target=/repo,readonly"),
-                    None,
-                )
-            }
-            Tree::Volume(name) => (
-                format!("type=volume,source={name},target=/repo,readonly"),
-                Some(format!("--label={VOLUME_LABEL}={name}")),
-            ),
-        };
+        let mount = format!("type=volume,source={volume},target=/repo,readonly");
         let input = input
             .map(|input| mount_source(input, "input"))
             .transpose()?;
@@ -346,8 +257,8 @@ impl OciCli {
         command
             .args(limit_flags(limits))
             .args(covers)
-            .args(["--name", &name, "--label", &label, "--mount", &mount]);
-        command.args(volume);
+            .args(["--name", &name, "--label", &label, "--mount", &mount])
+            .arg(format!("--label={VOLUME_LABEL}={volume}"));
         if let Some(input) = input {
             command.args([
                 "--mount",
@@ -453,14 +364,14 @@ impl OciBackend {
     fn create_with(
         &self,
         attempt: &str,
-        tree: Tree<'_>,
+        volume: &str,
         input: Option<&Path>,
         argv: &[String],
         limits: &Limits,
     ) -> Result<String> {
-        let command = self
-            .cli
-            .isolated_command(&["create"], attempt, tree, input, argv, limits)?;
+        let command =
+            self.cli
+                .isolated_command(&["create"], attempt, volume, input, argv, limits)?;
         let created = capture(command, Duration::from_secs(15), 4096, 8192)?;
         check(&created, "create")?;
         let id = created.stdout.text().trim().to_owned();
@@ -487,13 +398,16 @@ impl ExecutionBackend for OciBackend {
 
     fn create(
         &self,
-        attempt: &str,
-        snapshot: &Path,
-        input: Option<&Path>,
-        argv: &[String],
-        limits: &Limits,
+        _: &str,
+        _: &Path,
+        _: Option<&Path>,
+        _: &[String],
+        _: &Limits,
     ) -> Result<String> {
-        self.create_with(attempt, Tree::Directory(snapshot), input, argv, limits)
+        Err(
+            "a container runner takes the tree as an archive, never as a directory on the host"
+                .into(),
+        )
     }
 
     fn takes_tar(&self) -> bool {
@@ -509,7 +423,7 @@ impl ExecutionBackend for OciBackend {
         limits: &Limits,
     ) -> Result<String> {
         let volume = self.cli.volume_with(attempt, tree)?;
-        self.create_with(attempt, Tree::Volume(&volume), input, argv, limits)
+        self.create_with(attempt, &volume, input, argv, limits)
             .inspect_err(|_| {
                 let _ = self.cli.remove_volume(&volume);
             })
