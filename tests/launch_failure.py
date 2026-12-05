@@ -51,7 +51,10 @@ case "$3 $4" in
   [ -f "$d/gone" ] && { echo "Error response from daemon: No such container: x" >&2; exit 1; }
   label=$([ -f "$d/label" ] && cat "$d/label" || cat "$d/attempt")
   echo "{\"Id\":\"%(id)s\",\"Image\":\"%(image)s\",\"Config\":{\"Labels\":{\"org.haydn.attempt\":\"$label\"}},\"State\":$(cat "$d/state")}" ;;
-"container rm") [ -f "$d/gone" ] && { echo "Error response from daemon: No such container: x" >&2; exit 1; }; touch "$d/removed" ;;
+"container rm")
+  # Only the attempt's own container counts: the helper that unpacks the tree is removed at every launch.
+  case "$*" in *%(id)s*) ;; *) exit 0 ;; esac
+  [ -f "$d/gone" ] && { echo "Error response from daemon: No such container: x" >&2; exit 1; }; touch "$d/removed" ;;
 "container kill") touch "$d/killed" ;;
 esac
 """ % {"id": CONTAINER, "image": IMAGE}
