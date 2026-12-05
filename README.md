@@ -59,7 +59,7 @@ Every command prints one JSON document. A refusal is evidence, not an obstacle: 
 | `principle-*` | Principles | Apply one engineering principle when it can change a decision; the model loads them, the slash menu does not show them. |
 | `worker` | Internal | Give every Haydn role the operator rules and the return contract. |
 
-`plugin/skills.toml` lists every skill with its kind; `scripts/validate-packages.py` holds each to its budget and checks that every skill a document names exists ([ADR 0067](docs/adr/0067-routers-and-leaf-skills.md)). A team adds its own method as a project playbook that changes a bundled one (`haydn playbook show`), not as a new skill. Hosts that install all skills into one directory (OpenCode and `.agents/skills`) name them `haydn`, `haydn-plan`, `haydn-bugfix` and so on.
+`plugin/skills.toml` lists every skill with its kind; `scripts/validate-packages.py` fails when the skill listing passes its character budget, a reference nests another or a skill a document names is missing, and prints each skill's size, which grows only with a reason ([ADR 0067](docs/adr/0067-routers-and-leaf-skills.md), [ADR 0090](docs/adr/0090-brevity.md)). A team adds its own method as a project playbook that changes a bundled one (`haydn playbook show`), not as a new skill. Hosts that install all skills into one directory (OpenCode and `.agents/skills`) name them `haydn`, `haydn-plan`, `haydn-bugfix` and so on.
 
 ### Try asking
 
