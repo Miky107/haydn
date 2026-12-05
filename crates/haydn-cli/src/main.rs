@@ -4989,7 +4989,7 @@ fn automatic_runner(
         && let Err(error) = haydn_adapters_oci::container_client()
     {
         return Err(format!(
-            "this machine has no container engine ({error}). Do not write an environment for it: tell the user to start Docker or Podman, or to approve this check once as a host process with the `approve` command that `status` shows, which adds `--runtime process`"
+            "this machine has no container engine ({error}). Do not write an environment for it: ask the user in the chat to start Docker or Podman, or run the `approve` command that `status` shows, which adds `--runtime process` and asks the user in the chat to approve this check once as a host process"
         )
         .into());
     }

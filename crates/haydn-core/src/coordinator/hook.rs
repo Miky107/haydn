@@ -257,7 +257,7 @@ fn enforce(
         && !(store.exists() && active_run(store.read()?.as_ref(), cwd)?.is_some())
     {
         // A project's policy changes only as a proposal of a run, which the
-        // operator adopts (ADR 0071).
+        // user approves adopting (ADR 0071).
         return Ok(HookVerdict::Block(format!(
             "haydn: {} is a project's policy. An edit to it is a proposal for a run: `haydn start` first, then adopt it with `haydn revise-policy --adopt-home`, which the user confirms in the chat.",
             path.display()

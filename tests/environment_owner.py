@@ -96,6 +96,15 @@ class EnvironmentOwner(ContinuityCase):
         self.assertIn("differs", advice)
         self.assertIn(str(self.home), advice)
 
+    def test_the_shipped_text_adopts_through_the_chat_as_the_command_does(self):
+        """tests/hooks.py shows `revise-policy --adopt-home` asking in the chat; the prose must say so."""
+        for name in ("references/coordinator.md", "references/environment.md"):
+            text = (ROOT / "plugin" / name).read_text(encoding="utf-8")
+            adopting = [line for line in text.splitlines() if "--adopt-home" in line]
+            self.assertTrue(adopting, name)
+            for line in adopting:
+                self.assertIn("chat", line, f"{name}: {line}")
+
     def test_no_shipped_text_puts_the_environment_in_the_repository(self):
         """The no_runner message and the skill agree because neither names a repository path."""
         offenders = []

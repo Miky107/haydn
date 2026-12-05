@@ -1034,6 +1034,36 @@ class DetectorTests(unittest.TestCase):
         self.assertIn("Approved in chat", report)
         self.assertIn(request, report)
 
+    def test_a_changed_home_environment_is_adopted_into_the_pinned_run_by_a_chat_approval(self):
+        """The agent never hands the user a `revise-policy` to run: the command asks in the chat."""
+        self.chat_ready()
+        self.fixture.write_home("Containerfile", "FROM scratch\n")
+        request_id = str(uuid.uuid4())
+
+        def adopt():
+            revision = self.fixture.request(request("inspect", run_id=self.run))["revision"]
+            return self.fixture.cli(
+                "revise-policy", "--store", self.fixture.store, "--run", self.run,
+                "--revision", revision, "--request-id", request_id, "--policy-ref", "HEAD",
+                "--adopt-home", "--reason", "Adopt the environment the checks need", check=False)
+
+        approval, summary = self.asked(adopt())
+        self.assertIn("policy revision", summary.lower())
+        self.assertEqual(self.fixture.home().joinpath("Containerfile").read_text(), "FROM scratch\n")
+        committed = subprocess.run(
+            ["/usr/bin/git", "-C", self.fixture.home(), "ls-tree", "--name-only", "HEAD"],
+            capture_output=True, text=True, check=True).stdout.split()
+        self.assertNotIn("Containerfile", committed, "nothing is adopted before the user answers")
+        self.user_approves(approval, summary)
+        done = adopt()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["disposition"], "policy_revised")
+        committed = subprocess.run(
+            ["/usr/bin/git", "-C", self.fixture.home(), "ls-tree", "--name-only", "HEAD"],
+            capture_output=True, text=True, check=True).stdout.split()
+        self.assertIn("Containerfile", committed)
+        self.assertEqual(self.states(), ["used"])
+
     def test_an_approval_is_used_once(self):
         self.chat_ready()
         request, summary = self.asked(self.admit())
