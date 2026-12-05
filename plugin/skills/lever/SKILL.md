@@ -1,6 +1,6 @@
 ---
 name: lever
-description: Use when you would repeat a check by hand or no tool verifies a behavior. Build an instrument, register it as a verifier, qualify it with a fault.
+description: Use when you would repeat a check by hand or no tool verifies a behavior. Build an instrument, register it as a verifier, qualify it with a seeded fault.
 ---
 
 # Build the lever
