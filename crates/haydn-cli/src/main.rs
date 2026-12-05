@@ -2,6 +2,7 @@ mod hints;
 mod playbook;
 mod taste;
 
+use haydn_adapters_system::pathfs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -2464,7 +2465,7 @@ impl ReturnAttestation {
     /// The return's bytes, checked as strict JSON, and the attestation.
     fn read(self) -> Result<(Vec<u8>, Option<coordinator::ReviewerAttestation>)> {
         let bytes = match &self.file {
-            Some(path) => read_bounded(std::fs::File::open(path)?)?,
+            Some(path) => read_bounded(pathfs::open(path)?)?,
             None => read_input()?,
         };
         haydn_core::strict_json::validate(&bytes)?;
@@ -3367,9 +3368,7 @@ fn interrogate(action: InterrogateAction) -> Result<coordinator::Interrogated> {
             let tree = snapshot(&records, &run, subject)?;
             let request = request
                 .map(|path| -> Result<String> {
-                    Ok(String::from_utf8(read_bounded(std::fs::File::open(
-                        path,
-                    )?)?)?)
+                    Ok(String::from_utf8(read_bounded(pathfs::open(path)?)?)?)
                 })
                 .transpose()?;
             Ok(coordinator::prepare_interrogation(
@@ -3553,7 +3552,7 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
         let (local, path) = pair
             .split_once('=')
             .ok_or("give --probe-file as LOCAL=PATH")?;
-        let bytes = std::fs::read(local)?;
+        let bytes = pathfs::read(local)?;
         let checkout = coordinator::working_checkout(context, &run, &here)?;
         subject = git::variant_tree(&checkout, &subject, path, &bytes)?;
     }
@@ -3877,7 +3876,7 @@ fn qualify(
     let here = std::env::current_dir()?;
     let checkout = coordinator::working_checkout(context, run, &here)?;
     let reads = |patch: &Path| {
-        std::fs::read(patch)
+        pathfs::read(patch)
             .map_err(|error| format!("cannot read the patch {}: {error}", patch.display()))
     };
     // Each case: what it is, the tree it runs on and what its digest covers.
@@ -4905,7 +4904,7 @@ fn save_runner(setup: RunnerSetup, operator: &dyn Operator) -> Result<RunnerSave
             }
         }
     }
-    let text = match std::fs::read_to_string(&path) {
+    let text = match pathfs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error.into()),
@@ -5521,11 +5520,11 @@ fn run(cli: Cli) -> Result<()> {
             let report = match (proposed, emitted) {
                 (Some(file), _) => haydn_core::architecture::check_proposed(
                     levels,
-                    &serde_json::from_slice(&std::fs::read(file)?)?,
+                    &serde_json::from_slice(&pathfs::read(file)?)?,
                 ),
                 (None, Some(file)) => haydn_core::architecture::check_emitted(
                     levels,
-                    &serde_json::from_slice(&std::fs::read(file)?)?,
+                    &serde_json::from_slice(&pathfs::read(file)?)?,
                 ),
                 (None, None) => return Err("give --proposed FILE or --emitted FILE".into()),
             }?;
@@ -5555,7 +5554,7 @@ fn run(cli: Cli) -> Result<()> {
                     emit(&coordinator::prepare_cold_read(
                         context,
                         &run,
-                        &std::fs::read_to_string(&file)?,
+                        &pathfs::read_to_string(&file)?,
                         document(spec),
                         &file.canonicalize()?.to_string_lossy(),
                     )?)
@@ -5564,15 +5563,15 @@ fn run(cli: Cli) -> Result<()> {
                     emit(&coordinator::record_cold_read(
                         context,
                         &run,
-                        &std::fs::read_to_string(file)?,
-                        &serde_json::from_slice(&std::fs::read(returned)?)?,
+                        &pathfs::read_to_string(file)?,
+                        &serde_json::from_slice(&pathfs::read(returned)?)?,
                     )?)
                 }
                 ColdreadAction::Handoff { spec, file, .. } => {
                     let handoff = coordinator::cold_read_handoff(
                         context,
                         &run,
-                        &std::fs::read_to_string(file)?,
+                        &pathfs::read_to_string(file)?,
                         document(spec),
                     )?;
                     let ok = handoff.ok;
@@ -5584,7 +5583,7 @@ fn run(cli: Cli) -> Result<()> {
                 } => emit(&coordinator::rule_on_difference(
                     context,
                     &run,
-                    &std::fs::read_to_string(file)?,
+                    &pathfs::read_to_string(file)?,
                     difference,
                 )?),
             }
@@ -5629,7 +5628,7 @@ fn run(cli: Cli) -> Result<()> {
                 },
         } => {
             let text = match file {
-                Some(file) => std::fs::read_to_string(file)?,
+                Some(file) => pathfs::read_to_string(file)?,
                 None => std::io::read_to_string(std::io::stdin().take(1 << 20))?,
             };
             warn_glossary(&repo, &[&text]);
@@ -5738,7 +5737,7 @@ fn run(cli: Cli) -> Result<()> {
                 plugin_root,
             } => {
                 let bytes = match draft {
-                    Some(path) => read_bounded(std::fs::File::open(path)?)?,
+                    Some(path) => read_bounded(pathfs::open(path)?)?,
                     None => read_input()?,
                 };
                 haydn_core::strict_json::validate(&bytes)?;
@@ -5778,7 +5777,7 @@ fn run(cli: Cli) -> Result<()> {
                 draft,
             } => {
                 let bytes = match draft {
-                    Some(path) => read_bounded(std::fs::File::open(path)?)?,
+                    Some(path) => read_bounded(pathfs::open(path)?)?,
                     None => read_input()?,
                 };
                 haydn_core::strict_json::validate(&bytes)?;
@@ -5848,7 +5847,7 @@ fn run(cli: Cli) -> Result<()> {
             let Some(audit) = audit else {
                 return emit(&handoff);
             };
-            let bytes = std::fs::read(&audit)
+            let bytes = pathfs::read(&audit)
                 .map_err(|error| format!("cannot read the audit {}: {error}", audit.display()))?;
             haydn_core::strict_json::validate(&bytes)?;
             let audit: haydn_core::audit::SelfAudit = serde_json::from_slice(&bytes)?;
@@ -5932,7 +5931,7 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let repository = match (repository, all_repos) {
                 (_, true) => None,
-                (Some(path), false) => Some(std::fs::canonicalize(path)?),
+                (Some(path), false) => Some(pathfs::canonicalize(path)?),
                 (None, false) => git::Repository::open(Path::new("."))
                     .ok()
                     .map(|here| here.root().to_path_buf()),
@@ -5954,7 +5953,7 @@ fn run(cli: Cli) -> Result<()> {
         } => emit(&coordinator::list_runs(
             &run_store(store)?,
             &coordinator::RunFilter {
-                repository: repository.map(std::fs::canonicalize).transpose()?,
+                repository: repository.map(pathfs::canonicalize).transpose()?,
                 status,
                 subject,
             },
@@ -6019,7 +6018,7 @@ fn run(cli: Cli) -> Result<()> {
             let artifacts = FsArtifactStore::beside(store.path())?;
             let mut bytes = Vec::new();
             let limit = haydn_core::artifacts::LIMIT as u64;
-            std::fs::File::open(&input)?
+            pathfs::open(&input)?
                 .take(limit + 1)
                 .read_to_end(&mut bytes)?;
             let kept = coordinator::keep_input(
@@ -6045,7 +6044,7 @@ fn run(cli: Cli) -> Result<()> {
                 return Err("only a concrete input can be reduced".into());
             }
             let reduction = reduce_input(&store, store_path.as_deref(), &run, &kept, &bytes)?;
-            std::fs::write(&target, &reduction.best)?;
+            pathfs::write(&target, &reduction.best)?;
             emit(&serde_json::json!({
                 "schema_version": 1,
                 "original": kept,
@@ -6308,7 +6307,7 @@ fn run(cli: Cli) -> Result<()> {
                     let text = if file.as_os_str() == "-" {
                         read_input()?
                     } else {
-                        read_bounded(std::fs::File::open(&file)?)?
+                        read_bounded(pathfs::open(&file)?)?
                     };
                     let view = git::Repository::open(&repo)?;
                     let tree = view.tree(&policy_ref)?;
@@ -6779,13 +6778,13 @@ fn run(cli: Cli) -> Result<()> {
             let run = coordinator::latest_run(context, &std::env::current_dir()?, run)?;
             let (attempt, subject, printed) =
                 coordinator::printed_evidence(context, &run, attempt.as_deref())?;
-            std::fs::create_dir(&to)?;
+            pathfs::create_dir(&to)?;
             let mut files = Vec::new();
             for item in printed {
                 let entry = match item.bytes {
                     Ok(bytes) => {
                         let path = to.join(&item.name);
-                        std::fs::write(&path, &bytes)?;
+                        pathfs::write(&path, &bytes)?;
                         serde_json::json!({"name": item.name, "path": path, "bytes": bytes.len()})
                     }
                     Err(problem) => serde_json::json!({"name": item.name, "problem": problem}),
@@ -7130,7 +7129,7 @@ fn run(cli: Cli) -> Result<()> {
                 (Some(reference), _, _) => Selection::Commit(reference),
                 (None, Some(path), Some(base)) => Selection::Patch {
                     base,
-                    bytes: read_patch(std::fs::File::open(path)?)?,
+                    bytes: read_patch(pathfs::open(path)?)?,
                 },
                 _ if staged => Selection::Staged,
                 _ if working_tree => Selection::WorkingTree(include),
@@ -7414,7 +7413,7 @@ fn run(cli: Cli) -> Result<()> {
             let context = run_context(&records)?;
             let here = std::env::current_dir()?;
             let run = coordinator::current_run(context, &here, run)?;
-            let text = std::fs::read_to_string(&file)?;
+            let text = pathfs::read_to_string(&file)?;
             warn_glossary(&here, &[&text]);
             let view = git::GitRepositories.open(&here)?;
             let kind = if spec {
@@ -7782,7 +7781,7 @@ fn external(action: ExternalAction) -> Result<()> {
             change,
         } => {
             let body = match body_file {
-                Some(path) => read_bounded(std::fs::File::open(path)?)?,
+                Some(path) => read_bounded(pathfs::open(path)?)?,
                 None => read_bounded(io::stdin().lock())?,
             };
             let body = String::from_utf8(body).map_err(|_| "the body is not UTF-8")?;
@@ -7858,7 +7857,7 @@ fn external(action: ExternalAction) -> Result<()> {
             body_file,
             url,
         } => {
-            let body = read_bounded(std::fs::File::open(body_file)?)?;
+            let body = read_bounded(pathfs::open(body_file)?)?;
             let store = run_store(store)?;
             emit(&coordinator::record_publication(
                 run_context(&store)?,
@@ -7922,7 +7921,7 @@ fn receipt(action: ReceiptAction) -> Result<()> {
         } => {
             const LIMIT: u64 = 64 * 1024 * 1024;
             let mut bytes = Vec::new();
-            std::fs::File::open(&file)?
+            pathfs::open(&file)?
                 .take(LIMIT + 1)
                 .read_to_end(&mut bytes)?;
             if bytes.len() as u64 > LIMIT {
@@ -8027,7 +8026,7 @@ fn transfer(action: TransferAction) -> Result<()> {
         TransferAction::Import { store, from } => {
             const LIMIT: u64 = 64 * 1024 * 1024;
             let mut bytes = Vec::new();
-            std::fs::File::open(&from)?
+            pathfs::open(&from)?
                 .take(LIMIT + 1)
                 .read_to_end(&mut bytes)?;
             if bytes.len() as u64 > LIMIT {
@@ -8354,7 +8353,7 @@ fn shipped_skills() -> Option<Vec<String>> {
     let root = std::env::var_os("HAYDN_PLUGIN_ROOT")
         .or_else(|| std::env::var_os("CLAUDE_PLUGIN_ROOT"))
         .map(PathBuf::from)?;
-    let mut names: Vec<String> = std::fs::read_dir(root.join("skills"))
+    let mut names: Vec<String> = pathfs::read_dir(root.join("skills"))
         .ok()?
         .filter_map(std::result::Result::ok)
         .filter(|entry| entry.path().join("SKILL.md").is_file())
@@ -8378,7 +8377,7 @@ fn read_patch(reader: impl Read) -> Result<Vec<u8>> {
 fn read_bounded_file(path: &Path) -> Result<Vec<u8>> {
     let limit = haydn_core::artifacts::LIMIT;
     let mut input = Vec::new();
-    std::fs::File::open(path)
+    pathfs::open(path)
         .map_err(|error| format!("{}: {error}", path.display()))?
         .take(limit as u64 + 1)
         .read_to_end(&mut input)?;
@@ -8412,7 +8411,7 @@ fn role_digest(root: Option<&Path>, role: &str) -> Option<String> {
         .into_iter()
         .map(|name| root.join("agents").join(format!("{name}.md")))
         .find(|path| path.is_file())?;
-    let text = std::fs::read(&file).ok()?;
+    let text = pathfs::read(&file).ok()?;
     let mut files = vec![(format!("agents/{name}.md"), text.clone())];
     let words = String::from_utf8_lossy(&text);
     for skill in words.split("haydn:").skip(1) {
@@ -8421,7 +8420,7 @@ fn role_digest(root: Option<&Path>, role: &str) -> Option<String> {
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
             .collect();
         let path = root.join("skills").join(&skill).join("SKILL.md");
-        if let Ok(bytes) = std::fs::read(&path)
+        if let Ok(bytes) = pathfs::read(&path)
             && !files
                 .iter()
                 .any(|(held, _)| *held == format!("skills/{skill}"))
@@ -8435,7 +8434,7 @@ fn role_digest(root: Option<&Path>, role: &str) -> Option<String> {
 /// The tail of the session's transcript, for the delegation lint.
 fn read_transcript(path: Option<&Path>) -> Option<String> {
     const TAIL: u64 = 16 * 1024 * 1024;
-    let mut file = std::fs::File::open(path?).ok()?;
+    let mut file = pathfs::open(path?).ok()?;
     let length = file.metadata().ok()?.len();
     std::io::Seek::seek(&mut file, io::SeekFrom::Start(length.saturating_sub(TAIL))).ok()?;
     let mut bytes = Vec::new();

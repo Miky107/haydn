@@ -16,6 +16,7 @@ pub mod gitlab;
 pub mod grouping;
 pub mod host;
 pub mod load;
+pub mod pathfs;
 pub mod probes;
 pub mod process;
 pub mod signing;

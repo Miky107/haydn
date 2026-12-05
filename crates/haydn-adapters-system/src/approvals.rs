@@ -1,6 +1,7 @@
 //! A review state read from a JSON file, for reproducible tests. The real
 //! provider is in `github`.
 
+use crate::pathfs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,7 @@ const LIMIT: u64 = 1 << 20;
 impl ReviewFile {
     fn read(&self) -> Result<ProviderReview, String> {
         let mut text = String::new();
-        std::fs::File::open(&self.0)
+        pathfs::open(&self.0)
             .map_err(|error| error.to_string())?
             .take(LIMIT + 1)
             .read_to_string(&mut text)

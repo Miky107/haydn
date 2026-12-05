@@ -9,8 +9,8 @@
 //! `REF::home=COMMIT` pins one commit. All three write the composed tree into
 //! the project's object store; no file in the project's checkout is touched.
 
+use haydn_adapters_system::pathfs;
 use std::ffi::OsStr;
-use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -57,7 +57,7 @@ pub struct Home {
 /// The home another clone of this project made, whatever it called itself.
 fn sharing(repos: &Path, key: &ProjectKey) -> Option<PathBuf> {
     let suffix = format!("-{}", key.key);
-    let mut found: Vec<PathBuf> = fs::read_dir(repos)
+    let mut found: Vec<PathBuf> = pathfs::read_dir(repos)
         .ok()?
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.file_name().to_string_lossy().ends_with(&suffix))
@@ -89,7 +89,7 @@ impl Repository {
             let earlier = ProjectKey::derive(&[], true, &common);
             let earlier = repos.join(earlier.directory(&name));
             if earlier.is_dir() {
-                fs::rename(&earlier, &directory)?;
+                pathfs::rename(&earlier, &directory)?;
             }
         }
         Ok(Home {
@@ -103,7 +103,7 @@ impl Repository {
     pub(super) fn common_dir(&self) -> Result<PathBuf> {
         let common = git(&self.root, &["rev-parse", "--git-common-dir"], 64 * 1024)?;
         let common = String::from_utf8(common)?;
-        Ok(fs::canonicalize(
+        Ok(pathfs::canonicalize(
             self.root.join(common.trim_end_matches('\n')),
         )?)
     }
@@ -114,7 +114,7 @@ impl Repository {
         let cache = config::data_dir()?
             .join("keys")
             .join(home::directory_digest(common));
-        if let Ok(key) = fs::read_to_string(&cache) {
+        if let Ok(key) = pathfs::read_to_string(&cache) {
             let key = key.trim();
             // A rewritten history leaves the old root in the object store and
             // the cache; the key stands only while HEAD still descends from it.
@@ -151,7 +151,8 @@ impl Repository {
             // A home is a convenience; a data directory that cannot be written
             // costs only the time of walking again.
             if let Some(parent) = cache.parent() {
-                let _ = fs::create_dir_all(parent).and_then(|()| fs::write(&cache, &key.key));
+                let _ =
+                    pathfs::create_dir_all(parent).and_then(|()| pathfs::write(&cache, &key.key));
             }
         }
         Ok(key)
@@ -188,10 +189,10 @@ impl Repository {
             return Err(format!("{path} is not a file Haydn once read from a repository").into());
         }
         let file = self.root.join(path);
-        if fs::metadata(&file)?.len() > FILE_LIMIT as u64 {
+        if pathfs::metadata(&file)?.len() > FILE_LIMIT as u64 {
             return Err(format!("{path} is larger than 4 MiB").into());
         }
-        Ok(fs::read(file)?)
+        Ok(pathfs::read(file)?)
     }
 
     /// The tree `tree` carries in a snapshot: its own files, none of the
@@ -363,7 +364,7 @@ impl Home {
     pub fn ensure(&self) -> Result<()> {
         if !self.exists() {
             init_repository(&self.directory)?;
-            fs::write(self.directory.join(".gitignore"), "project.toml\n")?;
+            pathfs::write(self.directory.join(".gitignore"), "project.toml\n")?;
             commit_paths(
                 &self.directory,
                 &[".gitignore".to_owned()],
@@ -377,8 +378,8 @@ impl Home {
         };
         let text = toml::to_string(&project)?;
         let file = self.directory.join(home::PROJECT_FILE);
-        if fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
-            fs::write(file, text)?;
+        if pathfs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+            pathfs::write(file, text)?;
         }
         Ok(())
     }
@@ -536,16 +537,16 @@ impl Home {
         self.ensure()?;
         let file = self.directory.join(path);
         if let Some(parent) = file.parent() {
-            fs::create_dir_all(parent)?;
+            pathfs::create_dir_all(parent)?;
         }
-        fs::write(file, bytes)?;
+        pathfs::write(file, bytes)?;
         Ok(())
     }
 
     /// The text of one file of the home, when it exists.
     pub fn read(&self, path: &str) -> Result<Option<String>> {
         haydn_core::repository::validate_path(path)?;
-        match fs::read(self.directory.join(path)) {
+        match pathfs::read(self.directory.join(path)) {
             Ok(bytes) if bytes.len() <= FILE_LIMIT => Ok(Some(String::from_utf8(bytes)?)),
             Ok(_) => Err(format!("{path} is larger than 4 MiB").into()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -555,7 +556,7 @@ impl Home {
 }
 
 fn walk(base: &Path, relative: &str, files: &mut Vec<HomeFile>) -> Result<()> {
-    for entry in fs::read_dir(base.join(relative))? {
+    for entry in pathfs::read_dir(base.join(relative))? {
         let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
@@ -579,7 +580,7 @@ fn walk(base: &Path, relative: &str, files: &mut Vec<HomeFile>) -> Result<()> {
                 return Err(format!("{path} is larger than 4 MiB").into());
             }
             files.push(HomeFile {
-                bytes: fs::read(entry.path())?,
+                bytes: pathfs::read(entry.path())?,
                 executable: metadata.permissions().mode() & 0o111 != 0,
                 path,
             });
@@ -590,11 +591,7 @@ fn walk(base: &Path, relative: &str, files: &mut Vec<HomeFile>) -> Result<()> {
 
 /// Make `directory` a Git repository whose first branch is `main`.
 pub fn init_repository(directory: &Path) -> Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)?;
+    pathfs::create_private_dir(directory, true)?;
     git(directory, &["init", "-q"], 4096)?;
     git(
         directory,
@@ -630,7 +627,7 @@ fn stage(directory: &Path, paths: &[String], parent: Option<&str>) -> Result<Str
         haydn_core::repository::validate_path(path)?;
         let file = directory.join(path);
         if file.is_file() {
-            let bytes = fs::read(&file)?;
+            let bytes = pathfs::read(&file)?;
             if bytes.len() > FILE_LIMIT {
                 return Err(format!("{path} is larger than 4 MiB").into());
             }
@@ -643,7 +640,7 @@ fn stage(directory: &Path, paths: &[String], parent: Option<&str>) -> Result<Str
             )?;
             let blob = String::from_utf8(blob)?.trim().to_owned();
             validate_object(&blob)?;
-            let mode = if fs::metadata(&file)?.permissions().mode() & 0o111 != 0 {
+            let mode = if pathfs::metadata(&file)?.permissions().mode() & 0o111 != 0 {
                 "100755"
             } else {
                 "100644"
@@ -743,6 +740,7 @@ pub fn commit_paths(directory: &Path, paths: &[String], message: &str) -> Result
 mod tests {
     use super::*;
     use haydn_core::repository::RepositoryView;
+    use std::fs;
 
     fn write(directory: &Path, path: &str, text: &str) {
         let file = directory.join(path);

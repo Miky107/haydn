@@ -4,6 +4,7 @@
 //! Git and the scanner run as the user's own commands, with `git` and the
 //! scanner found on the path; nothing is installed or wrapped.
 
+use crate::pathfs;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -139,7 +140,7 @@ impl Edge for SystemEdge {
             git_ok(&root, &["rev-parse", "--is-shallow-repository"]).as_deref() == Some("true");
         let shallow_commits: Vec<String> = if shallow {
             let dir = git_ok(&root, &["rev-parse", "--absolute-git-dir"]).unwrap_or_default();
-            fs::read_to_string(Path::new(&dir).join("shallow"))
+            pathfs::read_to_string(Path::new(&dir).join("shallow"))
                 .map(|text| text.lines().map(str::to_owned).collect())
                 .unwrap_or_default()
         } else {
@@ -285,8 +286,8 @@ impl Edge for SystemEdge {
                     .path()
                     .join("config")
                     .join(Path::new(path).file_name().unwrap_or_default());
-                fs::create_dir_all(file.parent().unwrap_or(work.path()))?;
-                fs::write(&file, text)?;
+                pathfs::create_dir_all(file.parent().unwrap_or(work.path()))?;
+                pathfs::write(&file, text)?;
                 Some(file)
             }
             None => None,
@@ -294,8 +295,8 @@ impl Edge for SystemEdge {
         let seeded = work.path().join("seeded");
         for (path, text) in seeds.files() {
             let file = seeded.join(path);
-            fs::create_dir_all(file.parent().unwrap_or(&seeded))?;
-            fs::write(file, text)?;
+            pathfs::create_dir_all(file.parent().unwrap_or(&seeded))?;
+            pathfs::write(file, text)?;
         }
         let qualification = run(scanner, &seeded, config.as_deref(), &work.path().join("q"))?;
         if !seeds.caught(&qualification) {
@@ -309,7 +310,7 @@ impl Edge for SystemEdge {
             });
         }
         let tree = work.path().join("tree");
-        fs::create_dir_all(&tree)?;
+        pathfs::create_dir_all(&tree)?;
         let archive = Command::new("git")
             .arg("-C")
             .arg(&root)
@@ -347,7 +348,7 @@ impl Edge for SystemEdge {
             .iter()
             .filter_map(|path| {
                 let mut text = String::new();
-                fs::File::open(cwd.join(path))
+                pathfs::open(cwd.join(path))
                     .ok()?
                     .take(4 * 1024 * 1024)
                     .read_to_string(&mut text)
@@ -704,7 +705,7 @@ fn snapshot(
 /// and read its SARIF. The exit status is ignored: scanners exit non-zero
 /// when they find something.
 fn run(scanner: &Scanner, root: &Path, config: Option<&Path>, out: &Path) -> Result<Vec<Raw>> {
-    fs::create_dir_all(out)?;
+    pathfs::create_dir_all(out)?;
     let report = (scanner.sarif != "-").then(|| out.join(&scanner.sarif));
     let stdout = out.join("stdout");
     let fill = |word: &str| {
@@ -726,7 +727,7 @@ fn run(scanner: &Scanner, root: &Path, config: Option<&Path>, out: &Path) -> Res
         .args(words)
         .current_dir(root)
         .stdin(Stdio::null())
-        .stdout(fs::File::create(&stdout)?)
+        .stdout(pathfs::create(&stdout)?)
         .stderr(Stdio::null())
         .spawn()
         .map_err(|error| format!("cannot run {program}: {error}"))?;
@@ -746,7 +747,7 @@ fn run(scanner: &Scanner, root: &Path, config: Option<&Path>, out: &Path) -> Res
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let text = fs::read_to_string(report.as_deref().unwrap_or(&stdout))
+    let text = pathfs::read_to_string(report.as_deref().unwrap_or(&stdout))
         .map_err(|error| format!("{} wrote no SARIF report: {error}", scanner.name))?;
     let parsed = haydn_core::reports::sarif::parse(&text)?;
     let roots: Vec<String> = [root.to_path_buf(), root.canonicalize().unwrap_or_default()]
@@ -786,14 +787,10 @@ impl FileLedger {
     fn directory(&self) -> Result<()> {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&self.0)?;
+            pathfs::create_private_dir(&self.0, true)?;
         }
         #[cfg(not(unix))]
-        fs::create_dir_all(&self.0)?;
+        pathfs::create_dir_all(&self.0)?;
         Ok(())
     }
 
@@ -822,7 +819,7 @@ fn private() -> fs::OpenOptions {
 
 impl LedgerStore for FileLedger {
     fn segments(&self) -> Result<Vec<Segment>> {
-        let Ok(entries) = fs::read_dir(&self.0) else {
+        let Ok(entries) = pathfs::read_dir(&self.0) else {
             return Ok(Vec::new());
         };
         let mut found = Vec::new();
@@ -835,7 +832,7 @@ impl LedgerStore for FileLedger {
             else {
                 continue;
             };
-            let text = fs::read_to_string(entry.path())?;
+            let text = pathfs::read_to_string(entry.path())?;
             let mut lines = text.lines();
             let header: serde_json::Value =
                 serde_json::from_str(lines.next().unwrap_or_default()).unwrap_or_default();
@@ -856,14 +853,14 @@ impl LedgerStore for FileLedger {
         self.directory()?;
         let path = self.path(index);
         let mut text = String::new();
-        let mut file = match private().append(true).create_new(true).open(&path) {
+        let mut file = match pathfs::open_with(private().append(true).create_new(true), &path) {
             Ok(file) => {
                 text.push_str(&serde_json::json!({"segment": index, "prev": prev}).to_string());
                 text.push('\n');
                 file
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                private().append(true).open(&path)?
+                pathfs::open_with(private().append(true), &path)?
             }
             Err(error) => return Err(error.into()),
         };
@@ -875,12 +872,12 @@ impl LedgerStore for FileLedger {
     }
 
     fn remove(&self, index: u32) -> Result<()> {
-        fs::remove_file(self.path(index))?;
+        pathfs::remove_file(self.path(index))?;
         Ok(())
     }
 
     fn anchor(&self) -> Result<Option<Anchor>> {
-        match fs::read_to_string(self.anchor_path()) {
+        match pathfs::read_to_string(self.anchor_path()) {
             Ok(text) => serde_json::from_str(&text).map(Some).map_err(|error| {
                 format!("the ledger's anchor is not readable ({error}); it was edited").into()
             }),
@@ -893,23 +890,22 @@ impl LedgerStore for FileLedger {
         self.directory()?;
         let path = self.anchor_path();
         let temporary = path.with_extension("anchor.tmp");
-        let mut file = private()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&temporary)?;
+        let mut file = pathfs::open_with(
+            private().write(true).create(true).truncate(true),
+            &temporary,
+        )?;
         file.write_all(serde_json::to_string(anchor)?.as_bytes())?;
         file.sync_all()?;
-        fs::rename(&temporary, &path)?;
+        pathfs::rename(&temporary, &path)?;
         Ok(())
     }
 
     fn lock(&self) -> Result<Box<dyn std::any::Any>> {
         self.directory()?;
-        let file = private()
-            .create(true)
-            .append(true)
-            .open(self.0.join("ledger.lock"))?;
+        let file = pathfs::open_with(
+            private().create(true).append(true),
+            self.0.join("ledger.lock"),
+        )?;
         file.lock()?;
         Ok(Box::new(file))
     }

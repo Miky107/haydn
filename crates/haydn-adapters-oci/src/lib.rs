@@ -3,6 +3,7 @@
 //! [`OciCli`] owns the hardened container invocation shared by verifier attempts and
 //! analysis sessions. [`OciBackend`] implements the core [`ExecutionBackend`] port on top of it.
 
+use haydn_adapters_system::pathfs;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
@@ -210,7 +211,7 @@ impl OciCli {
             .map(|input| mount_source(input, "input"))
             .transpose()?;
         let (program, arguments) = argv.split_first().ok_or("empty verifier command")?;
-        fs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))?;
+        pathfs::set_permissions(snapshot, fs::Permissions::from_mode(0o755))?;
         let name = format!("haydn-{attempt}");
         let label = format!("org.haydn.attempt={attempt}");
         let mut command = self.command();
@@ -564,16 +565,16 @@ pub fn build_image(docker: &Path, socket: &Path, recipe: &Recipe) -> Result<Stri
     let context = tempfile::tempdir()?;
     // Kept apart from the context, so a repository file cannot replace it.
     let definition = tempfile::NamedTempFile::new()?;
-    fs::write(definition.path(), &recipe.dockerfile)?;
+    pathfs::write(definition.path(), &recipe.dockerfile)?;
     for file in &recipe.files {
         let target = context.path().join(&file.path);
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
+            pathfs::create_dir_all(parent)?;
         }
-        fs::write(&target, &file.bytes)?;
+        pathfs::write(&target, &file.bytes)?;
         // Build scripts keep the permission the tree records.
         let mode = if file.executable { 0o755 } else { 0o644 };
-        fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
+        pathfs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
     }
     let (client, socket_path) = local_paths(docker, socket)?;
     let search = build_path(docker, std::env::var_os("PATH"))?;
@@ -721,11 +722,12 @@ fn local_paths(docker: &Path, socket: &Path) -> Result<(PathBuf, PathBuf)> {
         )
         .into());
     }
-    let docker = fs::canonicalize(docker)
+    let docker = pathfs::canonicalize(docker)
         .map_err(|error| format!("--container-client {}: {error}", docker.display()))?;
-    let socket = fs::canonicalize(socket)
+    let socket = pathfs::canonicalize(socket)
         .map_err(|error| format!("--container-socket {}: {error}", socket.display()))?;
-    if !fs::metadata(&docker)?.is_file() || !fs::metadata(&socket)?.file_type().is_socket() {
+    if !pathfs::metadata(&docker)?.is_file() || !pathfs::metadata(&socket)?.file_type().is_socket()
+    {
         return Err("runner requires a local Docker executable and Unix socket".into());
     }
     Ok((docker, socket))

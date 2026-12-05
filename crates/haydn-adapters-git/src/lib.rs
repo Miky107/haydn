@@ -1,10 +1,9 @@
 //! Git adapter: tree primitives for the repository port, read through the `git` executable.
 
+use haydn_adapters_system::pathfs;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -31,6 +30,7 @@ pub mod home;
 pub mod memory;
 pub mod operator;
 mod playbook_home;
+mod snapshot;
 mod working;
 
 pub use playbook_home::PlaybookHomes;
@@ -51,11 +51,11 @@ pub struct GitRepositories;
 
 impl Repository {
     pub fn open(path: &Path) -> Result<Self> {
-        let path = fs::canonicalize(path)?;
+        let path = pathfs::canonicalize(path)?;
         let root = git(&path, &["rev-parse", "--show-toplevel"], 64 * 1024)?;
         let root = String::from_utf8(root)?;
         Ok(Self {
-            root: fs::canonicalize(root.trim_end_matches('\n'))?,
+            root: pathfs::canonicalize(root.trim_end_matches('\n'))?,
             project: true,
         })
     }
@@ -91,7 +91,7 @@ impl RepositoryProvider for GitRepositories {
         let mut rest = Vec::new();
         let mut head = path;
         loop {
-            if let Ok(found) = fs::canonicalize(head) {
+            if let Ok(found) = pathfs::canonicalize(head) {
                 return rest
                     .iter()
                     .rev()
@@ -118,20 +118,22 @@ impl RepositoryProvider for GitRepositories {
 /// without running Git. A layout this does not know, such as a reftable
 /// repository, answers `None`.
 fn locate(path: &Path) -> Option<Located> {
-    let path = fs::canonicalize(path).ok()?;
+    let path = pathfs::canonicalize(path).ok()?;
     let (root, dot) = path.ancestors().find_map(|directory| {
         let dot = directory.join(".git");
-        fs::symlink_metadata(&dot).ok().map(|_| (directory, dot))
+        pathfs::symlink_metadata(&dot)
+            .ok()
+            .map(|_| (directory, dot))
     })?;
     let git_dir = if dot.is_dir() {
         dot
     } else {
         // A linked worktree or a submodule: `.git` is a file naming its directory.
-        let text = fs::read_to_string(&dot).ok()?;
+        let text = pathfs::read_to_string(&dot).ok()?;
         let target = text.trim().strip_prefix("gitdir: ")?;
         root.join(target)
     };
-    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = pathfs::read_to_string(git_dir.join("HEAD")).ok()?;
     let head = head.trim();
     let branch = match head.strip_prefix("ref: ") {
         Some(reference) => {
@@ -164,7 +166,7 @@ impl RepositoryView for Repository {
         )
         .ok()?;
         let common =
-            fs::canonicalize(String::from_utf8(output).ok()?.trim_end_matches('\n')).ok()?;
+            pathfs::canonicalize(String::from_utf8(output).ok()?.trim_end_matches('\n')).ok()?;
         let digest = sha2::Sha256::digest(common.as_os_str().as_bytes());
         Some(format!(
             "p-{}",
@@ -546,6 +548,7 @@ impl RepositoryView for Repository {
     fn materialize(&self, tree: &str, target: &Path) -> Result<()> {
         let mut total = 0;
         let mut links = Vec::new();
+        let mut placed = snapshot::Placed::default();
         for entry in self.entries(tree)? {
             if entry.kind == EntryKind::Symlink {
                 links.push(entry);
@@ -559,19 +562,13 @@ impl RepositoryView for Repository {
             if total > SNAPSHOT_LIMIT {
                 return Err("snapshot exceeds 128 MiB".into());
             }
-            let destination = target.join(&entry.path);
-            fs::create_dir_all(destination.parent().ok_or("snapshot path has no parent")?)?;
             let mode = if entry.kind == EntryKind::Executable {
                 0o755
             } else {
                 0o644
             };
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(mode)
-                .open(destination)?
-                .write_all(&data)?;
+            placed.directories(target, &entry.path)?;
+            placed.file(target, &entry.path, mode, &data)?;
         }
         // Links come last, so no file above is written through one. Each keeps
         // the target Git records, as a checkout would; the verifier sees the
@@ -583,9 +580,8 @@ impl RepositoryView for Repository {
             if total > SNAPSHOT_LIMIT {
                 return Err("snapshot exceeds 128 MiB".into());
             }
-            let destination = target.join(&entry.path);
-            fs::create_dir_all(destination.parent().ok_or("snapshot path has no parent")?)?;
-            std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(&data), &destination)?;
+            placed.directories(target, &entry.path)?;
+            placed.link(target, &entry.path, std::ffi::OsStr::from_bytes(&data))?;
         }
         Ok(())
     }
@@ -650,7 +646,7 @@ impl RepositoryView for Repository {
             &["rev-parse", "--git-common-dir"],
             64 * 1024,
         )?)?;
-        let common_dir = fs::canonicalize(self.root.join(common))?;
+        let common_dir = pathfs::canonicalize(self.root.join(common))?;
         let symbolic = |reference: &str| -> Result<Option<String>> {
             git_unless(
                 &self.root,
@@ -918,7 +914,7 @@ impl RepositoryView for Repository {
         let scratch = tempfile::tempdir()?;
         let index = scratch.path().join("index");
         let written = scratch.path().join("objects");
-        fs::create_dir(&written)?;
+        pathfs::create_dir(&written)?;
         let environment = [
             ("GIT_INDEX_FILE", index.as_os_str()),
             ("GIT_OBJECT_DIRECTORY", written.as_os_str()),
@@ -1352,7 +1348,7 @@ pub fn create_bundle(directory: &Path, base: &str, head: &str) -> Result<Vec<u8>
         &["init", "--bare", "--quiet", bare_text],
         4096,
     )?;
-    fs::write(bare.join("objects/info/alternates"), format!("{objects}\n"))?;
+    pathfs::write(bare.join("objects/info/alternates"), format!("{objects}\n"))?;
     git(
         scratch.path(),
         &[
@@ -1382,7 +1378,7 @@ pub fn create_bundle(directory: &Path, base: &str, head: &str) -> Result<Vec<u8>
         4096,
     )
     .map_err(|error| format!("git could not bundle {range}: {error}"))?;
-    Ok(fs::read(out)?)
+    Ok(pathfs::read(out)?)
 }
 
 fn git_executable() -> &'static Path {
@@ -1502,6 +1498,7 @@ impl NulRecords for [u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn sh(root: &Path, args: &[&str]) {
         let status = Command::new("git")
@@ -1514,6 +1511,89 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?}");
+    }
+
+    /// A repository whose tree holds `names`, each a file with its own text,
+    /// written as raw bytes so no checkout normalizes them; the tree's ID.
+    fn tree_of(root: &Path, names: &[&str]) -> String {
+        use std::io::Write as _;
+        sh(root, &["init", "-q", "-b", "main"]);
+        let index = root.join(".git/scratch-index");
+        let git = |args: &[&str], input: &[u8]| {
+            let mut child = Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .env("GIT_INDEX_FILE", &index)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "git {args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let mut listing = Vec::new();
+        for name in names {
+            let blob = git(&["hash-object", "-w", "--stdin"], name.as_bytes());
+            writeln!(listing, "100644 {blob}\t{name}").unwrap();
+        }
+        git(&["update-index", "--add", "--index-info"], &listing);
+        git(&["write-tree"], b"")
+    }
+
+    #[test]
+    fn names_one_file_system_entry_cannot_hold_are_refused_naming_both() {
+        // PROD L643: `ETH Zürich.svg` as NFC and as NFD is two names in Git and one on APFS,
+        // and the launch failed with "File exists (os error 17)" and no path.
+        let (nfc, nfd) = ("ETH Z\u{fc}rich.svg", "ETH Zu\u{308}rich.svg");
+        for (names, reason) in [
+            ([nfc, nfd], "Unicode normalization"),
+            (["docs/Readme.md", "docs/README.md"], "letter case"),
+            (["Docs/a.md", "docs/b.md"], "letter case"),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(folder.path()).unwrap();
+            let tree = tree_of(&root, &names);
+            let target = tempfile::tempdir().unwrap();
+            match Repository::open(&root)
+                .unwrap()
+                .materialize(&tree, target.path())
+            {
+                // A file system that keeps both spellings holds both.
+                Ok(()) => {
+                    let found = walk(target.path());
+                    assert_eq!(found.len(), 2, "{names:?}: {found:?}");
+                }
+                Err(error) => {
+                    let text = error.to_string();
+                    for name in names {
+                        let leaf = name.rsplit('/').next().unwrap();
+                        assert!(
+                            text.contains(leaf),
+                            "{names:?}: the error names {leaf}: {text}"
+                        );
+                    }
+                    assert!(text.contains(reason), "{names:?}: {text}");
+                    assert!(text.contains("same file"), "{text}");
+                }
+            }
+        }
+    }
+
+    fn walk(directory: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(walk(&path));
+            } else {
+                found.push(path);
+            }
+        }
+        found
     }
 
     #[test]

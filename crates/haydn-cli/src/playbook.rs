@@ -7,6 +7,7 @@
 //! `.agents/playbooks/`, read from the pinned policy tree. Nothing here
 //! creates, edits or suggests writing a file of the repository.
 
+use haydn_adapters_system::pathfs;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -38,7 +39,7 @@ fn home_documents(
     label: &str,
     diagnostics: &mut Vec<String>,
 ) -> Vec<Document> {
-    let Ok(listing) = fs::read_dir(directory) else {
+    let Ok(listing) = pathfs::read_dir(directory) else {
         return Vec::new();
     };
     let mut names: Vec<PathBuf> = listing
@@ -54,7 +55,7 @@ fn home_documents(
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let shown = path.display().to_string();
-        let regular = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+        let regular = pathfs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
         if !regular {
             diagnostics.push(format!("{shown}: not a regular file, not read"));
             continue;
@@ -66,7 +67,7 @@ fn home_documents(
             ));
             break;
         }
-        match fs::read(&path) {
+        match pathfs::read(&path) {
             Ok(bytes) if bytes.len() > FILE_LIMIT => {
                 diagnostics.push(format!("{shown}: larger than {FILE_LIMIT} bytes, not read"));
             }
@@ -197,7 +198,7 @@ pub fn check(sources: &Sources, kind: Option<WorkKind>) -> CheckReport {
 /// The playbook a name means: its listed `file`, its path, or a name that
 /// only one playbook has.
 pub fn find<'a>(sources: &'a Sources, name: &str) -> Result<&'a Document> {
-    let canonical = fs::canonicalize(name).ok();
+    let canonical = pathfs::canonicalize(name).ok();
     let exact: Vec<&Document> = sources
         .documents
         .iter()
@@ -205,7 +206,7 @@ pub fn find<'a>(sources: &'a Sources, name: &str) -> Result<&'a Document> {
             document.file == name
                 || document.path == name
                 || canonical.as_ref().is_some_and(|path| {
-                    fs::canonicalize(&document.path).is_ok_and(|other| other == *path)
+                    pathfs::canonicalize(&document.path).is_ok_and(|other| other == *path)
                 })
         })
         .collect();
@@ -262,7 +263,7 @@ pub fn propose(
         return Err("--file names a Markdown file, with no directory".into());
     }
     let path = sources.homes.project.join(&name);
-    let existing = fs::read_to_string(&path).ok();
+    let existing = pathfs::read_to_string(&path).ok();
     let created = existing.is_none();
     let mut document = match existing {
         Some(text) => text,
@@ -304,13 +305,15 @@ pub fn propose(
         return Err(format!("the change does not apply: {}", problem.detail).into());
     }
     if let Some(directory) = path.parent() {
-        fs::create_dir_all(directory)?;
+        pathfs::create_dir_all(directory)?;
     }
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&path)?;
+    let mut file = pathfs::open_with(
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true),
+        &path,
+    )?;
     file.write_all(document.as_bytes())?;
     Ok(ProposeReport {
         schema_version: 1,

@@ -379,6 +379,7 @@ dependencies = [
 name = "haydn-adapters-sqlite"
 version = "0.7.0"
 dependencies = [
+ "haydn-adapters-system",
  "haydn-core",
  "rusqlite",
  "serde_json",

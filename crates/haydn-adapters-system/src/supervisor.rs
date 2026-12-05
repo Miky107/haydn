@@ -1,7 +1,7 @@
 //! Supervisor adapter: re-executes this binary as a detached `supervise` process.
 
+use crate::pathfs;
 use std::ffi::OsString;
-use std::fs;
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ impl Supervisor for ProcessSupervisor {
     fn spawn(&self, run_id: &str, attempt_id: &str, handoff: &str) -> Result<(), LaunchError> {
         let preparation = |error: io::Error| LaunchError::Preparation(error.to_string());
         let executable = std::env::current_exe().map_err(preparation)?;
-        let store = fs::canonicalize(&self.store).map_err(preparation)?;
+        let store = pathfs::canonicalize(&self.store).map_err(preparation)?;
         let mut child = Command::new(executable)
             .arg("supervise")
             .arg("--store")

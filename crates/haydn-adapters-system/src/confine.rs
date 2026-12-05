@@ -5,8 +5,8 @@
 //! `sandbox-exec` on macOS. Each control is applied when the platform allows it and recorded as
 //! not enforced, with the reason, when it does not.
 
+use crate::pathfs;
 use std::ffi::OsString;
-use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -242,7 +242,7 @@ fn exempt_from_process_limit() -> bool {
 
 /// `CAP_SYS_ADMIN` (21) or `CAP_SYS_RESOURCE` (24) in the effective set, or an unreadable set.
 fn holds_capability() -> bool {
-    let Ok(status) = fs::read_to_string("/proc/self/status") else {
+    let Ok(status) = pathfs::read_to_string("/proc/self/status") else {
         return true;
     };
     let Some(effective) = status
@@ -266,7 +266,7 @@ fn user_tasks() -> Option<u64> {
 
 fn linux_tasks(proc: &Path, uid: u32) -> Option<u64> {
     let mut total = 0;
-    for entry in fs::read_dir(proc).ok()?.flatten() {
+    for entry in pathfs::read_dir(proc).ok()?.flatten() {
         let numbered = entry
             .file_name()
             .to_str()
@@ -277,7 +277,8 @@ fn linux_tasks(proc: &Path, uid: u32) -> Option<u64> {
         if !numbered || metadata.uid() != uid {
             continue;
         }
-        total += fs::read_dir(entry.path().join("task")).map_or(1, |tasks| tasks.count() as u64);
+        total +=
+            pathfs::read_dir(entry.path().join("task")).map_or(1, |tasks| tasks.count() as u64);
     }
     (total > 0).then_some(total)
 }
@@ -285,6 +286,7 @@ fn linux_tasks(proc: &Path, uid: u32) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn kinds(plan: &Plan) -> Vec<ControlKind> {
         plan.enforcement

@@ -6,6 +6,7 @@
 //! keyed by project, and every path goes through [`directory`], so the home
 //! move (`haydn home`, task/haydn-home) changes one function.
 
+use haydn_adapters_system::pathfs;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
@@ -193,7 +194,7 @@ fn promoted_file() -> Result<PathBuf> {
 fn corpora() -> Result<Vec<(String, Vec<Entry>)>> {
     let repos = haydn_adapters_system::config::data_dir()?.join("repos");
     let mut projects = Vec::new();
-    if let Ok(listing) = std::fs::read_dir(&repos) {
+    if let Ok(listing) = pathfs::read_dir(&repos) {
         for project in listing.flatten() {
             let key = project.file_name().to_string_lossy().into_owned();
             if let Some(text) = read_text(&project.path().join("taste").join("corpus.toml"))? {
@@ -206,7 +207,7 @@ fn corpora() -> Result<Vec<(String, Vec<Entry>)>> {
 }
 
 fn read_text(file: &Path) -> Result<Option<String>> {
-    match std::fs::read_to_string(file) {
+    match pathfs::read_to_string(file) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
@@ -217,10 +218,10 @@ fn read_text(file: &Path) -> Result<Option<String>> {
 /// sees half a file.
 fn write_text(file: &Path, text: &str) -> Result<()> {
     let parent = file.parent().ok_or("a taste file has a directory")?;
-    std::fs::create_dir_all(parent)?;
+    pathfs::create_dir_all(parent)?;
     let temporary = parent.join(format!(".{}.tmp", std::process::id()));
-    std::fs::write(&temporary, text)?;
-    std::fs::rename(&temporary, file)?;
+    pathfs::write(&temporary, text)?;
+    pathfs::rename(&temporary, file)?;
     Ok(())
 }
 
@@ -542,7 +543,7 @@ pub(crate) fn taste(action: TasteAction) -> Result<()> {
             let input = if verdicts == "-" {
                 read_input()?
             } else {
-                std::fs::read(&verdicts)?
+                pathfs::read(&verdicts)?
             };
             haydn_core::strict_json::validate(&input)?;
             #[derive(serde::Deserialize)]

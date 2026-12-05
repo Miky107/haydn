@@ -1372,7 +1372,7 @@ fn submit(
                 ));
             }
             if let (Some(text), None) = (&description, &kind) {
-                return Ok(reject(&crate::kinds::kind_required(text)));
+                return Ok(reject(crate::kinds::kind_required(text)));
             }
             if kind == Some(crate::kinds::WorkKind::Oneliner) && description.is_none() {
                 return Ok(reject(

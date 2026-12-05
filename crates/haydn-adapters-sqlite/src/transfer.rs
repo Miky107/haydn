@@ -4,6 +4,7 @@
 //! serialized with every state change, including launch claims.
 
 use super::*;
+use haydn_adapters_system::pathfs;
 use haydn_core::coordinator::{request_run_id, transferable, validate_id};
 use haydn_core::transfer::{
     BUNDLE_FORMAT, Bundle, BundleContent, BundleEvent, BundleRequest, StoreIdentity,
@@ -18,7 +19,7 @@ pub fn identity(path: &Path) -> Result<StoreIdentity> {
     initialize(&mut connection)?;
     let (app, format) = markers(&connection)?;
     if app != APP_ID || format != FORMAT {
-        return Err(refusal(&classify(&connection, app, format)?, format).into());
+        return Err(refusal(&classify(&connection, app, format)?, format));
     }
     Ok(StoreIdentity {
         schema_version: TRANSFER_VERSION,
@@ -101,7 +102,7 @@ pub fn export(
     write_bundle(bundle_path, &serde_json::to_vec_pretty(&bundle)?)?;
     if let Err(error) = connection.execute_batch("COMMIT") {
         if recorded {
-            let _ = fs::remove_file(bundle_path);
+            let _ = pathfs::remove_file(bundle_path);
         }
         return Err(error.into());
     }
@@ -206,7 +207,7 @@ fn write_bundle(path: &Path, bytes: &[u8]) -> Result<()> {
     io::Write::write_all(&mut file, bytes)?;
     file.as_file().sync_all()?;
     file.persist_noclobber(path).map_err(|error| error.error)?;
-    File::open(parent)?.sync_all()?;
+    pathfs::open(parent)?.sync_all()?;
     Ok(())
 }
 
@@ -389,6 +390,8 @@ fn run_state(connection: &Connection, run: &str) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::DirBuilderExt;
 
     const FORMAT_1_STORE: &str = include_str!("../../../tests/fixtures/store-format-1.sql");
     /// Opened, with no attempt: free to move.

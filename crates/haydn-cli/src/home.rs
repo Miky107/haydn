@@ -1,6 +1,7 @@
 //! `haydn home`: where the project's policy, environment and notes live, and
 //! the notes commands that write there (ADR 0071).
 
+use haydn_adapters_system::pathfs;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
@@ -145,7 +146,7 @@ pub fn import(repo: &Path) -> Result<()> {
     let home = repository.home()?;
     let legacy = repository.legacy_files()?;
     let private = retired_private_notes(&repository)?;
-    let private = std::fs::read_to_string(&private).ok();
+    let private = pathfs::read_to_string(&private).ok();
     if legacy.is_empty() && private.is_none() {
         return emit(&serde_json::json!({
             "schema_version": 1,
@@ -199,7 +200,7 @@ pub fn import(repo: &Path) -> Result<()> {
     let mut recorded = Vec::new();
     for (path, target) in &copies {
         let bytes = repository.read_legacy(path)?;
-        match std::fs::read(home.directory.join(target)) {
+        match pathfs::read(home.directory.join(target)) {
             Ok(existing) if existing == bytes => {}
             Ok(_) => {
                 return Err(format!(

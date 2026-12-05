@@ -6,10 +6,9 @@
 //! and the observation says which controls were enforced. Its state lives in a directory beside
 //! the run store so any later invocation can observe it.
 
-use std::fs::{self, File};
+use crate::pathfs;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -93,7 +92,7 @@ impl ProcessBackend {
     fn executable(&self, program: &str, checkout: &Path) -> bool {
         use std::os::unix::fs::PermissionsExt;
         let runnable = |path: &Path| {
-            fs::metadata(path).is_ok_and(|metadata| {
+            pathfs::metadata(path).is_ok_and(|metadata| {
                 metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
             })
         };
@@ -120,7 +119,7 @@ impl ProcessBackend {
 }
 
 fn read_text(path: &Path) -> Result<Option<String>> {
-    match fs::read_to_string(path) {
+    match pathfs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
@@ -128,7 +127,7 @@ fn read_text(path: &Path) -> Result<Option<String>> {
 }
 
 fn bounded(path: &Path) -> Result<Output> {
-    let file = File::open(path)?;
+    let file = pathfs::open(path)?;
     let length = file.metadata()?.len();
     let mut bytes = Vec::new();
     file.take(LOG_LIMIT).read_to_end(&mut bytes)?;
@@ -140,7 +139,7 @@ fn bounded(path: &Path) -> Result<Output> {
 
 /// What `start` recorded; absent when the execution predates the record or it cannot be read.
 fn enforcement(directory: &Path) -> Option<Enforcement> {
-    serde_json::from_slice(&fs::read(directory.join("enforcement.json")).ok()?).ok()
+    serde_json::from_slice(&pathfs::read(directory.join("enforcement.json")).ok()?).ok()
 }
 
 fn kill_group(pid: &str) -> Result<()> {
@@ -201,7 +200,7 @@ fn cpu_ms(text: &str) -> Option<u64> {
 fn output_len(directory: &Path) -> u64 {
     ["stdout", "stderr"]
         .iter()
-        .filter_map(|name| fs::metadata(directory.join(name)).ok())
+        .filter_map(|name| pathfs::metadata(directory.join(name)).ok())
         .map(|metadata| metadata.len())
         .sum()
 }
@@ -243,42 +242,37 @@ impl ExecutionBackend for ProcessBackend {
             )
             .into());
         }
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.root)?;
+        pathfs::create_private_dir(&self.root, true)?;
         let id = uuid::Uuid::new_v4().hyphenated().to_string();
         let directory = self.root.join(&id);
-        fs::DirBuilder::new().mode(0o700).create(&directory)?;
+        pathfs::create_private_dir(&directory, false)?;
         for name in ["home", "tmp"] {
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .create(directory.join(name))?;
+            pathfs::create_private_dir(directory.join(name), false)?;
         }
-        fs::write(directory.join("attempt"), attempt)?;
-        fs::write(directory.join("snapshot"), snapshot.as_os_str().as_bytes())?;
+        pathfs::write(directory.join("attempt"), attempt)?;
+        pathfs::write(directory.join("snapshot"), snapshot.as_os_str().as_bytes())?;
         if let Some(input) = input {
-            fs::write(directory.join("input"), input.as_os_str().as_bytes())?;
+            pathfs::write(directory.join("input"), input.as_os_str().as_bytes())?;
         }
-        fs::write(directory.join("argv"), argv.join("\0"))?;
-        fs::write(directory.join("limits.json"), serde_json::to_vec(limits)?)?;
+        pathfs::write(directory.join("argv"), argv.join("\0"))?;
+        pathfs::write(directory.join("limits.json"), serde_json::to_vec(limits)?)?;
         Ok(id)
     }
 
     fn start(&self, id: &str) -> Result<()> {
         let directory = self.directory(id)?;
-        let argv = fs::read_to_string(directory.join("argv"))?;
-        let snapshot = PathBuf::from(std::ffi::OsStr::from_bytes(&fs::read(
+        let argv = pathfs::read_to_string(directory.join("argv"))?;
+        let snapshot = PathBuf::from(std::ffi::OsStr::from_bytes(&pathfs::read(
             directory.join("snapshot"),
         )?));
         // An execution created before limits were recorded gets the defaults.
-        let limits = match fs::read(directory.join("limits.json")) {
+        let limits = match pathfs::read(directory.join("limits.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Limits::DEFAULT,
             Err(error) => return Err(error.into()),
         };
         let plan = confine::plan(&limits, self.limit_of(&limits));
-        fs::write(
+        pathfs::write(
             directory.join("enforcement.json"),
             serde_json::to_vec(&plan.enforcement)?,
         )?;
@@ -303,26 +297,26 @@ impl ExecutionBackend for ProcessBackend {
             .env("LANG", "C")
             .current_dir(snapshot)
             .stdin(Stdio::null())
-            .stdout(File::create(directory.join("stdout"))?)
-            .stderr(File::create(directory.join("stderr"))?)
+            .stdout(pathfs::create(directory.join("stdout"))?)
+            .stderr(pathfs::create(directory.join("stderr"))?)
             .process_group(0);
-        if let Ok(input) = fs::read(directory.join("input")) {
+        if let Ok(input) = pathfs::read(directory.join("input")) {
             command.env("HAYDN_INPUT", std::ffi::OsStr::from_bytes(&input));
         }
         confine::limit_child(&mut command, plan.rlimits);
         let child = command.spawn()?;
-        fs::write(directory.join("pid"), child.id().to_string())?;
+        pathfs::write(directory.join("pid"), child.id().to_string())?;
         Ok(())
     }
 
     fn wait_for_deadline(&self, id: &str) -> Result<bool> {
         let directory = self.directory(id)?;
-        let deadline = match fs::read(directory.join("limits.json")) {
+        let deadline = match pathfs::read(directory.join("limits.json")) {
             Ok(bytes) => self.limit_of(&serde_json::from_slice(&bytes)?),
             Err(error) if error.kind() == io::ErrorKind::NotFound => self.deadline,
             Err(error) => return Err(error.into()),
         };
-        let policy = match fs::read(directory.join("limits.json")) {
+        let policy = match pathfs::read(directory.join("limits.json")) {
             Ok(bytes) => serde_json::from_slice::<Limits>(&bytes)?.hang_policy(),
             Err(_) => Limits::DEFAULT.hang_policy(),
         };
@@ -341,7 +335,7 @@ impl ExecutionBackend for ProcessBackend {
                 let cpu = pgid.and_then(group_cpu_ms).unwrap_or(0);
                 let now = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
                 if watch.sample(now, output_len(&directory), cpu) {
-                    fs::write(directory.join("hung"), "")?;
+                    pathfs::write(directory.join("hung"), "")?;
                     return Ok(true);
                 }
             }
@@ -367,9 +361,9 @@ impl ExecutionBackend for ProcessBackend {
         }
         kill_group(&pid)?;
         let killed = directory.join("exit.killed");
-        fs::write(&killed, "137")?;
+        pathfs::write(&killed, "137")?;
         // Keeps the status the command recorded if it ended first.
-        match fs::hard_link(&killed, directory.join("exit")) {
+        match pathfs::hard_link(&killed, directory.join("exit")) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error.into()),
             _ => Ok(()),
         }
@@ -404,7 +398,7 @@ impl ExecutionBackend for ProcessBackend {
     }
 
     fn remove(&self, id: &str) -> Result<()> {
-        match fs::remove_dir_all(self.directory(id)?) {
+        match pathfs::remove_dir_all(self.directory(id)?) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),
         }
@@ -439,6 +433,7 @@ impl RunnerOptions for ProcessRunnerOptions {
 mod tests {
     use super::*;
     use haydn_core::isolation::ControlKind;
+    use std::fs;
 
     fn run(backend: &ProcessBackend, snapshot: &Path, script: &str) -> Result<String> {
         run_under(backend, snapshot, script, &Limits::DEFAULT)

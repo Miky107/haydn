@@ -2,6 +2,7 @@
 //! from the host without a native call. A measurement records both at its
 //! start and end, so a set taken on a busy machine can be labelled.
 
+use crate::pathfs;
 use std::process::Command;
 use std::time::Duration;
 
@@ -28,7 +29,7 @@ pub fn sample() -> Result<Load> {
 }
 
 fn host_load() -> Result<u64> {
-    if let Ok(text) = std::fs::read_to_string("/proc/loadavg") {
+    if let Ok(text) = pathfs::read_to_string("/proc/loadavg") {
         return milli(text.split_whitespace().next().unwrap_or_default());
     }
     let mut command = Command::new("sysctl");

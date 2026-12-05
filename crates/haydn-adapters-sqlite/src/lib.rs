@@ -1,9 +1,10 @@
 //! The SQLite run store: the only crate that links rusqlite.
 
+use haydn_adapters_system::pathfs;
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1104,7 +1105,7 @@ pub fn backup(source: &Path, destination: &Path) -> Result<StoreBackup> {
         .parent()
         .ok_or("backup path requires a containing directory")?;
     private_directory(parent, true)?;
-    if fs::symlink_metadata(destination).is_ok() {
+    if pathfs::symlink_metadata(destination).is_ok() {
         return Err("backup path already exists".into());
     }
     let mut connection = open(source, Mode::Write)?;
@@ -1138,7 +1139,7 @@ pub fn backup(source: &Path, destination: &Path) -> Result<StoreBackup> {
     let snapshot = seal(copy.path(), source)?;
     copy.persist_noclobber(destination)
         .map_err(|error| error.error)?;
-    File::open(parent)?.sync_all()?;
+    pathfs::open(parent)?.sync_all()?;
     Ok(StoreBackup {
         schema_version: VERSION,
         backup: destination.display().to_string(),
@@ -1214,18 +1215,16 @@ fn open(path: &Path, mode: Mode) -> Result<Connection> {
     }
     private_directory(parent, mode == Mode::Create)?;
     if mode == Mode::Create && !path.exists() {
-        match OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(path)
-        {
+        match pathfs::open_with(
+            OpenOptions::new().create_new(true).write(true).mode(0o600),
+            path,
+        ) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
     }
-    let metadata = fs::symlink_metadata(path)?;
+    let metadata = pathfs::symlink_metadata(path)?;
     if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
         return Err("store requires a private regular file".into());
     }
@@ -1244,10 +1243,10 @@ fn open(path: &Path, mode: Mode) -> Result<Connection> {
 
 fn private_directory(path: &Path, create: bool) -> Result<()> {
     if create && !path.exists() {
-        DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+        pathfs::create_private_dir(path, true)?;
     }
-    if !fs::symlink_metadata(path)?.is_dir()
-        || fs::metadata(path)?.permissions().mode() & 0o077 != 0
+    if !pathfs::symlink_metadata(path)?.is_dir()
+        || pathfs::metadata(path)?.permissions().mode() & 0o077 != 0
     {
         return Err("store requires a private containing directory".into());
     }
@@ -1428,19 +1427,21 @@ fn lock_path(path: &Path) -> PathBuf {
 /// Take the maintenance lock, waiting for another maintenance owner. The
 /// operating system releases it when the owner exits.
 fn maintenance_lock(path: &Path) -> Result<File> {
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(lock_path(path))?;
+    let file = pathfs::open_with(
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600),
+        lock_path(path),
+    )?;
     file.lock()?;
     Ok(file)
 }
 
 /// Whether a live maintenance owner holds the lock.
 fn maintenance_held(path: &Path) -> Result<bool> {
-    let file = match File::open(lock_path(path)) {
+    let file = match pathfs::open(lock_path(path)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.into()),
@@ -1496,6 +1497,8 @@ impl History {
 mod tests {
     use super::*;
     use haydn_core::detect::Observation;
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::DirBuilderExt;
 
     const FORMAT_1_STORE: &str = include_str!("../../../tests/fixtures/store-format-1.sql");
     const RUN: &str = "9746617b-e80f-4c14-9cc5-5f646985707e";

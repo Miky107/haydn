@@ -4,6 +4,7 @@
 //! injection. Everything here lives in Haydn's state directory, never in a
 //! repository, and nothing here may break the agent.
 
+use haydn_adapters_system::pathfs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -15,15 +16,11 @@ use haydn_core::notes;
 use haydn_core::repository::RepositoryView;
 
 fn write(file: &Path, text: &str) -> Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
     let parent = file.parent().ok_or("memory file has no directory")?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)?;
+    pathfs::create_private_dir(parent, true)?;
     let temporary = file.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::File::create(&temporary)?.write_all(text.as_bytes())?;
-    std::fs::rename(&temporary, file)?;
+    pathfs::create(&temporary)?.write_all(text.as_bytes())?;
+    pathfs::rename(&temporary, file)?;
     Ok(())
 }
 

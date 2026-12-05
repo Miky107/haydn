@@ -1,5 +1,6 @@
 //! Snapshot staging adapter: temporary directories beside the run store.
 
+use crate::pathfs;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -30,7 +31,7 @@ impl TempDirStager {
 impl SnapshotStager for TempDirStager {
     fn allocate(&self) -> Result<Box<dyn Snapshot>> {
         let directory = TempDir::new_in(&self.parent)?;
-        let path = fs::canonicalize(directory.path())?;
+        let path = pathfs::canonicalize(directory.path())?;
         Ok(Box::new(StagedSnapshot {
             directory,
             path,
@@ -39,8 +40,8 @@ impl SnapshotStager for TempDirStager {
     }
 
     fn discard(&self, snapshot: &Path) {
-        let _ = fs::remove_file(input_beside(snapshot));
-        let _ = fs::remove_dir_all(snapshot);
+        let _ = pathfs::remove_file(input_beside(snapshot));
+        let _ = pathfs::remove_dir_all(snapshot);
     }
 }
 
@@ -64,11 +65,13 @@ impl Snapshot for StagedSnapshot {
 
     fn stage_input(&mut self, bytes: &[u8]) -> Result<PathBuf> {
         let path = input_beside(&self.path);
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o644)
-            .open(&path)?;
+        let mut file = pathfs::open_with(
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o644),
+            &path,
+        )?;
         self.input = Some(path.clone());
         // The runner reads it as an unprivileged user, whatever the umask.
         file.set_permissions(fs::Permissions::from_mode(0o644))?;
@@ -86,7 +89,7 @@ impl Snapshot for StagedSnapshot {
 impl Drop for StagedSnapshot {
     fn drop(&mut self) {
         if let Some(input) = &self.input {
-            let _ = fs::remove_file(input);
+            let _ = pathfs::remove_file(input);
         }
     }
 }

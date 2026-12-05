@@ -1,6 +1,6 @@
 //! Reads the operator's own config file, which lives outside every repository.
 
-use std::fs;
+use crate::pathfs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
@@ -69,7 +69,7 @@ pub fn load_default() -> Result<UserConfig> {
 /// Replace the config at `path` atomically, readable by its owner only.
 pub fn write(path: &Path, text: &str) -> Result<()> {
     let parent = path.parent().ok_or("config path has no directory")?;
-    fs::create_dir_all(parent)?;
+    pathfs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     file.write_all(text.as_bytes())?;
     file.as_file().sync_all()?;
@@ -88,7 +88,7 @@ pub fn home() -> Option<PathBuf> {
 /// empty config: nothing is signed and no key is trusted until the operator
 /// writes one.
 pub fn load(path: &Path) -> Result<UserConfig> {
-    match fs::read_to_string(path) {
+    match pathfs::read_to_string(path) {
         Ok(text) => {
             UserConfig::parse(&text).map_err(|error| format!("{}: {error}", path.display()).into())
         }
@@ -100,6 +100,7 @@ pub fn load(path: &Path) -> Result<UserConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn a_missing_file_is_the_empty_config() {

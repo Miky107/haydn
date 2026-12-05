@@ -1,8 +1,8 @@
 //! Artifact payloads as private files beside the run store, one per digest.
 
-use std::fs::{self, DirBuilder, File};
+use crate::pathfs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use tempfile::NamedTempFile;
@@ -44,14 +44,11 @@ impl FsArtifactStore {
 impl ArtifactStore for FsArtifactStore {
     fn put(&self, digest: &str, bytes: &[u8]) -> Result<()> {
         let (directory, file) = self.path(digest)?;
-        if fs::symlink_metadata(&file).is_ok_and(|metadata| metadata.is_file()) {
+        if pathfs::symlink_metadata(&file).is_ok_and(|metadata| metadata.is_file()) {
             return Ok(());
         }
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&directory)?;
-        if fs::metadata(&self.root)?.permissions().mode() & 0o077 != 0 {
+        pathfs::create_private_dir(&directory, true)?;
+        if pathfs::metadata(&self.root)?.permissions().mode() & 0o077 != 0 {
             return Err("artifact store requires a private directory".into());
         }
         let mut staged = NamedTempFile::new_in(&directory)?;
@@ -63,14 +60,14 @@ impl ArtifactStore for FsArtifactStore {
 
     fn get(&self, digest: &str, limit: usize) -> Result<Option<Vec<u8>>> {
         let (_, path) = self.path(digest)?;
-        match fs::symlink_metadata(&path) {
+        match pathfs::symlink_metadata(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
             Ok(metadata) if !metadata.is_file() => return Ok(None),
             Ok(_) => {}
         }
         let mut bytes = Vec::new();
-        File::open(&path)?
+        pathfs::open(&path)?
             .take(u64::try_from(limit)? + 1)
             .read_to_end(&mut bytes)?;
         Ok(Some(bytes))
@@ -78,7 +75,7 @@ impl ArtifactStore for FsArtifactStore {
 
     fn remove(&self, digest: &str) -> Result<()> {
         let (_, path) = self.path(digest)?;
-        match fs::remove_file(&path) {
+        match pathfs::remove_file(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             outcome => Ok(outcome?),
         }
@@ -89,6 +86,7 @@ impl ArtifactStore for FsArtifactStore {
 mod tests {
     use super::*;
     use haydn_core::artifacts::digest;
+    use std::fs;
 
     #[test]
     fn payloads_are_private_files_addressed_by_digest() -> Result<()> {

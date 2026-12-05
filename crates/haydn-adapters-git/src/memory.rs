@@ -3,6 +3,7 @@
 //! Haydn's own directories, never from a repository's files, and a log that
 //! cannot be read is an empty log.
 
+use haydn_adapters_system::pathfs;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -41,7 +42,7 @@ pub fn notes_text(view: &Repository) -> Result<Option<String>> {
 }
 
 pub fn read(file: &Path) -> String {
-    let Ok(opened) = std::fs::File::open(file) else {
+    let Ok(opened) = pathfs::open(file) else {
         return String::new();
     };
     let mut text = String::new();

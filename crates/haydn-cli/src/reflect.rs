@@ -5,7 +5,7 @@
 //! they need and writes the ones they plan, and writes nothing to the
 //! repository or to an installed plugin.
 
-use std::fs;
+use haydn_adapters_system::pathfs;
 use std::path::{Path, PathBuf};
 
 use clap::{Subcommand, ValueEnum};
@@ -143,7 +143,7 @@ pub fn run(scope: Scope<'_>, action: Option<Action>) -> Result<()> {
                 })?;
             let proposal = proposal
                 .map(|file| {
-                    fs::read_to_string(&file)
+                    pathfs::read_to_string(&file)
                         .map_err(|error| format!("{}: {error}", file.display()))
                 })
                 .transpose()?;
@@ -239,7 +239,7 @@ fn ledger_path(store: &SqliteRunStore, run: &str) -> Result<PathBuf> {
 }
 
 fn load(path: &Path, run: &str) -> Result<Ledger> {
-    match fs::read_to_string(path) {
+    match pathfs::read_to_string(path) {
         Ok(text) => {
             Ok(serde_json::from_str(&text)
                 .map_err(|error| format!("{}: {error}", path.display()))?)
@@ -256,7 +256,7 @@ fn save(path: &Path, ledger: &Ledger) -> Result<()> {
 fn write_atomically(path: &Path, content: &str) -> Result<()> {
     use std::io::Write as _;
     let directory = path.parent().ok_or("a file has a directory")?;
-    fs::create_dir_all(directory)?;
+    pathfs::create_dir_all(directory)?;
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     file.write_all(content.as_bytes())?;
     file.as_file().sync_all()?;

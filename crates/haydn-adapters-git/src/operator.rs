@@ -2,8 +2,8 @@
 //! projects' homes, which the operator can sync between devices with Git.
 //! Haydn commits there and never pushes (ADR 0071).
 
+use haydn_adapters_system::pathfs;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use haydn_adapters_system::config;
@@ -23,7 +23,7 @@ pub fn directory() -> Result<PathBuf> {
 }
 
 fn read(directory: &Path, name: &str) -> Result<Option<String>> {
-    match fs::read_to_string(directory.join(name)) {
+    match pathfs::read_to_string(directory.join(name)) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
@@ -65,9 +65,9 @@ pub fn store(memory: &Memory) -> Result<Option<String>> {
     let mut names = Vec::new();
     for (name, text) in changed {
         match text {
-            Some(text) => fs::write(directory.join(name), text)?,
+            Some(text) => pathfs::write(directory.join(name), text)?,
             None => {
-                let _ = fs::remove_file(directory.join(name));
+                let _ = pathfs::remove_file(directory.join(name));
             }
         }
         names.push((*name).to_owned());
@@ -78,7 +78,7 @@ pub fn store(memory: &Memory) -> Result<Option<String>> {
 /// Every project this device has a home for.
 fn observe() -> Result<Vec<Project>> {
     let repos = config::data_dir()?.join("repos");
-    let Ok(listing) = fs::read_dir(&repos) else {
+    let Ok(listing) = pathfs::read_dir(&repos) else {
         return Ok(Vec::new());
     };
     let mut projects = Vec::new();

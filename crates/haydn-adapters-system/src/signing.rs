@@ -7,7 +7,7 @@
 //! digest anyone holding the key can recompute; it proves the signing port
 //! end to end and protects nothing, so only tests use it.
 
-use std::fs::{self, File};
+use crate::pathfs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -46,7 +46,7 @@ impl Keygen {
     /// Run `command` with `stdin` as its input file, when there is one.
     fn run(&self, command: Command, stdin: Option<&Path>) -> Result<Capture> {
         let input = match stdin {
-            Some(path) => Stdio::from(File::open(path)?),
+            Some(path) => Stdio::from(pathfs::open(path)?),
             None => Stdio::null(),
         };
         let capture =
@@ -138,7 +138,7 @@ impl Signer for SshSigner {
     fn sign(&self, receipt_digest: &str) -> Result<String> {
         let scratch = tempfile::tempdir()?;
         let data = scratch.path().join("digest");
-        fs::write(&data, receipt_digest)?;
+        pathfs::write(&data, receipt_digest)?;
         let mut command = self.keygen.command();
         command
             .args(["-Y", "sign", "-n", NAMESPACE, "-f"])
@@ -194,7 +194,7 @@ impl SignerTrust for AllowedSigners {
     }
 
     fn check(&self, signature: &Signature, receipt_digest: &str) -> Result<Standing> {
-        File::open(&self.file).map_err(|error| {
+        pathfs::open(&self.file).map_err(|error| {
             format!(
                 "cannot read the allowed signers file {}: {error}",
                 self.file.display()
@@ -203,8 +203,8 @@ impl SignerTrust for AllowedSigners {
         let scratch = tempfile::tempdir()?;
         let data = scratch.path().join("digest");
         let signed = scratch.path().join("signature");
-        fs::write(&data, receipt_digest)?;
-        fs::write(&signed, &signature.value)?;
+        pathfs::write(&data, receipt_digest)?;
+        pathfs::write(&signed, &signature.value)?;
 
         // Is it a genuine signature over the digest, and by which key?
         let mut command = self.keygen.command();
@@ -309,6 +309,7 @@ impl SignerTrust for FakeSigner {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::{self, File};
     use std::process::Command;
 
     use tempfile::TempDir;

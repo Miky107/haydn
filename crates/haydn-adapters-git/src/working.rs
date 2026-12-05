@@ -2,6 +2,7 @@
 //! line-ending conversion and the core file-mode and symlink settings give Git's
 //! identities.
 
+use haydn_adapters_system::pathfs;
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -224,7 +225,7 @@ impl Settings {
             Located::Found(file, metadata) => (file, metadata),
         };
         if before.file_type().is_symlink() {
-            let Ok(target) = fs::read_link(&file) else {
+            let Ok(target) = pathfs::read_link(&file) else {
                 return Some(Unreadable);
             };
             let target = target.into_os_string().into_vec();
@@ -321,7 +322,7 @@ fn locate(root: &Path, path: &str) -> Located {
     let mut parts = path.split('/').peekable();
     while let Some(part) = parts.next() {
         current.push(part);
-        let metadata = match fs::symlink_metadata(&current) {
+        let metadata = match pathfs::symlink_metadata(&current) {
             Ok(metadata) => metadata,
             Err(error)
                 if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
@@ -344,7 +345,7 @@ fn locate(root: &Path, path: &str) -> Located {
 }
 
 fn unchanged(path: &Path, before: &fs::Metadata) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|after| {
+    pathfs::symlink_metadata(path).is_ok_and(|after| {
         after.ino() == before.ino()
             && after.len() == before.len()
             && after.mtime() == before.mtime()

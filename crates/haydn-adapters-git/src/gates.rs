@@ -8,7 +8,7 @@
 //! Before the home held them they lived in `gates/<repository>-<digest>/`
 //! beside the run store; the first read carries them over.
 
-use std::fs;
+use haydn_adapters_system::pathfs;
 use std::path::{Path, PathBuf};
 
 use haydn_core::Result;
@@ -87,7 +87,7 @@ impl Repository {
         let home = self.home()?;
         let mut moved = false;
         if policy.is_file() && home.read(POLICY_FILE)?.is_none() {
-            let text = fs::read_to_string(&policy)?;
+            let text = pathfs::read_to_string(&policy)?;
             let mut legacy: toml::Table =
                 toml::from_str(&text).map_err(|error| format!("{}: {error}", policy.display()))?;
             let old_rules = match legacy.remove("rules") {
@@ -116,7 +116,10 @@ impl Repository {
             moved = true;
         }
         if approvals.is_file() && home.read(APPROVALS_FILE)?.is_none() {
-            home.write(APPROVALS_FILE, fs::read_to_string(&approvals)?.as_bytes())?;
+            home.write(
+                APPROVALS_FILE,
+                pathfs::read_to_string(&approvals)?.as_bytes(),
+            )?;
             moved = true;
         }
         Ok(moved)

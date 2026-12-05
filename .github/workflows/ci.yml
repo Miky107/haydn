@@ -54,6 +54,6 @@ jobs:
             install usage_report report_gates gate_integrity performance skill_packages triggers host_shims work_kinds arena levers run_graph leases interrogate resume home research_prevent concise_output playbooks formal quality_taste babysit recall reflect autonomy effect_evals guard_corpus review_protocol enforce_not_prose operator_chat memory_lifecycle quality_extended egress planning state_hygiene misc_checks \
             git_count honest_checks artifacts attribution budgets continuation doctor experiments external_writes findings \
             generated handoff_trigger host_handoff pause policy_revisions preview receipts restrictions status task_revisions \
-            text_check worktree cli_hints trajectories; do
+            text_check worktree cli_hints trajectories fs_errors; do
             python3 "tests/$suite.py"
           done
