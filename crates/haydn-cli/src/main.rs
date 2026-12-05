@@ -614,7 +614,7 @@ enum Command {
         #[command(flatten)]
         runner: RunnerOptions,
     },
-    /// Authorize one exact reservation at an interactive local terminal.
+    /// Authorize one exact reservation, which the user confirms in the chat.
     Approve {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -4890,6 +4890,9 @@ enum SetupAction {
 
 #[derive(Args)]
 struct RunnerSetup {
+    /// The run store whose chat the user's approval is asked in.
+    #[arg(long)]
+    store: Option<PathBuf>,
     /// Apply the image and tools to this repository only.
     #[arg(long)]
     repo: Option<PathBuf>,
@@ -4919,7 +4922,7 @@ struct RunnerSaved {
 }
 
 fn setup_runner(setup: RunnerSetup) -> Result<RunnerSaved> {
-    let store = run_store(None)?;
+    let store = run_store(setup.store.clone())?;
     authorized(&store, clock()?, None, |operator| {
         save_runner(setup, operator)
     })

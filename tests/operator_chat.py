@@ -14,7 +14,9 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 import unittest
+import uuid
 
 from conformance import BINARY, Fixture, opening, request
 
@@ -316,6 +318,74 @@ class TransferTests(Chat):
         summary, _ = self.approve(
             lambda: self.haydn("transfer", "import", "--store", str(other), "--from", str(bundle)), other)
         self.assertIn("outlasts this run", summary)
+
+
+class HostProcessTests(Chat):
+    """A host process is approved in the chat, and so is the runner setting that finds its tools.
+
+    The verifier calls a program outside the scrubbed `PATH` a host process gets. Its first attempt
+    exits 127; the agent saves the program's directory with `setup runner --tool`, which the user
+    approves in the chat, and the next attempt, approved in the chat too, finds it.
+    """
+
+    def setUp(self):
+        super().setUp()
+        tools = self.directory / "tools"
+        tools.mkdir()
+        tool = tools / "repo-tool"
+        tool.write_text("#!/bin/sh\necho from-the-tool\n")
+        tool.chmod(0o755)
+        self.env = {**self.env, "PATH": f"{tools}:/usr/bin:/bin"}
+        self.tree = self.fixture.tree({
+            ".haydn.toml": (
+                "schema_version = 1\n"
+                '[[verifications]]\nid = "unit"\nstage = "verify"\n'
+                'argv = ["/bin/sh", "-c", "repo-tool"]\ncriterion = "CONTRIBUTING.md"\n'),
+            "CONTRIBUTING.md": "Verify with repo-tool.\n",
+        })
+        self.run_id = self.fixture.request(opening(self.tree))["run_id"]
+        self.host(self.fixture.store)
+
+    def attempt(self):
+        revision = self.fixture.request(request("inspect", run_id=self.run_id))["revision"]
+        reserved = self.fixture.request(request(
+            "submit", run_id=self.run_id, expected_revision=revision,
+            input={"kind": "reserve", "verifier": "unit", "subject": self.tree}))
+        self.assertEqual(reserved["disposition"], "reserved", reserved)
+        return reserved["attempt_id"]
+
+    def approve_process(self, attempt):
+        store = self.fixture.store
+        return self.approve(lambda: self.haydn(
+            "approve", "--store", str(store), "--run", self.run_id, "--attempt", attempt,
+            "--runtime", "process"), store)
+
+    def finished(self, attempt):
+        for _ in range(20):
+            self.haydn("continue", "--store", str(self.fixture.store), "--run", self.run_id,
+                       "--request-id", str(uuid.uuid4()), "--max-transitions", "5")
+            found = next(a for a in self.fixture.request(
+                request("inspect", run_id=self.run_id))["attempts"] if a["id"] == attempt)
+            if found["disposition"] == "finished":
+                return found["receipt"]
+            time.sleep(0.5)
+        self.fail("the attempt never finished")
+
+    def test_a_host_process_and_the_setting_that_finds_its_tool_are_approved_in_the_chat(self):
+        first = self.attempt()
+        summary, _ = self.approve_process(first)
+        self.assertIn("host process", summary)
+        receipt = self.finished(first)
+        self.assertEqual(receipt["exit_code"], 127, receipt)
+        # The agent remembers where the tool is; the user approves it in the chat.
+        summary, _ = self.approve(lambda: self.haydn(
+            "setup", "runner", "--store", str(self.fixture.store), "--tool", "repo-tool"), self.fixture.store)
+        self.assertIn("outlast this run", summary)
+        second = self.attempt()
+        self.approve_process(second)
+        receipt = self.finished(second)
+        self.assertEqual(receipt["outcome"], "command_succeeded", receipt)
+        self.assertIn("from-the-tool", json.dumps(receipt))
 
 
 if __name__ == "__main__":
