@@ -13,4 +13,6 @@ A claim about complexity, analyzer findings, tests or coverage cites the result 
 4. **Explain the number** (`haydn:principle-explain-the-number`): what limits it, that it measured the intended work, and what it does not cover. A lower complexity score where the decision moved into data or another owner is not a simplification.
 5. **Speed, latency, throughput or cost**: declare first with `scripts/haydn performance protocol --run RUN_UUID`: the measuring verifier, each side's `tuning`, and `changed_share_bp` when you can say it. Then `scripts/haydn performance run --run RUN_UUID --comparison ID` runs both trees alternately and records each set with its receipt and the machine's load. Profile apart from those runs, and record the limiter with `scripts/haydn performance limiter --run RUN_UUID --comparison ID`. Quote the `verdict` of `performance report` and nothing stronger: a number with no limiter is inconclusive (`haydn:performance`).
 
+Numbers compare only under one key (budget, environment, evaluator, model); `not comparable` is no evidence. `status` tiers each verifier: run the `quick` ones while iterating; delivery needs them all.
+
 Never state a number you did not observe on the tree you name.

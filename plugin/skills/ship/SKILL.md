@@ -5,7 +5,7 @@ description: Use when opening a pull request, fixing its CI, answering its threa
 
 # Take a change to ready for merge
 
-Done when the pull request is a draft or ready as the user wants, its required checks pass and every open thread has an answer. Merging stays the user's. `scripts/haydn` is in this skill's directory; [babysit](references/babysit.md) has the details.
+Done when the pull request is a draft or ready as the user wants, its required checks pass and every open thread has an answer. Merging stays the user's, and so does marking a draft ready. `scripts/haydn` is in this skill's directory; [babysit](references/babysit.md) has the details.
 
 1. **Verify first**: `check` the candidate and meet the criteria (`haydn:evaluate`); never push to find out whether it works.
 2. **Get the admission once.** Show the user `scripts/haydn publish admit` and wait. Then `git push -u origin BRANCH` and `gh pr create --draft` with why, what changed and `scripts/haydn report --full` (the concise form cuts long sections).

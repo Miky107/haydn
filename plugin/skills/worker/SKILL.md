@@ -1,6 +1,6 @@
 ---
 name: worker
-description: Load first in every Haydn subagent role. The bar, how to make choices, where facts come from, the operator rules and the return.
+description: Load first in every Haydn subagent role: its bar, choices, facts and return.
 user-invocable: false
 ---
 
