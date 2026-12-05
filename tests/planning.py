@@ -124,7 +124,7 @@ class MigrationTests(PlanningCase):
         self.graph("fire", node, "--agent", "a")
         self.cli("log", f"{node} finished", "--tag", f"done-{node}", "--store", self.fixture.store,
                  "--run", self.run)
-        self.assertEqual(self.graph("done", node)["state"], "done")
+        self.assertEqual(self.graph("done", node, "--agent", "a")["state"], "done")
 
     def test_contract_refuses_to_fire_with_a_migrate_open_and_fires_after(self):
         self.open_run()
