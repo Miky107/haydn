@@ -656,6 +656,14 @@ fn session_start(
             cwd,
         )?);
     } else {
+        // A run whose branch and checkout are gone is retired before the
+        // open runs are counted, and the agent hears of it here.
+        messages.extend(super::hygiene::retire_lost(
+            store,
+            repositories,
+            clock,
+            cwd,
+        )?);
         let active = active_run(store.read()?.as_ref(), cwd)?.filter(|run| run.hooks.enabled);
         if let Some(run) = active.as_ref().filter(|_| compacted) {
             let now = clock.now_ms();

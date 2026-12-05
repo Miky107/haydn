@@ -23,12 +23,19 @@ pub struct GitFacts {
     pub remote_branches: BTreeSet<String>,
     /// Checkouts that are worktrees of the repository and exist on disk.
     pub worktrees: BTreeSet<PathBuf>,
+    /// Branches a worktree has checked out, including one with no commit yet.
+    pub checked_out: BTreeSet<String>,
     /// The tree of every commit reachable from a ref; `None` when it was
     /// not read.
     pub trees: Option<BTreeSet<String>>,
 }
 
 impl GitFacts {
+    /// The branch exists on some ref, or a worktree is on it already.
+    pub fn holds(&self, name: &str) -> bool {
+        self.has_branch(name) || self.checked_out.contains(name)
+    }
+
     /// The branch exists locally or on a remote-tracking ref.
     pub fn has_branch(&self, name: &str) -> bool {
         self.branches.contains(name)
@@ -112,7 +119,7 @@ pub fn orphans(footprints: &[Footprint], git: &GitFacts) -> Orphans {
                 OrphanKind::RunBranch,
                 branch.clone(),
                 format!(
-                    "recreate branch {branch} to continue run {}, or {cancel}",
+                    "recreate branch {branch} to continue run {}; Haydn cancels the run by itself when the branch is gone from every ref",
                     run.run_id
                 ),
             );
@@ -245,6 +252,7 @@ mod tests {
             branches: branches.iter().map(|name| (*name).to_owned()).collect(),
             remote_branches: remote.iter().map(|name| (*name).to_owned()).collect(),
             worktrees: worktrees.iter().map(PathBuf::from).collect(),
+            checked_out: BTreeSet::new(),
             trees: None,
         }
     }
@@ -276,6 +284,15 @@ mod tests {
             kinds(&orphans(&[run], &git(&[], &["origin/task/b"], &[]))),
             [OrphanKind::RunBranch]
         );
+    }
+
+    #[test]
+    fn a_branch_with_no_commit_yet_is_held_by_the_worktree_that_is_on_it() {
+        let mut facts = git(&[], &[], &["/w/a"]);
+        assert!(!facts.holds("task/a"));
+        facts.checked_out.insert("task/a".to_owned());
+        assert!(facts.holds("task/a"));
+        assert!(!facts.has_branch("task/a"), "no ref names it yet");
     }
 
     #[test]

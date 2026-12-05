@@ -65,6 +65,9 @@ pub struct StatusReport {
     /// Confirmations that still approve later attempts (ADR 0056).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     standing_approvals: Vec<super::standing::StandingSummary>,
+    /// Why the run was cancelled, when it was; it takes no more work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cancelled: Option<super::hygiene::Cancelled>,
     /// The environment the checks ran in changed between two attempts: what
     /// ran before it was not run in this one, so its results do not compare.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -488,6 +491,7 @@ pub fn status(
         handoff: handoff_advice(records.as_ref(), &run, store)?,
         criteria: super::criteria::states(&run),
         standing_approvals: super::standing::summaries(&run),
+        cancelled: run.cancelled.clone(),
         environment_changed: environment_change(&run),
         last_continuation: super::continuation::continuations(records.as_ref(), run_id)?.pop(),
         verifiers: super::latency::tiers(records.as_ref(), &run)?,

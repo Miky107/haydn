@@ -752,6 +752,8 @@ impl RepositoryView for Repository {
         for line in String::from_utf8(listing)?.lines().chain(Some("")) {
             if let Some(found) = line.strip_prefix("worktree ") {
                 path = Some(PathBuf::from(found));
+            } else if let Some(branch) = line.strip_prefix("branch refs/heads/") {
+                facts.checked_out.insert(branch.to_owned());
             } else if line.is_empty() {
                 facts.worktrees.extend(path.take());
             } else if line == "prunable" || line.starts_with("prunable ") {

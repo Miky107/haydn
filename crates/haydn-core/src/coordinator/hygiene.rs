@@ -207,6 +207,78 @@ pub fn prune_runs(
     Ok(report(selected, true, cancelled))
 }
 
+/// Cancel this repository's runs whose branch no longer exists, locally and
+/// on every remote: no checkout can have it checked out, so nothing continues
+/// the run, and it must not stand among the open runs a session chooses
+/// between. Nothing is deleted and a cancelled run stays readable. The
+/// message is the agent's, said once because the run is not open afterwards.
+pub(super) fn retire_lost(
+    store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
+    clock: &dyn Clock,
+    cwd: &Path,
+) -> Result<Option<String>> {
+    if !store.exists() {
+        return Ok(None);
+    }
+    let Ok(view) = repositories.open(cwd) else {
+        return Ok(None);
+    };
+    let Ok(git) = view.facts(false) else {
+        return Ok(None);
+    };
+    let lost: Vec<(String, String)> = footprints(store.read()?.as_ref(), view.as_ref())?
+        .into_iter()
+        .filter_map(|footprint| {
+            let branch = footprint.branch?;
+            (!git.holds(&branch)).then_some((footprint.run_id, branch))
+        })
+        .collect();
+    if lost.is_empty() {
+        return Ok(None);
+    }
+    let tx = store.begin()?;
+    let mut cancelled = Vec::new();
+    for (id, branch) in lost {
+        let Some(mut run) = load_run(tx.as_ref(), &id)? else {
+            continue;
+        };
+        if run.cancelled.is_some() {
+            continue;
+        }
+        run.cancelled = Some(Cancelled {
+            reason: format!("its branch {branch} no longer exists"),
+            at_ms: clock.now_ms(),
+        });
+        record_run(tx.as_ref(), clock, &mut run, CANCELLED_EVENT)?;
+        cancelled.push(format!("{id} ({branch})"));
+    }
+    tx.commit()?;
+    if cancelled.is_empty() {
+        return Ok(None);
+    }
+    let more = cancelled.len().saturating_sub(LISTED);
+    let rest = if more == 0 {
+        String::new()
+    } else {
+        format!(", and {more} more")
+    };
+    Ok(Some(format!(
+        "Haydn cancelled {} run{} whose branch no longer exists: {}{rest}. Nothing was deleted and each stays readable. Work that continues needs a new run: `start` on its branch.",
+        cancelled.len(),
+        if cancelled.len() == 1 { "" } else { "s" },
+        cancelled
+            .iter()
+            .take(LISTED)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", "),
+    )))
+}
+
+/// The most runs one message names.
+const LISTED: usize = 5;
+
 /// The topic `stale_note` files so a session hears it once.
 const BRIEF: &str = "stale-runs";
 

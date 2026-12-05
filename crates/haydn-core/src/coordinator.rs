@@ -161,6 +161,12 @@ pub use honest_gate::{
 };
 pub use hook::{HookEvent, HookVerdict, bound_request, hook, unreadable_hooks};
 pub use hygiene::{PruneReport, footprints, prune_runs};
+
+/// Cancel the runs of `cwd`'s repository whose branch no longer exists, and
+/// say so to the agent. Nothing is deleted; `None` when there was none.
+pub fn retire_lost_branches(context: RunContext<'_>, cwd: &Path) -> Result<Option<String>> {
+    hygiene::retire_lost(context.store, context.repositories, context.clock, cwd)
+}
 pub use interrogation::{
     Claim, Interrogated, Judgment, PlanItem, Replay, Stage, Submission, drop_claim,
     interrogation_status, judge_packet, prepare_interrogation, record_submission, record_verdicts,

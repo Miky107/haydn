@@ -6327,6 +6327,9 @@ fn run(cli: Cli) -> Result<()> {
             let records = run_store(store.clone())?;
             let context = run_context(&records)?;
             let here = std::env::current_dir()?;
+            if let Some(retired) = coordinator::retire_lost_branches(context, &here)? {
+                eprintln!("haydn: {retired}");
+            }
             let run = coordinator::latest_run(context, &here, run)?;
             let enforcement =
                 coordinator::enforcement(context, &run, enforce::skew_ms(records.path()))?;

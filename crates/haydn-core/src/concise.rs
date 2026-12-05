@@ -147,6 +147,7 @@ pub const SPECS: &[Spec] = &[
             "enforcement.advice",
             "git_pre_push",
             "environment_changed",
+            "cancelled",
             "next_action",
         ],
     },
