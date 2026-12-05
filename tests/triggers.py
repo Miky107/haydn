@@ -4,6 +4,8 @@ evals/triggers.json covers every skill the model can load."""
 import importlib.util
 import json
 from pathlib import Path
+import shutil
+import tempfile
 import tomllib
 import unittest
 
@@ -75,6 +77,52 @@ class SummaryTests(unittest.TestCase):
         runs = [True] * 8 + [False] * 2
         report = triggers.summarize([("x", "should", "q", runs), ("x", "should_not", "n", [True] + [False] * 9)])
         self.assertTrue(report["x"]["pass"])
+
+
+class FamilyTests(unittest.TestCase):
+    def package(self, router_text):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        for name in ("build", "bugfix", "ship", "how"):
+            (root / "skills" / name).mkdir(parents=True)
+            (root / "skills" / name / "SKILL.md").write_text("x")
+        (root / "skills/build/SKILL.md").write_text(router_text)
+        return root
+
+    def test_a_router_family_is_the_skills_its_packaged_text_names(self):
+        package = self.package("Use `haydn:bugfix`, `haydn:ship` and `haydn:ghost`; `haydn-how` too.")
+        self.assertEqual(triggers.family("build", package), {"build", "bugfix", "ship", "how"})
+
+    def test_a_leaf_family_is_itself(self):
+        package = self.package("`haydn:bugfix`")
+        self.assertEqual(triggers.family("how", package), {"how"})
+
+    def test_a_router_query_passes_on_any_family_member_and_a_leaf_needs_its_own(self):
+        members = {"build", "bugfix"}
+        self.assertTrue(triggers.triggered(["haydn:bugfix"], "build", members))
+        self.assertFalse(triggers.triggered(["haydn:how"], "build", members))
+        self.assertFalse(triggers.triggered(["haydn:bugfix"], "build"))
+
+    def test_the_real_build_router_names_its_playbooks(self):
+        members = triggers.family("build", ROOT / "plugin")
+        self.assertLessEqual({"build", "bugfix", "feature", "refactor", "ship"}, members)
+
+
+class MissRecordTests(unittest.TestCase):
+    def test_a_miss_names_what_the_wrong_runs_loaded(self):
+        report = triggers.summarize([
+            ("review", "should", "audit this PR", [True, False, False],
+             [["haydn:review"], ["code-review"], []]),
+            ("review", "should_not", "plan a trip", [True, False],
+             [["haydn:review", "haydn:how"], []]),
+        ])
+        should, should_not = report["review"]["misses"]
+        self.assertEqual(should["loaded"], {"(none)": 1, "code-review": 1})
+        self.assertEqual(should_not["loaded"], {"haydn:how": 1, "haydn:review": 1})
+
+    def test_without_loaded_skills_a_miss_is_unchanged(self):
+        report = triggers.summarize([("x", "should", "q", [False])])
+        self.assertNotIn("loaded", report["x"]["misses"][0])
 
 
 class CommandTests(unittest.TestCase):

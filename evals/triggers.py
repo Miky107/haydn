@@ -13,6 +13,12 @@ MAX_TOOLS tool calls; the session is stopped there, so a run costs one or two
 model turns. A skill passes at a trigger rate of at least 80 % on its should
 queries and at most 10 % on its should-not queries.
 
+A router's should query also passes when the session loads any skill the
+router's packaged SKILL.md names (its family), since a router sends a request
+to its playbook; a leaf's should query needs that exact leaf, and every
+should-not query is exact. Each miss lists the skills the wrong runs loaded
+instead, so a built-in such as code-review shows up as a competitor.
+
 --real-env keeps the user's own settings and plugins, so the skill competes
 with everything else the user has installed, as in a real session; the
 installed Haydn plugin is disabled so that only the packaged one answers.
@@ -25,9 +31,11 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = ROOT / "dist/claude/haydn"
@@ -71,21 +79,47 @@ def skill_name(called):
     return name if plugin == PLUGIN else None
 
 
-def triggered(called, skill):
-    return any(skill_name(item) == skill for item in called)
+def family(skill, package):
+    """The skills whose loading answers a should query for `skill`: the skill
+    itself and, for a router, every skill its packaged SKILL.md names as
+    `haydn:NAME` (or `haydn-NAME` on a flat host)."""
+    names = {skill}
+    manifest = tomllib.loads((ROOT / "plugin/skills.toml").read_text())["skills"]
+    if manifest.get(skill, {}).get("type") != "router":
+        return names
+    text = (package / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+    for name in re.findall(rf"{PLUGIN}[:-]([a-z][a-z0-9-]*)", text):
+        if (package / "skills" / name / "SKILL.md").is_file():
+            names.add(name)
+    return names
+
+
+def triggered(called, skill, accepted=None):
+    accepted = accepted or {skill}
+    return any(skill_name(item) in accepted for item in called)
 
 
 def summarize(results):
     """Per skill: the trigger rate on should and should-not queries, and
-    whether it passes. `results` holds (skill, kind, query, [bool per run])."""
+    whether it passes. `results` holds (skill, kind, query, [bool per run]) and
+    optionally, as a fifth item, the skills each run loaded; a miss then names
+    the skills the wrong runs loaded, with how often."""
     report = {}
-    for skill, kind, query, runs in results:
+    for skill, kind, query, runs, *loaded in results:
         entry = report.setdefault(skill, {"should": [0, 0], "should_not": [0, 0], "misses": []})
         entry[kind][0] += sum(runs)
         entry[kind][1] += len(runs)
         wrong = sum(runs) if kind == "should_not" else len(runs) - sum(runs)
         if wrong:
-            entry["misses"].append({"kind": kind, "query": query, "wrong": wrong, "runs": len(runs)})
+            miss = {"kind": kind, "query": query, "wrong": wrong, "runs": len(runs)}
+            if loaded:
+                instead = {}
+                for hit, called in zip(runs, loaded[0]):
+                    if hit == (kind == "should_not"):
+                        for name in called or ["(none)"]:
+                            instead[name] = instead.get(name, 0) + 1
+                miss["loaded"] = dict(sorted(instead.items()))
+            entry["misses"].append(miss)
     for skill, entry in report.items():
         hits, total = entry.pop("should")
         entry["should_rate"] = hits / total if total else None
@@ -162,8 +196,9 @@ def main():
 
         def evaluate(item):
             skill, kind, query = item
-            runs = [triggered(run_once(query, args, repo), skill) for _ in range(args.runs)]
-            return skill, kind, query, runs
+            loaded = [run_once(query, args, repo) for _ in range(args.runs)]
+            accepted = family(skill, args.package) if kind == "should" else None
+            return skill, kind, query, [triggered(called, skill, accepted) for called in loaded], loaded
 
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             results = list(pool.map(evaluate, work))
@@ -175,7 +210,9 @@ def main():
         print(f"{'ok  ' if entry['pass'] else 'FAIL'} {skill}: should {entry['should_rate']:.0%}, "
               f"should-not {entry['should_not_rate']:.0%}")
         for miss in entry["misses"]:
-            print(f"       {miss['kind']}: {miss['query']!r} wrong {miss['wrong']}/{miss['runs']}")
+            instead = ", ".join(f"{name} {count}" for name, count in miss.get("loaded", {}).items())
+            print(f"       {miss['kind']}: {miss['query']!r} wrong {miss['wrong']}/{miss['runs']}"
+                  + (f" (loaded: {instead})" if instead else ""))
     print(f"triggers: {len(report) - len(failed)}/{len(report)} skills pass")
     sys.exit(1 if failed else 0)
 
