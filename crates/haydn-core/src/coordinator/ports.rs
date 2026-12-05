@@ -391,6 +391,10 @@ pub enum Observation {
     /// The runtime holds the execution but it never ran its command, or no
     /// longer holds it at all; the reason is the runtime's own.
     NeverStarted(String),
+    /// The runtime answers for the recorded identity with something that is
+    /// not this attempt's execution: nothing it holds is Haydn's to remove,
+    /// and the attempt can never be observed.
+    Mismatched(String),
     Exited {
         source: &'static str,
         exit_code: i32,

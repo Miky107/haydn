@@ -620,7 +620,9 @@ pub(super) fn observe_execution(
         } else if let Some(error) = launch_error.or_else(|| match &observation {
             // The runtime's own word that the command never ran settles the
             // attempt as a failed launch, so nothing waits on it forever.
-            Observation::NeverStarted(reason) if same_execution => {
+            Observation::NeverStarted(reason) | Observation::Mismatched(reason)
+                if same_execution =>
+            {
                 Some(LaunchError::Preparation(reason.clone()))
             }
             _ => None,
@@ -633,10 +635,11 @@ pub(super) fn observe_execution(
                     (AttemptState::OutcomeUnknown, Outcome::Unknown, error)
                 }
             };
-            cleanup = attempt
-                .execution
-                .clone()
-                .filter(|_| state == AttemptState::Finished);
+            // A container that is not this attempt's is not Haydn's to remove.
+            cleanup = attempt.execution.clone().filter(|_| {
+                state == AttemptState::Finished
+                    && !matches!(observation, Observation::Mismatched(_))
+            });
             attempt.disposition = state;
             run.supervision_handoff = None;
             attempt.receipt = Some(Receipt {
@@ -695,7 +698,9 @@ pub(super) fn observe_execution(
             .into()
         } else {
             let reason = match observation {
-                Observation::Pending(reason) | Observation::NeverStarted(reason) => reason,
+                Observation::Pending(reason)
+                | Observation::NeverStarted(reason)
+                | Observation::Mismatched(reason) => reason,
                 Observation::Exited { .. } => "attempt changed during observation".to_owned(),
             };
             refuse(Disposition::Pending, &reason)

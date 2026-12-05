@@ -589,7 +589,9 @@ impl ExecutionBackend for OciBackend {
                 .map(String::as_str)
                 != Some(attempt)
         {
-            return Err("Docker observation does not match the recorded attempt".into());
+            return Ok(Observation::Mismatched(
+                "the container the runtime holds under the recorded identity is not this attempt's (its ID, image or attempt label differs)".to_owned(),
+            ));
         }
         if let Some(reason) = container.state.never_started() {
             return Ok(Observation::NeverStarted(reason));
@@ -1238,6 +1240,23 @@ mod tests {
             r#"{"Status":"exited","ExitCode":125,"StartedAt":"0001-01-01T00:00:00Z","Error":""}"#,
         );
         assert!(matches!(engine.observe(), Observation::NeverStarted(_)));
+    }
+
+    #[test]
+    fn a_container_that_is_not_the_attempts_is_a_mismatch_not_an_error() {
+        let engine = FakeEngine::new();
+        engine.inspect(
+            r#"{"Status":"running","ExitCode":0,"StartedAt":"2026-12-05T10:00:00Z","Error":""}"#,
+        );
+        // The runtime holds the recorded ID for another attempt.
+        let observed = engine
+            .backend
+            .observe(CONTAINER, "another-attempt")
+            .unwrap();
+        let Observation::Mismatched(reason) = observed else {
+            panic!("it must settle, not fail every observation forever");
+        };
+        assert!(reason.contains("not this attempt's"), "{reason}");
     }
 
     #[test]

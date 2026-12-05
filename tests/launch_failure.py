@@ -49,7 +49,8 @@ case "$3 $4" in
 "container wait") sleep 4 ;;
 "container inspect")
   [ -f "$d/gone" ] && { echo "Error response from daemon: No such container: x" >&2; exit 1; }
-  echo "{\"Id\":\"%(id)s\",\"Image\":\"%(image)s\",\"Config\":{\"Labels\":{\"org.haydn.attempt\":\"$(cat "$d/attempt")\"}},\"State\":$(cat "$d/state")}" ;;
+  label=$([ -f "$d/label" ] && cat "$d/label" || cat "$d/attempt")
+  echo "{\"Id\":\"%(id)s\",\"Image\":\"%(image)s\",\"Config\":{\"Labels\":{\"org.haydn.attempt\":\"$label\"}},\"State\":$(cat "$d/state")}" ;;
 "container rm") [ -f "$d/gone" ] && { echo "Error response from daemon: No such container: x" >&2; exit 1; }; touch "$d/removed" ;;
 "container kill") touch "$d/killed" ;;
 esac
@@ -142,6 +143,22 @@ class LaunchFailure(unittest.TestCase):
         receipt = self.settle(attempt)
         self.assertEqual(receipt["outcome"], "launch_unavailable", receipt)
         self.assertIn("no such container", json.dumps(receipt).lower())
+
+    def test_a_container_that_is_not_the_attempts_settles_and_is_left_alone(self):
+        """The runtime answers for the recorded identity with another attempt's container."""
+        self.engine_says(RUNNING)
+        attempt = self.launch()
+        deadline = time.monotonic() + 15
+        while not (self.engine / "calls.log").exists() or "container start" not in (
+                self.engine / "calls.log").read_text():
+            self.assertLess(time.monotonic(), deadline, "the container never started")
+            self.proceed()
+            time.sleep(0.2)
+        (self.engine / "label").write_text("another-attempt")
+        receipt = self.settle(attempt)
+        self.assertEqual(receipt["outcome"], "launch_unavailable", receipt)
+        self.assertIn("is not this attempt's", json.dumps(receipt))
+        self.assertFalse((self.engine / "removed").exists(), "a container that is not Haydn's was removed")
 
     def test_cancel_uses_the_runner_the_attempt_recorded(self):
         self.engine_says(RUNNING)
