@@ -242,6 +242,7 @@ python3 scripts/validate-packages.py          # core boundary, plugin source, bu
 python3 evals/routing.py                      # each request ranks its own skill
 python3 evals/behavior.py                     # real sessions graded from tool calls; spends tokens
 python3 evals/usage.py --since 14d            # how your own agent sessions used Haydn
+python3 -I evals/trajectories.py              # the signatures of known defects in your agent transcripts, with line numbers
 python3 evals/effect/cli.py --help            # does Haydn improve the outcome? controls and a fixed plan; see below
 for suite in conformance discovery scope_revisions usage_report report_gates performance skill_packages triggers host_shims work_kinds arena levers run_graph interrogate resume playbooks formal quality_taste effect_evals review_protocol quality_extended egress planning state_hygiene misc_checks; do
   HAYDN_TEST_BINARY=dist/claude/haydn/libexec/haydn PYTHONPATH=tests python3 tests/$suite.py
