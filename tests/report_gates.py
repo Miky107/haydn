@@ -454,7 +454,9 @@ class QualificationTests(ReportCase):
         stale = self.check("meter")["report"]["qualification"]
         self.assertEqual(stale["status"], "verifier_changed", stale)
         self.assertIn("--fault PATCH", stale["fix"])
-        self.assertEqual(self.states()["C1"], "report_unqualified")
+        # The numbers of a changed instrument are not the base's either
+        # (ADR 0102): the comparison is refused before the qualification.
+        self.assertEqual(self.states()["C1"], "report_incomparable")
 
     def test_a_changed_command_never_reuses_an_old_qualification(self):
         self.commit(policy([METER]), files={**FIXTURE_FILES, "meter2.sh": METRICS})
