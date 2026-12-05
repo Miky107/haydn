@@ -1453,6 +1453,12 @@ fn run(
         .env("GIT_OPTIONAL_LOCKS", "0")
         .envs(environment.iter().copied())
         .args(args);
+    // Only a trace written to a file reaches Git, so the tests can count the
+    // processes Haydn starts; `GIT_TRACE=1` would fill the captured stderr.
+    if let Some(trace) = std::env::var_os("GIT_TRACE").filter(|path| Path::new(path).is_absolute())
+    {
+        command.env("GIT_TRACE", trace);
+    }
     let result = match input {
         Some(bytes) => process::capture_with_bytes(command, bytes, deadline, limit, 64 * 1024)?,
         None => process::capture(command, deadline, limit, 64 * 1024)?,

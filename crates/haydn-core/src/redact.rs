@@ -140,6 +140,14 @@ pub fn secret_name(name: &str) -> bool {
 }
 
 static AMBIENT: std::sync::OnceLock<Rules> = std::sync::OnceLock::new();
+static PROVIDER: std::sync::OnceLock<fn() -> Rules> = std::sync::OnceLock::new();
+
+/// Make the rules `provider` builds the ones [`redact`] applies, built once,
+/// the first time something redacts. A process that never redacts (`--help`,
+/// a hook event that writes nothing) never pays for reading them.
+pub fn install_lazy(provider: fn() -> Rules) {
+    let _ = PROVIDER.set(provider);
+}
 
 /// Make `rules` the ones [`redact`] applies, once for the process: the
 /// binary reads its own environment and installs it at start (the core
@@ -183,7 +191,11 @@ impl Rules {
             env_values: Vec::new(),
             patterns: Vec::new(),
         };
-        AMBIENT.get().unwrap_or(&NONE)
+        AMBIENT.get_or_init(|| {
+            PROVIDER
+                .get()
+                .map_or_else(|| NONE.clone(), |provider| provider())
+        })
     }
 }
 

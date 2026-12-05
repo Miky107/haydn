@@ -5362,20 +5362,33 @@ fn run_context(store: &SqliteRunStore) -> Result<RunContext<'_>> {
 /// The project's policy at `directory`, from Haydn's home (ADR 0071): the
 /// working file, so a proposal there counts. Nothing is created and a
 /// directory outside a project has none.
+///
+/// Read once per directory for the life of the process: the redaction rules
+/// and the egress gate ask for the same file, and Git answers each ask with
+/// several processes.
 fn project_policy(directory: &Path) -> Option<String> {
-    git::Repository::open(directory)
-        .ok()?
-        .home()
-        .ok()?
-        .read("policy.toml")
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static READ: OnceLock<Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
+    let read = READ.get_or_init(Mutex::default);
+    if let Some(known) = read.lock().ok()?.get(directory) {
+        return known.clone();
+    }
+    let policy = git::Repository::open(directory)
         .ok()
-        .flatten()
+        .and_then(|view| view.home().ok())
+        .and_then(|home| home.read("policy.toml").ok().flatten());
+    read.lock()
+        .ok()?
+        .insert(directory.to_path_buf(), policy.clone());
+    policy
 }
 
-fn main() {
-    // What Haydn redacts includes the values of its own secret-named variables.
-    // And the `[redact]` patterns the operator and the checkout add, which
-    // reach every record the stores write and every output Haydn serves.
+/// What Haydn redacts includes the values of its own secret-named variables,
+/// and the `[redact]` patterns the operator and the checkout add, which reach
+/// every record the stores write and every output Haydn serves. Read once, on
+/// the first redaction, so a process that redacts nothing reads no policy.
+fn ambient_rules() -> haydn_core::redact::Rules {
     let mut patterns = config::load_default()
         .map(|config| config.redact.patterns)
         .unwrap_or_default();
@@ -5384,9 +5397,11 @@ fn main() {
     {
         patterns.extend(haydn_adapters_system::egress::project_patterns(&policy));
     }
-    haydn_core::redact::install(
-        haydn_core::redact::Rules::from_environment(std::env::vars()).with_patterns(patterns),
-    );
+    haydn_core::redact::Rules::from_environment(std::env::vars()).with_patterns(patterns)
+}
+
+fn main() {
+    haydn_core::redact::install_lazy(ambient_rules);
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     concise::configure(&matches, cli.full);
