@@ -10,10 +10,12 @@ use haydn_core::Result;
 use haydn_core::coordinator::ports::{Choice, Operator};
 
 /// The commands whose action needs the user's confirmation, as clap names
-/// them. A command that confirms only in some forms (an attested review, `notes add --over-budget`)
+/// them. A command that confirms only in some forms (an attested review, `notes add --over-budget`, a `check` that finds
+/// legacy policy files the home lacks)
 /// is here too.
 pub const COMMANDS: &[&str] = &[
     "approve",
+    "check",
     "checkpoint continue",
     "checkpoint step",
     "checkpoint withdraw",
