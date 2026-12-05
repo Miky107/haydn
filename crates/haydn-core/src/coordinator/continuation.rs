@@ -65,7 +65,7 @@ enum Stop {
     /// The next action needs the agent's judgment, including a scope or
     /// finding hold, which the agent may settle or hand to the operator.
     NeedsAgent,
-    /// The next action is the operator's, at an interactive terminal.
+    /// The next action asks the user to confirm in the chat.
     NeedsOperator,
     /// The latest candidate passed and there is no delivery to record.
     Verified,

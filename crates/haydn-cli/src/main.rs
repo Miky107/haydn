@@ -20,9 +20,7 @@ use haydn_adapters_system::{
     signing::{AllowedSigners, FakeSigner, SshSigner},
     staging::TempDirStager,
     supervisor::ProcessSupervisor,
-    system,
-    terminal::TerminalOperator,
-    trials,
+    system, trials,
 };
 use haydn_core::automation::{Automation, Mode};
 use haydn_core::coordinator::{
@@ -35,6 +33,7 @@ use haydn_core::coordinator::{
 use serde::Serialize;
 
 mod authority;
+mod confirming;
 mod gates;
 mod memory;
 mod reflect;
@@ -415,8 +414,8 @@ enum Command {
         #[arg(long)]
         skills: bool,
         /// The host reports what the user answers and types to
-        /// `user-prompt-submit` and `post-tool-use`, so an operator action
-        /// can be confirmed in the chat (ADR 0083).
+        /// `user-prompt-submit` and `post-tool-use`, so the user's confirmation of an action
+        /// can be given in the chat (ADR 0083).
         #[arg(long)]
         answers: bool,
         /// The host reports every finished file read to `post-tool-use`, so
@@ -602,7 +601,7 @@ enum Command {
         #[command(flatten)]
         runner: RunnerOptions,
     },
-    /// Record an acceptance criterion, or attest or drop one at an interactive terminal.
+    /// Record an acceptance criterion, or attest or drop one, which the user confirms in the chat.
     Criterion {
         #[command(subcommand)]
         action: CriterionAction,
@@ -724,7 +723,7 @@ enum Command {
     /// check on each: a mutant it passes names logic no case covers. The
     /// candidate is checked again last.
     Mutants(MutantArguments),
-    /// Quarantine a case known to flake, at the operator's terminal. It still
+    /// Quarantine a case known to flake, which the user confirms in the chat. It still
     /// runs, up to three attempts, and never counts as a pass.
     Quarantine {
         #[arg(long)]
@@ -780,13 +779,13 @@ enum Command {
         #[arg(long)]
         run: String,
     },
-    /// Save settings in the operator's own config, confirmed at an interactive terminal.
+    /// Save settings in the user's own config, which the user confirms in the chat.
     Setup {
         #[command(subcommand)]
         action: SetupAction,
     },
-    /// Pause a run before its next admission, launch or delivery. Only the local operator
-    /// continues it, with `checkpoint continue --hold <pause id>`.
+    /// Pause a run before its next admission, launch or delivery. Continue it with
+    /// `checkpoint continue --hold <pause id>`, which the user confirms in the chat.
     Pause {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -1131,7 +1130,7 @@ enum RunsAction {
         subject: Option<String>,
     },
     /// Cancel this repository's runs that are idle and either still at an early
-    /// state or have lost their branch. The operator confirms; nothing is deleted.
+    /// state or have lost their branch. The user confirms in the chat; nothing is deleted.
     Prune {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -1395,7 +1394,7 @@ enum TextClass {
 
 #[derive(Subcommand)]
 enum PublishAction {
-    /// Confirm at an interactive terminal that the agent may push the run's
+    /// Record, once the user confirms in the chat, that the agent may push the run's
     /// branch to origin and open or edit its draft pull request.
     Admit {
         #[arg(long)]
@@ -2053,7 +2052,7 @@ enum NotesAction {
         /// The project this memory was imported from; it cannot be verified here and is served as data.
         #[arg(long)]
         imported_from: Option<String>,
-        /// Go over the project's budget; the operator confirms in the chat.
+        /// Go over the project's budget; the user confirms in the chat.
         #[arg(long)]
         over_budget: bool,
         /// The run store a correction is recorded in, for the detectors.
@@ -2172,7 +2171,7 @@ enum ExternalAction {
         draft: String,
         #[arg(long)]
         request_id: String,
-        /// The body digest the operator approves.
+        /// The body digest the user approves.
         #[arg(long)]
         digest: String,
     },
@@ -2445,11 +2444,11 @@ struct InterrogationScope {
 #[derive(Args)]
 struct ReturnAttestation {
     /// The return as a file. Omit to read it on stdin. An attestation needs
-    /// the file, because the operator's confirmation reads the terminal.
+    /// the file.
     #[arg(long)]
     file: Option<PathBuf>,
-    /// Opaque identifier of the session that wrote the return. The operator
-    /// confirms the attestation at the terminal.
+    /// Opaque identifier of the session that wrote the return. The user
+    /// confirms the attestation in the chat.
     #[arg(long, requires_all = ["reviewer_evidence", "file"])]
     reviewer_session: Option<String>,
     /// Opaque evidence locator for that session, recorded as given.
@@ -2966,7 +2965,7 @@ enum CriterionAction {
         #[arg(long)]
         subject: String,
     },
-    /// Excuse a touched unit from improving, at the operator's terminal.
+    /// Excuse a touched unit from improving, which the user confirms in the chat.
     /// The code stays as it is; the report lists the waiver with its reason.
     Waive {
         #[arg(long)]
@@ -3032,8 +3031,8 @@ struct CheckArguments {
     #[arg(last = true, requires = "source")]
     command: Vec<String>,
     /// The documented command reaches a running application, such as a
-    /// staging deployment, over the network. The operator approves each such
-    /// run and its receipt records the open network.
+    /// staging deployment, over the network. The user approves each such
+    /// run in the chat and its receipt records the open network.
     #[arg(long, requires = "source")]
     network: bool,
     /// Qualify the verifier's instrument: apply this patch, which seeds a
@@ -3388,13 +3387,15 @@ fn interrogate(action: InterrogateAction) -> Result<coordinator::Interrogated> {
             let (records, store, run) = scope(selected)?;
             let (bytes, attestation) = attestation.read()?;
             let submission: coordinator::Submission = serde_json::from_slice(&bytes)?;
-            let recorded = coordinator::record_submission(
-                run_context(&records)?,
-                &TerminalOperator,
-                &run,
-                submission,
-                attestation,
-            )?;
+            let recorded = authorized(&records, clock()?, Some(&run), |operator| {
+                coordinator::record_submission(
+                    run_context(&records)?,
+                    operator,
+                    &run,
+                    submission,
+                    attestation,
+                )
+            })?;
             let id = recorded.interrogation_id().to_owned();
             reproduce(&records, store.as_deref(), &run, &id)
         }
@@ -3434,13 +3435,15 @@ fn interrogate(action: InterrogateAction) -> Result<coordinator::Interrogated> {
             let (records, _, run) = scope(selected)?;
             let (bytes, attestation) = attestation.read()?;
             let judgment: coordinator::Judgment = serde_json::from_slice(&bytes)?;
-            Ok(coordinator::record_verdicts(
-                run_context(&records)?,
-                &TerminalOperator,
-                &run,
-                judgment,
-                attestation,
-            )?)
+            Ok(authorized(&records, clock()?, Some(&run), |operator| {
+                coordinator::record_verdicts(
+                    run_context(&records)?,
+                    operator,
+                    &run,
+                    judgment,
+                    attestation,
+                )
+            })?)
         }
         InterrogateAction::Verify {
             scope: selected,
@@ -4835,7 +4838,13 @@ struct RunnerSaved {
 }
 
 fn setup_runner(setup: RunnerSetup) -> Result<RunnerSaved> {
-    let operator = TerminalOperator;
+    let store = run_store(None)?;
+    authorized(&store, clock()?, None, |operator| {
+        save_runner(setup, operator)
+    })
+}
+
+fn save_runner(setup: RunnerSetup, operator: &dyn Operator) -> Result<RunnerSaved> {
     operator.require_available()?;
     if setup.image.is_none() && setup.tool.is_empty() && setup.directory.is_empty() {
         return Err("name a runner image with --image, or tools with --tool or --path".into());
@@ -4902,7 +4911,7 @@ fn setup_runner(setup: RunnerSetup) -> Result<RunnerSaved> {
     };
     let updated = UserConfig::with_runner(&text, &runner)?;
     let question = format!(
-        "Save these verification runner settings?\nConfig: {}\n{}",
+        "Save these verification runner settings?\nThey go to the operator's own config, so they outlast this run: every later run on this machine uses them without asking again.\nConfig: {}\n{}",
         path.display(),
         serde_json::to_string_pretty(&runner)?
     );
@@ -5406,7 +5415,7 @@ fn ambient_rules() -> haydn_core::redact::Rules {
 
 fn main() {
     haydn_core::redact::install_lazy(ambient_rules);
-    let matches = Cli::command().get_matches();
+    let matches = confirming::mark(Cli::command()).get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     concise::configure(&matches, cli.full);
     let _ = IF_REVISION.set(cli.if_revision.clone());
@@ -7990,14 +7999,18 @@ fn transfer(action: TransferAction) -> Result<()> {
             let presentation = format!(
                 "Hand run {run} to store {to_store}?\n\
                  This store ({}) keeps a read-only copy and refuses every further \
-                 change to the run.\n{}",
+                 change to the run. The authority outlasts this run: from now on only \
+                 the other store decides about it.\n{}",
                 history.store_id().unwrap_or("unknown"),
                 serde_json::to_string_pretty(history.ownership())?
             );
-            if !TerminalOperator.confirm(&presentation, "transfer")? {
-                return Err("transfer declined at the terminal; nothing was recorded".into());
-            }
-            emit(&sqlite::export(store.path(), &run, &to_store, &to)?)
+            let hint = run.clone();
+            authorized(&store, clock()?, Some(&hint), |operator| {
+                if !operator.confirm(&presentation, "transfer")? {
+                    return Err("transfer declined; nothing was recorded".into());
+                }
+                emit(&sqlite::export(store.path(), &run, &to_store, &to)?)
+            })
         }
         TransferAction::Import { store, from } => {
             const LIMIT: u64 = 64 * 1024 * 1024;
@@ -8013,7 +8026,8 @@ fn transfer(action: TransferAction) -> Result<()> {
             let presentation = format!(
                 "Take ownership of run {} at revision {} from store {}?\n\
                  The bundle is addressed to store {} and carries {} revisions and {} \
-                 requests.",
+                 requests. The authority outlasts this run: this store decides about \
+                 it from now on.",
                 content.run_id,
                 content.revision,
                 content.source_store,
@@ -8021,10 +8035,14 @@ fn transfer(action: TransferAction) -> Result<()> {
                 content.events.len(),
                 content.requests.len()
             );
-            if !TerminalOperator.confirm(&presentation, "transfer")? {
-                return Err("transfer declined at the terminal; nothing was recorded".into());
-            }
-            emit(&sqlite::import(run_store(store)?.path(), &bytes)?)
+            let store = run_store(store)?;
+            let hint = content.run_id.clone();
+            authorized(&store, clock()?, Some(&hint), |operator| {
+                if !operator.confirm(&presentation, "transfer")? {
+                    return Err("transfer declined; nothing was recorded".into());
+                }
+                emit(&sqlite::import(store.path(), &bytes)?)
+            })
         }
     }
 }

@@ -1133,7 +1133,7 @@ pub fn repeated_correction(events: &[Event]) -> Verdict {
         // A correction about a step of a playbook asks the playbook to change.
         let playbook = step.as_ref().map_or_else(String::new, |step| {
             format!(
-                " The correction names the `{}` step of the `{}` playbook: propose the change there with `haydn playbook propose {} --change replace --anchor \"{}\" --text \"TEXT\" --when \"WHEN\"` (the operator adopts it) rather than another rule.",
+                " The correction names the `{}` step of the `{}` playbook: propose the change there with `haydn playbook propose {} --change replace --anchor \"{}\" --text \"TEXT\" --when \"WHEN\"` (the user confirms it in the chat) rather than another rule.",
                 step.title, step.stem, step.stem, step.title
             )
         });

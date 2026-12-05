@@ -894,7 +894,7 @@ pub enum SectionOutcome {
 pub struct DebtLine {
     #[serde(flatten)]
     pub debt: Debt,
-    /// What the operator runs to waive it.
+    /// The command that waives it, which the user confirms in the chat.
     pub waive: String,
 }
 

@@ -420,7 +420,7 @@ pub(super) fn verdict(
     }
     if bound && finding.was_denied {
         return HookVerdict::Block(format!(
-            "{said} This can lose work. {} The user can run it themselves.",
+            "{said} This can lose work. {} If it is still needed, tell the user what it would lose and why.",
             finding.instead
         ));
     }

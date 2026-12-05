@@ -341,7 +341,7 @@ pub fn unresolved(
 }
 
 /// The three ways out, as a refusal says them.
-pub const WAYS_OUT: &str = "split it into its own assignment or graph node on its own branch and take it out of this candidate; record a scope revision with a reason (`haydn revise-scope`, which the operator confirms); or revert it so the candidate no longer differs from the base there";
+pub const WAYS_OUT: &str = "split it into its own assignment or graph node on its own branch and take it out of this candidate; record a scope revision with a reason (`haydn revise-scope`, which the user confirms in the chat); or revert it so the candidate no longer differs from the base there";
 
 /// What the agent is told right after an edit outside the scope.
 pub fn side_fix(situation: &Situation, events: &[Event]) -> Verdict {

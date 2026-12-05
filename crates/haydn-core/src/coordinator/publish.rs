@@ -111,7 +111,7 @@ pub(super) fn denial(run: &Run, here: &Checkout, command: &str) -> Option<String
             }
             (Publication::Push { .. } | Publication::Change, Some(_)) => return None,
             (Publication::Push { .. } | Publication::Change, None) => format!(
-                "publishing this branch is not admitted; show the user `haydn publish admit --run {id}` and wait"
+                "publishing this branch is not admitted; run `haydn publish admit --run {id}`, which the user confirms in the chat"
             ),
         };
         Some(format!("haydn run {id}: {reason}."))

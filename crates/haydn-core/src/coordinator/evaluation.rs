@@ -607,7 +607,7 @@ pub(super) fn independence_text(run: &Run, subject: Option<&str>) -> Option<Stri
             _ => format!("Independent review: {text}"),
         },
         (false, None) => {
-            "BLOCKED: independent review. No events say who reviewed or who implemented, so only the operator's attestation can show it was independent.".to_owned()
+            "BLOCKED: independent review. No events say who reviewed or who implemented, so only an attestation, which the user confirms in the chat, can show it was independent.".to_owned()
         }
     };
     Some(format!("{text}{label}"))

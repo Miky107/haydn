@@ -30,7 +30,7 @@ pub enum Proof {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         examples: Option<crate::quality::Examples>,
     },
-    /// The named person or role confirms it at the operator's terminal.
+    /// The named person or role confirms it, in the chat.
     Attestation { by: String },
     /// A declared performance comparison has measurements, and Haydn ran
     /// every one of them; a protocol that is only a rough estimate may rely

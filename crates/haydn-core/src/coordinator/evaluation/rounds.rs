@@ -754,7 +754,7 @@ pub(in crate::coordinator) fn hint(run: &Run, requirement: &str, reason: &str) -
             "{id} lost severity; record why with `haydn log --kind decision \"{id}: ...\" --because REASON`, or restore it"
         ),
         "cannot_verify_unresolved" => format!(
-            "resolve {id}: `haydn log --kind decision \"{id} verified by CHECK\"` after a passing check, `\"{id} out of scope\"` with a reason, or ask the operator to accept it"
+            "resolve {id}: `haydn log --kind decision \"{id} verified by CHECK\"` after a passing check, `\"{id} out of scope\"` with a reason, or accept it yourself with `haydn dispose-finding`, which the user confirms in the chat"
         ),
         "reviewer_unqualified" => "the reviewer missed the seeded defect, so its empty review is not approval; get findings from a qualified reviewer".to_owned(),
         "reviewer_never_qualified" => qualify_command(run),

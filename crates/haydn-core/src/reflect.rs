@@ -82,7 +82,7 @@ impl Destination {
     pub fn describes(self) -> &'static str {
         match self {
             Self::Prevent => {
-                "a proposed rule in the run's table of rules, which the operator adopts into the policy"
+                "a proposed rule in the run's table of rules, which `haydn revise-policy` adopts into the policy"
             }
             Self::Trigger => {
                 "a patch of evals/triggers.json in Haydn's home, for the Haydn maintainer"

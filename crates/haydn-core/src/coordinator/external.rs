@@ -25,7 +25,7 @@ pub(super) struct ExternalDraft {
     pub(super) body: String,
     /// `sha256:` digest of `body` as UTF-8.
     pub(super) body_digest: String,
-    /// The local operator approved `body_digest` at a terminal.
+    /// The user approved `body_digest` in the chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) approved_ms: Option<u64>,
     /// The local operator refused `body_digest`; the draft stays as it is

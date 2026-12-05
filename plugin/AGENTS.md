@@ -25,7 +25,7 @@ inferring the answer. `haydn` must be on `PATH`; see the Haydn README.
 
 - A recurring error: propose a restriction with `haydn propose-restriction`
   and list proposals with `haydn restrictions`. A proposal is advisory;
-  only the operator adopts it with `revise-policy`.
+  adopt it with `revise-policy`.
 
 Report a status to a person as one line (state, what is missing, who
 acts) and at most five bullets, without run, attempt or evidence IDs.
@@ -36,12 +36,11 @@ Every command prints one JSON document, concise by default; `--full`
 or `artifact show --digest` gives the rest. A refusal is evidence: report it
 with its message, and do not retry with different inputs to get past it.
 
-Every command that asks for confirmation at an interactive terminal is
-an operator command, and so is `artifact prune`, which is irreversible:
-`approve`, `setup runner`, `revise-scope`, `revise-task`, `revise-policy`, `decide`,
-`dispose-finding`, `gates propose`, `gates approve`, `checkpoint`, `evaluate prepare`, an attested
-`evaluate record`, an attested `interrogate record` or `verdict`, `deliver`, `external approve`, `external approve-group`, `transfer export`,
-`transfer import`, `run archive`, and `artifact prune`. Do not run
-them, answer their prompts, or pipe input into them; show the exact
-command and wait for the operator. You may `pause` a run, `cancel` an
-attempt, and report usage yourself.
+A command that needs the user's confirmation (`approve`, `deliver`,
+`revise-policy` and the others `haydn COMMAND --help` marks) is yours to run.
+Where the host reports the user's answers, it refuses with an `ap-` request:
+put it to the user in the chat, then run the same command again. Never answer
+it yourself or pipe input into it. Where the host cannot carry the approval
+the refusal says so: tell the user and stop. `artifact prune` cannot be undone:
+run it only when the user asks. `pause`, `cancel` and usage reports need no
+confirmation.

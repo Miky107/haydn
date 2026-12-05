@@ -22,7 +22,7 @@ Provide the authorized repository-relative paths in `scope`. Use an empty array 
 
 To replay a kept input, add `"input":"sha256:HEX"` to a reserve with the verifier it was kept for. The attempt runs with that input read-only at `$HAYDN_INPUT` and judges only the input: it is not evidence about the subject.
 
-Use `scripts/haydn approve --run RUN_UUID --attempt ATTEMPT_UUID` in a local interactive terminal. Supply `--container-client`, `--container-socket`, and `--runner-image` to approval and launch, or save them once with `setup runner`. The client is the absolute path of a container client that takes the Docker command line, such as docker or podman; a bare name is rejected. The socket is a path, not a `unix://` URL; `setup runner` asks the client for it. The image is an already installed SHA-256 image ID and must include the repository command's runtime. The snapshot is read-only at `/repo` and the network is disabled. The command runs as user 65534 with `HOME=/tmp`, 256 MiB of memory, 64 processes and one CPU; the only writable path is a 64 MiB `/tmp` that cannot hold executables. A root-policy verifier can raise these with `[verifications.resources]`: `memory_mib`, `processes`, `tmp_mib`, and `work_mib` for a writable `/work` that can hold build output and executables, each up to a fixed maximum (8192 MiB of memory, 4096 processes, 4096 MiB of `/tmp`, 16384 MiB of `/work`). Approval shows the limits the operator approves, and the receipt records declared limits as `limits`. A command that writes build output under `/repo`, runs a binary it built, or is killed by a signal hit these limits: another attempt in the same container fails the same way, so report it to the operator. A container is recommended, not required: without the Docker flags approval uses `--runtime auto`, which falls back to a host process with a `container_isolation_recommended` warning when no container client responds; `--runtime process` asks for one directly, and is what the `await_approval` command offers when no container client responds. A host process runs in a scratch checkout with a scrubbed environment and the same deadline, under the limits the platform can apply: CPU time equal to the deadline, open files, a process allowance, memory where the kernel enforces it (Linux, not macOS, using `memory_mib` and so 256 MiB unless the verifier declares more) and no network where `unshare` (Linux) or `sandbox-exec` (macOS) works. The receipt lists each control as `enforcement`, and any it could not apply reads `not enforced` with the reason, so a process receipt never claims more than it did. Receipts, `status`, and `history` record the `isolation`, and a root policy with `[verification] isolation = "container"` blocks delivery on a process receipt with `isolation_below_required`.
+Use `scripts/haydn approve --run RUN_UUID --attempt ATTEMPT_UUID`; the user confirms it in the chat. Supply `--container-client`, `--container-socket`, and `--runner-image` to approval and launch, or save them once with `setup runner`. The client is the absolute path of a container client that takes the Docker command line, such as docker or podman; a bare name is rejected. The socket is a path, not a `unix://` URL; `setup runner` asks the client for it. The image is an already installed SHA-256 image ID and must include the repository command's runtime. The snapshot is read-only at `/repo` and the network is disabled. The command runs as user 65534 with `HOME=/tmp`, 256 MiB of memory, 64 processes and one CPU; the only writable path is a 64 MiB `/tmp` that cannot hold executables. A root-policy verifier can raise these with `[verifications.resources]`: `memory_mib`, `processes`, `tmp_mib`, and `work_mib` for a writable `/work` that can hold build output and executables, each up to a fixed maximum (8192 MiB of memory, 4096 processes, 4096 MiB of `/tmp`, 16384 MiB of `/work`). Approval shows the limits the user approves, and the receipt records declared limits as `limits`. A command that writes build output under `/repo`, runs a binary it built, or is killed by a signal hit these limits: another attempt in the same container fails the same way, so report it to the operator. A container is recommended, not required: without the Docker flags approval uses `--runtime auto`, which falls back to a host process with a `container_isolation_recommended` warning when no container client responds; `--runtime process` asks for one directly, and is what the `await_approval` command offers when no container client responds. A host process runs in a scratch checkout with a scrubbed environment and the same deadline, under the limits the platform can apply: CPU time equal to the deadline, open files, a process allowance, memory where the kernel enforces it (Linux, not macOS, using `memory_mib` and so 256 MiB unless the verifier declares more) and no network where `unshare` (Linux) or `sandbox-exec` (macOS) works. The receipt lists each control as `enforcement`, and any it could not apply reads `not enforced` with the reason, so a process receipt never claims more than it did. Receipts, `status`, and `history` record the `isolation`, and a root policy with `[verification] isolation = "container"` blocks delivery on a process receipt with `isolation_below_required`.
 
 ```json
 {"schema_version":1,"operation":"launch","run_id":"RUN_UUID","request_id":"REQUEST_UUID","attempt_id":"ATTEMPT_UUID"}
@@ -69,7 +69,7 @@ A policy changes the oneliner limit in the home's `policy.toml`: `[work_kinds]` 
 
 `scripts/haydn log --kind finding "TEXT" --source SRC` records what you found before acting; SRC is a pull request (`owner/repo#N`), a commit, a URL, `path:line` or `transcript:SESSION_ID` (what an agent took from a host transcript: recall calls it an agent summary until a record or a commit confirms it). A commit and a line must exist in the repository, and a URL, pull request or transcript reference is kept as given. For a bugfix, feature, refactor or perf run, the first edit without a finding that has a source is reminded, and delivery needs one recorded before the run's first edit (`kind:research`: `research_missing`, `research_after_edit`). A oneliner is exempt. `report` lists the findings with their sources first, under Researched.
 
-A correction that says again what an earlier one said about the same paths is the second occurrence: the next edit is reminded to apply `haydn:prevent`. `check VERIFIER --fault-from COMMIT [--revert]` qualifies a check on a real past mistake (the commit's diff, or with `--revert` the inverse of the fix) and records the commit. The project's rules are `[[rules]]` entries of the policy (`text`, `level` of `architecture`, `type`, `lint`, `test` or `doc`, `check`, `qualification`); `rules list` shows them, flags the doc-only ones, and `rules add "text" --level L --check VERIFIER` proposes one in the run, printing the entry the operator adopts with `revise-policy`. When a correction restates a doc-only rule, delivery waits for that rule at an enforced level with a current qualification (`rule:ID`: `rule_not_raised`, `rule_unqualified`) unless the operator waives it with `criterion waive --rule ID --reason WHY [--expires YYYY-MM-DD]`. `criterion waive --verifier V --debt D` takes `--expires` too; a waiver that ends holds delivery again, and `report` lists the ones ending or ended.
+A correction that says again what an earlier one said about the same paths is the second occurrence: the next edit is reminded to apply `haydn:prevent`. `check VERIFIER --fault-from COMMIT [--revert]` qualifies a check on a real past mistake (the commit's diff, or with `--revert` the inverse of the fix) and records the commit. The project's rules are `[[rules]]` entries of the policy (`text`, `level` of `architecture`, `type`, `lint`, `test` or `doc`, `check`, `qualification`); `rules list` shows them, flags the doc-only ones, and `rules add "text" --level L --check VERIFIER` proposes one in the run, printing the entry to adopt with `revise-policy`. When a correction restates a doc-only rule, delivery waits for that rule at an enforced level with a current qualification (`rule:ID`: `rule_not_raised`, `rule_unqualified`) unless `criterion waive --rule ID --reason WHY [--expires YYYY-MM-DD]`. `criterion waive --verifier V --debt D` takes `--expires` too; a waiver that ends holds delivery again, and `report` lists the ones ending or ended.
 
 ## Budgets and deadlines
 
@@ -125,7 +125,7 @@ Delivery stays pending while the candidate changes a path outside the run's scop
 {"kind":"reconcile_scope","subject":"SUBJECT_TREE"}
 ```
 
-Revert the run's out-of-scope changes, or ask the operator to `revise-scope`. Never revert or rewrite the user's existing work. `haydn scope-review --run R [--subject TREE]` groups the out-of-scope changes into a packet with the resolutions for each group, including the operator's `revise-scope` command.
+Revert the run's out-of-scope changes, or run `revise-scope`. Never revert or rewrite the user's existing work. `haydn scope-review --run R [--subject TREE]` groups the out-of-scope changes into a packet with the resolutions for each group, including its `revise-scope` command.
 
 Each finding of an observed review is held as `finding:FINDING_ID` until it is settled. `scripts/haydn findings --run RUN_UUID` lists them with their criteria. Record a correction on a later candidate, checked by a successful attempt or a clean review of that candidate, or leave the finding unresolved. An attempt counts only when its verifier covers the finding's path and failed on the reviewed candidate:
 
@@ -134,11 +134,11 @@ Each finding of an observed review is held as `finding:FINDING_ID` until it is s
 {"kind":"dispose_finding","finding_id":"FINDING_ID","criterion":"CRITERION_PATH","disposition":{"kind":"unresolved","reason":"REASON"}}
 ```
 
-An unresolved finding keeps delivery pending. Only the operator refutes or defers a finding, with `dispose-finding` at a local terminal. A later candidate that changes the finding's path again makes the disposition stale.
+An unresolved finding keeps delivery pending. Refute or defer a finding with `dispose-finding`, which the user confirms in the chat. A later candidate that changes the finding's path again makes the disposition stale.
 
 ## Revise the selected run's paths
 
-Use the same run when the operator changes the allowed repository paths. Inspect the current revision and present the complete requested scope and reason. The operator confirms the change at a local interactive terminal.
+Use the same run when the allowed repository paths change. Inspect the current revision and run `revise-scope` with the complete requested scope and reason; the user confirms the change in the chat.
 
 ```sh
 scripts/haydn revise-scope --run RUN_UUID --revision REVISION --request-id REQUEST_UUID \
@@ -149,7 +149,7 @@ Use `--all` for an explicitly requested whole-repository scope and `--store` for
 
 ## Revise the selected run's task
 
-Use the same run when the operator changes the requested outcome or acceptance criteria. Present the complete new outcome, criteria and reason. The operator confirms the revision at a local interactive terminal.
+Use the same run when the requested outcome or acceptance criteria change. Run `revise-task` with the complete new outcome, criteria and reason; the user confirms the revision in the chat.
 
 ```sh
 scripts/haydn revise-task --run RUN_UUID --revision REVISION --request-id REQUEST_UUID \
@@ -167,9 +167,9 @@ The digest binds the answer to the presentation the operator saw. A stale digest
 
 ## Revise the selected run's policy
 
-Use the same run when the operator adopts another policy tree. Present the policy ref and reason. The operator confirms the revision at a local interactive terminal.
+Use the same run when another policy tree is adopted. Run `revise-policy` with the policy ref and reason; the user confirms the revision in the chat.
 
-A policy lives in the project's Haydn home, not in its repository (`scripts/haydn home` prints the directory). A run pins the home's last commit. What you write in the home afterwards is a proposal: it never binds a gate until the operator adopts it with `--adopt-home`, which records the files as a new commit of the home after the confirmation. `--policy-ref REF::home=COMMIT` pins a commit of the home that already exists.
+A policy lives in the project's Haydn home, not in its repository (`scripts/haydn home` prints the directory). A run pins the home's last commit. What you write in the home afterwards is a proposal: it never binds a gate until `revise-policy --adopt-home` adopts it, which records the files as a new commit of the home after the confirmation. `--policy-ref REF::home=COMMIT` pins a commit of the home that already exists.
 
 ```sh
 scripts/haydn revise-policy --run RUN_UUID --revision REVISION --request-id REQUEST_UUID \
@@ -178,11 +178,11 @@ scripts/haydn revise-policy --run RUN_UUID --revision REVISION --request-id REQU
 
 The result lists added, removed and changed verifiers. Unstarted attempts of verifiers the new policy no longer binds are retired; launched ones are reconciled. Reserve again under the new policy.
 
-A nested policy (`scopes/DIR/policy.toml` in the project's home) declares verifiers and a `[workflow]` for the directory `DIR`. It replaces an outer verifier of the same id only when it governs the whole scope; otherwise the verifier is listed in `policy_conflicts` and reserving it stays `pending` until the operator revises the policy or the scope. When the policy declares `[workflow]` stages, `status` adds a `workflow_step` to `select_verifier`: the next declared check without a successful receipt. Reserve it yourself; the workflow launches nothing.
+A nested policy (`scopes/DIR/policy.toml` in the project's home) declares verifiers and a `[workflow]` for the directory `DIR`. It replaces an outer verifier of the same id only when it governs the whole scope; otherwise the verifier is listed in `policy_conflicts` and reserving it stays `pending` until the policy or the scope is revised. When the policy declares `[workflow]` stages, `status` adds a `workflow_step` to `select_verifier`: the next declared check without a successful receipt. Reserve it yourself; the workflow launches nothing.
 
 ## Propose a restriction
 
-When the same error recurs, propose the restriction that would prevent it. A proposal is advisory: it never changes the run's policy. Only the operator adopts it, with `revise-policy` on its candidate policy tree.
+When the same error recurs, propose the restriction that would prevent it. A proposal is advisory: it never changes the run's policy. Adopt it with `revise-policy` on its candidate policy tree.
 
 ```sh
 scripts/haydn propose-restriction --run RUN_UUID --revision REVISION --request-id REQUEST_UUID < proposal.json
@@ -252,7 +252,7 @@ A verifier whose tool finds duplicated code declares `report = { format = "dupli
 - `equivalent`: a `haydn log --kind decision "SURVIVOR_ID why" --because "reason"` names its id.
 - `deleted`: its region no longer exists on the candidate.
 
-`mutants` and `haydn report` list the open survivors that touch the change. `[report.bars] mutation_survivors = N` makes more than N unwaived open survivors block delivery; the operator may waive one under verifier `mutants`. `[mutants] min_sites` (default 5) is the least number of killed plus survived sites that counts as evidence.
+`mutants` and `haydn report` list the open survivors that touch the change. `[report.bars] mutation_survivors = N` makes more than N unwaived open survivors block delivery; `criterion waive` may waive one under verifier `mutants`. `[mutants] min_sites` (default 5) is the least number of killed plus survived sites that counts as evidence.
 
 `[quality] adapters = ["glob"]` names the thin shell around the logic. Adapters are exempt from mutation and from coverage-derived bars, and a change to an adapter path needs a criterion proved by an application check (a verifier with `lever = { kind = "driver", ... }`); delivery names the missing one as `application_check`.
 
@@ -268,7 +268,7 @@ Arm a one-shot checkpoint for the next eligible launch of a selected verifier. O
 {"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"arm_checkpoint","verifier":"VERIFIER_ID","reason":"CHECKPOINT_REASON"}}
 ```
 
-A matching launch returns `checkpoint_held` and the current hold IDs. Show them with the attempt and its exact verifier. When arming returns `claimed_attempt_ids`, preserve those attempts for observation because their dispatch already passed the checkpoint boundary. An operator uses an interactive terminal to continue a named hold, allow one approved launch through it, or withdraw a checkpoint before it is reached.
+A matching launch returns `checkpoint_held` and the current hold IDs. Show them with the attempt and its exact verifier. When arming returns `claimed_attempt_ids`, preserve those attempts for observation because their dispatch already passed the checkpoint boundary. `checkpoint` continues a named hold, allows one approved launch through it, or withdraws a checkpoint before it is reached, with the user's confirmation in the chat.
 
 ```sh
 scripts/haydn checkpoint --run RUN_UUID --hold HOLD_UUID --revision REVISION --request-id REQUEST_UUID step --attempt ATTEMPT_UUID
@@ -276,7 +276,7 @@ scripts/haydn checkpoint --run RUN_UUID --hold HOLD_UUID --revision REVISION --r
 scripts/haydn checkpoint --run RUN_UUID --hold HOLD_UUID --revision REVISION --request-id REQUEST_UUID withdraw
 ```
 
-Arm a checkpoint on a transition instead with `"transition":"delivery"` or `"transition":"integration"` and no verifier. The first delivery of a subject that reaches a delivery checkpoint returns `transition_held` with the subject and hold IDs, and records nothing until the operator continues the hold. An integration checkpoint holds `integrate` the same way, at the boundary `integration`, and does not hold delivery.
+Arm a checkpoint on a transition instead with `"transition":"delivery"` or `"transition":"integration"` and no verifier. The first delivery of a subject that reaches a delivery checkpoint returns `transition_held` with the subject and hold IDs, and records nothing until the hold is continued. An integration checkpoint holds `integrate` the same way, at the boundary `integration`, and does not hold delivery.
 
 ## Parallel assignments
 
@@ -304,8 +304,8 @@ Rebase on the moved target and integrate again. When `status` reports `assignmen
 {"schema_version":1,"operation":"submit","run_id":"RUN_UUID","request_id":"REQUEST_UUID","expected_revision":"CURRENT_REVISION","input":{"kind":"retire_assignment","assignment_id":"ASSIGNMENT_UUID","reason":"REASON"}}
 ```
 
-`integration_held` means an integration checkpoint holds the swap; only the operator continues it.
+`integration_held` means an integration checkpoint holds the swap; continue it with `checkpoint continue`, which the user confirms in the chat.
 
-`scripts/haydn pause --run RUN_UUID --request-id REQUEST_UUID --reason REASON` holds the whole run: `inspect` reports `next: "paused"`, reservations and proposals return `transition_held` at `admission`, launches return `checkpoint_held`, and delivery returns `transition_held`. The output lists held reservations and executions that are still active. `scripts/haydn cancel --run RUN_UUID --attempt ATTEMPT_UUID --request-id REQUEST_UUID` retires an unlaunched attempt, or asks the approved runner to stop a launched one; reconcile it as usual and its receipt reports `cancelled`. Only the operator continues a pause, with the `continue` control above on the pause's hold ID.
+`scripts/haydn pause --run RUN_UUID --request-id REQUEST_UUID --reason REASON` holds the whole run: `inspect` reports `next: "paused"`, reservations and proposals return `transition_held` at `admission`, launches return `checkpoint_held`, and delivery returns `transition_held`. The output lists held reservations and executions that are still active. `scripts/haydn cancel --run RUN_UUID --attempt ATTEMPT_UUID --request-id REQUEST_UUID` retires an unlaunched attempt, or asks the approved runner to stop a launched one; reconcile it as usual and its receipt reports `cancelled`. Continue a pause with the `continue` control above on the pause's hold ID, which the user confirms in the chat.
 
 Inspect the latest revision before proposing a new control. A step preserves the hold and only allows the selected attempt. Other matching holds and the verifier's own approval still apply. Continuing before an allowed step launches retires that attempt and its approval. Reserve and approve a new attempt if the verifier is still needed. Start a new launch request after an operator changes the hold. Use the previous launch request ID to recover its original disposition.

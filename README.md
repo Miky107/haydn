@@ -29,7 +29,7 @@ The core knows nothing about models or hosts. One plugin source is packaged for 
 | “Did the tests pass?” | A receipt from an approved runner in an isolated container, tied to the exact candidate tree, or a recorded refusal. |
 | “Don't forget requirement X.” | An acceptance criterion on the run, which holds delivery until a check or a person shows it on that exact tree. |
 | “Get an independent review.” | A pinned packet for a fresh reviewer that has none of the implementer's reasoning, validated on return. |
-| “Can we ship it?” | The delivery requirements still open for that candidate, so the operator records delivery only when they are met. |
+| “Can we ship it?” | The delivery requirements still open for that candidate, so delivery is recorded only when they are met. |
 
 > **The agent decides what to do. Haydn decides what is true.**
 
@@ -43,11 +43,11 @@ The core knows nothing about models or hosts. One plugin source is packaged for 
 
 1. **Discover.** Read the repository's own rules, verifiers, and instruction files from a pinned policy tree.
 2. **Pin.** Resolve refs once to Git tree IDs, so every later fact refers to the same content.
-3. **Verify.** Reserve a declared verifier. The operator approves the runner, and Haydn launches it in isolation and records a receipt.
+3. **Verify.** Reserve a declared verifier. The user approves the runner, and Haydn launches it in isolation and records a receipt.
 4. **Review.** Write findings and validate each cited location against the trees. Optionally hand a released packet to an independent reviewer.
-5. **Deliver.** Compare the evidence with the run's requirements. The operator records delivery at an interactive terminal.
+5. **Deliver.** Compare the evidence with the run's requirements. The user confirms delivery in the chat.
 
-Every command prints one JSON document. A refusal is evidence, not an obstacle: the skills tell the agent to report it, not to retry with different inputs. Decisions that grant authority, such as approving a runner, revising scope, attesting a review, or delivering, are operator commands that ask for confirmation at a terminal. The agent shows you the exact command and waits.
+Every command prints one JSON document. A refusal is evidence, not an obstacle: the skills tell the agent to report it, not to retry with different inputs. Decisions that grant authority, such as approving a runner, revising scope, attesting a review, or delivering, ask for your confirmation. The agent runs the command, and you answer the question it puts to you in the chat.
 
 ## Workflows
 
@@ -149,8 +149,8 @@ gh api -H 'Accept: application/vnd.github.raw' repos/miguelcsx/haydn/contents/pl
 ```
 
 The section names the read-only commands, points the agent at
-`haydn version --json` for the rest, and keeps operator commands at the
-terminal. It is shorter than the skills and does not replace them.
+`haydn version --json` for the rest, and tells it to run the commands you confirm
+itself. It is shorter than the skills and does not replace them.
 
 ### Executables only
 
@@ -207,10 +207,9 @@ To confirm things yourself, set `approval = "manual"` under `[verification]`,
 `confirmation = "manual"` under `[delivery]`, or `[automation]` in
 `~/.config/haydn/config.toml`.
 
-### Operator commands
+### Commands you confirm
 
-Approvals, resumes and checkpoints run in your terminal, and the agent shows
-them as `haydn ...`. The first time a skill runs Haydn, the plugin downloads
+Approvals, resumes and checkpoints are run by the agent, which asks you in the chat. The first time a skill runs Haydn, the plugin downloads
 the release and links `${XDG_BIN_HOME:-~/.local/bin}/haydn` to it; a new plugin
 version re-points that link. If `~/.local/bin` is not on your `PATH`, Haydn
 says so once with the line to add. When the link cannot be made (you set

@@ -122,7 +122,7 @@ pub fn revise_policy(
             .map(|(verifier, property)| format!("{verifier}/{property}"))
             .collect();
         return Ok(super::reject(format!(
-            "the revision removes or renames {}, which no logged decision names; run `haydn log --kind decision \"PROPERTY no longer holds because ...\" --because \"why the rule is gone\"` for each, then ask the operator to adopt the policy again",
+            "the revision removes or renames {}, which no logged decision names; run `haydn log --kind decision \"PROPERTY no longer holds because ...\" --because \"why the rule is gone\"` for each, then run `haydn revise-policy` again, which the user confirms in the chat",
             names.join(", ")
         )));
     }

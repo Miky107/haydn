@@ -214,7 +214,7 @@ pub struct Context<'a> {
 }
 
 /// Something a touched unit still owes: above the bar and not better than
-/// base. Only the operator waives one, by `id`.
+/// base. Waive one by `id` with `criterion waive`, which the user confirms in the chat.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct Debt {
     pub id: String,

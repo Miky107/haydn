@@ -1267,7 +1267,7 @@ pub struct DeliveryPolicy {
     pub external_approvals: Option<ExternalApprovals>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_checks: Option<ExternalChecks>,
-    /// `manual` has the operator confirm every delivery.
+    /// `manual` has the user confirm every delivery in the chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmation: Option<crate::automation::Mode>,
     /// Fix, push and recheck rounds a babysit makes before it stops and

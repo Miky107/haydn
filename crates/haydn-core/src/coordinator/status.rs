@@ -89,7 +89,7 @@ struct PendingWrite {
     target_ref: String,
     body_digest: String,
     state: super::external::DraftState,
-    /// The operator approves a draft; the agent records where it
+    /// The user approves a draft in the chat; the agent records where it
     /// published an approved one.
     command: Invocation,
 }
@@ -133,8 +133,8 @@ struct CurrentAttempt {
     outcome: Option<Outcome>,
 }
 
-/// Who runs a command. Operator commands confirm at an interactive
-/// terminal; the agent shows them and waits.
+/// Who answers for a command. The agent runs every one; `operator` marks
+/// a command that asks the user to confirm in the chat.
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Actor {
@@ -266,14 +266,15 @@ pub enum NextAction {
         subject: String,
         delivery_id: String,
     },
-    /// A run pause holds new work; only the operator continues each hold.
+    /// A run pause holds new work; `checkpoint continue` releases each hold,
+    /// with the user's confirmation in the chat.
     Paused {
         hold_ids: Vec<String>,
         commands: Vec<Invocation>,
     },
     /// The latest reconciled candidate changes paths outside the scope.
     /// Revert the run's edits there and reconcile the corrected
-    /// candidate, or have the operator revise the scope.
+    /// candidate, or run `revise-scope`, which the user confirms in the chat.
     ResolveScope {
         subject: String,
         /// Paths the run changed outside the scope.
@@ -297,8 +298,8 @@ pub enum NextAction {
         model: String,
         commands: Vec<Invocation>,
     },
-    /// An integration checkpoint holds an integration; only the operator
-    /// continues each hold.
+    /// An integration checkpoint holds an integration; `checkpoint continue`
+    /// releases each hold, with the user's confirmation in the chat.
     IntegrationHeld {
         hold_ids: Vec<String>,
         commands: Vec<Invocation>,

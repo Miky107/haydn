@@ -418,7 +418,7 @@ pub(super) fn delivery(
                 "survivors".to_owned(),
                 SURVIVORS_OPEN,
                 format!(
-                    "{owed} open mutation survivors touch the change (the bar allows {allowed}): {}; add a case, declare each equivalent with `haydn log --kind decision`, delete the dead code, or the operator waives one with `haydn criterion waive --verifier {WAIVER_VERIFIER} --debt ID --reason WHY`",
+                    "{owed} open mutation survivors touch the change (the bar allows {allowed}): {}; add a case, declare each equivalent with `haydn log --kind decision`, delete the dead code, or run `haydn criterion waive --verifier {WAIVER_VERIFIER} --debt ID --reason WHY`, which the user confirms in the chat",
                     survey
                         .open_in_change
                         .iter()

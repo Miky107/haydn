@@ -232,7 +232,7 @@ fn enforce(
         // A project's policy changes only as a proposal of a run, which the
         // operator adopts (ADR 0071).
         return Ok(HookVerdict::Block(format!(
-            "haydn: {} is a project's policy. An edit to it is a proposal for a run: `haydn start` first, and the operator adopts it with `haydn revise-policy --adopt-home`.",
+            "haydn: {} is a project's policy. An edit to it is a proposal for a run: `haydn start` first, then adopt it with `haydn revise-policy --adopt-home`, which the user confirms in the chat.",
             path.display()
         )));
     }
@@ -315,7 +315,7 @@ fn enforce(
                 return Ok(HookVerdict::Allow);
             }
             HookVerdict::Block(format!(
-                "haydn run {id} admits only {} and this edit writes {}. Keep the change in scope, or ask the operator to run `haydn revise-scope --run {id}`.",
+                "haydn run {id} admits only {} and this edit writes {}. Keep the change in scope, or run `haydn revise-scope --run {id}`, which the user confirms in the chat.",
                 run.scope.join(", "),
                 outside.join(", ")
             ))
@@ -536,7 +536,7 @@ fn never(run: Option<&str>, command: &str) -> Option<String> {
     let (what, instead) = destructive(command)?;
     let prefix = run.map_or_else(String::new, |id| format!("haydn run {id}: "));
     Some(format!(
-        "{prefix}{what} can lose work. {instead} The user can run it themselves."
+        "{prefix}{what} can lose work. {instead} If it is still needed, tell the user what it would lose and why."
     ))
 }
 
@@ -734,7 +734,7 @@ fn worktree_block(
     let first = issues.first()?;
     let branch = bound.branch.as_deref().unwrap_or("a detached head");
     Some(format!(
-        "haydn run {} is bound to {} on {branch}: {}. {} Or ask the operator to set `[gates] worktree` to `warning`.",
+        "haydn run {} is bound to {} on {branch}: {}. {} Or relax `[gates] worktree` to `warning` with `haydn revise-policy`, which the user confirms in the chat.",
         run.id,
         bound.path.display(),
         issues

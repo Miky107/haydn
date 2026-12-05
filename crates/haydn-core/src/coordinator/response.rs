@@ -239,7 +239,7 @@ pub(super) enum Disposition {
         checkpoint_ids: Vec<String>,
         decided_revision: String,
     },
-    /// The run is paused; only the local operator can continue the hold.
+    /// The run is paused; continuing the hold needs the user's confirmation in the chat.
     Paused {
         run_id: String,
         hold_id: String,

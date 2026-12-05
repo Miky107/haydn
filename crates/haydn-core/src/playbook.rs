@@ -267,7 +267,7 @@ pub enum ProblemKind {
     /// The anchor is in more than one step.
     Ambiguous,
     /// The change replaces a step a delivery gate of the run's kind rests
-    /// on; only the operator adopts that.
+    /// on; adopting that needs the user's confirmation in the chat.
     Refused,
 }
 

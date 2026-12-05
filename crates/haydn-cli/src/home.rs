@@ -7,12 +7,10 @@ use clap::Subcommand;
 use haydn_adapters_git as git;
 use haydn_adapters_git::home::commit_paths;
 use haydn_adapters_sqlite::default_path;
-use haydn_adapters_system::terminal::TerminalOperator;
-use haydn_core::coordinator::ports::Operator as _;
 use haydn_core::home::{self, Moved};
 use haydn_core::{Result, notes};
 
-use super::emit;
+use super::{authorized, clock, emit, run_store};
 
 #[derive(Subcommand)]
 pub enum HomeAction {
@@ -189,9 +187,12 @@ pub fn import(repo: &Path) -> Result<()> {
     presentation.push_str(
         "The policy, environment and checks copied become the project's adopted policy. No file is deleted from the repository.",
     );
-    let operator = TerminalOperator;
-    operator.require_available()?;
-    if !operator.confirm(&presentation, "import")? {
+    let store = run_store(None)?;
+    let confirmed = authorized(&store, clock()?, None, |operator| {
+        operator.require_available()?;
+        operator.confirm(&presentation, "import")
+    })?;
+    if !confirmed {
         return Err("import declined".into());
     }
     home.ensure()?;

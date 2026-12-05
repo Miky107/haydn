@@ -839,7 +839,7 @@ pub struct Limits {
 pub enum Halt {
     /// A budget of the run is spent.
     Budget,
-    /// The run is paused; only the operator releases it.
+    /// The run is paused; `checkpoint continue` releases it, with the user's confirmation in the chat.
     Paused,
 }
 
