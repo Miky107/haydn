@@ -132,7 +132,9 @@ impl Action<'_> {
     /// One paragraph naming what an approval authorizes.
     pub fn summary(&self) -> String {
         let mut text = squeeze(self.presentation);
-        for (label, value) in [("Checkout", self.checkout), ("Tree", self.tree)] {
+        // The digest binds the whole tree; the user reads a prefix.
+        let tree = self.tree.get(..12).unwrap_or(self.tree);
+        for (label, value) in [("Checkout", self.checkout), ("Tree", tree)] {
             if !value.is_empty() {
                 text.push_str(&format!(" {label}: {value}."));
             }
@@ -1029,6 +1031,26 @@ mod tests {
         let digest = "d";
         assert_ne!(request_id(digest, 1), request_id(digest, 2));
         assert_eq!(request_id(digest, 1), request_id(digest, 1));
+    }
+
+    #[test]
+    fn the_summary_names_the_tree_by_a_short_prefix() {
+        let tree = "9bb63332f9350ae08dea36b51f9383d593b3243c";
+        let action = Action {
+            word: "review",
+            presentation: "Start a review?",
+            checkout: "/r",
+            tree,
+        };
+        assert_eq!(
+            action.summary(),
+            "Start a review? Checkout: /r. Tree: 9bb63332f935."
+        );
+        let other = Action {
+            tree: "9bb63332f935ffffffffffffffffffffffffffff",
+            ..action
+        };
+        assert_ne!(action.digest(), other.digest());
     }
 
     #[test]
