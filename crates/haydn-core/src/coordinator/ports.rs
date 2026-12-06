@@ -138,6 +138,11 @@ pub trait Operator {
     fn require_available(&self) -> Result<()>;
     fn confirm(&self, presentation: &str, word: &str) -> Result<bool>;
 
+    /// Bind an approval carried across invocations to data outside the question.
+    fn confirm_bound(&self, presentation: &str, word: &str, _binding: &str) -> Result<bool> {
+        self.confirm(presentation, word)
+    }
+
     /// Put several items to the operator at once and take a verdict on
     /// each: `Some(true)` approves it, `Some(false)` rejects it, `None`
     /// leaves it undecided. An operator that cannot take a verdict on each

@@ -1,6 +1,6 @@
 ---
 name: refactor
-description: Restructure code without changing behavior - pin behavior first, move in verified steps. Use to refactor, clean up, extract, rename or simplify code.
+description: "Restructure code without changing behavior - pin behavior first, move in verified steps. Use to refactor, clean up, extract, rename or simplify code."
 ---
 
 # Refactor

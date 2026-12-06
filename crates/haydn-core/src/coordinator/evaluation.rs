@@ -173,10 +173,29 @@ pub fn prepare_review(
     // Past the cap, or after the loop escalated, only the user continues.
     let beyond = round > protocol::policy::MAX_ROUNDS || !stopped.is_empty();
     let advice = protocol::tier_advice(round);
+    let repository = run
+        .repository
+        .file_name()
+        .unwrap_or(run.repository.as_os_str())
+        .to_string_lossy();
+    let mut scope = manifest
+        .scope
+        .iter()
+        .take(3)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if manifest.scope.len() > 3 {
+        scope.push_str(&format!(" and {} more paths", manifest.scope.len() - 3));
+    }
+    if scope.is_empty() {
+        scope = "the repository".to_owned();
+    }
+    let snapshot = subject.get(..12).unwrap_or(&subject);
     let mut presentation = format!(
-        "Release this packet for independent review?\nRepository: {:?}\nRound: {round}\nPacket: {}",
-        run.repository,
-        serde_json::to_string(&manifest)?
+        "Start an independent code review of {repository} (round {round}, snapshot {snapshot})? \
+         Scope: {scope}. Approving shares the scoped changes and supporting evidence with a reviewer. \
+         Declining keeps this review pending."
     );
     if beyond {
         presentation.push_str(&format!(
@@ -189,7 +208,12 @@ pub fn prepare_review(
             },
         ));
     }
-    if !operator.confirm(&presentation, if beyond { "continue" } else { "review" })? {
+    let binding = serde_json::to_string(&(&run.id, packet.brief_hash()))?;
+    if !operator.confirm_bound(
+        &presentation,
+        if beyond { "continue" } else { "review" },
+        &binding,
+    )? {
         return Ok(refuse(
             Disposition::Declined,
             "review packet release declined",

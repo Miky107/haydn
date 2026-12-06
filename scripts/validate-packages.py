@@ -131,17 +131,37 @@ def require(condition, message):
 
 
 def frontmatter(path):
-    return frontmatter_text(path.read_text(), path)
+    return frontmatter_text(path.read_text(), path, skill=path.name == "SKILL.md")
 
 
-def frontmatter_text(text, path="SKILL.md"):
+def frontmatter_text(text, path="SKILL.md", *, skill=False):
     require(text.startswith("---\n"), f"{path}: missing frontmatter")
     header, body = text[4:].split("\n---\n", 1)
     fields = {}
     for line in header.splitlines():
-        if line and not line.startswith((" ", "\t")):
-            key, value = line.split(":", 1)
-            fields[key.strip()] = value.strip()
+        if skill:
+            match = re.fullmatch(r"([a-z][a-z-]*): (.+)", line)
+            require(match and match[1] not in fields, f"{path}: malformed or duplicate skill field: {line}")
+            key, value = match.groups()
+        elif line and not line.startswith((" ", "\t")):
+            key, value = (part.strip() for part in line.split(":", 1))
+        else:
+            continue
+        fields[key] = value
+    # Skill metadata uses a portable subset of YAML. JSON strings preserve colons,
+    # quotes and comments literally when the native host parses the header.
+    if skill:
+        raw = fields.get("description", "")
+        try:
+            description = json.loads(raw)
+        except ValueError:
+            description = None
+        require(isinstance(description, str) and description,
+                f"{path}: description must be a JSON-quoted string")
+        require(NAME.fullmatch(fields.get("name", "")), f"{path}: expected a plain skill name")
+        require(fields.get("user-invocable", "false") == "false",
+                f"{path}: user-invocable must be false when present")
+        fields["description"] = description
     return fields, body.strip()
 
 
@@ -347,6 +367,8 @@ def check_skills(budget, skills, allowed=frozenset()):
         nested |= check_references(name, kind, body, allowed)
         before = baseline(f"plugin/skills/{name}/SKILL.md")
         old = frontmatter_text(before) if before else None
+        if old and old[0]["description"].startswith('"'):
+            old[0]["description"] = json.loads(old[0]["description"])
         rows.append({"name": name, "type": kind, "words": len(body.split()), "desc": len(fields["description"]),
                      "words_before": None if before is None else len(old[1].split()) if old else 0,
                      "desc_before": None if before is None else len(old[0]["description"]) if old else 0})

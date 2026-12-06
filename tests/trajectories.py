@@ -106,6 +106,10 @@ class SignatureTests(unittest.TestCase):
         both = '{"reason":"no_runner","next_action":{"action":"approve_automatically"}}'
         self.assertEqual(audit(*tool(both))["no_runner_with_approve_automatically"], [2])
         self.assertEqual(audit(*tool('{"reason":"no_runner"}')), {})
+        text = 'haydn: no runner for this attempt: candidate defines no environment\n' + both.replace('"reason":"no_runner",', '')
+        self.assertEqual(audit(*tool(text))["no_runner_with_approve_automatically"], [2])
+        quoted = audit(*tool(text, command="git show HEAD:notes.md | rg 'haydn continue'"))
+        self.assertEqual(quoted, {})
 
     def test_an_active_run_whose_hooks_never_said_anything(self):
         self.assertEqual(audit(*tool(RUN))["run_without_hook_output"], [2])
@@ -146,6 +150,13 @@ class SignatureTests(unittest.TestCase):
         signatures = audit(meta, execution('{"ready":false}'), execution(RUN))
         self.assertEqual(signatures["doctor_unready"], [2])
         self.assertEqual(signatures["run_without_hook_output"], [3])
+        stored_hook = {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "HookPrompt", "fragments": [
+                {"hookRunId": "stop:17:/cache/haydn-local/haydn/0.8.1/hooks/hooks.json",
+                 "text": "Haydn run: no report was produced for the current tree."}]}}}
+        self.assertNotIn("run_without_hook_output", audit(meta, execution(RUN), stored_hook))
+        stored_hook["payload"]["item"]["fragments"][0]["hookRunId"] = "stop:17:/cache/other/hooks/hooks.json"
+        self.assertIn("run_without_hook_output", audit(meta, execution(RUN), stored_hook))
 
     def test_the_command_lists_lines_and_strict_fails_on_a_signature(self):
         with tempfile.TemporaryDirectory() as folder:

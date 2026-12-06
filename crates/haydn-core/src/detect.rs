@@ -690,7 +690,7 @@ pub fn cited_skills(reply: &str) -> Vec<String> {
     let mut cited: Vec<String> = Vec::new();
     for (start, _) in reply.char_indices() {
         let rest = &reply[start..];
-        let Some(prefix) = ["haydn:", "haydn-", "principle-"]
+        let Some(prefix) = ["haydn:", "haydn-", "principle-", "skill://"]
             .into_iter()
             .find(|prefix| rest.starts_with(prefix))
         else {
@@ -721,13 +721,45 @@ pub fn cited_skills(reply: &str) -> Vec<String> {
 pub fn skill_key(name: &str) -> &str {
     name.strip_prefix("haydn:")
         .or_else(|| name.strip_prefix("haydn-"))
+        .or_else(|| name.strip_prefix("skill://"))
         .unwrap_or(name)
 }
 
-/// A stop whose reply names a skill the session never loaded. `shipped`
-/// is what the plugin ships; without it nothing can be said. Each skill is
-/// held for once in the session, whatever the tree: a later reply that
-/// names it again, even only to describe it, passes.
+/// Skills the reply explicitly says it used. Names in descriptions, proposals
+/// and instructions to the user are not claims about this session.
+fn claimed_skills(reply: &str) -> impl Iterator<Item = String> + '_ {
+    const CLAIMS: &[&str] = &[
+        "i used ",
+        "i loaded ",
+        "i followed ",
+        "i applied ",
+        "i chose to follow ",
+        "used ",
+        "loaded ",
+        "followed ",
+        "applied ",
+        "usé ",
+        "cargué ",
+        "seguí ",
+        "apliqué ",
+        "utilicé ",
+    ];
+    reply
+        .split(['.', '\n', ';', '!', '?'])
+        .filter_map(|sentence| {
+            let sentence = sentence.trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '-' | '*' | '_' | '>')
+            });
+            let lower = sentence.to_lowercase();
+            CLAIMS
+                .iter()
+                .find(|claim| lower.starts_with(**claim))
+                .and_then(|claim| sentence.get(claim.len()..))
+        })
+        .flat_map(cited_skills)
+}
+
+/// Hold an explicit claim of using an unloaded shipped skill once per session.
 pub fn cited_without_loading(events: &[Event], reply: &str, shipped: Option<&[String]>) -> Verdict {
     const SELF: Detector = Detector::CitedWithoutLoading;
     let Some(shipped) = shipped else {
@@ -749,7 +781,7 @@ pub fn cited_without_loading(events: &[Event], reply: &str, shipped: Option<&[St
         .flat_map(|scope| scope.split(','))
         .collect();
     let mut missing: Vec<(String, String)> = Vec::new();
-    for name in cited_skills(reply) {
+    for name in claimed_skills(reply) {
         let key = skill_key(&name).to_owned();
         if shipped.iter().any(|skill| skill_key(skill) == key)
             && !loaded.contains(key.as_str())
@@ -773,7 +805,7 @@ pub fn cited_without_loading(events: &[Event], reply: &str, shipped: Option<&[St
         detector: SELF,
         scope,
         decision: Decision::BlockOnce(format!(
-            "Your reply names {} but this session never loaded {}. Load each with the Skill tool and follow it, or remove the reference.",
+            "Your reply says it used {} but this session never loaded {}. Load each with the Skill tool and follow it, or remove the reference.",
             names.join(", "),
             if names.len() == 1 { "it" } else { "them" }
         )),
@@ -1633,7 +1665,7 @@ mod tests {
     #[test]
     fn a_skill_is_held_once_for_the_session_whatever_the_tree_and_a_new_one_is_held_alone() {
         let shipped: Vec<String> = ["build", "review"].map(str::to_owned).into();
-        let first = cited_without_loading(&[], "It describes haydn:build.", Some(&shipped));
+        let first = cited_without_loading(&[], "I used haydn:build.", Some(&shipped));
         assert_eq!(
             first.scope, "build",
             "the scope names the skill, not a tree"
@@ -1647,7 +1679,11 @@ mod tests {
             );
         }
         // Another skill is its own first mention, and the held one is not named again.
-        let second = cited_without_loading(&told, "haydn:build and haydn:review.", Some(&shipped));
+        let second = cited_without_loading(
+            &told,
+            "I followed haydn:build and haydn:review.",
+            Some(&shipped),
+        );
         let Decision::BlockOnce(text) = &second.decision else {
             panic!("{second:?}");
         };
@@ -1657,10 +1693,13 @@ mod tests {
         );
         assert_eq!(second.scope, "review");
         // Two at once are told together and then both are done.
-        let both = cited_without_loading(&[], "haydn:review, haydn:build", Some(&shipped));
+        let both = cited_without_loading(&[], "I used haydn:review, haydn:build", Some(&shipped));
         assert_eq!(both.scope, "build,review");
         let told = [decided(Detector::CitedWithoutLoading, &both.scope)];
-        assert!(cited_without_loading(&told, "haydn:review, haydn:build", Some(&shipped)).allows());
+        assert!(
+            cited_without_loading(&told, "I used haydn:review, haydn:build", Some(&shipped))
+                .allows()
+        );
     }
 
     #[test]

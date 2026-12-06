@@ -41,12 +41,14 @@ claude plugin marketplace add miguelcsx/haydn
 claude plugin install haydn@haydn
 ```
 
-**Codex** (start a new chat afterwards; Haydn records the trust Codex asks for its hooks when it installs)
+**Codex** (start a new chat after installing or updating so the skill paths match the installed version)
 
 ```sh
 codex plugin marketplace add miguelcsx/haydn --ref marketplace
 codex plugin add haydn@haydn
 ```
+
+Haydn requests hook trust through Codex's own interface. For named subagents, copy the installed package's `adapters/codex/agents/*.toml` into `~/.codex/agents` before starting the new chat.
 
 <details>
 <summary>Other hosts</summary>
@@ -65,7 +67,7 @@ git clone --depth 1 --branch marketplace https://github.com/miguelcsx/haydn.git 
 cp -R /tmp/haydn/plugins/cursor ~/.cursor/plugins/local/haydn
 ```
 
-**OpenCode** (skills and the reviewer agent go to `~/.config/opencode`)
+**OpenCode** (skills, agents and the hook plugin go to `~/.config/opencode`)
 
 ```sh
 gh api -H 'Accept: application/vnd.github.raw' repos/miguelcsx/haydn/contents/plugin/scripts/install.sh | sh -s -- --opencode

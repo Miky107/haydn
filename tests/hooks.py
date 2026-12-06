@@ -707,6 +707,11 @@ class DetectorTests(unittest.TestCase):
         self.assertNotIn("haydn-nothing", reason)
         self.assertEqual(self.stop(reply)[0], "proceed")
 
+    def test_a_reply_can_discuss_a_skill_without_claiming_to_have_used_it(self):
+        self.commit()
+        self.edit("src/lib.rs")
+        self.assertEqual(self.stop("Haydn ships `haydn:build` and `haydn:review`.")[0], "proceed")
+
     def test_a_loaded_skill_may_be_cited_under_either_spelling(self):
         self.commit()
         self.hook("post-tool-use", self.payload("PostToolUse", tool_name="Skill",

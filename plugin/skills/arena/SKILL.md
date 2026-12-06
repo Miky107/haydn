@@ -1,6 +1,6 @@
 ---
 name: arena
-description: Use for a costly design fork: prototype what running something settles, or compete arms judged by receipts and a judge.
+description: "Use for a costly design fork: prototype what running something settles, or compete arms judged by receipts and a judge."
 ---
 
 # Competing designs

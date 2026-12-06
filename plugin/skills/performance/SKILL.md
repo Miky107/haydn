@@ -1,6 +1,6 @@
 ---
 name: performance
-description: Show a change is faster, cheaper or no worse with a declared, recorded comparison. Use for latency, throughput, memory, cost, or did this get faster.
+description: "Show a change is faster, cheaper or no worse with a declared, recorded comparison. Use for latency, throughput, memory, cost, or did this get faster."
 ---
 
 # Performance

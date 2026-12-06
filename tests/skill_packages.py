@@ -2,6 +2,7 @@
 each host resolves them (ADR 0067)."""
 
 import importlib.util
+import json
 from pathlib import Path
 import re
 import tempfile
@@ -65,6 +66,7 @@ class PackageTests(unittest.TestCase):
 
 
 def skill_text(name, description, body):
+    description = json.dumps(description, ensure_ascii=False)
     return f"---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"
 
 
@@ -96,6 +98,14 @@ class SizeTests(unittest.TestCase):
 
     def check(self, listing=8000, allowed=frozenset()):
         return validator.check_skills({"listing": listing}, self.SKILLS, allowed)
+
+    def test_invalid_yaml_description_is_rejected(self):
+        source = self.tree()
+        target = source / "skills/haydn/SKILL.md"
+        target.write_text(target.read_text().replace(
+            '"Does a thing."', "An entry point: routes to a skill."))
+        with self.assertRaisesRegex(ValueError, "description must be a JSON-quoted string"):
+            self.check()
 
     def test_an_oversize_router_and_description_warn_but_pass(self):
         self.tree(router_body="Route to `haydn:leaf`. " + "word " * 5000, description="d" * 900)
@@ -177,11 +187,16 @@ class SizeTests(unittest.TestCase):
         self.assertRegex(table, r"leaf\s+technique\s+3\s+\d+\s+\+3\s+\+\d+\s+grew \+3")
 
     def test_the_baseline_is_the_file_as_main_has_it(self):
-        with mock.patch.object(validator, "BASELINE_REF", "HEAD"):
-            self.assertIn("[budget]", validator.baseline("plugin/skills.toml"))
+        from subprocess import CompletedProcess
+
+        resolved = CompletedProcess([], 0, "commit\n")
+        shown = CompletedProcess([], 0, "[budget]\n")
+        missing = CompletedProcess([], 128, "")
+        with mock.patch.object(validator.subprocess, "run", side_effect=[resolved, shown, resolved, missing, missing]) as git:
+            self.assertEqual(validator.baseline("plugin/skills.toml"), "[budget]\n")
             self.assertEqual(validator.baseline("plugin/no-such-file"), "")
-        with mock.patch.object(validator, "BASELINE_REF", "refs/heads/no-such-branch"):
             self.assertIsNone(validator.baseline("plugin/skills.toml"))
+        self.assertEqual(git.call_args_list[1].args[0], ["git", "show", "origin/main:plugin/skills.toml"])
 
 
 class WarningTests(unittest.TestCase):

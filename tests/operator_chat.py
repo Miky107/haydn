@@ -271,6 +271,28 @@ class SetupRunnerTests(Chat):
         self.assertFalse((self.config / "haydn" / "config.toml").exists())
 
 
+class ReviewApprovalTests(Chat):
+    def test_review_approval_explains_the_effect_without_dumping_the_packet(self):
+        base = self.fixture.tree({"src/lib.rs": "fn baseline() {}\n"})
+        run = self.fixture.request(opening(base))["run_id"]
+        tree = self.fixture.tree({"src/lib.rs": "fn checked() {}\n"})
+        self.host(self.fixture.store)
+        prepare = lambda: self.haydn(
+            "evaluate", "prepare", "--store", str(self.fixture.store), "--run", run,
+            "--subject", tree, "--request-id", "review-approval")
+        asked = self.asked(prepare())
+        self.assertIn("independent code review", asked[1])
+        self.assertIn("round 1", asked[1])
+        self.assertIn("Approving shares the scoped changes", asked[1])
+        self.assertNotIn("Packet:", asked[1])
+        self.assertNotIn('"policy_tree"', asked[1])
+        self.assertLess(len(asked[1]), 350)
+        self.user_answers(asked, "Approve", self.fixture.store)
+        reply = prepare()
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertIn("packet", json.loads(reply.stdout)["assignment"])
+
+
 class NotesTests(Chat):
     """`notes add --over-budget` asks only in that form, and was once missing from the list."""
 

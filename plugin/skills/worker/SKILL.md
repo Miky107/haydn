@@ -1,6 +1,6 @@
 ---
 name: worker
-description: Load first in every Haydn subagent role.
+description: "Load first in every Haydn subagent role."
 user-invocable: false
 ---
 

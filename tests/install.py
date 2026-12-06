@@ -27,7 +27,10 @@ PLUGIN_VERSION = next(
 
 class InstallTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix="haydn-install-")
+        # Haydn's container mounts /tmp noexec, while the fixtures run stub binaries.
+        work = Path("/work")
+        folder = tempfile.TemporaryDirectory(prefix="haydn-install-",
+                                             dir=work if os.access(work, os.W_OK) else None)
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.home = self.root / "home"
@@ -118,13 +121,32 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.wrapper("9.9.9", "--version").stdout.strip(), "haydn 9.9.9")
         self.assertEqual(os.readlink(self.link()), str(self.data / "9.9.9" / "bin" / "haydn"))
         self.assertEqual(self.runs(self.link()), "haydn 9.9.9")
-        # The cached older version, run by its own plugin, takes the link back.
-        self.wrapper(PLUGIN_VERSION, "--version")
-        self.assertEqual(os.readlink(self.link()),
-                         str(self.data / PLUGIN_VERSION / "bin" / "haydn"))
-        # So does install.sh for an explicit version.
-        self.install("--quiet", "--version", "9.9.9")
-        self.assertEqual(os.readlink(self.link()), str(self.data / "9.9.9" / "bin" / "haydn"))
+        # The older plugin keeps its own binary without downgrading other hosts.
+        self.assertEqual(self.wrapper(PLUGIN_VERSION, "--version").stdout.strip(), f"haydn {PLUGIN_VERSION}")
+        self.assertEqual(self.runs(self.link()), "haydn 9.9.9")
+        self.install("--quiet")
+        self.assertEqual(self.runs(self.link()), "haydn 9.9.9")
+        # An explicit link destination can select a specific version.
+        self.install("--quiet", "--link", str(self.bin))
+        self.assertEqual(self.runs(self.link()), f"haydn {PLUGIN_VERSION}")
+
+    def test_the_opencode_install_includes_its_hook_and_preserves_other_plugins(self):
+        filename = f"haydn-opencode_{PLUGIN_VERSION}.tar.gz"
+        folder = self.release / f"v{PLUGIN_VERSION}"
+        payload = b"export default {}"
+        with tarfile.open(folder / filename, "w:gz") as archive:
+            entry = tarfile.TarInfo("plugins/haydn.ts")
+            entry.size = len(payload)
+            archive.addfile(entry, io.BytesIO(payload))
+        digest = hashlib.sha256((folder / filename).read_bytes()).hexdigest()
+        with (folder / "SHA256SUMS").open("a") as sums:
+            sums.write(f"{digest}  {filename}\n")
+        config = self.home / ".config/opencode/plugins"
+        config.mkdir(parents=True)
+        (config / "another.ts").write_text("// existing plugin")
+        self.install("--opencode")
+        self.assertEqual((config / "haydn.ts").read_bytes(), payload)
+        self.assertEqual((config / "another.ts").read_text(), "// existing plugin")
 
     def test_a_haydn_that_is_not_haydns_link_is_left_in_place_with_one_warning(self):
         self.bin.mkdir(parents=True)

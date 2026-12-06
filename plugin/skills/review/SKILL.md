@@ -1,6 +1,6 @@
 ---
 name: review
-description: Judge a change, routed to the change, security and performance reviews. Use before merge or for an opinion on a diff (revisa, audita, seguridad, rendimiento).
+description: "Judge a change, routed to the change, security and performance reviews. Use before merge or for an opinion on a diff (revisa, audita, seguridad, rendimiento)."
 ---
 
 # Review

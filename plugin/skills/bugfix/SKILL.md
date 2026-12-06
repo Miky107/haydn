@@ -1,6 +1,6 @@
 ---
 name: bugfix
-description: Fix a defect - reproduce it failing, observe the cause, add a regression test, fix at the owner. Use for a crash, regression, wrong output or failing test.
+description: "Fix a defect - reproduce it failing, observe the cause, add a regression test, fix at the owner. Use for a crash, regression, wrong output or failing test."
 ---
 
 # Fix a defect

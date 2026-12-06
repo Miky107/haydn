@@ -43,6 +43,7 @@ import collections
 import json
 from pathlib import Path
 import re
+import shlex
 import sys
 
 SIGNATURES = (
@@ -82,9 +83,46 @@ RUN_ID = re.compile(r'"run_id"\s*:\s*"[0-9a-f-]{36}"')
 HAYDN_HOOK = re.compile(r"haydn[\"']?\s+hook\b")
 NOTHING = {"", "{}", '{"continue":true}'}
 SUBAGENT_TOOLS = {"Agent", "Task"}
-# A command that runs haydn: the word in command position, through a path or a variable.
-HAYDN_CALL = re.compile(r"haydn[\"']?(?:[\s;&|)]|$)")
+HAYDN_HOOK_SOURCE = re.compile(r"/haydn/[^/]+/hooks/hooks\.json$")
+ASSIGNMENT = re.compile(r"([a-zA-Z_][a-zA-Z_0-9]*)=(.*)")
+VARIABLE = re.compile(r"\$(?:\{([a-zA-Z_][a-zA-Z_0-9]*)\}|([a-zA-Z_][a-zA-Z_0-9]*))")
+NO_RUNNER = re.compile(r"\bno[_ ]runner\b")
 PLUGIN_ROOT = re.compile(r"\$\{?CLAUDE_PLUGIN_ROOT\b")
+
+
+def runs_haydn(command):
+    """Recognize direct CLI calls and quoted, assigned wrapper paths."""
+    if isinstance(command, list) and command:
+        shell = str(command[0]).rsplit("/", 1)[-1]
+        if shell in {"bash", "zsh", "sh"} and len(command) >= 3 and re.fullmatch(r"-[a-z]*c", command[-2]):
+            command = command[-1]
+        else:
+            return shell == "haydn"
+    if not isinstance(command, str):
+        return False
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    assigned = {}
+    command_position = True
+    try:
+        for token in lexer:
+            if token and all(character in ";&|\n" for character in token):
+                command_position = True
+            elif command_position:
+                if assignment := ASSIGNMENT.fullmatch(token):
+                    assigned[assignment[1]] = assignment[2]
+                    continue
+                if token in {"env", "command"}:
+                    continue
+                if variable := VARIABLE.fullmatch(token):
+                    token = assigned.get(variable[1] or variable[2], "")
+                if token.rsplit("/", 1)[-1] == "haydn":
+                    return True
+                command_position = False
+    except ValueError:
+        return False
+    return False
 
 
 class Record:
@@ -168,7 +206,7 @@ def claude(path):
                     text = strings(block.get("content"))
                     # Only a haydn command's output is Haydn's word; what another command
                     # prints, such as a transcript or a file, may quote anything.
-                    if HAYDN_CALL.search(calls.get(block.get("tool_use_id"), "")):
+                    if runs_haydn(calls.get(block.get("tool_use_id"), "")):
                         yield Record(number, "tool", text)
                     # A command that went through the host's variable and failed.
                     if (block.get("is_error") or text.startswith("Exit code")) and PLUGIN_ROOT.search(
@@ -189,10 +227,19 @@ def codex(path):
             continue
         what = item.get("type")
         if what == "CommandExecution":
-            command = strings(item.get("command"))
-            yield Record(number, "call", command)
-            if HAYDN_CALL.search(command):
+            command = item.get("command")
+            yield Record(number, "call", strings(command))
+            if runs_haydn(command):
                 yield Record(number, "tool", strings(item.get("aggregated_output")))
+        elif what == "HookPrompt":
+            for fragment in item.get("fragments") or []:
+                if not isinstance(fragment, dict):
+                    continue
+                event, _, source = str(fragment.get("hookRunId") or "").partition(":")
+                if HAYDN_HOOK_SOURCE.search(source):
+                    stop = {"stop": "Stop", "subagent_stop": "SubagentStop"}.get(event)
+                    yield Record(number, "hook", strings(fragment.get("text")),
+                                 event=stop or event, haydn=True, blocking=bool(stop))
         elif what == "AgentMessage":
             yield Record(number, "assistant", strings(item.get("content")))
 
@@ -257,7 +304,7 @@ def scan(records):
             found["too_large_to_scan"].append(record.line)
         if "newer than this release supports" in text:
             found["store_newer_than_release"].append(record.line)
-        if "no_runner" in text and "approve_automatically" in text:
+        if NO_RUNNER.search(text) and "approve_automatically" in text:
             found["no_runner_with_approve_automatically"].append(record.line)
         for match in OS_ERROR.finditer(text):
             if not PATH.search(sentence(text, match)):

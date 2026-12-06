@@ -1,6 +1,6 @@
 ---
 name: evaluate
-description: Use when you think the work is done, before the final report. An independent haydn-evaluator, or a released review packet, judges each criterion.
+description: "Use when you think the work is done, before the final report. An independent haydn-evaluator, or a released review packet, judges each criterion."
 ---
 
 # Evaluate before reporting

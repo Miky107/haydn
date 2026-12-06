@@ -114,8 +114,15 @@ impl Action<'_> {
     /// A digest over every field, each prefixed with its length, so no
     /// two actions share one by moving text between fields.
     pub fn digest(&self) -> String {
+        self.digest_bound(None)
+    }
+
+    fn digest_bound(&self, binding: Option<&str>) -> String {
         let mut hasher = Sha256::new();
-        for field in [self.word, self.presentation, self.checkout, self.tree] {
+        for field in [self.word, self.presentation, self.checkout, self.tree]
+            .into_iter()
+            .chain(binding)
+        {
             hasher.update(field.len().to_le_bytes());
             hasher.update(field.as_bytes());
         }
@@ -191,6 +198,9 @@ pub fn approve_label(id: &str, label: &str) -> String {
     }
 }
 
+const START_REVIEW: &str = "Start review";
+const KEEP_REVIEW_PENDING: &str = "Keep review pending";
+
 /// What `answer` chose among the `asked` requests, or `None` when any part
 /// of it is not exactly one of the offered options: `Approve ID`,
 /// `Approve ID for LABEL`, `Deny ID` or `Reject all`, several joined by a
@@ -203,6 +213,18 @@ fn select(answer: &str, asked: &[&ChatApproval]) -> Option<Selection> {
         if part == REJECT_ALL.to_lowercase() {
             chosen.reject_all = true;
             continue;
+        }
+        if let [request] = asked
+            && request.word == "review"
+        {
+            if part == START_REVIEW.to_lowercase() {
+                chosen.approved.push(request.id.clone());
+                continue;
+            }
+            if part == KEEP_REVIEW_PENDING.to_lowercase() {
+                chosen.denied.push(request.id.clone());
+                continue;
+            }
         }
         let named = asked.iter().find_map(|request| {
             for (word, approves) in [("approve", true), ("deny", false)] {
@@ -402,10 +424,15 @@ pub fn answer(store: &dyn RunStore, clock: &dyn Clock, reply: &Reply) -> Result<
 /// What the agent is told when a command needs an approval.
 fn request_text(request: &ChatApproval) -> String {
     let id = &request.id;
+    let (yes, no) = if request.word == "review" {
+        (START_REVIEW.to_owned(), KEEP_REVIEW_PENDING.to_owned())
+    } else {
+        (format!("Approve {id}"), format!("Deny {id}"))
+    };
     format!(
         "Haydn needs the user's approval before this runs. Request {id}, valid 30 minutes while the tree is unchanged.\n\
          What it authorizes: {summary}\n\
-         Ask the user in the chat, with your host's question tool if it has one. Quote the request id and the text after \"What it authorizes:\" verbatim in the question, and offer exactly two options, `Approve {id}` and `Deny {id}`. Haydn takes the approval from the user's own answer or message; anything you or a command write, including a quote of the id, does not count. Without a question tool, ask in your reply; the user answers with a message that is exactly `approve {id}` or `deny {id}`. After the user approves, run this same command again.",
+         Ask the user in the chat, with your host's question tool if it has one. Quote the request id and the text after \"What it authorizes:\" verbatim in the question, and offer exactly two options, `{yes}` and `{no}`. Haydn takes the approval from the user's own answer or message; anything you or a command write, including a quote of the id, does not count. Without a question tool, ask in your reply; the user answers with a message that is exactly `approve {id}` or `deny {id}`. After the user approves, run this same command again.",
         summary = request.summary,
     )
 }
@@ -470,22 +497,19 @@ impl ChatOperator {
     pub fn changes(&self) -> Vec<ChatApproval> {
         self.changes.borrow().clone()
     }
-}
-
-impl Operator for ChatOperator {
-    /// Always available: `confirm` finds the approval or asks for it.
-    fn require_available(&self) -> Result<()> {
-        Ok(())
-    }
-
-    fn confirm(&self, presentation: &str, word: &str) -> Result<bool> {
+    fn confirm_action(
+        &self,
+        presentation: &str,
+        word: &str,
+        binding: Option<&str>,
+    ) -> Result<bool> {
         let action = Action {
             word,
             presentation,
             checkout: &self.checkout,
             tree: &self.tree,
         };
-        let digest = action.digest();
+        let digest = action.digest_bound(binding);
         let now = self.now;
         let found = self
             .known
@@ -525,7 +549,11 @@ impl Operator for ChatOperator {
                     id: request_id(&digest, now),
                     digest,
                     word: word.to_owned(),
-                    summary: action.summary(),
+                    summary: if binding.is_some() {
+                        squeeze(presentation)
+                    } else {
+                        action.summary()
+                    },
                     checkout: self.checkout.clone(),
                     tree: self.tree.clone(),
                     run_id: self.run_id.clone(),
@@ -540,6 +568,21 @@ impl Operator for ChatOperator {
                 Err(text.into())
             }
         }
+    }
+}
+
+impl Operator for ChatOperator {
+    /// Always available: `confirm` finds the approval or asks for it.
+    fn require_available(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn confirm(&self, presentation: &str, word: &str) -> Result<bool> {
+        self.confirm_action(presentation, word, None)
+    }
+
+    fn confirm_bound(&self, presentation: &str, word: &str, binding: &str) -> Result<bool> {
+        self.confirm_action(presentation, word, Some(binding))
     }
 
     /// One request for each item, each bound to that item's own text, so
@@ -1003,6 +1046,40 @@ mod tests {
             tree: "",
         };
         assert_ne!(a.digest(), b.digest());
+    }
+
+    #[test]
+    fn a_short_review_question_does_not_reuse_approval_for_another_packet() {
+        let question = "Release the independent review of sample?";
+        let first = operator(Vec::new(), 1_000);
+        let error = first
+            .confirm_bound(question, "review", "packet-one")
+            .unwrap_err();
+        assert!(error.to_string().contains(question));
+        assert!(!error.to_string().contains("packet-one"));
+        assert!(error.to_string().contains(START_REVIEW));
+        assert!(error.to_string().contains(KEEP_REVIEW_PENDING));
+        let pending = first.changes().remove(0);
+        let native_question = format!("{} {}", pending.id, pending.summary);
+        for (label, expected) in [(START_REVIEW, true), (KEEP_REVIEW_PENDING, false)] {
+            let reply = Reply::Questions(vec![(native_question.clone(), label.to_owned())]);
+            assert_eq!(
+                judge(&reply, std::slice::from_ref(&pending), 1_010).decided,
+                [(pending.id.clone(), expected)]
+            );
+        }
+        let approval = approved(pending, 1_010);
+        let other = operator(vec![approval.clone()], 1_020);
+        assert!(
+            other
+                .confirm_bound(question, "review", "packet-two")
+                .is_err()
+        );
+        let same = operator(vec![approval], 1_020);
+        assert!(
+            same.confirm_bound(question, "review", "packet-one")
+                .unwrap()
+        );
     }
 
     // A group: one request for each item, decided by one multiple choice.

@@ -1,6 +1,6 @@
 ---
 name: environment
-description: Use when check reports no_runner, or a criterion is about a running app. Write the verifier's container environment, or a check that drives the app.
+description: "Use when check reports no_runner, or a criterion is about a running app. Write the verifier's container environment, or a check that drives the app."
 ---
 
 # The environment a check runs in
