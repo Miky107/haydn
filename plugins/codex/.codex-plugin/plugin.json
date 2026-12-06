@@ -1,8 +1,9 @@
 {
   "name": "haydn",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Deterministic engineering facts for coding agents: discover a repository's own rules and verifiers, pin exact Git trees, and record verification, review, and delivery evidence.",
   "skills": "./skills/",
+  "hooks": "./hooks/hooks.json",
   "interface": {
     "displayName": "Haydn",
     "shortDescription": "Conduct the change. Prove it. Deliver it.",

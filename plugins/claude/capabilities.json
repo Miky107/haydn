@@ -1,0 +1,21 @@
+{
+  "host": "claude",
+  "hosts": {
+    "claude": {
+      "executable": "claude",
+      "hooks": {
+        "file": "hooks/hooks.json",
+        "declared_in": null
+      },
+      "events": [
+        "session-start",
+        "prompt",
+        "pre-tool",
+        "post-tool",
+        "stop",
+        "delegate-stop",
+        "answers"
+      ]
+    }
+  }
+}

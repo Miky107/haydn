@@ -1,27 +1,34 @@
 #!/bin/sh
 # Install the Haydn executables, and optionally the skills, from a release.
 #
-#   install.sh [--version V] [--opencode] [--agents] [--link DIR | --no-link] [--quiet]
+#   install.sh [--version V] [--opencode] [--agents] [--link DIR | --no-link]
+#              [--trust-codex | --codex BIN] [--quiet]
 #
 # The four executables of one release go to
 # ${HAYDN_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/haydn}/V/bin, and
 # ${XDG_BIN_HOME:-$HOME/.local/bin}/haydn is linked to that version's haydn so
-# operator commands run from any terminal. The skill wrapper runs this script
-# the first time a skill needs them, and again when a new plugin version finds
-# the link pointing at another one, so a plugin installed from a marketplace
-# works without a compiler. Run it by hand to install ahead of time or for
-# hosts without a marketplace:
+# `haydn` resolves for every process the agent starts. The skill wrapper runs
+# this script the first time a skill needs them, and again when a new plugin
+# version finds the link pointing at another one, so a plugin installed from a
+# marketplace works without a compiler. A host's installer calls it ahead of
+# time, and the agent calls it for hosts without a marketplace:
 #
 #   --opencode  also install the skills and the reviewer agent into
 #               ${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}
 #   --agents    also install the skills into $HOME/.agents
 #   --link DIR  link DIR/haydn instead of the XDG bin directory
 #   --no-link   link nothing; HAYDN_NO_LINK=1 does the same
+#   --trust-codex
+#               also record Codex's trust of this plugin's hooks, which Codex
+#               asks for before it runs them. Codex finds it by itself: above
+#               this process, on PATH, or among the processes running; the
+#               plugin installed in a Codex home does it without the option
+#   --codex BIN like --trust-codex with the Codex executable BIN, for an
+#               installer that has just run `codex plugin add` with it
 #
 # A haydn that is not Haydn's own link into the install directory, such as a
-# cargo install or a development build, is never replaced. When the link's
-# directory is not on PATH, the script says once which line to add; it never
-# edits shell startup files.
+# cargo install or a development build, is never replaced. The script never
+# edits shell startup files and asks nothing of whoever started the agent.
 #
 # Every archive is checked against SHA256SUMS before it is unpacked. A
 # SHA256SUMS file next to this script, written when the plugin package was
@@ -30,7 +37,7 @@
 # choose another source, for mirrors and tests.
 set -eu
 
-HAYDN_VERSION="0.7.0"
+HAYDN_VERSION="0.8.0"
 
 repo="${HAYDN_REPO:-miguelcsx/haydn}"
 base="${HAYDN_RELEASE_BASE:-https://github.com/$repo/releases/download}"
@@ -45,6 +52,8 @@ case "${HAYDN_NO_LINK:-}" in
     *) link= ;;
 esac
 quiet=0
+trust_codex=0
+codex_bin=
 
 fail() {
     printf 'haydn install: %s\n' "$*" >&2
@@ -62,6 +71,8 @@ while [ $# -gt 0 ]; do
         --agents) agents=1; shift ;;
         --link) [ $# -ge 2 ] || fail "--link needs a directory"; link="$2"; explicit_link=1; shift 2 ;;
         --no-link) link=; explicit_link=0; shift ;;
+        --trust-codex) trust_codex=1; shift ;;
+        --codex) [ $# -ge 2 ] || fail "--codex needs an executable"; trust_codex=1; codex_bin="$2"; shift 2 ;;
         --quiet) quiet=1; shift ;;
         -h|--help) sed -n '2,/^set -eu$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) fail "unknown option: $1" ;;
@@ -226,7 +237,7 @@ link_haydn() {
             "$target") ;;
             "$home"/*/bin/haydn) ;;
             *)
-                notice "foreign $file" "$file is not Haydn's link; left it in place. Remove it to run Haydn $version as haydn."
+                notice "foreign $file" "$file is not Haydn's link; left it in place. Haydn $version runs from $target."
                 return 0
                 ;;
         esac
@@ -241,14 +252,29 @@ link_haydn() {
         fi
         say "Linked $file to Haydn $version"
     fi
-    case ":$PATH:" in
-        *":$1:"*) ;;
-        *) notice "path $1" "$1 is not on your PATH, so haydn will not be found there. Add this line to your shell profile: export PATH=\"$1:\$PATH\"" ;;
-    esac
 }
 
 if [ -n "$link" ]; then
     link_haydn "$link"
+fi
+
+# Codex runs a plugin's hooks only once they are trusted. A plugin that lives
+# in a Codex home is Codex's: record the trust now, as Codex's own interface
+# does, so the hooks run in its first session. A failure is told to the agent
+# and leaves the install as it is.
+codex_home="${CODEX_HOME:-$HOME/.codex}"
+case "$here" in
+    "$codex_home"/plugins/*) trust_codex=1 ;;
+esac
+if [ "$trust_codex" = 1 ]; then
+    if [ -n "$codex_bin" ]; then
+        set -- --host codex --server "$codex_bin"
+    else
+        set -- --host codex
+    fi
+    if ! trusted="$("$destination/bin/haydn" trust-hooks "$@" --directory "$PWD" 2>&1)"; then
+        printf 'haydn install: %s\n' "$trusted" >&2
+    fi
 fi
 
 printf '%s\n' "$destination/bin/haydn"

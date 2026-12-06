@@ -2,7 +2,7 @@
 
 Haydn builds one container image from the candidate and runs the verifier inside it, with whichever container client the machine has (docker or podman). It knows no language, package manager or container product: you define the environment from what the repository already uses.
 
-The environment lives in the project's Haydn home, never in its repository. `scripts/haydn home` prints that directory; the files below are written there. The run sees them as `.haydn/...` in its snapshot.
+The environment lives in the project's Haydn home, never in its repository. `scripts/haydn home` prints that directory; the files below are written there. The run sees them as `.haydn/...` in its snapshot. A Containerfile a repository still carries moves into the home by itself; its policy files move when the user approves in the chat. When the home's environment changes mid-run, Haydn measures the run's base again in it, so a comparison never mixes environments.
 
 ## Write it
 
@@ -22,7 +22,7 @@ tmp_mib = 512           # default 64, at most 4096
 work_mib = 4096         # a writable, executable /work; none by default
 ```
 
-4. Run the same `check` again: it takes the home's files as they are, as a proposal, and retires the attempt that had no runner. Nothing goes into the repository. The files bind other runs only after the operator adopts them (`revise-policy --adopt-home`).
+4. Run the same `check` again: it takes the home's files as they are, as a proposal, and retires the attempt that had no runner. Nothing goes into the repository. The files bind other runs only after `revise-policy --adopt-home` adopts them, which the user confirms in the chat.
 
 ## How the run sees it
 

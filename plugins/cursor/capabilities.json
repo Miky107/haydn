@@ -1,0 +1,10 @@
+{
+  "host": "cursor",
+  "hosts": {
+    "cursor": {
+      "executable": "cursor-agent",
+      "hooks": null,
+      "events": []
+    }
+  }
+}

@@ -43,7 +43,7 @@ Leave the repository unchanged. Return exactly one JSON object and nothing else:
 {"schema_version":1,"assignment_id":"<the assignment_id you received>","review":{ ... }}
 ```
 
-`review` must match the supplied `review_schema`. The operator, not you, establishes whether this review was independent.
+`review` must match the supplied `review_schema`. The user, not you, establishes whether this review was independent.
 
 ## A judge packet
 

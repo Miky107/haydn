@@ -1,0 +1,31 @@
+{
+  "host": "codex",
+  "hosts": {
+    "codex": {
+      "executable": "codex",
+      "hooks": {
+        "file": "hooks/hooks.json",
+        "declared_in": {
+          "manifest": ".codex-plugin/plugin.json",
+          "key": [
+            "hooks"
+          ]
+        }
+      },
+      "events": [
+        "session-start",
+        "prompt",
+        "pre-tool",
+        "post-tool",
+        "stop",
+        "delegate-stop",
+        "answers"
+      ],
+      "trust_hooks": {
+        "serve": [
+          "app-server"
+        ]
+      }
+    }
+  }
+}
