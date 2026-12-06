@@ -107,6 +107,16 @@ class FamilyTests(unittest.TestCase):
         members = triggers.family("build", ROOT / "plugin")
         self.assertLessEqual({"build", "bugfix", "feature", "refactor", "ship"}, members)
 
+    def test_an_ambitious_goal_reaches_the_attempts_that_pursue_it_from_build(self):
+        package = ROOT / "plugin"
+        self.assertIn("red-green", triggers.family("build", package))
+        text = (package / "skills/red-green/SKILL.md").read_text(encoding="utf-8")
+        for attempt in ("arena", "parallel", "judo"):
+            self.assertIn(f"haydn:{attempt}", text)
+        cases = json.loads((ROOT / "evals/triggers.json").read_text(encoding="utf-8"))
+        self.assertTrue(any("100X" in q and "property test" in q for q in cases["build"]["should"]))
+        self.assertTrue(any("goal" in q for q in cases["red-green"]["should"]))
+
 
 class MissRecordTests(unittest.TestCase):
     def test_a_miss_names_what_the_wrong_runs_loaded(self):

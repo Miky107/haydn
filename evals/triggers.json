@@ -57,7 +57,8 @@
    "make this change to the parser and verify it",
    "change the retry behavior in the HTTP client",
    "trabaja estos tickets en paralelo",
-   "update the code so the cache expires after an hour"
+   "update the code so the cache expires after an hour",
+   "the src tree is badly designed, full of bad practices, redundant and not declarative; increase its performance 100X; delete half the codebase without breaking anything; turn every bug we have ever fixed into a property test; find all implicit invariants and formally prove them or find counterexamples"
   ],
   "should_not": [
    "explain what a cache eviction policy is",
@@ -489,7 +490,8 @@
    "test first, then implement the rounding fix",
    "make sure the new test fails without the change",
    "record these criteria and check them",
-   "red then green for the parser change"
+   "red then green for the parser change",
+   "my goal is that every bug we have ever fixed has a property test; record that goal and start on it"
   ],
   "should_not": [
    "what does TDD stand for",
