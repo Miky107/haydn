@@ -435,18 +435,24 @@ fn stop_hold(
     if commands.is_empty() {
         return Ok(None);
     }
-    let unmet: Vec<_> = holding
+    let mut issues = holding
         .iter()
+        .take(3)
         .map(|unmet| {
-            format!(
-                "{} {} ({})",
-                unmet.gate.as_str(),
-                unmet.requirement,
-                unmet.reason
-            )
+            let name = unmet.requirement.strip_prefix("criterion:").unwrap_or(&unmet.requirement);
+            match unmet.reason.as_str() {
+                "receipt_missing" => format!("`{name}` has not run on this candidate"),
+                "criterion_unverified" => format!("`{name}` has no passing verification on this candidate"),
+                "environment_cause" => format!("`{name}` could not be verified because of the runner environment"),
+                "bugfix_not_red_to_green" => "the bugfix still needs a failing check on the baseline and a passing check on the candidate".to_owned(),
+                reason => format!("`{name}`: {}", reason.replace('_', " ")),
+            }
         })
-        .collect();
-    let summary = format!("unmet delivery gates {}", unmet.join(", "));
+        .collect::<Vec<_>>();
+    if holding.len() > issues.len() {
+        issues.push(format!("{} more", holding.len() - issues.len()));
+    }
+    let summary = format!("unmet delivery gates: {}", issues.join("; "));
     let key = hold_key(
         &super::autonomy::describe(&next),
         holding
@@ -476,9 +482,21 @@ fn stop_hold(
         }));
     };
     let step = match &next {
-        // Settled by running a check, which needs no request.
-        NextAction::SelectVerifier { .. } | NextAction::InterpretReceipt { .. } => {
-            "fix what is unmet, then run the `haydn` skill's `check VERIFIER`".to_owned()
+        NextAction::SelectVerifier { verifiers, .. } => match verifiers.as_slice() {
+            [verifier] => format!("run `haydn check {verifier}`"),
+            [] => "identify or bind the verifier that can prove the pending criterion".to_owned(),
+            _ => "use the run status to select the verifier for the pending criterion".to_owned(),
+        },
+        NextAction::InterpretReceipt { attempt_id, .. } => {
+            let verifier = run
+                .attempts
+                .iter()
+                .find(|attempt| attempt.id == *attempt_id)
+                .map(|attempt| format!(" for `{}`", attempt.binding.id))
+                .unwrap_or_default();
+            format!(
+                "read the failed receipt{verifier}. Resolve the runner or prerequisite failure before retrying; change the candidate only when the receipt points to it"
+            )
         }
         _ => {
             let stdin = if command.stdin.is_some() {

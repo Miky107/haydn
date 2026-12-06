@@ -106,8 +106,9 @@ class HookTests(unittest.TestCase):
         self.open(policy())
         decision, reason = self.stop()
         self.assertEqual(decision, "hold")
-        self.assertIn("verification unit (receipt_missing)", reason)
-        self.assertIn("then run the `haydn` skill's `check VERIFIER`", reason)
+        self.assertIn("`unit` has not run on this candidate", reason)
+        self.assertIn("`haydn check unit`", reason)
+        self.assertNotIn("check VERIFIER", reason)
 
     def stop_reply(self, **fields):
         """The host's reply to a stop in one session, as the JSON the hook printed."""
@@ -866,6 +867,17 @@ class DetectorTests(unittest.TestCase):
         moved, other = self.journal_event("after an edit")
         self.assertNotEqual(other, tree)
         self.assertEqual(moved["attached"], {"commit": head})
+
+    def test_stop_points_to_the_failed_verifier_before_retrying(self):
+        self.commit("echo 'prerequisite: No such file or directory' >&2\nexit 127\n")
+        self.run = self.fixture.request(opening("HEAD"))["run_id"]
+        self.criterion("dns")
+        self.check(self.fixture.git("write-tree"), 127)
+        decision, reason = self.stop()
+        self.assertEqual(decision, "hold")
+        self.assertIn("`dns` could not be verified because of the runner environment", reason)
+        self.assertIn("read the failed receipt for `unit`", reason)
+        self.assertNotIn("check VERIFIER", reason)
 
     def test_a_failed_check_is_attached_as_failed(self):
         self.open_run()
