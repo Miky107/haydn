@@ -9,6 +9,7 @@ use super::runs::RunStatus;
 use super::*;
 use crate::hygiene::{self, Footprint, GitFacts, Stale};
 use crate::transfer::Ownership;
+use crate::worktree::Checkout;
 
 /// A run the operator cancelled; it stays readable and takes no more work.
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -207,12 +208,88 @@ pub fn prune_runs(
     Ok(report(selected, true, cancelled))
 }
 
-/// Cancel this repository's runs whose branch no longer exists, locally and
-/// on every remote: no checkout can have it checked out, so nothing continues
-/// the run, and it must not stand among the open runs a session chooses
-/// between. Nothing is deleted and a cancelled run stays readable. The
-/// message is the agent's, said once because the run is not open afterwards.
-pub(super) fn retire_lost(
+/// Whether the run's work is over: its branch and, with it, its commits.
+enum Ending {
+    /// The branch exists nowhere, locally or on a remote.
+    Lost,
+    /// The branch holds commits beyond the run's base and the default branch
+    /// (this one) already has them all.
+    Landed(String),
+}
+
+/// The commits a run made beyond the head it opened on are all on the default
+/// branch, local or upstream: it landed. The tip is the run's branch, else
+/// the same name on a remote, so a deleted local branch does not hide it. A
+/// run with no commit beyond its base has not landed: a fresh run's head is
+/// its base, and the base is usually on the default branch already.
+pub(super) fn landed(
+    view: &dyn RepositoryView,
+    git: &GitFacts,
+    bound: &Checkout,
+    default: Option<&str>,
+) -> bool {
+    let (Some(branch), Some(base)) = (bound.branch.as_deref(), bound.head.as_deref()) else {
+        return false;
+    };
+    let Some(default) = default.or(bound.default_branch.as_deref()) else {
+        return false;
+    };
+    if branch == default {
+        return false;
+    }
+    let remote = |name: &str| {
+        git.remote_branches
+            .iter()
+            .filter(|found| found.split_once('/').is_some_and(|(_, tail)| tail == name))
+            .map(|found| format!("refs/remotes/{found}"))
+            .collect::<Vec<_>>()
+    };
+    let own = git
+        .branches
+        .contains(branch)
+        .then(|| format!("refs/heads/{branch}"));
+    let Some(tip) = own
+        .into_iter()
+        .chain(remote(branch))
+        .find_map(|reference| view.commit(&reference).ok())
+    else {
+        return false;
+    };
+    if view.is_ancestor(&tip, base).unwrap_or(true) {
+        return false;
+    }
+    git.branches
+        .contains(default)
+        .then(|| format!("refs/heads/{default}"))
+        .into_iter()
+        .chain(remote(default))
+        .any(|reference| view.is_ancestor(&tip, &reference).unwrap_or(false))
+}
+
+/// [`landed`] for a run, read from the checkout it opened in; a repository
+/// that cannot be read says nothing landed.
+pub(super) fn has_landed(repositories: &dyn RepositoryProvider, bound: &Checkout) -> bool {
+    let Ok(view) = repositories.open(&bound.path) else {
+        return false;
+    };
+    let (Ok(git), Ok(here)) = (view.facts(false), view.checkout()) else {
+        return false;
+    };
+    landed(
+        view.as_ref(),
+        &git,
+        bound,
+        here.and_then(|here| here.default_branch).as_deref(),
+    )
+}
+
+/// Cancel this repository's runs that are over, and say so to the agent: a
+/// run whose branch no longer exists, locally and on every remote, and a run
+/// whose commits are all on the default branch. No checkout can continue
+/// either, and neither may stand among the open runs a session chooses
+/// between. Nothing is deleted and a cancelled run stays readable. The message
+/// is the agent's, said once because the run is not open afterwards.
+pub(super) fn retire_ended(
     store: &dyn RunStore,
     repositories: &dyn RepositoryProvider,
     clock: &dyn Clock,
@@ -227,53 +304,99 @@ pub(super) fn retire_lost(
     let Ok(git) = view.facts(false) else {
         return Ok(None);
     };
-    let lost: Vec<(String, String)> = footprints(store.read()?.as_ref(), view.as_ref())?
-        .into_iter()
-        .filter_map(|footprint| {
-            let branch = footprint.branch?;
-            (!git.holds(&branch)).then_some((footprint.run_id, branch))
-        })
-        .collect();
-    if lost.is_empty() {
+    let default = view
+        .checkout()
+        .ok()
+        .flatten()
+        .and_then(|here| here.default_branch);
+    let records = store.read()?;
+    let mut ended: Vec<(String, String, Ending)> = Vec::new();
+    for footprint in footprints(records.as_ref(), view.as_ref())? {
+        let Some(branch) = footprint.branch else {
+            continue;
+        };
+        let ending = if !git.holds(&branch) {
+            Ending::Lost
+        } else if let Some(bound) = load_run(records.as_ref(), &footprint.run_id)?
+            .and_then(|run| run.checkout)
+            .filter(|bound| landed(view.as_ref(), &git, bound, default.as_deref()))
+        {
+            Ending::Landed(
+                default
+                    .clone()
+                    .or(bound.default_branch)
+                    .unwrap_or_else(|| "the default branch".to_owned()),
+            )
+        } else {
+            continue;
+        };
+        ended.push((footprint.run_id, branch, ending));
+    }
+    drop(records);
+    if ended.is_empty() {
         return Ok(None);
     }
     let tx = store.begin()?;
-    let mut cancelled = Vec::new();
-    for (id, branch) in lost {
+    let (mut lost, mut onto): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let mut default_name = String::new();
+    for (id, branch, ending) in ended {
         let Some(mut run) = load_run(tx.as_ref(), &id)? else {
             continue;
         };
         if run.cancelled.is_some() {
             continue;
         }
+        let reason = match ending {
+            Ending::Lost => {
+                lost.push(format!("{id} ({branch})"));
+                format!("its branch {branch} no longer exists")
+            }
+            Ending::Landed(default) => {
+                onto.push(format!("{id} ({branch})"));
+                let reason = format!("its commits are on {default}");
+                default_name = default;
+                reason
+            }
+        };
         run.cancelled = Some(Cancelled {
-            reason: format!("its branch {branch} no longer exists"),
+            reason,
             at_ms: clock.now_ms(),
         });
         record_run(tx.as_ref(), clock, &mut run, CANCELLED_EVENT)?;
-        cancelled.push(format!("{id} ({branch})"));
     }
     tx.commit()?;
-    if cancelled.is_empty() {
-        return Ok(None);
+    let mut messages = Vec::new();
+    if !lost.is_empty() {
+        messages.push(format!(
+            "Haydn cancelled {} whose branch no longer exists: {}. Nothing was deleted and each stays readable. Work that continues needs a new run: `start` on its branch.",
+            runs(lost.len()),
+            listed(lost.iter()),
+        ));
     }
-    let more = cancelled.len().saturating_sub(LISTED);
-    let rest = if more == 0 {
-        String::new()
+    if !onto.is_empty() {
+        messages.push(format!(
+            "Haydn cancelled {} whose commits are already on {default_name}: {}. Nothing was deleted and each stays readable. Work that continues needs a new run: `start` on a new branch.",
+            runs(onto.len()),
+            listed(onto.iter()),
+        ));
+    }
+    Ok((!messages.is_empty()).then(|| messages.join("\n")))
+}
+
+/// "1 run" or "3 runs".
+fn runs(count: usize) -> String {
+    format!("{count} run{}", if count == 1 { "" } else { "s" })
+}
+
+/// The first few names, then how many more.
+fn listed<'a>(names: impl ExactSizeIterator<Item = &'a String>) -> String {
+    let more = names.len().saturating_sub(LISTED);
+    let shown = names.take(LISTED).cloned().collect::<Vec<_>>().join(", ");
+    if more == 0 {
+        shown
     } else {
-        format!(", and {more} more")
-    };
-    Ok(Some(format!(
-        "Haydn cancelled {} run{} whose branch no longer exists: {}{rest}. Nothing was deleted and each stays readable. Work that continues needs a new run: `start` on its branch.",
-        cancelled.len(),
-        if cancelled.len() == 1 { "" } else { "s" },
-        cancelled
-            .iter()
-            .take(LISTED)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", "),
-    )))
+        format!("{shown}, and {more} more")
+    }
 }
 
 /// The most runs one message names.

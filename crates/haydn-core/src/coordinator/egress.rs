@@ -272,12 +272,16 @@ fn body_files(words: &[&str]) -> Vec<String> {
 
 /// The run bound to `cwd`, when the store says; a store that cannot say
 /// leaves the entry without one rather than the send unreceipted.
-fn bound_run(store: &dyn RunStore, cwd: &Path) -> Option<String> {
+fn bound_run(
+    store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
+    cwd: &Path,
+) -> Option<String> {
     if !store.exists() {
         return None;
     }
     let records = store.read().ok()?;
-    super::hook::active_run(records.as_ref(), cwd)
+    super::hook::active_run(records.as_ref(), repositories, cwd)
         .ok()
         .flatten()
         .map(|run| run.id)
@@ -305,6 +309,7 @@ pub fn is_send(event: &HookEvent, model_clis: &[String]) -> bool {
 /// the send was scanned and recorded.
 pub(crate) fn gate(
     store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
     observer: &Observer<'_>,
     cwd: &Path,
     event: &HookEvent,
@@ -346,7 +351,7 @@ pub(crate) fn gate(
         _ => return Ok(None),
     };
     let sources = Sources { base: &base };
-    send_all(store, observer, edge, cwd, &sources, found)
+    send_all(store, repositories, observer, edge, cwd, &sources, found)
 }
 
 /// The rules a send is held to: the operator's and the project's.
@@ -372,6 +377,7 @@ fn rules(edge: &dyn Edge, cwd: &Path) -> Rules {
 /// push made through any harness or none.
 pub fn gate_push(
     store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
     observer: &Observer<'_>,
     cwd: &Path,
     spec: PushSpec,
@@ -384,6 +390,7 @@ pub fn gate_push(
     let sources = Sources { base: &base };
     send_all(
         store,
+        repositories,
         observer,
         edge,
         cwd,
@@ -429,6 +436,7 @@ struct Sources<'a> {
 /// hook-rule: egress
 fn send_all(
     store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
     observer: &Observer<'_>,
     edge: &dyn Edge,
     cwd: &Path,
@@ -519,7 +527,7 @@ fn send_all(
         let (sha256, bytes) = content.digest();
         let now = observer.clock.now_ms();
         let record = |released: Option<Release>| -> Result<()> {
-            let run = bound_run(store, cwd);
+            let run = bound_run(store, repositories, cwd);
             ledger::append(
                 edge.ledger(),
                 now,
@@ -568,7 +576,7 @@ fn send_all(
                 ))));
             }
         };
-        let run = bound_run(store, cwd);
+        let run = bound_run(store, repositories, cwd);
         let operator = ChatOperator::new(
             known,
             cwd.display().to_string(),

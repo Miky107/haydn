@@ -214,11 +214,11 @@ pub(super) fn add(
             // A run whose policy declares no verifier proves a criterion with a
             // documented command proposed under this name.
             if !run.bindings.is_empty()
-                && !run.bindings.iter().any(|binding| binding.id == *verifier)
+                && let Some(message) = undeclared(run, verifier, false)
             {
-                return Ok(reject(
-                    "a criterion check must name a verifier the run's policy declares; otherwise ask for an attestation",
-                ));
+                return Ok(reject(format!(
+                    "{message}; a claim no check proves takes `--attest WHO` instead"
+                )));
             }
             if case.as_ref().is_some_and(|case| !text(case, 300)) {
                 return Ok(reject("a case name takes 1 to 300 characters"));
@@ -894,4 +894,52 @@ pub fn settle_criterion(
     }
     drop(conn);
     dispatch(context, request, None, true)
+}
+
+/// What to do about a check that names a verifier the run's policy does not
+/// declare, as one message: the verifier, what the policy does declare, and
+/// the exact step that declares it. `documented` adds the way out of a policy
+/// that declares none: the command the repository documents, run under that
+/// name.
+pub(super) fn undeclared(run: &Run, verifier: &str, documented: bool) -> Option<String> {
+    if run.bindings.iter().any(|binding| binding.id == verifier) {
+        return None;
+    }
+    let declare = "declare it in `[[verifications]]` of the project's policy (`haydn home` shows where) and move the run to it with `haydn revise-policy --adopt-home`";
+    let declared: Vec<&str> = run
+        .bindings
+        .iter()
+        .map(|binding| binding.id.as_str())
+        .collect();
+    Some(if declared.is_empty() && documented {
+        format!(
+            "`{verifier}` is not a verifier the run's policy declares, and it declares none: run the command the repository documents under that name, `haydn check {verifier} --source FILE -- COMMAND` (`haydn discover` shows what is documented), or {declare}"
+        )
+    } else if declared.is_empty() {
+        format!(
+            "`{verifier}` is not a verifier the run's policy declares, and it declares none: {declare}"
+        )
+    } else {
+        format!(
+            "`{verifier}` is not a verifier the run's policy declares (declared: {}): {declare}, or name a declared one",
+            declared.join(", ")
+        )
+    })
+}
+
+/// What to say about a check that names a verifier the policy does not
+/// declare, when the run accepts it anyway: a policy that declares none lets a
+/// documented command take the name. `None` for a declared verifier and for
+/// any other proof.
+pub fn undeclared_check(
+    context: RunContext<'_>,
+    run_id: &str,
+    proof: &Proof,
+) -> Result<Option<String>> {
+    let Proof::Check { verifier, .. } = proof else {
+        return Ok(None);
+    };
+    let records = context.store.read()?;
+    let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
+    Ok(undeclared(&run, verifier, true))
 }

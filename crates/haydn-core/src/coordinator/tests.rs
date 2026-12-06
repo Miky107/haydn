@@ -2,6 +2,7 @@
 //! No git, container runtime, database, system clock, or randomness takes part.
 
 mod assignments;
+mod binding;
 mod graph;
 mod hypotheses;
 mod integration;
@@ -11,6 +12,7 @@ mod replay;
 mod resume;
 mod retention;
 mod standing;
+mod undeclared_verifier;
 mod usage;
 
 use std::cell::{Cell, RefCell};
@@ -812,11 +814,20 @@ impl World {
     }
 
     fn open(&self, budgets: Vec<Budget>, deadlines: Vec<Deadline>) -> Response {
+        self.open_as("open", budgets, deadlines)
+    }
+
+    fn open_as(
+        &self,
+        request_id: &str,
+        budgets: Vec<Budget>,
+        deadlines: Vec<Deadline>,
+    ) -> Response {
         self.send(
             Request::Submit {
                 schema_version: 1,
                 run_id: None,
-                request_id: "open".into(),
+                request_id: request_id.into(),
                 expected_revision: None,
                 input: Input::Open {
                     repository: ROOT.into(),
@@ -838,7 +849,16 @@ impl World {
 
     /// Open a run with these limits. Returns the run id.
     fn opened(&self, budgets: Vec<Budget>, deadlines: Vec<Deadline>) -> String {
-        let opened = self.open(budgets, deadlines);
+        self.opened_as("open", budgets, deadlines)
+    }
+
+    fn opened_as(
+        &self,
+        request_id: &str,
+        budgets: Vec<Budget>,
+        deadlines: Vec<Deadline>,
+    ) -> String {
+        let opened = self.open_as(request_id, budgets, deadlines);
         let Disposition::Accepted { run_id, .. } = opened.disposition else {
             panic!("{}", shown(&opened));
         };
@@ -878,8 +898,19 @@ impl World {
         budgets: Vec<Budget>,
         deadlines: Vec<Deadline>,
     ) -> (String, String) {
-        let run = self.opened(budgets, deadlines);
-        let reserved = self.reserve(&run, "reserve", "unit");
+        self.approved_attempt_as("open", "reserve", budgets, deadlines)
+    }
+
+    /// A run with an approved attempt, opened and reserved under these request ids.
+    fn approved_attempt_as(
+        &self,
+        open: &str,
+        reserve: &str,
+        budgets: Vec<Budget>,
+        deadlines: Vec<Deadline>,
+    ) -> (String, String) {
+        let run = self.opened_as(open, budgets, deadlines);
+        let reserved = self.reserve(&run, reserve, "unit");
         let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
             panic!("{}", shown(&reserved));
         };
@@ -3682,6 +3713,15 @@ mod egress_gate {
     };
     use crate::redact::RedactPolicy;
 
+    /// A machine with no repository at all: every run is bound by its path.
+    struct Nowhere;
+
+    impl RepositoryProvider for Nowhere {
+        fn open(&self, _: &Path) -> Result<Box<dyn RepositoryView>> {
+            Err("no repository".into())
+        }
+    }
+
     fn token() -> String {
         format!("{}{}", "ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6")
     }
@@ -3837,7 +3877,7 @@ mod egress_gate {
             reads: false,
             egress: Some(edge),
         };
-        crate::coordinator::egress_gate(store, &observer, Path::new("/r"), event).unwrap()
+        crate::coordinator::egress_gate(store, &Nowhere, &observer, Path::new("/r"), event).unwrap()
     }
 
     fn denial(verdict: Option<HookVerdict>) -> String {

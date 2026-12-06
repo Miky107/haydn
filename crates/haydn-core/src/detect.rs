@@ -311,6 +311,9 @@ pub enum Observation {
     /// A `graph fire --agent ID` ran in this session: the session works for `ID`,
     /// so its events renew `ID`'s leases (ADR 0097).
     Bound { agent: String },
+    /// The session ran a `haydn` command that names this run: it works that
+    /// run, wherever its checkout is, so its stop is held for the run.
+    Follows { run: String },
     /// The agent that owns a lease did something in the run (ADR 0097). `subject`
     /// is `node:ID` or `slot:TARGET`; `via` names the event that renewed it.
     Heartbeat {
@@ -396,6 +399,7 @@ impl Observation {
             Self::Savepoint { .. } => "savepoint",
             Self::Heartbeat { .. } => "heartbeat",
             Self::Bound { .. } => "bound",
+            Self::Follows { .. } => "follows",
             Self::Read { .. } => "read",
             Self::ReadsReported => "reads_reported",
             Self::Classified { .. } => "classified",

@@ -86,6 +86,10 @@ pub enum Observed {
     Stopped {
         reply: Option<String>,
         hold: Option<detect::Hold>,
+        /// The checkout of the run the session follows, when `hold` is for a
+        /// run no checkout of this directory binds: its tree is what the
+        /// hold is judged on, so edits there hold the next stop again.
+        followed: Option<PathBuf>,
         delegated: bool,
     },
 }
@@ -415,7 +419,9 @@ pub(super) fn observe(
         None => format!("{kind}:{subject}:{}", now / WINDOW_MS),
     };
     let tree = match observed {
-        Observed::Stopped { .. } => (observer.working_tree)(cwd),
+        Observed::Stopped { followed, .. } => {
+            (observer.working_tree)(followed.as_deref().unwrap_or(cwd))
+        }
         _ => None,
     };
     // A delegated agent's report is its caller's to read: it leaves no stop, and

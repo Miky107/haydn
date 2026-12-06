@@ -123,6 +123,8 @@ class HookTests(unittest.TestCase):
                                last_assistant_message="Report.", **fields)
 
     def test_a_hold_blocks_once_for_the_same_run_tree_and_next_action(self):
+        # A run belongs to a branch of its own: the default branch binds none.
+        self.fixture.git("symbolic-ref", "HEAD", "refs/heads/task/holds")
         self.open(policy())
         # With a commit the working tree can be read, and it moves with an edit.
         self.fixture.git("update-ref", "HEAD", self.fixture.git("commit-tree", self.fixture.git("write-tree"), "-m", "c"))
@@ -870,6 +872,7 @@ class DetectorTests(unittest.TestCase):
 
     def test_stop_points_to_the_failed_verifier_before_retrying(self):
         self.commit("echo 'prerequisite: No such file or directory' >&2\nexit 127\n")
+        self.fixture.git("switch", "-q", "-c", "task/dns")
         self.run = self.fixture.request(opening("HEAD"))["run_id"]
         self.criterion("dns")
         self.check(self.fixture.git("write-tree"), 127)
@@ -1438,6 +1441,246 @@ class DetectorTests(unittest.TestCase):
         # A tool call and a stop stay quiet, as every hook stays out of the way of a host.
         self.assertEqual(self.stop()[0], "proceed")
         self.assertEqual(self.edit("src/lib.rs")[0], "silent")
+
+
+class LigareCase(unittest.TestCase):
+    """The ligare checkout of 2026-12-05, before its first run: one commit on `main` with a
+    remote, a policy declaring `unit`, and a host session."""
+
+    gates = ""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-binding-")
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.fixture = Fixture(folder.name)
+        self.repo = str(self.fixture.repo.resolve())
+        self.store = str(self.fixture.store)
+        git = self.fixture.git
+        git("symbolic-ref", "HEAD", "refs/heads/main")
+        self.fixture.tree({
+            ".haydn.toml": policy(self.gates), "CONTRIBUTING.md": "Run /bin/sh test.sh before delivery.\n",
+            "test.sh": "true\n", "src/lib.rs": "fn a() {}\n",
+        })
+        baseline = git("commit-tree", git("write-tree"), "-m", "baseline")
+        git("update-ref", "HEAD", baseline)
+        git("update-ref", TARGET, baseline)
+        git("remote", "add", "origin", str(self.folder / "origin.git"))
+        git("update-ref", "refs/remotes/origin/main", baseline)
+        self.calls = 0
+
+    def commit(self, name):
+        """A commit on the current branch that adds one file."""
+        (self.fixture.repo / name).write_text(f"{name}\n")
+        self.fixture.git("add", "--", name)
+        commit = self.fixture.git(
+            "commit-tree", self.fixture.git("write-tree"), "-p", "HEAD", "-m", name)
+        self.fixture.git("update-ref", "HEAD", commit)
+        return commit
+
+    def land_run_a(self):
+        """Run A opens on a branch, commits, lands by fast-forward and loses its local branch."""
+        git = self.fixture.git
+        git("switch", "-q", "-c", "task/minimal")
+        self.a = self.fixture.request(opening("HEAD"))["run_id"]
+        landed = self.commit("minimal.txt")
+        git("update-ref", "refs/remotes/origin/task/minimal", landed)
+        git("switch", "-q", "main")
+        git("merge", "-q", "--ff-only", "task/minimal")
+        git("update-ref", "refs/remotes/origin/main", landed)
+        git("branch", "-q", "-D", "task/minimal")
+
+    def hook(self, event, **fields):
+        self.calls += 1
+        payload = {"cwd": self.repo, "session_id": self.session, "turn_id": "t1", "model": "m",
+                   "permission_mode": "default", "transcript_path": None,
+                   "tool_use_id": f"call-{self.calls}", **fields}
+        output = self.fixture.cli("hook", event, "--store", self.store,
+                                  payload=json.dumps(payload)).stdout
+        return json.loads(output) if output.strip() else {}
+
+    def stop(self):
+        return self.hook("stop", hook_event_name="Stop", stop_hook_active=False,
+                         last_assistant_message="Done.")
+
+    def ran(self, command, response):
+        """The host reports a finished shell command, as Codex (a string) or Claude (an object)."""
+        return self.hook("post-tool-use", hook_event_name="PostToolUse", tool_name="Bash",
+                         tool_input={"command": command}, tool_response=response)
+
+    def status(self, run):
+        return json.loads(self.fixture.cli("status", "--store", self.store, "--run", run).stdout)
+
+    def sibling_run(self):
+        """What the agent did: a worktree beside the checkout, and `haydn start --repo` in it."""
+        sibling = self.folder / "sibling"
+        self.fixture.git("worktree", "add", "-q", "-b", "task/sibling", str(sibling), "main")
+        command = f"haydn start --repo {sibling}"
+        started = self.fixture.cli("start", "--store", self.store, "--repo", str(sibling),
+                                   full=False).stdout
+        run = json.loads(started)["run_id"]
+        return run, command, started
+
+
+
+class BindingTests(LigareCase):
+    """A hook belongs to the run its checkout and branch bind, or the run its session works.
+
+    Ligare, 2026-12-05: run A landed on `main` and its local branch was deleted, but its remote
+    branch lived and the run stayed open. The next session, on `main`, was held for A on every
+    stop, `start` on a new branch from `main` was refused as a rename of A's branch, and the run
+    the agent then opened in a sibling worktree never held a stop.
+    """
+
+    def test_a_landed_run_holds_no_stop_and_is_retired_once_at_the_next_session(self):
+        self.session = "codex-landed"
+        self.land_run_a()
+        # The session is on `main`, which no run binds: A is not its run, landed or not.
+        stop = self.stop()
+        self.assertNotIn("decision", stop, stop)
+        started = self.hook("session-start", hook_event_name="SessionStart", source="startup")
+        said = started["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("cancelled 1 run whose commits are already on main", said)
+        self.assertIn(self.a, said)
+        self.assertNotIn("Do not pick one yourself", said)
+        status = self.status(self.a)
+        self.assertEqual(status["status"], "cancelled")
+        self.assertIn("its commits are on main", status["cancelled"]["reason"])
+        again = self.hook("session-start", hook_event_name="SessionStart", source="startup")
+        self.assertNotIn("cancelled", json.dumps(again))
+
+    def test_a_branch_cut_from_main_after_a_run_landed_may_start_its_own_run(self):
+        self.land_run_a()
+        self.fixture.git("switch", "-q", "-c", "task/modernization")
+        started = json.loads(self.fixture.cli("start", "--store", self.store).stdout)
+        self.assertEqual(started["disposition"], "accepted", started)
+        self.assertNotEqual(started["run_id"], self.a)
+        # The new run is the one this checkout and branch bind; A is left to be retired.
+        stop = self.stop_in(self.repo)
+        self.assertEqual(stop["decision"], "block", stop)
+        self.assertIn(started["run_id"], stop["reason"])
+        self.assertNotIn(self.a, stop["reason"])
+
+    def stop_in(self, cwd):
+        self.session = "codex-new-branch"
+        self.calls += 1
+        payload = {"cwd": cwd, "session_id": self.session, "hook_event_name": "Stop",
+                   "stop_hook_active": False, "last_assistant_message": "Done."}
+        output = self.fixture.cli("hook", "stop", "--store", self.store,
+                                  payload=json.dumps(payload)).stdout
+        return json.loads(output) if output.strip() else {}
+
+    def test_a_session_is_held_for_the_run_it_opened_in_a_sibling_worktree(self):
+        self.session = "codex-sibling"
+        self.land_run_a()
+        self.hook("session-start", hook_event_name="SessionStart", source="startup")
+        run, command, output = self.sibling_run()
+        # Nothing yet says the session works that run.
+        self.assertNotIn("decision", self.stop())
+        # Codex reports a command's output as one string.
+        self.ran(command, output)
+        stop = self.stop()
+        self.assertEqual(stop["decision"], "block", stop)
+        self.assertIn(run, stop["reason"])
+        self.assertIn("Next action: run `haydn check unit`", stop["reason"])
+        self.assertNotIn(self.a, stop["reason"])
+        # The hold speaks once for the same next action, like a bound run's.
+        released = self.stop()
+        self.assertNotIn("decision", released, released)
+        self.assertIn("unchanged since the last hold", released["systemMessage"])
+
+    def test_claude_reports_the_output_as_an_object_and_a_run_is_followed_by_its_id(self):
+        self.session = "claude-sibling"
+        self.land_run_a()
+        run, command, output = self.sibling_run()
+        self.ran(command, {"stdout": output, "stderr": "", "interrupted": False, "isImage": False})
+        stop = self.stop()
+        self.assertEqual(stop["decision"], "block", stop)
+        self.assertIn(run, stop["reason"])
+        # Another session that never ran a haydn command for it is not held.
+        self.session = "claude-elsewhere"
+        self.assertNotIn("decision", self.stop())
+        # Naming a run with `--run` follows it too.
+        self.ran(f"haydn status --run {run}", "{}")
+        self.assertEqual(self.stop()["decision"], "block")
+
+    def test_a_run_bound_to_the_checkout_is_held_before_one_the_session_followed(self):
+        self.session = "codex-both"
+        self.land_run_a()
+        followed, command, output = self.sibling_run()
+        self.ran(command, output)
+        self.fixture.git("switch", "-q", "-c", "task/here")
+        bound = json.loads(self.fixture.cli("start", "--store", self.store).stdout)["run_id"]
+        stop = self.stop()
+        self.assertEqual(stop["decision"], "block", stop)
+        self.assertIn(bound, stop["reason"])
+        self.assertNotIn(followed, stop["reason"])
+
+
+class LandedRunUnderTheWorktreeGate(LigareCase):
+    """The `worktree` gate denies work made away from where a run lives; it does not make a
+    landed run's checkout a place no other branch may be worked in."""
+
+    gates = '[gates]\nworktree = "error"\n'
+
+    def edit(self, cwd):
+        payload = {"session_id": "s", "cwd": str(cwd), "hook_event_name": "PreToolUse",
+                   "tool_name": "Write", "tool_use_id": "t1",
+                   "tool_input": {"file_path": f"{cwd}/src/lib.rs", "content": "x"}}
+        return self.fixture.cli("hook", "pre-tool-use", "--store", str(self.fixture.store),
+                                payload=json.dumps(payload)).stdout.strip()
+
+    def test_work_on_a_branch_cut_from_main_after_a_run_landed_is_not_denied(self):
+        self.land_run_a()
+        self.fixture.git("switch", "-q", "-c", "task/modernization")
+        self.assertEqual(self.edit(self.repo), "")
+
+    def test_work_away_from_the_branch_a_live_run_opened_on_is_still_denied(self):
+        git = self.fixture.git
+        git("switch", "-q", "-c", "task/live")
+        run = self.fixture.request(opening("HEAD"))["run_id"]
+        git("switch", "-q", "-c", "task/elsewhere")
+        denied = json.loads(self.edit(self.repo))
+        self.assertIn(run, denied["hookSpecificOutput"]["permissionDecisionReason"])
+
+
+class UndeclaredVerifierTests(unittest.TestCase):
+    """Ligare's run B named six verifiers no policy declared, and was told only to "identify or
+    bind the verifier"."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-undeclared-")
+        self.addCleanup(folder.cleanup)
+        self.fixture = Fixture(folder.name)
+        self.store = str(self.fixture.store)
+        git = self.fixture.git
+        git("symbolic-ref", "HEAD", "refs/heads/main")
+        self.fixture.tree({".haydn.toml": "schema_version = 1\n", "src/lib.rs": "fn a() {}\n"})
+        git("update-ref", "HEAD", git("commit-tree", git("write-tree"), "-m", "baseline"))
+        git("switch", "-q", "-c", "task/contract")
+        self.run = json.loads(self.fixture.cli("start", "--store", self.store).stdout)["run_id"]
+
+    def criterion(self, *argv):
+        return self.fixture.cli("criterion", "add", "--store", self.store, "--id", "contract",
+                                *argv, "The contract holds")
+
+    def test_a_policy_that_declares_none_says_which_name_is_not_declared_and_how_to_declare_it(self):
+        added = self.criterion("--check", "fortran-contract")
+        self.assertEqual(json.loads(added.stdout)["disposition"], "criterion_recorded")
+        self.assertIn("`fortran-contract` is not a verifier the run's policy declares", added.stderr)
+        self.assertIn("haydn check fortran-contract --source FILE -- COMMAND", added.stderr)
+        self.assertIn("haydn revise-policy --adopt-home", added.stderr)
+
+    def test_the_stop_that_holds_for_it_names_the_verifier_not_just_that_one_is_needed(self):
+        self.criterion("--check", "fortran-contract")
+        payload = {"cwd": str(self.fixture.repo), "session_id": "s-undeclared", "hook_event_name": "Stop",
+                   "stop_hook_active": False, "last_assistant_message": "Done."}
+        reply = json.loads(self.fixture.cli(
+            "hook", "stop", "--store", self.store, payload=json.dumps(payload)).stdout)
+        self.assertEqual(reply["decision"], "block", reply)
+        self.assertNotIn("identify or bind", reply["reason"])
+        self.assertIn("`fortran-contract` is not a verifier", reply["reason"])
+        self.assertIn(self.run, reply["reason"])
 
 
 if __name__ == "__main__":

@@ -107,7 +107,7 @@ pub fn hook(
         ));
     }
     // No secret leaves through a path the hook sees; each send is recorded.
-    if let Some(verdict) = super::egress::gate(store, observer, cwd, event)? {
+    if let Some(verdict) = super::egress::gate(store, repositories, observer, cwd, event)? {
         return Ok(verdict);
     }
     if let HookEvent::Shell { command } = event
@@ -136,8 +136,14 @@ pub fn hook(
             },
             HookVerdict::Allow,
         ) if store.exists() => {
-            let hold = stop_hold(
-                store, runner, observer, store_path, cwd, *active, *delegated,
+            let held = stop_hold(
+                store,
+                repositories,
+                runner,
+                observer,
+                store_path,
+                cwd,
+                (*active, *delegated),
             )?;
             observe::observe(
                 store,
@@ -146,7 +152,8 @@ pub fn hook(
                 cwd,
                 &Observed::Stopped {
                     reply: reply.clone(),
-                    hold,
+                    hold: held.as_ref().map(|(hold, _)| hold.clone()),
+                    followed: held.and_then(|(_, followed)| followed),
                     delegated: *delegated,
                 },
                 observer,
@@ -254,7 +261,7 @@ fn enforce(
     }
     if let HookEvent::Edit { paths } = event
         && let Some(path) = paths.iter().find(|path| crate::home::is_policy_path(path))
-        && !(store.exists() && active_run(store.read()?.as_ref(), cwd)?.is_some())
+        && !(store.exists() && active_run(store.read()?.as_ref(), repositories, cwd)?.is_some())
     {
         // A project's policy changes only as a proposal of a run, which the
         // user approves adopting (ADR 0071).
@@ -269,7 +276,7 @@ fn enforce(
         return Ok(alone());
     }
     let records = store.read()?;
-    let Some(run) = active_run(records.as_ref(), cwd)? else {
+    let Some(run) = active_run(records.as_ref(), repositories, cwd)? else {
         let sibling = bound_elsewhere(records.as_ref(), repositories, cwd)?;
         return Ok(sibling
             .and_then(|run| worktree_block(repositories, &run, cwd, event))
@@ -370,25 +377,54 @@ pub(super) fn hold_key<'a>(next: &str, unmet: impl Iterator<Item = (&'a str, &'a
     format!("{next}|{}", unmet.join(","))
 }
 
-/// What holds a stop in `cwd`, as the facts the detector judges. The session's
-/// own stop is held for the delivery gates of the run that its agent can act
-/// on, naming the next action. A delegated agent's stop is a report to its
-/// caller: only the nodes and slots whose lease it holds can hold it, never
-/// the parent's gates.
+/// What holds a stop in `cwd`, as the facts the detector judges, and the
+/// checkout of the followed run it is judged in. The session's own stop is
+/// held for the delivery gates of the run that its agent can act on, naming
+/// the next action: the run bound to `cwd`, else the run the session follows
+/// (it works one that `cwd` does not hold). A delegated agent's stop is a
+/// report to its caller: only the nodes and slots whose lease it holds can
+/// hold it, never the parent's gates.
 fn stop_hold(
     store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
     runner: &dyn RunnerOptions,
     observer: &Observer<'_>,
     store_path: Option<&Path>,
     cwd: &Path,
-    active: bool,
-    delegated: bool,
+    (active, delegated): (bool, bool),
+) -> Result<Option<(crate::detect::Hold, Option<PathBuf>)>> {
+    let records = store.read()?;
+    let (run, followed) = match active_run(records.as_ref(), repositories, cwd)? {
+        Some(run) => (run, None),
+        None => match super::follow::followed(records.as_ref(), repositories, observer.session)? {
+            Some(run) => {
+                let at = run.checkout.as_ref().map(|bound| bound.path.clone());
+                (run, at)
+            }
+            None => return Ok(None),
+        },
+    };
+    Ok(held_run(
+        records.as_ref(),
+        runner,
+        observer,
+        store_path,
+        run,
+        (active, delegated),
+    )?
+    .map(|hold| (hold, followed)))
+}
+
+/// What holds a stop for `run`.
+fn held_run(
+    records: &dyn Records,
+    runner: &dyn RunnerOptions,
+    observer: &Observer<'_>,
+    store_path: Option<&Path>,
+    run: Run,
+    (active, delegated): (bool, bool),
 ) -> Result<Option<crate::detect::Hold>> {
     use crate::detect::{Acts, Hold};
-    let records = store.read()?;
-    let Some(run) = active_run(records.as_ref(), cwd)? else {
-        return Ok(None);
-    };
     // A stop a hook already held in this turn is not held again.
     if active || !run.hooks.enabled || !run.hooks.stop {
         return Ok(None);
@@ -430,7 +466,7 @@ fn stop_hold(
         return Ok(None);
     }
     let ownership = Ownership::from_records(&records.transfers(&id)?);
-    let next = next_action(records.as_ref(), &run, &ownership, runner, store_path)?;
+    let next = next_action(records, &run, &ownership, runner, store_path)?;
     let commands = next.commands();
     if commands.is_empty() {
         return Ok(None);
@@ -484,7 +520,14 @@ fn stop_hold(
     let step = match &next {
         NextAction::SelectVerifier { verifiers, .. } => match verifiers.as_slice() {
             [verifier] => format!("run `haydn check {verifier}`"),
-            [] => "identify or bind the verifier that can prove the pending criterion".to_owned(),
+            [] => match super::criteria::verifiers(&run).first() {
+                // The criteria name a verifier no policy declares.
+                Some(named) => super::criteria::undeclared(&run, named, true)
+                    .unwrap_or_else(|| format!("run `haydn check {named}`")),
+                None => {
+                    "identify or bind the verifier that can prove the pending criterion".to_owned()
+                }
+            },
             _ => "use the run status to select the verifier for the pending criterion".to_owned(),
         },
         NextAction::InterpretReceipt { attempt_id, .. } => {
@@ -507,7 +550,7 @@ fn stop_hold(
             format!("`{}`{stdin}", command.argv.join(" "))
         }
     };
-    let acts = if super::continuation::repeated_now(records.as_ref(), &run)? {
+    let acts = if super::continuation::repeated_now(records, &run)? {
         Acts::Waits
     } else {
         Acts::Agent
@@ -526,12 +569,16 @@ fn stop_hold(
 
 /// The parse error of the open run's `[hooks]` policy for `cwd`, if it has
 /// one; the host's stderr says it once at a session start.
-pub fn unreadable_hooks(store: &dyn RunStore, cwd: &Path) -> Result<Option<String>> {
+pub fn unreadable_hooks(
+    store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
+    cwd: &Path,
+) -> Result<Option<String>> {
     if !store.exists() {
         return Ok(None);
     }
     let records = store.read()?;
-    Ok(active_run(records.as_ref(), cwd)?
+    Ok(active_run(records.as_ref(), repositories, cwd)?
         .filter(|run| run.hooks.enabled)
         .and_then(|run| run.hooks.unreadable))
 }
@@ -676,13 +723,14 @@ fn session_start(
     } else {
         // A run whose branch and checkout are gone is retired before the
         // open runs are counted, and the agent hears of it here.
-        messages.extend(super::hygiene::retire_lost(
+        messages.extend(super::hygiene::retire_ended(
             store,
             repositories,
             clock,
             cwd,
         )?);
-        let active = active_run(store.read()?.as_ref(), cwd)?.filter(|run| run.hooks.enabled);
+        let active =
+            active_run(store.read()?.as_ref(), repositories, cwd)?.filter(|run| run.hooks.enabled);
         if let Some(run) = active.as_ref().filter(|_| compacted) {
             let now = clock.now_ms();
             let tx = store.begin()?;
@@ -814,8 +862,12 @@ fn checkout_of(
     })
 }
 
-/// An undelivered run bound to another checkout of the repository that
-/// holds `cwd`, for a session no run's repository contains.
+/// An undelivered run that `cwd`'s checkout is not bound to but has left: one
+/// bound to another checkout of the repository, or opened in this very
+/// checkout on a branch it does not have checked out now (the default branch
+/// among them), unless its work already landed. No run binds `cwd` here, so
+/// the run holds no stop and records nothing; only the `worktree` gate reads
+/// it, to deny edits and commits made away from where the run lives.
 fn bound_elsewhere(
     records: &dyn Records,
     repositories: &dyn RepositoryProvider,
@@ -832,9 +884,10 @@ fn bound_elsewhere(
         return Ok(None);
     };
     Ok(runs.find(|run| {
-        run.checkout
-            .as_ref()
-            .is_some_and(|bound| bound.sibling_of(&here))
+        run.checkout.as_ref().is_some_and(|bound| {
+            bound.sibling_of(&here)
+                || (bound.path == here.path && !super::hygiene::has_landed(repositories, bound))
+        })
     }))
 }
 
@@ -858,32 +911,65 @@ pub(super) fn eligible_runs(records: &dyn Records) -> Result<Vec<Run>> {
     Ok(runs)
 }
 
-/// The run whose repository holds `cwd`: the innermost one, preferring
-/// one without a delivery for its latest candidate. Archived and
-/// transferred runs take no part.
-pub(super) fn active_run(records: &dyn Records, cwd: &Path) -> Result<Option<Run>> {
-    let mut best: Option<Run> = None;
-    for run in eligible_runs(records)? {
-        if !cwd.starts_with(&run.repository) {
-            continue;
+/// The run a hook in `cwd` belongs to: the one open run bound to the
+/// checkout and branch `cwd` is in, by the rule the commands use
+/// ([`super::context::hold_over`]); a run that landed binds nothing. A run
+/// opened before checkouts were recorded has only its repository, which
+/// holds `cwd` by path: the innermost such one, preferring one without a
+/// delivery for its latest candidate. Failing both, the run last delivered
+/// in this checkout and branch. Archived, cancelled and transferred runs take
+/// no part.
+pub(super) fn active_run(
+    records: &dyn Records,
+    repositories: &dyn RepositoryProvider,
+    cwd: &Path,
+) -> Result<Option<Run>> {
+    let runs = eligible_runs(records)?;
+    let mut finished = None;
+    if runs.iter().any(|run| run.checkout.is_some())
+        && let Ok(repository) = repositories.open(cwd)
+        && let Ok(Some(here)) = repository.checkout()
+    {
+        let held = super::context::hold_over(records, repository.as_ref(), here, &runs)?;
+        // A slice's worktree works part of a run; the run's gates are its
+        // checkout's to meet, not the slice's.
+        let own: Vec<&str> = held
+            .bound
+            .iter()
+            .filter(|(_, why)| *why != super::context::Why::Slice)
+            .map(|(id, _)| id.as_str())
+            .collect();
+        if let [id] = own.as_slice() {
+            return Ok(runs.into_iter().find(|run| run.id == *id));
         }
-        let rank = |run: &Run| (run.repository.components().count(), !unmet::delivered(run));
-        if best.as_ref().is_none_or(|best| rank(&run) >= rank(best)) {
+        finished = held.finished;
+    }
+    let rank = |run: &Run| (run.repository.components().count(), !unmet::delivered(run));
+    let mut best: Option<&Run> = None;
+    for run in runs.iter().filter(|run| run.checkout.is_none()) {
+        if cwd.starts_with(&run.repository)
+            && best.as_ref().is_none_or(|best| rank(run) >= rank(best))
+        {
             best = Some(run);
         }
     }
-    Ok(best)
+    let chosen = best.map(|run| run.id.clone()).or(finished);
+    Ok(chosen.and_then(|id| runs.into_iter().find(|run| run.id == id)))
 }
 
 /// The run a hook in `cwd` belongs to and the digest of the request it was
 /// opened for: a hash, never the request itself. `None` without a store or
 /// a run, and never an error, because memory must not break the agent.
-pub fn bound_request(store: &dyn RunStore, cwd: &Path) -> Option<(String, Option<String>)> {
+pub fn bound_request(
+    store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
+    cwd: &Path,
+) -> Option<(String, Option<String>)> {
     if !store.exists() {
         return None;
     }
     let records = store.read().ok()?;
-    let run = active_run(records.as_ref(), cwd).ok()??;
+    let run = active_run(records.as_ref(), repositories, cwd).ok()??;
     // The request is what the first task revision recorded, else what a
     // oneliner said it changes; a run with neither has no request to hash.
     let digest = run

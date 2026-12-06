@@ -282,8 +282,9 @@ pub(super) fn bind(
     verifier: &str,
 ) -> Result<Response> {
     let Some(binding) = run.bindings.iter().find(|binding| binding.id == verifier) else {
+        let step = super::criteria::undeclared(run, verifier, false).unwrap_or_default();
         return Ok(reject(format!(
-            "{verifier} is not a verifier the run's policy declares; declare the test that reproduces the counterexample on the code in [[verifications]] of .haydn.toml"
+            "{step}; the verifier is the test that reproduces the counterexample on the code"
         )));
     };
     if binding

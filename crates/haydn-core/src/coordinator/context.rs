@@ -5,13 +5,19 @@
 //!
 //! A run keeps the commit its checkout was on when it opened. A branch
 //! renamed in the same worktree keeps its run while that commit is an
-//! ancestor of the branch's head; otherwise the mismatch is reported and
-//! the run is named explicitly.
+//! ancestor of the branch's head, the old name is gone from every remote and
+//! the run's work is not on the default branch yet; otherwise the mismatch is
+//! reported and the run is named explicitly. A run whose commits are all on the
+//! default branch has landed and binds nothing.
+//!
+//! This is the one rule that binds a run to a checkout: the commands and the
+//! hooks (stop, edits, shell, egress) both read it through [`hold_over`].
 
 use std::path::{Path, PathBuf};
 
 use super::runs::RunStatus;
 use super::*;
+use crate::hygiene::GitFacts;
 use crate::transfer::Ownership;
 use crate::worktree::Checkout;
 
@@ -85,30 +91,59 @@ pub(super) struct Held {
     pub finished: Option<String>,
 }
 
+impl Held {
+    fn at(here: Option<Checkout>) -> Self {
+        Self {
+            here,
+            bound: Vec::new(),
+            mismatched: Vec::new(),
+            others: Vec::new(),
+            finished: None,
+        }
+    }
+}
+
 pub(super) fn hold(context: RunContext<'_>, directory: &Path) -> Result<Held> {
     let repository = context.repositories.open(directory)?;
-    let here = repository.checkout()?;
-    let mut held = Held {
-        here: here.clone(),
-        bound: Vec::new(),
-        mismatched: Vec::new(),
-        others: Vec::new(),
-        finished: None,
-    };
-    let Some(here) = here else {
-        return Ok(held);
+    let Some(here) = repository.checkout()? else {
+        return Ok(Held::at(None));
     };
     if !context.store.exists() {
-        return Ok(held);
+        return Ok(Held::at(Some(here)));
     }
     let records = context.store.read()?;
+    let runs = hook::eligible_runs(records.as_ref())?;
+    hold_over(records.as_ref(), repository.as_ref(), here, &runs)
+}
+
+/// What the checkout `here` holds among `runs`, the runs the store has not
+/// archived, cancelled or transferred. The one rule that binds a run to a
+/// checkout: the commands and the hooks both read it here.
+///
+/// A run whose commits are all on the default branch has landed and binds
+/// nothing. Git is asked only when a run could bind or be a rename.
+pub(super) fn hold_over(
+    records: &dyn Records,
+    repository: &dyn RepositoryView,
+    here: Checkout,
+    runs: &[Run],
+) -> Result<Held> {
+    let mut held = Held::at(Some(here.clone()));
+    let facts = std::cell::OnceCell::new();
+    let git = || facts.get_or_init(|| repository.facts(false).ok()).as_ref();
+    let landed = |run: &Run| {
+        let (Some(bound), Some(git)) = (&run.checkout, git()) else {
+            return false;
+        };
+        super::hygiene::landed(repository, git, bound, here.default_branch.as_deref())
+    };
     let mut finished: Option<(u64, String)> = None;
-    let mut open = Vec::new();
-    for run in hook::eligible_runs(records.as_ref())? {
-        let delivered = unmet::delivered(&run);
-        let why = if session::binds(&run, &here) {
+    let mut open: Vec<&Run> = Vec::new();
+    for run in runs {
+        let delivered = unmet::delivered(run);
+        let why = if session::binds(run, &here) {
             Some(Why::Opened)
-        } else if super::assignments::worked_in(&run, &here).is_some() {
+        } else if super::assignments::worked_in(run, &here).is_some() {
             Some(Why::Slice)
         } else {
             None
@@ -123,15 +158,15 @@ pub(super) fn hold(context: RunContext<'_>, directory: &Path) -> Result<Held> {
                 .as_ref()
                 .is_none_or(|(latest, _)| renewed >= *latest)
             {
-                finished = Some((renewed, run.id));
+                finished = Some((renewed, run.id.clone()));
             }
-        } else {
-            held.bound.push((run.id, why));
+        } else if !landed(run) {
+            held.bound.push((run.id.clone(), why));
         }
     }
     held.finished = finished.map(|(_, run)| run);
     for run in open {
-        let delivered = unmet::delivered(&run);
+        let delivered = unmet::delivered(run);
         let same_project = match &run.checkout {
             Some(bound) => bound.common_dir == here.common_dir,
             None => run.repository == repository.root(),
@@ -148,17 +183,19 @@ pub(super) fn hold(context: RunContext<'_>, directory: &Path) -> Result<Held> {
             // A checkout detached to let `integrate` move its branch still
             // works the run it was bound to.
             if here.branch.is_none() {
-                held.bound.push((run.id.clone(), Why::Detached));
+                if !landed(run) {
+                    held.bound.push((run.id.clone(), Why::Detached));
+                }
                 continue;
             }
-            if renamed(repository.as_ref(), bound, &here) {
+            if renamed(repository, bound, &here, git()) {
                 held.bound
                     .push((run.id.clone(), Why::Renamed(bound.branch.clone())));
                 continue;
             }
         }
         let ownership = Ownership::from_records(&records.transfers(&run.id)?);
-        let line = ContextLine::of(&run, &ownership, false);
+        let line = ContextLine::of(run, &ownership, false);
         if in_this_worktree {
             held.mismatched.push(line);
         } else if run.hooks.enabled {
@@ -171,9 +208,15 @@ pub(super) fn hold(context: RunContext<'_>, directory: &Path) -> Result<Held> {
 /// `here` is the branch `bound` was renamed to: same worktree, another name
 /// that is not the default branch, the name the run recorded is gone, and the
 /// head the run recorded is contained in this head. A branch that merely
-/// starts from the same commit while the old one still exists is another
-/// branch.
-fn renamed(repository: &dyn RepositoryView, bound: &Checkout, here: &Checkout) -> bool {
+/// starts from the same commit while the old one still exists, locally or on a
+/// remote, is another branch, and so is one cut after the run's work landed:
+/// the run is over, and any branch from the default branch contains its base.
+fn renamed(
+    repository: &dyn RepositoryView,
+    bound: &Checkout,
+    here: &Checkout,
+    git: Option<&GitFacts>,
+) -> bool {
     let (Some(old), Some(new), Some(name)) = (&bound.head, &here.head, &bound.branch) else {
         return false;
     };
@@ -181,6 +224,10 @@ fn renamed(repository: &dyn RepositoryView, bound: &Checkout, here: &Checkout) -
         && here.branch != bound.branch
         && here.branch != here.default_branch
         && repository.tree(&format!("refs/heads/{name}")).is_err()
+        && git.is_none_or(|git| {
+            !git.has_branch(name)
+                && !super::hygiene::landed(repository, git, bound, here.default_branch.as_deref())
+        })
         && repository.is_ancestor(old, new).unwrap_or(false)
 }
 

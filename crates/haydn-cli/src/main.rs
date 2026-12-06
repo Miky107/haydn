@@ -6371,7 +6371,7 @@ fn run(cli: Cli) -> Result<()> {
             let records = run_store(store.clone())?;
             let context = run_context(&records)?;
             let here = std::env::current_dir()?;
-            if let Some(retired) = coordinator::retire_lost_branches(context, &here)? {
+            if let Some(retired) = coordinator::retire_ended_runs(context, &here)? {
                 eprintln!("haydn: {retired}");
             }
             let run = coordinator::latest_run(context, &here, run)?;
@@ -7696,9 +7696,16 @@ fn run(cli: Cli) -> Result<()> {
                     );
                 }
             };
+            // A policy that declares no verifier lets a documented command take
+            // the name; the agent is told which name is not declared, and how.
+            let note = coordinator::undeclared_check(context, &run, &proof)?;
             emit(&coordinator::add_criterion(
                 context, &run, id, statement, proof, existing, ruling,
-            )?)
+            )?)?;
+            if let Some(note) = note {
+                eprintln!("haydn: {note}");
+            }
+            Ok(())
         }
         Command::Criterion {
             action:
@@ -8786,6 +8793,7 @@ fn hook(
     if event == haydn_core::hooks::HookPoint::PostToolUse
         && input.tool_name.as_deref() == Some("Bash")
     {
+        follow_shell(&input, store.clone());
         return after_shell(&input, &cwd, store);
     }
     let Some(mut decision) = input.event(event) else {
@@ -8840,7 +8848,8 @@ fn hook(
         &observer,
     )?;
     if matches!(event, haydn_core::hooks::HookPoint::SessionStart)
-        && let Some(error) = coordinator::unreadable_hooks(&records, &resolved(&cwd))?
+        && let Some(error) =
+            coordinator::unreadable_hooks(&records, &git::GitRepositories, &resolved(&cwd))?
     {
         eprintln!(
             "haydn: the project's [hooks] policy does not parse ({error}); its denials are unknown, so every shell command asks"
@@ -8921,7 +8930,13 @@ fn git_pre_push(store: Option<PathBuf>, arguments: &[String], input: &str) -> Re
         reads: false,
         egress: Some(&edge),
     };
-    let verdict = coordinator::gate_push(&records, &observer, &resolved(&cwd), spec).or_else(
+    let verdict = coordinator::gate_push(
+        &records,
+        &git::GitRepositories,
+        &observer,
+        &resolved(&cwd),
+        spec,
+    ).or_else(
         |error| -> Result<Option<coordinator::HookVerdict>> {
             Ok(Some(coordinator::HookVerdict::Block(format!(
                 "haydn egress: Haydn could not check this push ({error}), so it is held. Fix what the error names."
@@ -8973,7 +8988,7 @@ fn around(
         let Ok(view) = git::Repository::open(cwd) else {
             return Ok(None);
         };
-        let bound = coordinator::bound_request(records, cwd);
+        let bound = coordinator::bound_request(records, &git::GitRepositories, cwd);
         let now_ms = clock()?.now_ms();
         if matches!(event, HookPoint::SessionStart | HookPoint::Stop)
             && let (Some((run, _)), Some(session)) = (&bound, &input.session_id)
@@ -9023,6 +9038,22 @@ fn around(
     }
 }
 
+/// After a shell command: the run its `haydn` command names is the one the
+/// session works, so the session's stop is held for it. Memory and
+/// the stop's other judges must not fail on it.
+fn follow_shell(input: &haydn_core::hooks::HookInput, store: Option<PathBuf>) {
+    let (Some(session), Some(command)) = (input.session_id.as_deref(), input.command_text()) else {
+        return;
+    };
+    let output = input.response_text().unwrap_or_default();
+    let store = store.or_else(|| std::env::var_os("HAYDN_RUN_STORE").map(PathBuf::from));
+    let followed = run_store(store)
+        .and_then(|records| coordinator::follow(&records, clock()?, session, &command, &output));
+    if let Err(error) = followed {
+        eprintln!("haydn hook: could not record the run this session works: {error}");
+    }
+}
+
 /// After a shell command: the gotchas recorded for a verifier that failed.
 fn after_shell(
     input: &haydn_core::hooks::HookInput,
@@ -9036,8 +9067,8 @@ fn after_shell(
         let cwd = resolved(cwd);
         let view = git::Repository::open(&cwd)?;
         let store = store.or_else(|| std::env::var_os("HAYDN_RUN_STORE").map(PathBuf::from));
-        let task =
-            coordinator::bound_request(&run_store(store)?, &cwd).and_then(|(_, digest)| digest);
+        let task = coordinator::bound_request(&run_store(store)?, &git::GitRepositories, &cwd)
+            .and_then(|(_, digest)| digest);
         memory::after_failed_check(
             &view,
             &command,

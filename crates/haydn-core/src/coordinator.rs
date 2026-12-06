@@ -26,6 +26,7 @@ mod experiments;
 mod export;
 mod external;
 mod findings;
+mod follow;
 mod generation;
 mod graph;
 mod guard;
@@ -130,7 +131,7 @@ pub use chat_approval::{
 };
 pub use continuation::{ContinueReport, approved_runner, attempt_runner, continue_run};
 use criteria::Criterion;
-pub use criteria::{Proof, Settlement, settle_criterion};
+pub use criteria::{Proof, Settlement, settle_criterion, undeclared_check};
 pub use delivery::deliver;
 use delivery::{Delivery, approved_attempt, verification_disposition, verifier_input_status};
 pub use evaluation::{
@@ -147,6 +148,7 @@ pub use experiments::{
 pub use export::{Selection, export_receipt};
 pub use external::{TargetKind, approve_external, draft_external, record_publication};
 pub use findings::{Evidence, FindingDisposition, FindingReport, dispose_finding};
+pub use follow::follow;
 pub use generation::generated_evidence;
 use generation::regeneration_check;
 pub use graph::{
@@ -163,10 +165,11 @@ pub use hook::{HookEvent, HookVerdict, bound_request, hook, unreadable_hooks};
 pub use hygiene::{PruneReport, footprints, prune_runs};
 pub use porcelain::BaseRehomed;
 
-/// Cancel the runs of `cwd`'s repository whose branch no longer exists, and
-/// say so to the agent. Nothing is deleted; `None` when there was none.
-pub fn retire_lost_branches(context: RunContext<'_>, cwd: &Path) -> Result<Option<String>> {
-    hygiene::retire_lost(context.store, context.repositories, context.clock, cwd)
+/// Cancel the runs of `cwd`'s repository that are over, and say so to the
+/// agent: those whose branch no longer exists and those whose commits are all
+/// on the default branch. Nothing is deleted; `None` when there was none.
+pub fn retire_ended_runs(context: RunContext<'_>, cwd: &Path) -> Result<Option<String>> {
+    hygiene::retire_ended(context.store, context.repositories, context.clock, cwd)
 }
 pub use interrogation::{
     Claim, Interrogated, Judgment, PlanItem, Replay, Stage, Submission, drop_claim,
