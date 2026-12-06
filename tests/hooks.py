@@ -1120,6 +1120,30 @@ class DetectorTests(unittest.TestCase):
         self.assertIn("declined", done.stderr)
         self.assertFalse((self.fixture.home() / "scopes" / "pkg" / "policy.toml").exists())
 
+    def test_a_refused_legacy_policy_is_not_asked_again_until_its_files_change(self):
+        """Check asks by itself, so a refusal of the same files must hold: asking at every check nags the user."""
+        self.chat_ready()
+        (self.fixture.repo / "pkg").mkdir()
+        (self.fixture.repo / "pkg/.haydn.toml").write_text("schema_version = 1\n")
+        self.fixture.git("add", "-f", "pkg/.haydn.toml")
+
+        def check():
+            return self.fixture.cli("check", "--store", self.fixture.store, "--run", self.run,
+                                    "unit", check=False)
+
+        request, summary = self.requested(check())
+        self.user_approves(request, summary, answer=f"Deny {request}")
+        self.assertIn("declined", check().stderr)
+        for _ in range(2):
+            again = check()
+            self.assertNotRegex(again.stderr, r"Request ap-[0-9a-f]{8}", "a refused import was asked again")
+        self.assertEqual(self.states(), ["closed"])
+        decision, advice = self.hook("session-start", self.payload("SessionStart", source="startup"))
+        self.assertNotIn("asks the user in the chat", advice or "", "the session start still offers the refused import")
+        # Changed files are a new question.
+        (self.fixture.repo / "pkg/.haydn.toml").write_text("schema_version = 1\n# changed\n")
+        self.requested(check())
+
     def test_an_approval_is_used_once(self):
         self.chat_ready()
         request, summary = self.asked(self.admit())

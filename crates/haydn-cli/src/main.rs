@@ -8850,7 +8850,7 @@ fn hook(
     // Only a starting session imports the repository's legacy files: every
     // other event is on the hot path and costs no extra git process.
     let adopted = (event == haydn_core::hooks::HookPoint::SessionStart)
-        .then(|| home::legacy_advice(&resolved(&cwd)))
+        .then(|| home::legacy_advice(&records, &resolved(&cwd)))
         .flatten();
     let verdict = match (adopted, verdict) {
         (Some(adopted), coordinator::HookVerdict::Allow) => {

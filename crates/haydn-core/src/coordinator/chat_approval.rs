@@ -626,6 +626,28 @@ impl Operator for ChatOperator {
     }
 }
 
+/// Whether the user refused this action in `checkout`, on any tree, and a
+/// command already reported the refusal, within the store's retention. A
+/// command that asks by itself, such as `check` importing a repository's
+/// policy files, uses it so that a refusal of the same words is not asked
+/// again at every run; changed words are a new question. A refusal not yet
+/// reported is left to [`ChatOperator::confirm`], which reports it once.
+pub fn refused(known: &[ChatApproval], checkout: &str, word: &str, presentation: &str) -> bool {
+    known.iter().any(|request| {
+        request.state == ChatState::Closed
+            && request.checkout == checkout
+            && request.word == word
+            && Action {
+                word,
+                presentation,
+                checkout,
+                tree: &request.tree,
+            }
+            .digest()
+                == request.digest
+    })
+}
+
 /// Store what a [`ChatOperator`] decided, and forget old closed requests.
 pub fn settle(store: &dyn RunStore, clock: &dyn Clock, changes: &[ChatApproval]) -> Result<()> {
     if changes.is_empty() {
@@ -788,6 +810,44 @@ mod tests {
         let late = operator(vec![request], edge);
         assert!(late.confirm("Do it.", "revise").is_err());
         assert_eq!(late.changes()[0].state, ChatState::Pending);
+    }
+
+    #[test]
+    fn a_reported_refusal_holds_for_the_same_words_on_any_tree() {
+        let mut request = asked("Import a.", 1_000);
+        request.word = "import".into();
+        assert!(
+            !refused(&[request.clone()], "/r", "import", "Import a."),
+            "pending"
+        );
+        request.state = ChatState::Refused;
+        request.decided_ms = Some(2_000);
+        assert!(
+            !refused(&[request.clone()], "/r", "import", "Import a."),
+            "not yet reported"
+        );
+        request.state = ChatState::Closed;
+        request.tree = "tree2".into();
+        request.digest = Action {
+            word: "import",
+            presentation: "Import a.",
+            checkout: "/r",
+            tree: "tree2",
+        }
+        .digest();
+        assert!(refused(&[request.clone()], "/r", "import", "Import a."));
+        assert!(
+            !refused(&[request.clone()], "/r", "import", "Import b."),
+            "changed words"
+        );
+        assert!(
+            !refused(&[request.clone()], "/other", "import", "Import a."),
+            "another checkout"
+        );
+        assert!(
+            !refused(&[request], "/r", "revise", "Import a."),
+            "another command"
+        );
     }
 
     #[test]
