@@ -19,6 +19,8 @@ from pathlib import Path
 from conformance import BINARY
 
 ROOT = Path(__file__).resolve().parent.parent
+# Codex installs a plugin under its version, so the paths follow the release.
+VERSION = json.loads((ROOT / "plugin/.codex-plugin/plugin.json").read_text())["version"]
 REAL = Path(os.environ.get(
     "HAYDN_TEST_CODEX",
     "/Users/mcs/Library/Application Support/orca/agent-runtimes/codex/0.174.0/bin/codex"))
@@ -157,7 +159,7 @@ class FakeAppServerTests(Home):
 
 class WrapperTests(Home):
     def installed_wrapper(self):
-        skill = self.home / "plugins/cache/haydn/haydn/0.7.0/skills/haydn/scripts"
+        skill = self.home / "plugins/cache/haydn/haydn" / VERSION / "skills/haydn/scripts"
         skill.mkdir(parents=True)
         shutil.copy(ROOT / "plugin/scripts/haydn", skill / "haydn")
         return skill / "haydn"
@@ -228,7 +230,7 @@ class RealCodexTests(Home):
         self.assertEqual(self.codex("plugin", "marketplace", "add", str(market)).returncode, 0)
         added = self.codex("plugin", "add", "haydn@haydn")
         self.assertEqual(added.returncode, 0, added.stderr)
-        self.installed = self.home / "plugins/cache/haydn/haydn/0.7.0"
+        self.installed = self.home / "plugins/cache/haydn/haydn" / VERSION
         self.env["PATH"] = "/usr/bin:/bin"
 
     def codex(self, *argv):
