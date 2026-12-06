@@ -483,8 +483,8 @@ class DebtWaiverExpiryTests(Case):
 
         self.assertEqual(standing(NOON + DAY), "report_unqualified")
         self.assertEqual(standing(NOON + 6 * DAY), "report_debt")
-        self.assertIn("(report_unqualified)", stopped(NOON + DAY))
-        self.assertIn("(report_debt)", stopped(NOON + 6 * DAY))
+        self.assertIn("`C1`: report unqualified", stopped(NOON + DAY))
+        self.assertIn("`C1`: report debt", stopped(NOON + 6 * DAY))
 
     def blockers_for(self, subject, clock):
         handoff = json.loads(self.tool(
