@@ -1,6 +1,6 @@
 ---
 name: investigate
-description: Investigate a behavior end to end - its real path, its history, the commit examined - marking inference. Use for a flow or subsystem question.
+description: "Investigate a behavior end to end - its real path, its history, the commit examined - marking inference. Use for a flow or subsystem question."
 ---
 
 # Answer how or why

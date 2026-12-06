@@ -1,6 +1,6 @@
 ---
 name: principle-test-can-fail
-description: Apply when adding or trusting a test: see it fail for the right reason first.
+description: "Apply when adding or trusting a test: see it fail for the right reason first."
 user-invocable: false
 ---
 

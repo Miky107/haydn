@@ -1,6 +1,6 @@
 ---
 name: principle-readable-call-site
-description: Apply when extracting or naming a function: judge it from its caller.
+description: "Apply when extracting or naming a function: judge it from its caller."
 user-invocable: false
 ---
 

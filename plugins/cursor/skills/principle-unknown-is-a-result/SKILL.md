@@ -1,6 +1,6 @@
 ---
 name: principle-unknown-is-a-result
-description: Apply when reporting: name what is unverified and the check that would settle it.
+description: "Apply when reporting: name what is unverified and the check that would settle it."
 user-invocable: false
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: shape
-description: Turn a vague idea into a checked specification with observable criteria. Use for what should we build, unclear requirements, or defining an idea.
+description: "Turn a vague idea into a checked specification with observable criteria. Use for what should we build, unclear requirements, or defining an idea."
 ---
 
 # Decide what to build

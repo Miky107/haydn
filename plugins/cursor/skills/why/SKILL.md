@@ -1,6 +1,6 @@
 ---
 name: why
-description: Use when asking why code is the way it is or why it behaves so. History from git log -L, blame and PRs; runtime by observing, never deducing.
+description: "Use when asking why code is the way it is or why it behaves so. History from git log -L, blame and PRs; runtime by observing, never deducing."
 ---
 
 # Why it is so, or why it does that

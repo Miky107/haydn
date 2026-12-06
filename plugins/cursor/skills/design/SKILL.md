@@ -1,6 +1,6 @@
 ---
 name: design
-description: Use when a change crosses a function or module boundary or moves a contract, owner or data shape. Compare two designs on the same scenarios first.
+description: "Use when a change crosses a function or module boundary or moves a contract, owner or data shape. Compare two designs on the same scenarios first."
 ---
 
 # Design before editing

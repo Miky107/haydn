@@ -1,6 +1,6 @@
 ---
 name: how
-description: Use when asked how code works or where something happens, even if not asked to investigate. Trace the real path with Read and grep; cite file:line.
+description: "Use when asked how code works or where something happens, even if not asked to investigate. Trace the real path with Read and grep; cite file:line."
 ---
 
 # How it works

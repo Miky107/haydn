@@ -1,6 +1,6 @@
 ---
 name: interrogate
-description: Use for a consequential change, disputed design, arena base or a claim you doubt. Adversaries try to break it; Haydn reruns each break.
+description: "Use for a consequential change, disputed design, arena base or a claim you doubt. Adversaries try to break it; Haydn reruns each break."
 ---
 
 # Interrogate a candidate

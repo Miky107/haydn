@@ -1,6 +1,6 @@
 ---
 name: principle-real-artifact
-description: Apply before saying it works: observe the real artifact, not that it compiles, a mock or your report.
+description: "Apply before saying it works: observe the real artifact, not that it compiles, a mock or your report."
 user-invocable: false
 ---
 

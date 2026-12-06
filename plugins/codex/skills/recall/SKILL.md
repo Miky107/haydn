@@ -1,6 +1,6 @@
 ---
 name: recall
-description: Use to catch up, continue or resume earlier work, see where it was left off, or find an earlier run, decision or trap.
+description: "Use to catch up, continue or resume earlier work, see where it was left off, or find an earlier run, decision or trap."
 ---
 
 # Recall earlier work

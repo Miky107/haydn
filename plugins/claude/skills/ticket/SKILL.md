@@ -1,6 +1,6 @@
 ---
 name: ticket
-description: Design a change and write or split technical tickets another agent could carry out alone. Use to plan, specify, estimate scope or write tickets.
+description: "Design a change and write or split technical tickets another agent could carry out alone. Use to plan, specify, estimate scope or write tickets."
 ---
 
 # Design and write technical tickets

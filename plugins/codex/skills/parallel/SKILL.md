@@ -1,6 +1,6 @@
 ---
 name: parallel
-description: Use when asked for parallel work, several tickets at once or unattended slices. Plan a run graph, pull ready nodes, land them one at a time.
+description: "Use when asked for parallel work, several tickets at once or unattended slices. Plan a run graph, pull ready nodes, land them one at a time."
 ---
 
 # Build several slices

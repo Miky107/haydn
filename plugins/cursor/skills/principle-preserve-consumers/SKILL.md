@@ -1,6 +1,6 @@
 ---
 name: principle-preserve-consumers
-description: Apply when changing a published interface, file format or behavior that people outside the repository rely on.
+description: "Apply when changing a published interface, file format or behavior that people outside the repository rely on."
 user-invocable: false
 ---
 

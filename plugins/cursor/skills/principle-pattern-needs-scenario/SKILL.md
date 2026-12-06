@@ -1,6 +1,6 @@
 ---
 name: principle-pattern-needs-scenario
-description: Apply before an abstraction, interface or pattern: name the variation it must support.
+description: "Apply before an abstraction, interface or pattern: name the variation it must support."
 user-invocable: false
 ---
 

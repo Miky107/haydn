@@ -1,6 +1,6 @@
 ---
 name: principle-name-the-data
-description: Apply when designing a function or type: state the data and invalid states before control flow.
+description: "Apply when designing a function or type: state the data and invalid states before control flow."
 user-invocable: false
 ---
 

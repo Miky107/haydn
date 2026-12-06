@@ -1,6 +1,6 @@
 ---
 name: drive
-description: Use when a criterion needs the running app driven feature by feature. Build a driver that launches it, drives each feature and captures evidence to judge.
+description: "Use when a criterion needs the running app driven feature by feature. Build a driver that launches it, drives each feature and captures evidence to judge."
 ---
 
 # Drive the application

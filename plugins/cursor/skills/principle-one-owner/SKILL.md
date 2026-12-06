@@ -1,6 +1,6 @@
 ---
 name: principle-one-owner
-description: Apply when a rule already lives somewhere: extend that owner, never add a second.
+description: "Apply when a rule already lives somewhere: extend that owner, never add a second."
 user-invocable: false
 ---
 

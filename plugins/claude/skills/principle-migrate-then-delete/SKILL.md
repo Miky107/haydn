@@ -1,6 +1,6 @@
 ---
 name: principle-migrate-then-delete
-description: Apply when replacing a route you own: move every caller, then delete the old one.
+description: "Apply when replacing a route you own: move every caller, then delete the old one."
 user-invocable: false
 ---
 

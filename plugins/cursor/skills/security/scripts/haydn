@@ -15,7 +15,7 @@
 # install.sh also links ${XDG_BIN_HOME:-$HOME/.local/bin}/haydn to the cached
 # executable so `haydn` resolves for every process the agent starts. When the wrapper
 # runs from the cache and that link points at another version, or is missing,
-# it runs install.sh again, which only re-points the link; HAYDN_NO_LINK=1
+# it runs install.sh again, which keeps the newest default link; HAYDN_NO_LINK=1
 # turns this off. A `hook` call never downloads or links anything.
 #
 # Under Codex the first call also trusts this plugin's hooks in Codex's own
@@ -28,7 +28,7 @@
 # concern, so the plugin names them here.
 set -eu
 
-HAYDN_VERSION="0.8.1"
+HAYDN_VERSION="0.8.2"
 INSTRUCTION_FILES="AGENTS.md CLAUDE.md CLAUDE.local.md GEMINI.md"
 HOSTS="claude codex cursor-agent opencode omp"
 

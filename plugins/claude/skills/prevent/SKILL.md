@@ -1,6 +1,6 @@
 ---
 name: prevent
-description: Use when the user corrects you or the same mistake happens again. Record the correction, then add a check that fails on the old mistake.
+description: "Use when the user corrects you or the same mistake happens again. Record the correction, then add a check that fails on the old mistake."
 ---
 
 # Stop a repeated mistake

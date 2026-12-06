@@ -1,6 +1,6 @@
 ---
 name: principle-smallest-change
-description: Apply while editing: every changed line traces to a criterion; revert the rest.
+description: "Apply while editing: every changed line traces to a criterion; revert the rest."
 user-invocable: false
 ---
 

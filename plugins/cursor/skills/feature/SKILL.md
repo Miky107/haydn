@@ -1,6 +1,6 @@
 ---
 name: feature
-description: Build new or changed behavior against recorded acceptance criteria, red before green. Use to implement or add a feature, endpoint, option or command.
+description: "Build new or changed behavior against recorded acceptance criteria, red before green. Use to implement or add a feature, endpoint, option or command."
 ---
 
 # Build a feature

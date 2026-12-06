@@ -1,6 +1,6 @@
 ---
 name: security
-description: Review a change's security - boundary, untrusted input, allow and deny cases, secrets, dependencies. Use for auth, permissions, secrets or input handling.
+description: "Review a change's security - boundary, untrusted input, allow and deny cases, secrets, dependencies. Use for auth, permissions, secrets or input handling."
 ---
 
 # Security of a change

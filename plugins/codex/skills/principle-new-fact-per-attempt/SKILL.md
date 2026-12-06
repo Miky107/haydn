@@ -1,6 +1,6 @@
 ---
 name: principle-new-fact-per-attempt
-description: Apply after two failed fixes on one premise: stop and observe the premise.
+description: "Apply after two failed fixes on one premise: stop and observe the premise."
 user-invocable: false
 ---
 

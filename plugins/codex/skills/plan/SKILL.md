@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Decide what to build and understand code before editing: design, research, shaping, tickets (diseña, planifica, define una idea, qué librería, compara opciones, documentación, historia).
+description: "Decide what to build and understand code before editing: design, research, shaping, tickets (diseña, planifica, define una idea, qué librería, compara opciones, documentación, historia)."
 ---
 
 # Understand and plan

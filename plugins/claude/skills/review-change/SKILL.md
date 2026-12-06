@@ -1,6 +1,6 @@
 ---
 name: review-change
-description: Review a branch, diff or pull request - intent, weakened checks, risk, design - with findings at exact locations. Use to review or audit a change.
+description: "Review a branch, diff or pull request - intent, weakened checks, risk, design - with findings at exact locations. Use to review or audit a change."
 ---
 
 # Review a change

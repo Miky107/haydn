@@ -1,6 +1,6 @@
 ---
 name: principle-explain-the-number
-description: Apply before quoting a measurement: what limits it, and did it measure the intended work.
+description: "Apply before quoting a measurement: what limits it, and did it measure the intended work."
 user-invocable: false
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: build
-description: Change code with evidence, routed to its playbook and the checks that hold delivery. Use whenever code will change (agrega, arregla, corrige, cambia el código, responde los comentarios del PR, en paralelo).
+description: "Change code with evidence, routed to its playbook and the checks that hold delivery. Use whenever code will change (agrega, arregla, corrige, cambia el código, responde los comentarios del PR, en paralelo)."
 ---
 
 # Build and fix

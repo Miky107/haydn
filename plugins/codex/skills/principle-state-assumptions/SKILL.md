@@ -1,6 +1,6 @@
 ---
 name: principle-state-assumptions
-description: Apply when a request has readings that give different results: choose one, record it as an assumption, and go on.
+description: "Apply when a request has readings that give different results: choose one, record it as an assumption, and go on."
 user-invocable: false
 ---
 

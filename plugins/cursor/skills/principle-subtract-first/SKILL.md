@@ -1,6 +1,6 @@
 ---
 name: principle-subtract-first
-description: Apply before adding a file, module, interface or dependency: show no existing owner can do it.
+description: "Apply before adding a file, module, interface or dependency: show no existing owner can do it."
 user-invocable: false
 ---
 

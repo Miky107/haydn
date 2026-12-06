@@ -1,6 +1,6 @@
 ---
 name: formal
-description: Use when a flow, retry, state machine or concurrency risk is worth a model, or to draw its states or a statechart. State rules, check them.
+description: "Use when a flow, retry, state machine or concurrency risk is worth a model, or to draw its states or a statechart. State rules, check them."
 ---
 
 # Model a flow, state the rules, chart the breaks

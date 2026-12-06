@@ -1,6 +1,6 @@
 ---
 name: taste
-description: Use when a change's design quality is in question: read the design signals, apply the taste standard, file each decided pair.
+description: "Use when a change's design quality is in question: read the design signals, apply the taste standard, file each decided pair."
 ---
 
 # Taste

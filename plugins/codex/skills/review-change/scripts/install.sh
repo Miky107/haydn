@@ -9,11 +9,11 @@
 # ${XDG_BIN_HOME:-$HOME/.local/bin}/haydn is linked to that version's haydn so
 # `haydn` resolves for every process the agent starts. The skill wrapper runs
 # this script the first time a skill needs them, and again when a new plugin
-# version finds the link pointing at another one, so a plugin installed from a
+# version finds the link behind it, so a plugin installed from a
 # marketplace works without a compiler. A host's installer calls it ahead of
 # time, and the agent calls it for hosts without a marketplace:
 #
-#   --opencode  also install the skills and the reviewer agent into
+#   --opencode  also install the skills, agents and hook plugin into
 #               ${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}
 #   --agents    also install the skills into $HOME/.agents
 #   --link DIR  link DIR/haydn instead of the XDG bin directory
@@ -37,7 +37,7 @@
 # choose another source, for mirrors and tests.
 set -eu
 
-HAYDN_VERSION="0.8.1"
+HAYDN_VERSION="0.8.2"
 
 repo="${HAYDN_REPO:-miguelcsx/haydn}"
 base="${HAYDN_RELEASE_BASE:-https://github.com/$repo/releases/download}"
@@ -195,7 +195,7 @@ install_tree() {
     # install_tree ASSET TARGET_DIR
     download "$1"
     mkdir -p "$2"
-    for kind in skills agents; do
+    for kind in skills agents plugins; do
         [ -d "$work/unpacked/$1/$kind" ] || continue
         mkdir -p "$2/$kind"
         for entry in "$work/unpacked/$1/$kind"/*; do
@@ -235,7 +235,21 @@ link_haydn() {
     if [ -L "$file" ] || [ -e "$file" ]; then
         case "$current" in
             "$target") ;;
-            "$home"/*/bin/haydn) ;;
+            "$home"/*/bin/haydn)
+                linked_version=${current#"$home"/}
+                linked_version=${linked_version%/bin/haydn}
+                if [ "$explicit_link" = 0 ] && [ -x "$file" ] &&
+                    awk -v linked="$linked_version" -v wanted="$version" 'BEGIN {
+                        if (linked !~ /^[0-9]+\.[0-9]+\.[0-9]+$/ || wanted !~ /^[0-9]+\.[0-9]+\.[0-9]+$/)
+                            exit 1
+                        split(linked, a, "."); split(wanted, b, ".")
+                        for (i = 1; i <= 3; i++)
+                            if (a[i] + 0 != b[i] + 0) exit !(a[i] + 0 > b[i] + 0)
+                        exit 1
+                    }'; then
+                    return 0
+                fi
+                ;;
             *)
                 notice "foreign $file" "$file is not Haydn's link; left it in place. Haydn $version runs from $target."
                 return 0

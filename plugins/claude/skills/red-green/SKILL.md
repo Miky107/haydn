@@ -1,6 +1,6 @@
 ---
 name: red-green
-description: Use before writing code for a behavior, even if not asked for TDD. Record the criterion, see its check fail on the baseline, then make it pass.
+description: "Use before writing code for a behavior, even if not asked for TDD. Record the criterion, see its check fail on the baseline, then make it pass."
 ---
 
 # Red, then green

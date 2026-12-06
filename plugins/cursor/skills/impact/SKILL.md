@@ -1,6 +1,6 @@
 ---
 name: impact
-description: Use before claiming nothing uses X, or before changing a signature, default, format or output. Record the consumer query; mind published interfaces.
+description: "Use before claiming nothing uses X, or before changing a signature, default, format or output. Record the consumer query; mind published interfaces."
 ---
 
 # Who relies on this

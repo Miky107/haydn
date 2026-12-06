@@ -1,6 +1,6 @@
 ---
 name: principle-values-then-effects
-description: Apply when logic mixes decisions with reads and writes: decide with values, act at the edge.
+description: "Apply when logic mixes decisions with reads and writes: decide with values, act at the edge."
 user-invocable: false
 ---
 

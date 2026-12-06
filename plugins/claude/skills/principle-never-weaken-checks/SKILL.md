@@ -1,6 +1,6 @@
 ---
 name: principle-never-weaken-checks
-description: Apply when a test, assertion, snapshot, timeout or suppression is loosened to pass.
+description: "Apply when a test, assertion, snapshot, timeout or suppression is loosened to pass."
 user-invocable: false
 ---
 

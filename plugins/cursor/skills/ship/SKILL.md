@@ -1,6 +1,6 @@
 ---
 name: ship
-description: Use when opening a pull request, fixing its CI, answering its threads or babysitting it to merge-ready. Follow change next; the user approves each reply.
+description: "Use when opening a pull request, fixing its CI, answering its threads or babysitting it to merge-ready. Follow change next; the user approves each reply."
 ---
 
 # Take a change to ready for merge

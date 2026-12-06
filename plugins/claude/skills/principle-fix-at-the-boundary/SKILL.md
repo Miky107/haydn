@@ -1,6 +1,6 @@
 ---
 name: principle-fix-at-the-boundary
-description: Apply when a mistake recurs: a type, lint rule or check before a reminder.
+description: "Apply when a mistake recurs: a type, lint rule or check before a reminder."
 user-invocable: false
 ---
 

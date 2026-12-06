@@ -1,6 +1,6 @@
 ---
 name: judo
-description: Use when working code looks heavier than needed: compete a simpler formulation against it as a judo arena, judged in both orders.
+description: "Use when working code looks heavier than needed: compete a simpler formulation against it as a judo arena, judged in both orders."
 ---
 
 # Code judo

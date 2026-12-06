@@ -1,6 +1,6 @@
 ---
 name: principle-research-first
-description: Apply before acting or choosing a library or approach: the repository first, then primary sources; record each source.
+description: "Apply before acting or choosing a library or approach: the repository first, then primary sources; record each source."
 user-invocable: false
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: enforce-not-prose
-description: Use when editing AGENTS.md, rules, skills or spec docs, or prose states a checkable rule.
+description: "Use when editing AGENTS.md, rules, skills or spec docs, or prose states a checkable rule."
 ---
 
 # Enforce, don't narrate

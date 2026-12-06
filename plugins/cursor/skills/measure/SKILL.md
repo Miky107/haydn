@@ -1,6 +1,6 @@
 ---
 name: measure
-description: Use when a claim rests on a number - complexity, coverage, analyzer findings, test counts, speed. Cite a recorded check, not a reading.
+description: "Use when a claim rests on a number - complexity, coverage, analyzer findings, test counts, speed. Cite a recorded check, not a reading."
 ---
 
 # Measure with instruments
