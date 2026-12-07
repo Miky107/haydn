@@ -225,10 +225,23 @@ pub(super) fn fired_agents(line: &str) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn commits_or_pushes(line: &str) -> bool {
-    git(line)
-        .iter()
-        .any(|(subcommand, _)| matches!(subcommand.as_str(), "commit" | "push"))
+/// Each `git commit` or `git push` in `line`, as the directories `cd` and
+/// `git -C` moved it to: where it acts. Empty when the line holds neither.
+pub(super) fn commits_or_pushes(line: &str) -> Vec<Vec<String>> {
+    let mut found = Vec::new();
+    let mut moved: Vec<String> = Vec::new();
+    for command in commands(line) {
+        if matches!(program(&command), "cd" | "pushd") {
+            moved.push(command.get(1).cloned().unwrap_or_else(|| "~".to_owned()));
+            continue;
+        }
+        if let Some((directories, subcommand, _)) = git_call(command)
+            && matches!(subcommand.as_str(), "commit" | "push")
+        {
+            found.push(moved.iter().cloned().chain(directories).collect());
+        }
+    }
+    found
 }
 
 /// The messages of every `git commit` in `line`: what follows `-m` or
@@ -872,7 +885,7 @@ mod tests {
             "GIT_EDITOR=true /usr/bin/git -c core.x=y commit",
             "echo ok; git push",
         ] {
-            assert!(commits_or_pushes(command), "{command}");
+            assert!(!commits_or_pushes(command).is_empty(), "{command}");
         }
         for command in [
             "git status",
@@ -881,8 +894,20 @@ mod tests {
             "echo 'then; git push'",
             "gitk",
         ] {
-            assert!(!commits_or_pushes(command), "{command}");
+            assert!(commits_or_pushes(command).is_empty(), "{command}");
         }
+    }
+
+    #[test]
+    fn a_commit_or_push_is_placed_where_the_line_moves_it() {
+        assert_eq!(commits_or_pushes("git commit -m x"), [Vec::<String>::new()]);
+        assert_eq!(
+            commits_or_pushes("cd ../wt && git add . && git commit -m x; git -C sub push"),
+            [
+                vec!["../wt".to_owned()],
+                vec!["../wt".to_owned(), "sub".to_owned()]
+            ]
+        );
     }
 
     #[test]

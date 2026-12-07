@@ -187,7 +187,11 @@ struct Ligare {
 
 impl Ligare {
     fn new() -> Self {
-        let world = World::with_policy(Backend::default(), &delivering_policy());
+        Self::with_policy(&delivering_policy())
+    }
+
+    fn with_policy(policy: &str) -> Self {
+        let world = World::with_policy(Backend::default(), policy);
         world.backend.running.set(true);
         let git = Git::default();
         {
@@ -752,6 +756,44 @@ fn a_push_is_judged_against_the_run_bound_to_the_checkout_it_acts_in() {
     ligare.git.0.borrow_mut().switch("/unbound", "task/free");
     assert_eq!(
         ligare.shell(SIBLING, "cd /unbound && git push origin HEAD:main"),
+        HookVerdict::Allow
+    );
+}
+
+#[test]
+fn a_commit_is_judged_in_the_checkout_it_acts_in() {
+    let ligare = Ligare::with_policy(&format!(
+        "{}[gates]\nworktree = \"error\"\n",
+        delivering_policy()
+    ));
+    let b = with_sibling_run(&ligare, "c1");
+    // The session sits in /main, another checkout of B's repository: a commit
+    // there is away from where B lives.
+    let reason = held_for(ligare.shell(MAIN, "git commit -m x"));
+    assert!(reason.contains(&b), "{reason}");
+    // The same session commits in B's own worktree.
+    assert_eq!(
+        ligare.shell(MAIN, &format!("cd {SIBLING} && git commit -m x")),
+        HookVerdict::Allow
+    );
+    assert_eq!(
+        ligare.shell(MAIN, &format!("git -C {SIBLING} commit -m x")),
+        HookVerdict::Allow
+    );
+}
+
+#[test]
+fn an_undelivered_run_holds_only_commits_in_its_own_checkout() {
+    let ligare = Ligare::with_policy(&format!(
+        "{}[hooks]\nundelivered_commits = true\n",
+        delivering_policy()
+    ));
+    let reason = held_for(ligare.shell(MAIN, "git commit -m x"));
+    assert!(reason.contains(&ligare.a), "{reason}");
+    ligare.git.0.borrow_mut().foreign(FOREIGN, "task/x");
+    // A commit in another repository is not the run's.
+    assert_eq!(
+        ligare.shell(MAIN, &format!("cd {FOREIGN} && git commit -m x")),
         HookVerdict::Allow
     );
 }

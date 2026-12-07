@@ -362,7 +362,7 @@ fn enforce(
         }
         HookEvent::Shell { command }
             if run.hooks.undelivered_commits
-                && commits_or_pushes(command)
+                && commits_in_run(repositories, &run, cwd, command)
                 && !unmet::delivered(&run) =>
         {
             HookVerdict::Block(format!(
@@ -825,11 +825,18 @@ fn worktree_block(
     {
         return None;
     }
-    let mut places: Vec<&Path> = match event {
-        HookEvent::Edit { paths } => paths.iter().filter_map(|path| path.parent()).collect(),
-        HookEvent::Shell { command } if commits_or_pushes(command) => vec![cwd],
+    let mut places: Vec<PathBuf> = match event {
+        HookEvent::Edit { paths } => paths
+            .iter()
+            .filter_map(|path| path.parent())
+            .map(Path::to_path_buf)
+            .collect(),
+        HookEvent::Shell { command } => committed_in(repositories, cwd, command),
         _ => return None,
     };
+    if places.is_empty() {
+        return None;
+    }
     places.dedup();
     let edited = match event {
         HookEvent::Edit { paths } => paths.as_slice(),
@@ -838,7 +845,7 @@ fn worktree_block(
     let mut outside = Vec::new();
     let issues: Vec<_> = places
         .into_iter()
-        .filter_map(|place| checkout_of(repositories, place))
+        .filter_map(|place| checkout_of(repositories, &place))
         .filter(|now| now.common_dir == bound.common_dir)
         .filter(|now| {
             // An assignment's worktree may write what the assignment declares.
@@ -876,6 +883,41 @@ fn worktree_block(
             .join("; "),
         crate::gates::hint(first.reason.as_str()),
     ))
+}
+
+/// The directory each `git commit` or `git push` in `command` acts in, read
+/// from the line (`cd DIR`, `git -C DIR`); one Haydn cannot read leaves the
+/// session's own directory in charge.
+fn committed_in(repositories: &dyn RepositoryProvider, cwd: &Path, command: &str) -> Vec<PathBuf> {
+    let placed = commits_or_pushes(command);
+    if placed.is_empty() {
+        return Vec::new();
+    }
+    let mut scratch = super::guard::Scratch::of(repositories);
+    scratch.literals = super::shell::literal_variables(command);
+    placed
+        .iter()
+        .map(|moved| {
+            super::guard::acts_in(repositories, cwd, moved, &scratch)
+                .unwrap_or_else(|| cwd.to_path_buf())
+        })
+        .collect()
+}
+
+/// Whether `command` commits or pushes in the checkout `run` is bound to. A
+/// run that recorded no checkout is judged by any commit or push, as before.
+fn commits_in_run(
+    repositories: &dyn RepositoryProvider,
+    run: &Run,
+    cwd: &Path,
+    command: &str,
+) -> bool {
+    committed_in(repositories, cwd, command)
+        .iter()
+        .any(|place| {
+            run.checkout.is_none()
+                || checkout_of(repositories, place).is_some_and(|here| session::binds(run, &here))
+        })
 }
 
 /// The checkout holding `place`, from its nearest directory that opens.
