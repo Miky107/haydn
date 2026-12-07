@@ -63,7 +63,7 @@ pub const RULES: &[Rule] = &[
             "revise-policy",
             "decide",
         ],
-        boundary_holds: "a command the user confirms refuses without a terminal or an answer the host reported (ADR 0083)",
+        boundary_holds: "a command the user confirms runs only on the user's answer, which a host hook reports (ADR 0083)",
         host_only: None,
     },
     Rule {

@@ -122,7 +122,7 @@ impl Operator for Listed<'_> {
 }
 
 /// What each of them says at the end of its `--help`.
-const HELP: &str = "Needs the user's confirmation. Run it yourself: where the host reports the user's answers it refuses with a request to put to the user in the chat, and the same command runs once they approve.";
+const HELP: &str = "Needs the user's confirmation. Run it yourself: it refuses with a request to put to the user in the chat, and the same command runs once they approve.";
 
 /// `command` with the note on each command of [`COMMANDS`].
 pub fn mark(mut command: Command) -> Command {

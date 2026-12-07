@@ -1049,7 +1049,7 @@ pub fn compose_in(
                                  steps but only the operator adopts replacing it, by listing {} \
                                  under [playbooks] adopted in the policy of the project's home \
                                  (`haydn home`), which `haydn revise-policy --adopt-home` \
-                                 records once the operator confirms it in the chat or at the terminal",
+                                 records once the user confirms it in the chat",
                                 kind.map_or("work-kind", WorkKind::as_str),
                                 record.change_digest.as_deref().unwrap_or_default()
                             ),

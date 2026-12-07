@@ -2182,16 +2182,15 @@ enum ExternalAction {
     },
     /// Show every drafted reply of the run in one confirmation and record a
     /// verdict on each: approved, or rejected and kept as a draft to edit.
-    /// At an interactive local terminal, or in the chat as one multiple
-    /// choice with an option per reply. Each verdict is recorded alone,
-    /// against its own text.
+    /// The user answers in the chat, as one multiple choice with an option
+    /// per reply. Each verdict is recorded alone, against its own text.
     ApproveGroup {
         #[arg(long)]
         store: Option<PathBuf>,
         #[arg(long)]
         run: String,
     },
-    /// Approve a draft's exact body at an interactive local terminal.
+    /// Approve a draft's exact body, which the user confirms in the chat.
     Approve {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -2395,7 +2394,7 @@ impl From<TrailKind> for coordinator::TrailFormat {
 
 #[derive(Subcommand)]
 enum EvaluationAction {
-    /// Release a pinned review packet after terminal confirmation.
+    /// Release a pinned review packet after the user confirms in the chat.
     Prepare {
         #[arg(long)]
         store: Option<PathBuf>,

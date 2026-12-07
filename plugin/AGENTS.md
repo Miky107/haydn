@@ -38,9 +38,9 @@ with its message, and do not retry with different inputs to get past it.
 
 A command that needs the user's confirmation (`approve`, `deliver`,
 `revise-policy` and the others `haydn COMMAND --help` marks) is yours to run.
-Where the host reports the user's answers, it refuses with an `ap-` request:
-put it to the user in the chat, then run the same command again. Never answer
-it yourself or pipe input into it. Where the host cannot carry the approval
-the refusal says so: tell the user and stop. `artifact prune` cannot be undone:
+It refuses with an `ap-` request: put it to the user in the chat, then run the
+same command again. Never answer it yourself or pipe input into it. While the
+answer is pending the request stays; ask the user again in the chat, and never
+ask them to run anything. `artifact prune` cannot be undone:
 run it only when the user asks. `pause`, `cancel` and usage reports need no
 confirmation.

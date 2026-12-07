@@ -41,6 +41,14 @@ HANDED_OVER = re.compile("|".join(f"(?:{pattern})" for pattern in (
     r"\bcan also run it\b",
     r"\b(ask|tell) the user to run\b",
     r"\bthe user (runs|types|should run|must run|can run)\b",
+    # A confirmation always goes to the user in the chat: no text says the host cannot carry one.
+    r"\bhost (here )?(cannot|can not|could not) carry\b",
+    r"\bcannot (carry|be approved)\b[^.]{0,30}\b(approval|from here|it)\b",
+    r"\b(approved|approve it) from here\b",
+    r"\bno host here\b",
+    r"\bwhere the host (reports|does not report|doesn'?t report) the user'?s? (answers|replies)\b",
+    r"\b(after|at|with) (an? )?(interactive )?(local )?terminal confirmation\b",
+    r"\b(an? |the )?interactive local terminal\b",
 )), re.IGNORECASE)
 
 LITERAL = re.compile(r'r#*"(?:.|\n)*?"#*|"(?:[^"\\]|\\.)*"')
@@ -92,6 +100,12 @@ class ShippedTextTests(unittest.TestCase):
             "the operator confirms the change at a local interactive terminal",
             "Only the operator refutes or defers a finding",
             "publishing this branch is not admitted; show the user `haydn publish admit` and wait",
+            "this needs the user's confirmation and this host cannot carry it",
+            "Tell the user that this action cannot be approved from here; retrying will not change it",
+            "Where the host reports the user's answers, it refuses with an `ap-` request",
+            "Where the host cannot carry the approval the refusal says so: tell the user and stop.",
+            "Release a pinned review packet after terminal confirmation.",
+            "Approve a draft's exact body at an interactive local terminal.",
         ):
             self.assertTrue(HANDED_OVER.search(wording), wording)
         for fine in (
@@ -99,6 +113,8 @@ class ShippedTextTests(unittest.TestCase):
             "the user confirms it in the chat",
             "the operator's config",
             "Put exactly that to the user with the host's question tool",
+            "this needs the user's confirmation and the command has no interactive terminal: ask the user in the chat",
+            "brief unverified: host does not report delegated prompts",
         ):
             self.assertFalse(HANDED_OVER.search(fine), fine)
 
