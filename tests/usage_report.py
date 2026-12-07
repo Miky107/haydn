@@ -16,6 +16,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location("usage", ROOT / "evals/usage.py")
 usage = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(usage)
+RELEASE = importlib.util.spec_from_file_location("release_usage", ROOT / "scripts/release/usage.py")
+release = importlib.util.module_from_spec(RELEASE)
+RELEASE.loader.exec_module(release)
 
 
 def claude_tool(name, **arguments):
@@ -38,7 +41,9 @@ def codex_shell(command):
         "type": "function_call", "name": "exec_command", "arguments": json.dumps({"cmd": command})}}
 
 
-class UsageReportTests(unittest.TestCase):
+class Transcripts(unittest.TestCase):
+    """A home directory the hosts' transcripts are written into."""
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="haydn-usage-")
         self.addCleanup(folder.cleanup)
@@ -52,6 +57,8 @@ class UsageReportTests(unittest.TestCase):
         os.utime(path, (moment, moment))
         return path
 
+
+class UsageReportTests(Transcripts):
     def report(self, **options):
         return usage.report(self.home, **options)
 
@@ -220,6 +227,54 @@ class UsageReportTests(unittest.TestCase):
         self.write("profile/projects/-work-shop/a.jsonl", [claude_tool("Skill", skill="haydn:plan")])
         found = usage.report(self.home, claude_dir=self.home / "profile")["hosts"]["claude"]["real"]
         self.assertEqual(found["skills"]["plan"], {"autonomous": 1, "typed": 0})
+
+
+class ReleaseUsageTests(Transcripts):
+    """scripts/release/usage.py: sessions per skill and playbook over a window."""
+
+    def sessions(self, **options):
+        return release.report(self.home, since=time.time() - 30 * 86400, **options)
+
+    def test_a_skill_or_playbook_counts_once_per_session_whichever_way_it_was_opened(self):
+        self.write(".claude/projects/-work-shop/a.jsonl", [
+            claude_tool("Skill", skill="haydn:build"),
+            claude_tool("Skill", skill="haydn:build"),
+            claude_tool("Read", file_path="/p/plugins/cache/haydn/haydn/0.9.0/skills/plan/SKILL.md"),
+            claude_tool("Bash", command="scripts/haydn playbook show bugfix && scripts/haydn playbook show bugfix"),
+            claude_tool("Bash", command="scripts/haydn start --kind perf --scope src"),
+        ])
+        self.write(".claude/projects/-work-shop/b.jsonl", [
+            claude_tool("Skill", skill="haydn:build"),
+            claude_tool("Bash", command="haydn playbook show bugfix --kind feature"),
+        ])
+        self.write(".codex/sessions/2026/12/01/c.jsonl", [
+            {"type": "session_meta", "payload": {"cwd": "/work/shop"}},
+            codex_shell("cat /plugins/haydn/skills/plan/SKILL.md"),
+            codex_shell("bash -lc 'haydn start --kind bugfix'"),
+        ])
+        found = self.sessions()
+        self.assertEqual(found["sessions"], 3)
+        self.assertEqual((found["skills"]["build"], found["skills"]["plan"]), (2, 2))
+        self.assertEqual(found["skills"]["review"], 0, "a shipped skill nobody loaded is listed")
+        self.assertEqual(found["playbooks"], {"bugfix": 2})
+        self.assertEqual(found["playbooks_carried_by_start"], {"bugfix": 1, "performance": 1})
+
+    def test_the_window_defaults_to_thirty_days_and_evals_and_other_plugins_do_not_count(self):
+        self.write(".claude/projects/-work-shop/new.jsonl", [claude_tool("Skill", skill="haydn:plan")], age_days=29)
+        self.write(".claude/projects/-work-shop/old.jsonl", [claude_tool("Skill", skill="haydn:build")], age_days=31)
+        self.write(".claude/projects/-tmp-haydn-eval-x/e.jsonl", [claude_tool("Skill", skill="haydn:review")])
+        self.write(".claude/projects/-work-shop/other.jsonl", [claude_tool("Skill", skill="acme:plan")])
+        found = self.sessions()
+        self.assertEqual({name: n for name, n in found["skills"].items() if n}, {"plan": 1})
+
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = release.main(["--home", str(self.home), "--json"])
+        self.assertEqual(code, 0, "it reports and never gates")
+        self.assertEqual(json.loads(out.getvalue())["skills"]["plan"], 1)
+        with redirect_stdout(io.StringIO()) as text:
+            self.assertEqual(release.main(["--home", str(self.home / "nothing")]), 0)
+        self.assertIn("0 sessions", text.getvalue())
 
 
 if __name__ == "__main__":

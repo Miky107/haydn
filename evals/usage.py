@@ -37,7 +37,10 @@ EDITS = {"edit", "write", "multiedit", "notebookedit", "apply_patch"}
 # Subagent types reported by name; any other plugin's agents are counted together
 # so that a report never names a third-party or private plugin.
 BUILT_IN_AGENTS = {"general-purpose", "Explore", "Plan", "fork", "(default)"}
-COMMAND = re.compile(r"(?:^|[;&|(\n`]|\$\()\s*(?:\w+=\S*[ \t]+)*(?:[^\s=]*/)?haydn[ \t]+([a-z][a-z-]*)")
+IN_COMMAND_POSITION = r"(?:^|[;&|(\n`]|\$\()\s*(?:\w+=\S*[ \t]+)*(?:[^\s=]*/)?haydn[ \t]+"
+COMMAND = re.compile(IN_COMMAND_POSITION + r"([a-z][a-z-]*)")
+PLAYBOOK = re.compile(IN_COMMAND_POSITION + r"playbook[ \t]+show[ \t]+([a-z][a-z-]*)")
+START_KIND = re.compile(IN_COMMAND_POSITION + r"start\b[^;&|\n]*--kind[ \t]+([a-z]+)")
 SHELL_STRING = re.compile(r"\b(?:ba|z)?sh\s+-\w*c\s+['\"]")
 SKILL_FILE = re.compile(r"haydn[^\s\"']*/skills/([a-z][a-z-]*)/SKILL\.md")
 SKILL_URL = re.compile(r"^skill://([a-z][a-z-]*)")
@@ -63,6 +66,13 @@ def haydn_skill(name, names):
 def commands(text):
     """Haydn subcommands that `text`, a shell command line, runs."""
     return COMMAND.findall(SHELL_STRING.sub(";", text))
+
+
+def playbooks(text):
+    """The playbook stems that `text` opens with `playbook show`, and the work
+    kinds it starts a run for (whose output carries that kind's playbook)."""
+    flat = SHELL_STRING.sub(";", text)
+    return PLAYBOOK.findall(flat), START_KIND.findall(flat)
 
 
 def js_string(literal):
@@ -130,7 +140,7 @@ def cwd_of(record):
 def read_session(path, names):
     """What one transcript shows, or None when it called no tool."""
     session = {"tools": 0, "cwd": None, "auto": set(), "typed": set(), "commands": set(),
-               "subagents": collections.Counter(), "edits": 0}
+               "subagents": collections.Counter(), "edits": 0, "playbooks": set(), "kinds": set()}
     with open(path, encoding="utf-8", errors="replace") as lines:
         for line in lines:
             try:
@@ -159,6 +169,9 @@ def read_session(path, names):
                 session["auto"].update(skill for skill in SKILL_FILE.findall(raw) if skill in names)
                 if lowered in SHELLS:
                     session["commands"].update(commands(shell_text(arguments)))
+                    shown, kinds = playbooks(shell_text(arguments))
+                    session["playbooks"].update(shown)
+                    session["kinds"].update(kinds)
                 if name in ("Agent", "Task", "spawn_agent") and isinstance(arguments, dict):
                     kind = arguments.get("subagent_type") or arguments.get("agent_type") or "(default)"
                     session["subagents"][kind] += 1
