@@ -26,9 +26,9 @@ pub enum HomeAction {
         reference: String,
     },
     /// Copy the Haydn files a repository still carries (`.haydn.toml`,
-    /// `.haydn/`, private and shared notes) into the project's home, after
-    /// your confirmation, and record them as the adopted policy. Nothing is
-    /// deleted from the repository.
+    /// `.haydn/`, private and shared notes) into the project's home when you
+    /// run it, and record them as the adopted policy. Nothing is deleted from
+    /// the repository.
     Import {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
