@@ -9,10 +9,9 @@ This package gives a coding agent the `haydn` command and the skills that tell i
 | `haydn`, `plan`, `build`, `review` | Routers | Enter an area of work: each lists its non-negotiable triggers, routes a request to its playbook, indexes the principles and states the report contract. |
 | `bugfix`, `feature`, `refactor`, `investigate`, `research`, `shape`, `ticket`, `review-change`, `security`, `performance` | Playbooks | Follow the numbered method for one kind of request. |
 | `how`, `why`, `impact`, `design`, `interrogate`, `evaluate`, `red-green`, `measure`, `prevent`, `recall`, `parallel`, `ship`, `environment`, `lever`, `drive`, `formal` | Techniques | Apply one technique on its own trigger, even when nobody asked for it. |
-| `principle-*` | Principles | Apply one engineering principle when it can change a decision; the model loads them, the slash menu does not show them. |
 | `worker` | Internal | Give every Haydn role the operator rules and the return contract. |
 
-`skills.toml` lists every skill and its kind. A skill names another as `haydn:NAME`; the package renders that as `haydn-NAME` for hosts that install skills into one shared directory (OpenCode, `.agents/skills`) and as `skill://NAME` for Oh My Pi. Every role loads `haydn:worker` first; `haydn-reviewer` runs independent reviews from a released packet.
+`skills.toml` lists every skill and its kind. The engineering principles are not skills: each is a section of `references/principles.md`, which the routers and `worker` link and which Haydn's triggers quote when a run's record calls for one. A skill names another as `haydn:NAME`; the package renders that as `haydn-NAME` for hosts that install skills into one shared directory (OpenCode, `.agents/skills`) and as `skill://NAME` for Oh My Pi. Every role loads `haydn:worker` first; `haydn-reviewer` runs independent reviews from a released packet.
 
 ## Layout
 

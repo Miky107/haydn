@@ -21,4 +21,4 @@ Trace the real path from the entry point through conditions to effects, followin
 - **Observations**: each with file, line and tree, and what it shows.
 - **Inferences**: marked as such, each with the observations it rests on.
 - **Ruled out**: explanations and what refuted them.
-- **Gaps and next check**: what you could not see and the single observation that would settle it.
+- **Gaps and next check** (`references/principles.md#unknown-is-a-result`): what you could not see and the single observation that would settle it.

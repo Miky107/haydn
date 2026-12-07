@@ -15,4 +15,4 @@ A lever is an instrument you build instead of working by hand: a check script, a
 6. **Hold delivery on it**: `scripts/haydn criterion add --id ID --check LEVER "behavior"`.
 7. **Keep it fresh.** When a candidate changes a covered path or the lever's own files, the criterion reads `lever_stale`: run the same `--fault` command again. There is no sync pass. `lever_unqualified` means it was never qualified in this form.
 
-A lever you did not qualify is a claim, not an instrument (`haydn:principle-test-can-fail`). Report the receipts, and say which behaviors no lever covers.
+A lever you did not qualify is a claim, not an instrument ([test-can-fail](references/principles.md#test-can-fail)). Report the receipts, and say which behaviors no lever covers.

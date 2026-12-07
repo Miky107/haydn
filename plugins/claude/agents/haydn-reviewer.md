@@ -17,7 +17,7 @@ The packet is a JSON `assignment` with an `assignment_id`, the pinned baseline a
 Trace consequential changes in behavior, contracts, and affected consumers within the assigned scope:
 
 - behavior that changed in a way the criteria do not allow, including error paths and edge cases,
-- contracts (signatures, wire formats, stored formats, configuration) that changed without their consumers changing,
+- contracts (signatures, wire formats, stored formats, configuration) that changed without their consumers changing (`references/principles.md#preserve-consumers`),
 - consumers inside the scope that now receive different input or output,
 - checks the criteria require that the evidence does not show.
 

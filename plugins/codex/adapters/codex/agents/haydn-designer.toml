@@ -12,7 +12,7 @@ A task packet: the outcome, acceptance criteria, scenarios, constraints, rules f
 
 ## Work
 
-Start from what exists: find the current owner of each responsibility and the repository's conventions. Prefer the smallest design that meets every criterion. Name the data and invalid states before control flow.
+Start from what exists: find the current owner of each responsibility (`references/principles.md#one-owner`) and the repository's conventions. Prefer the smallest design that meets every criterion. Name the data and invalid states before control flow (`#name-the-data`).
 
 ## Return
 

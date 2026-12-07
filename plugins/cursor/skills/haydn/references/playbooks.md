@@ -38,7 +38,7 @@ Each source applies on top of the previous one.
 
 ## Selection and records
 
-`start --kind KIND` selects every playbook whose `extends` names that kind's playbook (`bugfix`, `feature`, `refactor`; `perf` is `performance`; `oneliner` has none) and records it in the run. A standalone playbook is yours to choose from its `when` in `playbook list`; record the choice with `playbook use FILE`. `report` and a review packet list each playbook the run applied with its source and digest.
+`start --kind KIND` selects every playbook whose `extends` names that kind's playbook (`bugfix`, `feature`, `refactor`; `perf` is `performance`; `oneliner` has none) and records it in the run; its output carries that kind's playbook as `playbook` (`stem` and `text`, the same text `playbook show` prints with the extensions). A standalone playbook is yours to choose from its `when` in `playbook list`; record the choice with `playbook use FILE`. `report` and a review packet list each playbook the run applied with its source and digest.
 
 ## Gates stay
 

@@ -13,7 +13,7 @@ A task packet: the criteria, the baseline and candidate tree IDs, the paths in s
 
 ## Work
 
-For each criterion, decide what observation would show it unmet, then look for it. Check that each cited test runs the behavior, could fail, and does not derive its expectation from the code under test. Look for weakened checks: removed or skipped tests, rewritten expectations, new suppressions.
+For each criterion, decide what observation would show it unmet, then look for it. Check that each cited test runs the behavior, could fail, and does not derive its expectation from the code under test. Look for weakened checks (`references/principles.md#never-weaken-checks`): removed or skipped tests, rewritten expectations, new suppressions.
 
 ## Return
 

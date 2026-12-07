@@ -9,8 +9,8 @@ Produce an answer, a design or tickets that rest on what the repository and its 
 
 ## Triggers
 
-- Before any action: research → `haydn:principle-research-first`.
-- A reversible choice → `haydn:principle-state-assumptions`; never ask.
+- Before any action: research → [research-first](references/principles.md#research-first).
+- A reversible choice → [state-assumptions](references/principles.md#state-assumptions); never ask.
 - How code works or where something happens → `haydn:how`. Why it is so or behaves so → `haydn:why`.
 - An earlier run, decision or note may cover it → `haydn:recall`.
 - A design moves a contract, owner, boundary or data shape, or running something could settle a fork → `haydn:design`.
@@ -34,22 +34,22 @@ Run `scripts/haydn playbook show STEM` and follow what it prints.
 
 ## Principles
 
-Apply the principle that can change a decision; its skill says how. A repository rule wins.
+Apply the principle that can change a decision; its section says how. A repository rule wins.
 
-- `haydn:principle-state-assumptions`: a request read two ways.
-- `haydn:principle-subtract-first`: before adding code.
-- `haydn:principle-one-owner`: a rule that lives elsewhere.
-- `haydn:principle-name-the-data`: types before flow.
-- `haydn:principle-values-then-effects`: decisions mixed with effects.
-- `haydn:principle-pattern-needs-scenario`: before an abstraction.
-- `haydn:principle-readable-call-site`: naming an extraction.
-- `haydn:principle-smallest-change`: every line has a criterion.
-- `haydn:principle-preserve-consumers`: changing what others use.
-- `haydn:principle-migrate-then-delete`: replacing your own route.
-- `haydn:principle-explain-the-number`: quoting a measurement.
-- `haydn:principle-unknown-is-a-result`: what is unverified.
-- `haydn:principle-research-first`: choosing an approach.
+- [state-assumptions](references/principles.md#state-assumptions): a request read two ways.
+- [subtract-first](references/principles.md#subtract-first): before adding code.
+- [one-owner](references/principles.md#one-owner): a rule that lives elsewhere.
+- [name-the-data](references/principles.md#name-the-data): types before flow.
+- [values-then-effects](references/principles.md#values-then-effects): decisions mixed with effects.
+- [pattern-needs-scenario](references/principles.md#pattern-needs-scenario): before an abstraction.
+- [readable-call-site](references/principles.md#readable-call-site): naming an extraction.
+- [smallest-change](references/principles.md#smallest-change): every line has a criterion.
+- [preserve-consumers](references/principles.md#preserve-consumers): changing what others use.
+- [migrate-then-delete](references/principles.md#migrate-then-delete): replacing your own route.
+- [explain-the-number](references/principles.md#explain-the-number): quoting a measurement.
+- [unknown-is-a-result](references/principles.md#unknown-is-a-result): what is unverified.
+- [research-first](references/principles.md#research-first): choosing an approach.
 
 ## Report
 
-Name each principle or technique skill that changed a decision, and what it changed; cite only skills loaded this session. Every fact cites its command output or receipt; mark the rest as inference or unverified.
+Name each principle or technique that changed a decision, and what it changed; cite only skills loaded this session. Every fact cites its command output or receipt; mark the rest as inference or unverified.

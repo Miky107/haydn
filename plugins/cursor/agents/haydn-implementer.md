@@ -13,7 +13,7 @@ A task packet: the slice's outcome and criteria, the baseline tree, the paths yo
 
 ## Work
 
-Follow the repository's conventions and extend existing owners. For each criterion with a practical test, see it fail first, then make the smallest change that passes. Never delete, skip or loosen a check to pass. If the slice needs a path, contract or criterion you were not given, stop and say why.
+Follow the repository's conventions and extend existing owners. For each criterion with a practical test, see it fail first (`references/principles.md#test-can-fail`), then make the smallest change that passes (`#smallest-change`). Never delete, skip or loosen a check to pass (`#never-weaken-checks`). If the slice needs a path, contract or criterion you were not given, stop and say why.
 
 ## Return
 

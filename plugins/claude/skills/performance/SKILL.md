@@ -13,7 +13,7 @@ Done when a declared comparison gives a verdict that supports the claim, or the 
 4. **Count failures too**: errors, timeouts and unsent work change what a latency means.
 5. **Read the verdict**: `faster`, `slower`, `no measurable difference`, or `inconclusive` with every reason: no limiter, past the Amdahl bound (you measured something other than the work), missing counts, noisy sets only, agent-executed sets. Remove the reason and run again; do not argue it away. Read `relevance` for the change's share of the end-to-end path.
 6. **Confirm the winner** with a fresh run (`--phase confirmation`) before claiming it.
-7. **Quote** `scripts/haydn performance report --run RUN_UUID --comparison ID`, no stronger than its `verdict` and `claim` (`haydn:principle-explain-the-number`).
+7. **Quote** `scripts/haydn performance report --run RUN_UUID --comparison ID`, no stronger than its `verdict` and `claim` ([explain-the-number](references/principles.md#explain-the-number)).
 8. **Weigh the cost**: a simpler candidate within the limits wins.
 
 [Performance comparisons](references/cli.md#performance-comparisons) give the flags.
