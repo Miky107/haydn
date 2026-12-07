@@ -1,6 +1,6 @@
 //! Who confirms an operator action (ADR 0083): the user at a terminal, or,
-//! where the command has none and a host announced that it reports the
-//! user's replies, the user in the chat.
+//! where the command has none, the user in the chat. A request waits for the
+//! user's own answer, which only a host's hook can report.
 
 use std::path::Path;
 
@@ -46,9 +46,9 @@ impl Operator for Authority {
 }
 
 impl Authority {
-    /// A terminal when there is one. Otherwise the chat, if a host
-    /// announced that it reports replies for this checkout; else the
-    /// terminal operator, which refuses for want of one.
+    /// A terminal when there is one; otherwise the chat, which asks the user
+    /// and runs the command on their answer. Where no host reports answers
+    /// the request stays pending: nothing is approved without one.
     fn open(
         store: &SqliteRunStore,
         clock: &dyn Clock,
@@ -57,19 +57,20 @@ impl Authority {
         working_tree: &dyn Fn(&Path) -> Option<String>,
     ) -> Result<Self> {
         let terminal = TerminalOperator;
-        if terminal.require_available().is_ok() || !store.exists() {
+        if terminal.require_available().is_ok() {
             return Ok(Self::Terminal(terminal));
         }
-        let records = store.read()?;
-        if !coordinator::answers_reported(records.as_ref(), &git::GitRepositories, clock, cwd) {
-            return Ok(Self::Terminal(terminal));
-        }
+        let requests = if store.exists() {
+            store.read()?.chat_approvals()?
+        } else {
+            Vec::new()
+        };
         let checkout = git::GitRepositories
             .locate(cwd)
             .map(|located| located.root)
             .unwrap_or_else(|| cwd.to_path_buf());
         Ok(Self::Chat(ChatOperator::new(
-            records.chat_approvals()?,
+            requests,
             checkout.to_string_lossy().into_owned(),
             working_tree(cwd).unwrap_or_default(),
             run.map(str::to_owned),

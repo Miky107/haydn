@@ -66,7 +66,9 @@ class ArtifactTests(unittest.TestCase):
         self.assertIn(text, result.stderr)
 
     def test_an_archived_run_is_read_only_and_its_record_is_retained(self):
-        self.refused(self.archive_argv(), "interactive terminal")
+        asked = self.fixture.cli(*self.archive_argv(), check=False)
+        self.assertNotEqual(asked.returncode, 0)
+        self.assertRegex(asked.stderr, r"Request ap-[0-9a-f]{8}")
         before = self.state()
         archived = self.archive()
         self.assertEqual(archived["run_id"], self.run)

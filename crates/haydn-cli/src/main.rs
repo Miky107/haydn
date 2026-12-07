@@ -441,9 +441,11 @@ enum Command {
         /// can say which skills a reply names without loading them.
         #[arg(long)]
         skills: bool,
-        /// The host reports what the user answers and types to
-        /// `user-prompt-submit` and `post-tool-use`, so the user's confirmation of an action
-        /// can be given in the chat (ADR 0083).
+        /// The host reports what the user answers and types, which is the
+        /// capability a host package declares with it. A command that needs
+        /// the user asks in the chat whether or not it is given (ADR 0083),
+        /// and the request waits for the answer a host reports; with it a
+        /// session start also opens the store to record the session's model.
         #[arg(long)]
         answers: bool,
         /// The host reports every finished file read to `post-tool-use`, so

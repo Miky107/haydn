@@ -1,7 +1,7 @@
 //! Operator confirmation in the chat (ADR 0083).
 //!
-//! An operator-authority command needs the operator, who is normally at a
-//! terminal. Where the command has none, it refuses with an approval
+//! An operator-authority command needs the user. Where the command has no
+//! terminal, it refuses with an approval
 //! request: an identifier, and a paragraph saying exactly what an approval
 //! would authorize. The user answers in the chat, and the answer reaches
 //! Haydn through a channel the model does not write: the host's report of

@@ -331,8 +331,9 @@ pub enum Observation {
         /// The safe alternative it was given.
         instead: String,
     },
-    /// A host announced at a session start that it reports the user's
-    /// replies, so an approval can be asked for in the chat (ADR 0083).
+    /// Recorded by a session start up to 0.8.3, to say a host reports the
+    /// user's replies. Nothing records or reads it now: a command that needs
+    /// the user always asks in the chat. Kept so an older store still reads.
     Answers,
     /// A safe pause the user asked for: the commit, what was kept and
     /// where the run goes next (ADR 0089). The event's tree is the

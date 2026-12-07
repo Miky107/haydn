@@ -986,9 +986,9 @@ class DetectorTests(unittest.TestCase):
     # Operator confirmation in the chat (ADR 0083)
 
     def chat_ready(self):
-        """A run in a repository whose host announced that it reports the user's replies."""
+        """A run in a repository, in a session of a host that reports the user's replies."""
         self.open_run()
-        self.hook("session-start", self.payload("SessionStart", source="startup"), ("--answers",))
+        self.hook("session-start", self.payload("SessionStart", source="startup"))
 
     def admit(self, **env):
         return self.fixture.cli("publish", "admit", "--store", self.fixture.store, "--run", self.run,
@@ -1029,12 +1029,16 @@ class DetectorTests(unittest.TestCase):
     def user_approves(self, request, summary, answer=None):
         return self.user_answers(f"{request}: may I do this? {summary}", answer or f"Approve {request}")
 
-    def test_without_an_announcing_host_a_command_still_needs_a_terminal(self):
+    def test_a_command_without_a_terminal_asks_in_the_chat_even_when_no_host_announced_anything(self):
         self.open_run()
+        request, summary = self.asked(self.admit())
+        self.assertIn(self.run, summary)
         refused = self.admit()
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("interactive terminal", refused.stderr)
-        self.assertEqual(self.approvals(), [])
+        self.assertNotIn("cannot carry", refused.stderr)
+        self.assertNotIn("cannot be approved", refused.stderr)
+        # Nothing reports the user's answer, so the request stays pending and nothing is admitted.
+        self.assertEqual([row[:2] for row in self.approvals()], [(request, "pending")])
+        self.assertEqual(self.asked(self.admit())[0], request)
 
     def test_a_command_without_a_terminal_asks_for_an_approval_the_user_gives_in_the_chat(self):
         self.chat_ready()
@@ -1401,7 +1405,7 @@ class DetectorTests(unittest.TestCase):
 
     def test_events_name_the_model_the_agent_and_the_launch(self):
         self.commit()
-        # A session start alone makes no store; announcing the host's replies does.
+        # A session start alone makes no store; one from a host that reports the user's replies opens it.
         self.hook("session-start", self.payload("SessionStart", source="startup", model="claude-opus-4"))
         self.assertFalse(self.fixture.store.exists())
         self.hook("session-start", self.payload("SessionStart", source="startup", model="claude-opus-4"), ("--answers",))

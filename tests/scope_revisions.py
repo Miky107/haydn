@@ -114,7 +114,7 @@ class ScopeRevisionTests(unittest.TestCase):
         args = self.fixture.scope_revision_argv(self.run, initial["revision"], ["producer"], "Keep the producer scope")
         denied = self.fixture.cli(*args, check=False)
         self.assertNotEqual(denied.returncode, 0)
-        self.assertIn("interactive terminal", denied.stderr)
+        self.assertRegex(denied.stderr, r"Request ap-[0-9a-f]{8}")
         stale = self.revise(["producer"], before_confirm=lambda: self.submit("arm_checkpoint", verifier="unrelated"))
         self.assertEqual(stale["disposition"], "stale")
         self.assertEqual(self.state()["scope"], initial["scope"])

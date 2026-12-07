@@ -93,7 +93,7 @@ class TaskRevisionTests(unittest.TestCase):
         self.assertEqual(self.inspect(), initial)
         refused = self.fixture.cli(*self.revise_args("Export totals first"), check=False)
         self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("interactive terminal", refused.stderr)
+        self.assertRegex(refused.stderr, r"Request ap-[0-9a-f]{8}")
 
         args = self.revise_args("Export totals first")
         revised = self.fixture.confirm(args, "revise")

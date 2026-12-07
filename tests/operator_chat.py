@@ -214,14 +214,13 @@ class Chat(unittest.TestCase):
             [BINARY, *argv], cwd=self.fixture.repo, text=True, capture_output=True, timeout=90,
             env={**os.environ, **self.env}, **extra)
 
-    def host(self, store=None, announce=True):
-        """The session start of a host; `--answers` says it reports the user's replies."""
+    def host(self, store=None):
+        """The session start of a host."""
         self.calls += 1
         payload = {"session_id": "chat-session", "cwd": str(self.fixture.repo),
                    "hook_event_name": "SessionStart", "source": "startup",
                    "tool_use_id": f"call-{self.calls}"}
-        argv = ["hook", "session-start", *(["--store", str(store)] if store else []),
-                *(["--answers"] if announce else [])]
+        argv = ["hook", "session-start", *(["--store", str(store)] if store else [])]
         self.haydn(*argv, input=json.dumps(payload))
 
     def user_answers(self, asked, answer, store=None):
@@ -232,7 +231,7 @@ class Chat(unittest.TestCase):
                    "hook_event_name": "PostToolUse", "tool_use_id": f"call-{self.calls}",
                    "tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": question}]},
                    "tool_response": {"answers": {question: f"{answer} {request_id}"}}}
-        self.haydn("hook", "post-tool-use", *(["--store", str(store)] if store else []), "--answers",
+        self.haydn("hook", "post-tool-use", *(["--store", str(store)] if store else []),
                    input=json.dumps(payload))
 
     def asked(self, result):
@@ -261,14 +260,12 @@ class SetupRunnerTests(Chat):
         self.assertIn("outlast this run", summary)
         self.assertIn("runner", (self.config / "haydn" / "config.toml").read_text())
 
-    def test_a_host_that_reports_no_answers_says_it_cannot_carry_the_approval(self):
-        self.host(announce=False)
-        refused = self.runner()
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("cannot carry", refused.stderr)
-        self.assertIn("interactive terminal", refused.stderr)
-        self.assertIsNone(HANDED_OVER.search(refused.stderr), refused.stderr)
+    def test_a_command_asks_in_the_chat_when_no_host_has_started_a_session(self):
+        asked = self.asked(self.runner())
+        self.assertIn("outlast this run", asked[1])
+        # No answer was reported, so nothing is saved and the request stays pending.
         self.assertFalse((self.config / "haydn" / "config.toml").exists())
+        self.assertEqual(self.asked(self.runner())[0], asked[0])
 
 
 class ReviewApprovalTests(Chat):

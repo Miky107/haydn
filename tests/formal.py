@@ -508,7 +508,7 @@ class RemovalTests(FormalCase):
         # A decision is not adoption: the operator still confirms.
         refused_again = self.revise(tree, confirm=False)
         self.assertNotEqual(refused_again.returncode, 0)
-        self.assertIn("interactive terminal", refused_again.stderr)
+        self.assertRegex(refused_again.stderr, r"Request ap-[0-9a-f]{8}")
         adopted = self.revise(tree)
         self.assertEqual(adopted["disposition"], "policy_revised", adopted)
 

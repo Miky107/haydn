@@ -185,10 +185,7 @@ pub use lever_gate::{
 };
 pub use limits::BudgetReport;
 use limits::{Assessment, Boundary, RunLimits};
-pub use observe::{
-    LogEntry, Logged, Observed, Observer, answers_reported, record_log, record_recall,
-    record_report,
-};
+pub use observe::{LogEntry, Logged, Observed, Observer, record_log, record_recall, record_report};
 pub use performance::{
     ExecutedSet, LimiterRecorded, MeasuredAttempt, MeasurementRecorded, MeasuringPlan,
     PerformanceReport, PerformanceRun, ProtocolRecorded, Stopped, declare_protocol,

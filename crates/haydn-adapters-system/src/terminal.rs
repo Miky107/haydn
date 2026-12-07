@@ -10,7 +10,7 @@ pub struct TerminalOperator;
 impl Operator for TerminalOperator {
     fn require_available(&self) -> Result<()> {
         if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
-            return Err("this needs the user's confirmation and this host cannot carry it: the command has no interactive terminal, and no host here reports the user's answers (one that does says so at session start). Tell the user that this action cannot be approved from here; retrying will not change it".into());
+            return Err("this needs the user's confirmation and the command has no interactive terminal: ask the user in the chat".into());
         }
         Ok(())
     }

@@ -167,9 +167,6 @@ pub fn hook(
             },
             verdict,
         ) => {
-            if observer.answers {
-                observe::announce_answers(store, repositories, clock, cwd, observer.session)?;
-            }
             if observer.reads {
                 super::agent_text::announce_reads(
                     store,
@@ -180,8 +177,10 @@ pub fn hook(
                 )?;
             }
             // A session start alone makes no store; one that exists keeps the model.
+            // A host that reports the user's replies opens the store here; any
+            // other leaves a session start alone without one.
             if let (Some(model), Some(session)) = (observer.model, observer.session)
-                && store.exists()
+                && (store.exists() || observer.answers)
             {
                 observe::record_model(store, repositories, clock, cwd, session, model)?;
             }

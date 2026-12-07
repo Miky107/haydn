@@ -386,7 +386,7 @@ class ApprovalTests(Home):
         self.accept_trigger()
         refused = self.p.apply_without_terminal()
         self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("interactive terminal", refused.stderr)
+        self.assertRegex(refused.stderr, r"Request ap-[0-9a-f]{8}")
         self.assert_home_unchanged()
         code, stdout, shown = self.p.apply_tty(["no", "nope"])
         self.assertEqual(code, 0, shown)

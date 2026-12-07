@@ -72,7 +72,7 @@ class PolicyRevisionTests(unittest.TestCase):
         self.assertEqual(self.state(), initial)
         denied = self.fixture.cli(*self.args(self.revised), check=False)
         self.assertNotEqual(denied.returncode, 0)
-        self.assertIn("interactive terminal", denied.stderr)
+        self.assertRegex(denied.stderr, r"Request ap-[0-9a-f]{8}")
         unchanged = json.loads(self.fixture.cli(*self.args(self.baseline)).stdout)
         self.assertEqual(unchanged["disposition"], "unchanged")
         stale = self.fixture.confirm(
