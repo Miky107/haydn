@@ -652,7 +652,7 @@ fn a_kinds_playbook_is_the_text_show_prints_with_the_extensions() {
             &["- **After** \"State the failure\" Paste the request."],
         ),
     );
-    let (stem, text) = for_kind(WorkKind::Bugfix, &[team.clone()], &[]).unwrap();
+    let (stem, text) = for_kind(WorkKind::Bugfix, std::slice::from_ref(&team), &[]).unwrap();
     assert_eq!(stem, "bugfix");
     let shown = compose("bugfix", Some(WorkKind::Bugfix), &[team], &[]).unwrap();
     assert_eq!(text, shown.text());

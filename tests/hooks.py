@@ -662,6 +662,43 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual(self.edit("src/lib.rs")[0], "silent")
         self.assertEqual(self.edit("src/lib.rs")[0], "silent")
 
+    def continued(self):
+        """What `continue` prints for the run bound to this checkout."""
+        return json.loads(self.fixture.cli("continue", "--store", self.fixture.store).stdout)
+
+    def test_two_failed_attempts_with_nothing_learned_make_continue_carry_the_new_fact_rule_once(self):
+        self.open_run()
+        self.criterion("C1")
+        self.fixture.tree({"test.sh": "exit 1\n"})
+        self.check(self.fixture.git("write-tree"), 1)
+        self.assertNotIn("guidance", self.continued())
+        self.check(self.fixture.tree({"src/lib.rs": "fn b() {}\n"}), 1)
+        told = self.continued()["guidance"]
+        self.assertEqual(len(told), 1, told)
+        self.assertIn("A repeated attempt needs a new fact", told[0])
+        self.assertNotIn("guidance", self.continued(), "a condition is told once for the run")
+        self.assertNotIn("guidance", json.loads(self.fixture.cli(
+            "status", "--store", self.fixture.store).stdout))
+
+    def test_a_finding_between_two_failed_attempts_is_a_new_fact_and_continue_says_nothing(self):
+        self.open_run()
+        self.criterion("C1")
+        self.fixture.tree({"test.sh": "exit 1\n"})
+        self.check(self.fixture.git("write-tree"), 1)
+        self.fixture.cli("log", "the value is 3 at the call", "--kind", "finding",
+                         "--source", "src/lib.rs:1", "--store", self.fixture.store)
+        self.check(self.fixture.tree({"src/lib.rs": "fn b() {}\n"}), 1)
+        self.assertNotIn("guidance", self.continued())
+
+    def test_a_recorded_target_makes_the_next_output_name_the_arena_once(self):
+        self.open_run()
+        self.assertNotIn("guidance", self.continued())
+        self.fixture.cli("log", "p95 under 200 ms", "--tag", "target", "--store", self.fixture.store)
+        told = json.loads(self.fixture.cli("status", "--store", self.fixture.store).stdout)["guidance"]
+        self.assertEqual(len(told), 1, told)
+        self.assertIn("haydn:arena", told[0])
+        self.assertNotIn("guidance", self.continued())
+
     def met_run(self):
         """A run whose only criterion is met on the candidate, with no evaluation."""
         self.open_run()
