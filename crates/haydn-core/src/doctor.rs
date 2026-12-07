@@ -544,7 +544,7 @@ fn provider(mode: GateMode, tools: &dyn Toolchains) -> Item {
             blocked,
             format!("{version}; {error}; {need}"),
             Some(
-                "ask the user in the chat to sign in with `gh auth login` (it opens their browser), then run doctor again",
+                "`gh auth login` signs in through the user's browser, which only the user can do: name it in your report, then run doctor again",
             ),
         ),
     }
@@ -701,7 +701,7 @@ fn trust_item(reading: &HookTrust) -> Item {
                 reading.host
             ),
             Some(
-                "Ask the user in chat to trust Haydn's hooks in the host's hooks list; until then hold each result at its command: run `check` for every criterion before you report.",
+                "Haydn's hooks need to be trusted in the host's hooks list, which only the user can do: name it in your report, and hold each result at its command meanwhile: run `check` for every criterion before you report.",
             ),
         ),
     }
@@ -972,6 +972,11 @@ mod tests {
             host: "tool".to_owned(),
             outcome: Err("no answer".to_owned()),
         });
-        assert!(refused.fix.unwrap().starts_with("Ask the user in chat"));
+        assert!(
+            refused
+                .fix
+                .unwrap()
+                .starts_with("Haydn's hooks need to be trusted")
+        );
     }
 }

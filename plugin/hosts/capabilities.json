@@ -5,8 +5,7 @@
     "pre-tool",
     "post-tool",
     "stop",
-    "delegate-stop",
-    "answers"
+    "delegate-stop"
   ],
   "hosts": {
     "claude": {
@@ -21,8 +20,7 @@
         "pre-tool",
         "post-tool",
         "stop",
-        "delegate-stop",
-        "answers"
+        "delegate-stop"
       ]
     },
     "codex": {
@@ -42,8 +40,7 @@
         "pre-tool",
         "post-tool",
         "stop",
-        "delegate-stop",
-        "answers"
+        "delegate-stop"
       ],
       "trust_hooks": {
         "serve": [
@@ -83,8 +80,7 @@
         "prompt",
         "pre-tool",
         "post-tool",
-        "stop",
-        "answers"
+        "stop"
       ]
     },
     "opencode-2": {

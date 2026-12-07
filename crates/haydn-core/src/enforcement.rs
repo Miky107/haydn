@@ -10,14 +10,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The events a host's hooks can deliver.
-pub const EVENTS: [&str; 7] = [
+pub const EVENTS: [&str; 6] = [
     "session-start",
     "prompt",
     "pre-tool",
     "post-tool",
     "stop",
     "delegate-stop",
-    "answers",
 ];
 
 /// One rule a host hook enforces, and where the CLI holds it always.
@@ -48,22 +47,9 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         id: "egress",
-        held_early: "a push, pull request body, issue or prompt that carries a secret",
+        held_early: "a push, pull request body, issue or prompt that carries a secret, named to the agent and recorded in the egress ledger",
         boundary: &["hook git-pre-push", "external"],
-        boundary_holds: "the git `pre-push` hook Haydn installs scans every push with the same scanner; `external approve` scans the body it sends",
-        host_only: None,
-    },
-    Rule {
-        id: "operator-action",
-        held_early: "a command the user confirms, which the agent runs and the user answers in the chat",
-        boundary: &[
-            "approve",
-            "deliver",
-            "revise-scope",
-            "revise-policy",
-            "decide",
-        ],
-        boundary_holds: "a command the user confirms runs only on the user's answer, which a host hook reports (ADR 0083)",
+        boundary_holds: "the git `pre-push` hook Haydn installs scans every push with the same scanner and records each finding; `external approve` scans the body it sends",
         host_only: None,
     },
     Rule {
@@ -84,21 +70,14 @@ pub const RULES: &[Rule] = &[
         id: "scope-edit",
         held_early: "an edit outside the paths the run admits",
         boundary: &["deliver", "revise-scope"],
-        boundary_holds: "`deliver` refuses a candidate that changes paths outside the run's scope until the run's scope is revised with the user's approval in the chat",
+        boundary_holds: "`deliver` refuses a candidate that changes paths outside the run's scope until `revise-scope` admits them, and the revision is recorded",
         host_only: None,
     },
     Rule {
         id: "policy-edit",
         held_early: "an edit to a project's policy file outside a run",
         boundary: &["revise-policy"],
-        boundary_holds: "a policy change takes effect only when `revise-policy` adopts it, which the user approves in the chat",
-        host_only: None,
-    },
-    Rule {
-        id: "hook-self",
-        held_early: "the agent running `haydn hook` to report events to itself",
-        boundary: &["hook"],
-        boundary_holds: "an answer is kept only when the host reports it through a hook payload the agent does not write",
+        boundary_holds: "a policy change takes effect only when `revise-policy` adopts it; the revision is recorded, and a change that weakens a check is named in `status` and `deliver`",
         host_only: None,
     },
     Rule {
@@ -174,7 +153,7 @@ impl GitHook {
                 path,
                 in_repository: false,
             } => Some(format!(
-                "git runs hooks from {path}, outside this repository, so Haydn did not write there. Pushes are scanned only when a host hook sees them; ask the user in the chat before you add `haydn hook git-pre-push \"$@\"` to the `pre-push` script there."
+                "git runs hooks from {path}, outside this repository, so Haydn did not write there. Pushes are scanned only when a host hook sees them; say so in your report, so the user can add `haydn hook git-pre-push \"$@\"` to the `pre-push` script there."
             )),
         }
     }

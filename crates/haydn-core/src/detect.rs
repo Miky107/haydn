@@ -28,7 +28,7 @@ pub enum Decision {
     Inject(String),
     /// Hold a stop, once, for this reason.
     BlockOnce(String),
-    /// Let a stop through and say why: the next step is the user's.
+    /// Let a stop through and say why it waits.
     Release(String),
 }
 
@@ -120,7 +120,7 @@ impl EntryKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RulingSource {
-    /// The user's answer to a request of Haydn's, copied by a hook.
+    /// A ruling copied by a hook from the user's own words.
     Approval,
     /// A turn the agent marked as a ruling; Haydn copied the words.
     Marked,
@@ -332,8 +332,8 @@ pub enum Observation {
         instead: String,
     },
     /// Recorded by a session start up to 0.8.3, to say a host reports the
-    /// user's replies. Nothing records or reads it now: a command that needs
-    /// the user always asks in the chat. Kept so an older store still reads.
+    /// user's replies. Nothing records or reads it now; kept so an older
+    /// store still reads.
     Answers,
     /// A safe pause the user asked for: the commit, what was kept and
     /// where the run goes next (ADR 0089). The event's tree is the
@@ -649,7 +649,7 @@ pub fn missing_evaluation(situation: &Situation, events: &[Event]) -> Verdict {
     Verdict {
         detector: SELF,
         decision: Decision::BlockOnce(format!(
-            "Haydn run {id}: every acceptance criterion is met on tree {tree}, and no independent evaluation is recorded for it. Run `haydn evaluate prepare --run {id} --subject {tree} --request-id NEW_UUID`, which needs the user's approval: ask for it in the chat as the command says. Then launch the `haydn-evaluator` role on the packet it releases, and report its verdicts before you say the work is done.",
+            "Haydn run {id}: every acceptance criterion is met on tree {tree}, and no independent evaluation is recorded for it. Run `haydn evaluate prepare --run {id} --subject {tree} --request-id NEW_UUID`. Then launch the `haydn-evaluator` role on the packet it releases, and report its verdicts before you say the work is done.",
             id = run.id,
             tree = situation.tree.as_deref().unwrap_or("TREE"),
         )),
@@ -1177,7 +1177,7 @@ pub fn repeated_correction(events: &[Event]) -> Verdict {
         // A correction about a step of a playbook asks the playbook to change.
         let playbook = step.as_ref().map_or_else(String::new, |step| {
             format!(
-                " The correction names the `{}` step of the `{}` playbook: propose the change there with `haydn playbook propose {} --change replace --anchor \"{}\" --text \"TEXT\" --when \"WHEN\"` (the user confirms it in the chat) rather than another rule.",
+                " The correction names the `{}` step of the `{}` playbook: propose the change there with `haydn playbook propose {} --change replace --anchor \"{}\" --text \"TEXT\" --when \"WHEN\"` rather than another rule.",
                 step.title, step.stem, step.stem, step.title
             )
         });
@@ -1285,16 +1285,13 @@ pub fn after_edit(situation: &Situation, events: &[Event]) -> Vec<Verdict> {
 /// What `references/cli.md` tells the agent about a held stop. The text is
 /// kept here, beside the detector that keeps the promise, and a test reads
 /// the shipped reference for it, so prose and behavior cannot drift apart.
-pub const HOLD_RULE: &str = "A stop is held at most once for each run, tree and next action. When the next action is unchanged since that hold, `continue` already reported it `repeated`, or it is the user's decision, the stop passes with a `systemMessage` that names who acts and what, once; the user's decision is a question you ask in the chat, never a command for them to run. A delegated agent's stop is held only for the nodes and slots whose lease it holds, never for the run's gates.";
+pub const HOLD_RULE: &str = "A stop is held at most once for each run, tree and next action. When the next action is unchanged since that hold, or `continue` already reported it `repeated`, the stop passes with a `systemMessage` that names what is pending, once. A delegated agent's stop is held only for the nodes and slots whose lease it holds, never for the run's gates.";
 
 /// Who takes the next step of a hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Acts {
     /// The agent can: the hold names the command.
     Agent,
-    /// It is the user's decision. `ask` tells the agent how to put it to
-    /// them in the chat (ADR 0083); the user is never asked to run anything.
-    User { ask: String },
     /// `continue` already reported the step repeated: it waits on something
     /// outside this session, and nothing the agent runs moves it.
     Waits,
@@ -1317,9 +1314,9 @@ pub struct Hold {
 }
 
 /// A stop held for a [`Hold`]. It blocks at most once for each run, tree and
-/// next action. When the step is the user's, was already tried, or is
-/// unchanged since the last hold, the stop passes with one message naming
-/// who acts and what, and nothing after it: an agent is never held, or
+/// next action. When the step was already tried, or is unchanged since the
+/// last hold, the stop passes with one message naming what is pending, and
+/// nothing after it: an agent is never held, or
 /// told, again for what it cannot move.
 pub fn delivery_hold(situation: &Situation, events: &[Event], hold: &Hold) -> Verdict {
     const SELF: Detector = Detector::DeliveryHold;
@@ -1334,15 +1331,11 @@ pub fn delivery_hold(situation: &Situation, events: &[Event], hold: &Hold) -> Ve
             };
         }
         Acts::Agent => format!(
-            "Haydn run {}: {}. The next step is yours and unchanged since the last hold: {}. The stop passes; take it, or tell the user plainly why it waits and what you need from them.",
+            "Haydn run {}: {}. The next step is yours and unchanged since the last hold: {}. The stop passes; take it, or say plainly in your reply why it waits.",
             hold.run, hold.summary, hold.step
         ),
-        Acts::User { ask } => format!(
-            "Haydn run {}: {}, and the next step is the user's. {ask} The stop passes; say plainly that you are waiting for the answer.",
-            hold.run, hold.summary
-        ),
         Acts::Waits => format!(
-            "Haydn run {}: {}. `haydn continue` reported the next step repeated: it waits on something outside this session, and nothing you run moves it. The stop passes; tell the user plainly what is pending.",
+            "Haydn run {}: {}. `haydn continue` reported the next step repeated: it waits on something outside this session, and nothing you run moves it. The stop passes; say plainly in your reply what is pending.",
             hold.run, hold.summary
         ),
     };
@@ -1806,28 +1799,20 @@ mod tests {
     }
 
     #[test]
-    fn a_step_the_user_decides_or_that_waits_outside_the_session_never_blocks() {
+    fn a_step_that_waits_outside_the_session_never_blocks() {
         let situation = with(Binding::None, None);
-        let ask = "Ask the user in the chat to decide it: run `haydn approve`.".to_owned();
-        for acts in [Acts::User { ask: ask.clone() }, Acts::Waits] {
-            let verdict = delivery_hold(&situation, &[], &hold(acts.clone()));
-            let Decision::Release(text) = &verdict.decision else {
-                panic!("{acts:?}: {verdict:?}");
-            };
-            assert!(!verdict.scope.is_empty());
-            match acts {
-                Acts::User { .. } => {
-                    assert!(text.contains(&ask) && text.contains("the user's"), "{text}")
-                }
-                _ => assert!(
-                    text.contains("repeated") && text.contains("nothing you run moves it"),
-                    "{text}"
-                ),
-            }
-            // Said once, then silent, held or not before.
-            let told = [decided(verdict.detector, &verdict.scope)];
-            assert!(delivery_hold(&situation, &told, &hold(acts)).allows());
-        }
+        let verdict = delivery_hold(&situation, &[], &hold(Acts::Waits));
+        let Decision::Release(text) = &verdict.decision else {
+            panic!("{verdict:?}");
+        };
+        assert!(!verdict.scope.is_empty());
+        assert!(
+            text.contains("repeated") && text.contains("nothing you run moves it"),
+            "{text}"
+        );
+        // Said once, then silent, held or not before.
+        let told = [decided(verdict.detector, &verdict.scope)];
+        assert!(delivery_hold(&situation, &told, &hold(Acts::Waits)).allows());
     }
 
     #[test]
@@ -1853,13 +1838,9 @@ mod tests {
 
     #[test]
     fn what_a_stop_says_never_tells_the_user_or_operator_to_run_anything() {
-        // The agent runs every command; the user is asked a question in the chat.
+        // The agent runs every command; the user is asked nothing.
         let situation = with(Binding::None, Some("t"));
-        let user = hold(Acts::User {
-            ask: "Ask the user in the chat to decide it.".into(),
-        });
         let mut said = vec![
-            say(&delivery_hold(&situation, &[], &user)).to_owned(),
             say(&delivery_hold(&situation, &[], &hold(Acts::Waits))).to_owned(),
             say(&delivery_hold(&situation, &[], &hold(Acts::Agent))).to_owned(),
         ];
@@ -1876,6 +1857,8 @@ mod tests {
                 "run it themselves",
                 "user can run",
                 "user runs",
+                "ask the user",
+                "approv",
             ] {
                 assert!(!lowered.contains(banned), "`{banned}` in: {text}");
             }

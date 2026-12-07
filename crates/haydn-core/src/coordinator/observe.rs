@@ -41,9 +41,6 @@ pub struct Observer<'a> {
     pub working_tree: &'a dyn Fn(&Path) -> Option<String>,
     /// The skills the plugin ships, when its location is known.
     pub shipped_skills: &'a dyn Fn() -> Option<Vec<String>>,
-    /// The host reports the user's replies: its session start opens the
-    /// store, so the model it runs is recorded from the first session.
-    pub answers: bool,
     /// The delegated agent a payload comes from, when it comes from one.
     pub agent: Option<&'a str>,
     /// The model the host says the session runs.
@@ -1132,11 +1129,11 @@ pub(super) fn journal(
     if !others.is_empty() {
         write!(out, "\n## Journal\n\n{others}")?;
     }
-    let approved = super::chat_approval::used_for(records, run)?;
-    if !approved.is_empty() {
-        write!(out, "\n## Approved in chat\n\n")?;
-        for request in approved {
-            writeln!(out, "- {} (request {})", request.headline(), request.id)?;
+    let recorded = super::chat_approval::recorded_for(records, run)?;
+    if !recorded.is_empty() {
+        write!(out, "\n## Recorded by an earlier Haydn\n\n")?;
+        for request in recorded {
+            writeln!(out, "- {} ({})", request.headline(), request.id)?;
         }
     }
     Ok(out)

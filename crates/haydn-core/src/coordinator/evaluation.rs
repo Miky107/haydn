@@ -14,8 +14,7 @@ use crate::{
 mod rounds;
 pub use rounds::{Escalation, Marked, ProtocolSummary, qualify_reviewer, seeded_assignment};
 pub(super) use rounds::{
-    blockers as protocol_blockers, cannot_verify_open, hint as protocol_hint,
-    never_qualified as unqualified_reviewer,
+    blockers as protocol_blockers, hint as protocol_hint, never_qualified as unqualified_reviewer,
 };
 
 use super::ports::RunContext;
@@ -554,7 +553,7 @@ pub(super) fn independence_text(run: &Run, subject: Option<&str>) -> Option<Stri
         .map(|identity| independence::describe(identity, run_kind(run)));
     let text: String = match (attested, described) {
         (true, _) => {
-            "Independent review: the operator attested that the review was independent.".to_owned()
+            "Independent review: the review was attested independent.".to_owned()
         }
         (false, Some(text)) => match identity
             .as_ref()
@@ -564,7 +563,7 @@ pub(super) fn independence_text(run: &Run, subject: Option<&str>) -> Option<Stri
             _ => format!("Independent review: {text}"),
         },
         (false, None) => {
-            "BLOCKED: independent review. No events say who reviewed or who implemented, so only an attestation, which the user confirms in the chat, can show it was independent.".to_owned()
+            "BLOCKED: independent review. No events say who reviewed or who implemented, so only an attestation, can show it was independent.".to_owned()
         }
     };
     Some(format!("{text}{label}"))

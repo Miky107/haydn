@@ -459,7 +459,7 @@ pub fn rule_on_difference(
             }
             _ => None,
         })
-        .ok_or("no ruling since the read: ask the user, then record the answer with `haydn log --kind ruling --quote-last-user-turn`")?;
+        .ok_or("no ruling since the read: log the user's last turn with `haydn log --kind ruling --quote-last-user-turn` first")?;
     let quoted: String = ruling.chars().take(400).collect();
     note(
         context,

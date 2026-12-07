@@ -99,7 +99,7 @@ pub(super) fn advice(
             format!(", and {more} more in `runs list{flag}`")
         };
         return Ok(Some(format!(
-            "Haydn has open runs for this repository, and none is the only run bound to this checkout and branch ({}): {}{rest}. Do not pick one yourself. If the request concerns earlier work, ask the user which run to continue.",
+            "Haydn has open runs for this repository, and none is the only run bound to this checkout and branch ({}): {}{rest}. Do not pick one yourself. If the request concerns earlier work, name the run you continue in your first reply.",
             branch(&here),
             listed.join(", "),
         )));

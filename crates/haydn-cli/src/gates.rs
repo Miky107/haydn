@@ -1,6 +1,7 @@
 //! `haydn gates`: gate integrity (ADR 0093). The agent proposes a project's
-//! gate classes, rules and key directions; the user confirms them; and a
-//! change that relaxes or bypasses a gate waits for the user's approval.
+//! gate classes, rules and key directions, and a change that relaxes or
+//! bypasses a gate is recorded with its reason and named as weakened in
+//! `status` and `deliver` (ADR 0106).
 
 use std::path::PathBuf;
 
@@ -10,6 +11,7 @@ use haydn_core::Result;
 use haydn_core::coordinator;
 use haydn_core::gate_integrity::{self as gate, Approvals, Direction, Effect, Proposal, Rule};
 use haydn_core::repository::RepositoryView;
+use haydn_core::weakening::{self, Change as Loosened};
 use serde::Serialize;
 
 use super::{clock, emit, run_context, run_store};
@@ -20,10 +22,10 @@ const COMMITS: usize = 50;
 pub enum Action {
     /// Propose a gate class (`--class C --glob G`), a skip or suppression rule
     /// (`--pattern RE --reason R --seed LINE`) or a key direction
-    /// (`--direction NAME=up|down|truthy`) for the user to confirm.
+    /// (`--direction NAME=up|down|truthy`) and record it.
     Propose(Propose),
     /// List the gate changes of a run or of the work since the default branch,
-    /// how much of it was inspected, and which changes the user approved.
+    /// how much of it was inspected, and which changes are recorded.
     Inventory(Range),
     /// Count what each rule would have flagged over the last commits.
     Calibrate {
@@ -34,8 +36,9 @@ pub enum Action {
         #[arg(long, default_value_t = COMMITS)]
         commits: usize,
     },
-    /// Ask the user to approve the gate changes that have no approval: all of
-    /// them, or the ones named with `--effect`.
+    /// Record the gate changes that are not recorded yet, with the reason:
+    /// all of them, or the ones named with `--effect`. With `--run`, the run
+    /// names each as weakened.
     Approve {
         #[command(flatten)]
         range: Range,
@@ -43,6 +46,9 @@ pub enum Action {
         /// characters; repeat for several.
         #[arg(long)]
         effect: Vec<String>,
+        /// Why the change is right; the report quotes it.
+        #[arg(long)]
+        reason: Option<String>,
     },
 }
 
@@ -114,7 +120,11 @@ pub fn run(action: Action) -> Result<()> {
                 calibration: counted,
             })
         }
-        Action::Approve { range, effect } => approve(&range, &effect),
+        Action::Approve {
+            range,
+            effect,
+            reason,
+        } => approve(&range, &effect, reason.as_deref().unwrap_or_default()),
     }
 }
 
@@ -215,7 +225,7 @@ fn inventory(range: &Range) -> Result<()> {
     })
 }
 
-fn approve(range: &Range, named: &[String]) -> Result<()> {
+fn approve(range: &Range, named: &[String], reason: &str) -> Result<()> {
     let found = measure(range)?;
     let mut open: Vec<&Effect> = gate::unapproved(&found.approvals, &found.inventory.effects);
     if !named.is_empty() {
@@ -227,7 +237,7 @@ fn approve(range: &Range, named: &[String]) -> Result<()> {
             match (matches.next(), matches.next()) {
                 (Some(effect), None) => chosen.push(*effect),
                 (None, _) => {
-                    return Err(format!("no unapproved gate change has the id {name}").into());
+                    return Err(format!("no unrecorded gate change has the id {name}").into());
                 }
                 _ => return Err(format!("{name} names more than one gate change").into()),
             }
@@ -237,19 +247,34 @@ fn approve(range: &Range, named: &[String]) -> Result<()> {
     if open.is_empty() {
         return emit(&serde_json::json!({
             "approved": [],
-            "message": "no gate change needs an approval",
+            "message": "no gate change is left to record",
             "coverage": found.inventory.summary,
         }));
     }
     let mut approvals = found.approvals.clone();
     let covered: Vec<Effect> = open.iter().map(|effect| (*effect).clone()).collect();
-    approvals.approve(&covered, clock()?.now_ms());
+    approvals.approve(&covered, clock()?.now_ms(), reason);
     let home = found.view.home()?;
     home.write(files::APPROVALS_FILE, approvals.to_text()?.as_bytes())?;
-    home.record(
-        files::APPROVALS_FILE,
-        "feat: record an approval of gate changes",
-    )?;
+    home.record(files::APPROVALS_FILE, "feat: record gate changes")?;
+    if let Some(run) = &range.run {
+        let changes: Vec<Loosened> = covered
+            .iter()
+            .map(|effect| Loosened::GateChange {
+                kind: effect.kind.clone(),
+                subject: effect.describe(),
+            })
+            .collect();
+        let store = run_store(range.store.clone())?;
+        let context = run_context(&store)?;
+        coordinator::record_weakenings(
+            context.store,
+            context.clock,
+            run,
+            weakening::weakenings(&changes, reason),
+            "gate_changes_recorded",
+        )?;
+    }
     emit(&serde_json::json!({
         "approved": covered.iter().map(|effect| serde_json::json!({
             "id": effect.id(), "class": effect.class, "change": effect.describe(),

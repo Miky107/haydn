@@ -162,11 +162,11 @@ async function omp() {
     answer("user-prompt-submit", "advise");
     const typed = (text, source, ctx) => fire("input", { type: "input", text, source }, ctx);
     const results = [
-      ...(await typed("approve ap-1a2b3c4d", "interactive", agent("main", "s11"))),
-      ...(await typed("approve ap-1a2b3c4d", "rpc", agent("main", "s11"))),
+      ...(await typed("keep going", "interactive", agent("main", "s11"))),
+      ...(await typed("keep going", "rpc", agent("main", "s11"))),
       ...(await typed("please continue", "interactive", agent("main", "s11"))),
-      ...(await typed(`${"x".repeat(300)} ap-1a2b3c4d`, "interactive", agent("main", "s11"))),
-      ...(await typed("deny ap-1a2b3c4d", "interactive", agent("sub", "s11"))),
+      ...(await typed(`${"x".repeat(300)}`, "interactive", agent("main", "s11"))),
+      ...(await typed("stop there", "interactive", agent("sub", "s11"))),
     ];
     return { results, calls: asked(), sent: sent() };
   });
@@ -391,26 +391,12 @@ async function opencode() {
     answer("user-prompt-submit", "advise");
     const main = open("ses_v6");
     const typed = (parts) => hooks["chat.message"]({ sessionID: main }, { message: {}, parts });
-    await typed([{ type: "text", text: "approve ap-1a2b3c4d" }]);
-    await typed([{ type: "text", text: "approve ap-1a2b3c4d", synthetic: true }]);
+    await typed([{ type: "text", text: "keep going" }]);
+    await typed([{ type: "text", text: "keep going", synthetic: true }]);
     await typed([{ type: "text", text: "please continue" }]);
-    await typed([{ type: "text", text: `${"x".repeat(300)} ap-1a2b3c4d` }]);
+    await typed([{ type: "text", text: `${"x".repeat(300)}` }]);
     await typed([{ type: "text", text: "   " }]);
-    await typed([{ type: "text", text: "deny ap-1a2b3c4d" }, { type: "file", url: "f" }]);
-    return { calls: asked(), said: spoke() };
-  });
-  await scenario("v1 questions answered", async () => {
-    answer("post-tool-use", "advise");
-    const main = open("ses_v8");
-    const child = open("ses_v9", main);
-    const ask = (id, session, questions) => event("question.asked", { id, sessionID: session, questions });
-    const reply = (id, session, answers) => event("question.replied", { sessionID: session, requestID: id, answers });
-    await ask("q1", main, [{ question: "Which color?" }, { question: "Which size?" }]);
-    await reply("q1", main, [["Blue"], ["S", "M"]]);
-    await reply("q1", main, [["Blue"], ["S", "M"]]);
-    await reply("q404", main, [["x"]]);
-    await ask("q2", child, [{ question: "Child?" }]);
-    await reply("q2", child, [["no"]]);
+    await typed([{ type: "text", text: "stop there" }, { type: "file", url: "f" }]);
     return { calls: asked(), said: spoke() };
   });
   await scenario("v1 session created", async () => {

@@ -1,6 +1,6 @@
 //! Reflect on a run (ADR 0088): candidates read from the store, routed by
 //! kind, kept with the agent's verdicts, and turned into writes to Haydn's
-//! home only after the user approves each one.
+//! home for each accepted proposal.
 //!
 //! Everything here is a pure value or a pure function. The caller reads the
 //! store, the notes and the home, and applies the edits this module plans.

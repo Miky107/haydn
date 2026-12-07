@@ -261,12 +261,12 @@ pub fn add(
     let warning = match memory::budget(current, adding, allowance.limit) {
         Budget::Refuse { projected, limit } if !allowance.over => {
             return Err(format!(
-                "refused: this note would take project memory to {projected} of {limit} characters. Supersede one (`--supersedes ID`) or forget one (`haydn notes forget ID`) first; going over on purpose needs the user's confirmation in the chat (`--over-budget`)."
+                "refused: this note would take project memory to {projected} of {limit} characters. Supersede one (`--supersedes ID`) or forget one (`haydn notes forget ID`) first; going over on purpose applies when you run it (`--over-budget`)."
             )
             .into());
         }
         Budget::Refuse { projected, limit } => Some(format!(
-            "over budget by the user's confirmation: {projected} of {limit} characters"
+            "over budget on purpose: {projected} of {limit} characters"
         )),
         Budget::Warn { projected, limit } => Some(format!(
             "project memory is at {projected} of {limit} characters (80% or more); supersede or forget notes that no longer hold"
@@ -1647,7 +1647,7 @@ text = "Prefer plain functions."
     }
 
     #[test]
-    fn a_write_over_the_budget_is_refused_with_the_projection_unless_confirmed() {
+    fn a_write_over_the_budget_is_refused_with_the_projection_unless_chosen() {
         let own = vec!["src".to_owned()];
         let files = tree(&[("src/a.rs", "1")]);
         let tight = Allowance {
@@ -1692,7 +1692,7 @@ text = "Prefer plain functions."
             &confirmed,
         )
         .unwrap();
-        assert!(added.warning.unwrap().contains("user's confirmation"));
+        assert!(added.warning.unwrap().contains("over budget on purpose"));
         // 80% warns without refusing.
         let held = add(
             "",

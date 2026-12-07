@@ -27,29 +27,20 @@ pub const DEFAULT_PLATEAU_ROUNDS: u32 = 3;
 /// What only the user can do next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitingKind {
-    /// An approval, an attestation or a confirmation request.
-    Approval,
-    /// A draft reply that waits for the user's approval.
-    Draft,
     /// The change waits for people at the provider: a review or the merge.
     Merge,
-    /// The working tree holds a conflict that needs the user's decision.
+    /// The working tree holds a conflict that needs a rebase the user decides.
     Conflict,
-    /// An operator hold: a pause, a checkpoint, a budget.
+    /// A pause the user asked for.
     Hold,
-    /// A waiver or a disposition that only the operator can give.
-    Waiver,
 }
 
 impl WaitingKind {
     fn as_str(self) -> &'static str {
         match self {
-            Self::Approval => "an approval",
-            Self::Draft => "a draft reply waiting for approval",
             Self::Merge => "a review or merge",
             Self::Conflict => "a conflict that needs a rebase",
-            Self::Hold => "an operator hold",
-            Self::Waiver => "a waiver request",
+            Self::Hold => "a pause",
         }
     }
 }
@@ -58,7 +49,7 @@ impl WaitingKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Waiting {
     pub kind: WaitingKind,
-    /// What it is, in one line: the request id, the draft, the hold.
+    /// What it is, in one line: the conflict, the hold.
     pub what: String,
 }
 
@@ -190,7 +181,7 @@ pub fn unattended_stop(situation: &Situation, events: &[Event]) -> Verdict {
             detector: SELF,
             scope,
             decision: Decision::Release(format!(
-                "Haydn run {}: the run is unattended and criteria {} are not met, and the next step is the user's: {} ({}). Ask the user in the chat for it if you have not, with the request the command files; the stop passes, so say plainly that you are waiting for the answer.",
+                "Haydn run {}: the run is unattended and criteria {} are not met, and the next step is the user's: {} ({}). The stop passes; say plainly in your reply what is waiting.",
                 run.id,
                 open.join(", "),
                 waiting.kind.as_str(),
@@ -341,7 +332,7 @@ pub fn unresolved(
 }
 
 /// The three ways out, as a refusal says them.
-pub const WAYS_OUT: &str = "split it into its own assignment or graph node on its own branch and take it out of this candidate; record a scope revision with a reason (`haydn revise-scope`, which the user confirms in the chat); or revert it so the candidate no longer differs from the base there";
+pub const WAYS_OUT: &str = "split it into its own assignment or graph node on its own branch and take it out of this candidate; record a scope revision with a reason (`haydn revise-scope`); or revert it so the candidate no longer differs from the base there";
 
 /// What the agent is told right after an edit outside the scope.
 pub fn side_fix(situation: &Situation, events: &[Event]) -> Verdict {
@@ -548,16 +539,13 @@ mod tests {
     #[test]
     fn each_pending_user_action_lets_the_stop_through_and_names_it() {
         for (kind, what, said) in [
-            (WaitingKind::Approval, "ap-12ab34cd", "an approval"),
-            (WaitingKind::Draft, "draft d1 for o/r#3", "a draft reply"),
             (
                 WaitingKind::Merge,
                 "external_approvals",
                 "a review or merge",
             ),
             (WaitingKind::Conflict, "src/a, src/b", "a conflict"),
-            (WaitingKind::Hold, "pause hold-1", "an operator hold"),
-            (WaitingKind::Waiver, "ap-99", "a waiver request"),
+            (WaitingKind::Hold, "pause hold-1", "a pause"),
         ] {
             let autonomy = Autonomy {
                 next: Some("run something".to_owned()),
@@ -588,8 +576,8 @@ mod tests {
     fn a_pending_action_passes_even_after_the_turn_was_held() {
         let autonomy = Autonomy {
             waiting: vec![Waiting {
-                kind: WaitingKind::Approval,
-                what: "ap-1".to_owned(),
+                kind: WaitingKind::Hold,
+                what: "pause hold-1".to_owned(),
             }],
             ..Autonomy::default()
         };

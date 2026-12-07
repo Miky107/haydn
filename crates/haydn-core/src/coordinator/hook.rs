@@ -30,8 +30,8 @@ pub enum HookEvent {
     },
     /// Something to record and judge, not to enforce (ADR 0070).
     Observe(Observed),
-    /// The user answered a question or sent a message (ADR 0083).
-    Answered(super::chat_approval::Reply),
+    /// The user sent a message; the run keeps their last turn (ADR 0079).
+    UserTurn(String),
     /// A tool is about to write these absolute paths.
     Edit { paths: Vec<PathBuf> },
     /// A tool is about to run this shell command.
@@ -48,7 +48,7 @@ impl HookEvent {
         match self {
             Self::Stop { .. } => "stop",
             Self::Observe(_) => "tool",
-            Self::Answered(_) => "answer",
+            Self::UserTurn(_) => "prompt",
             Self::Edit { .. } | Self::Shell { .. } => "pre-tool",
             Self::SessionStart { .. } => "session-start",
         }
@@ -64,14 +64,12 @@ pub enum HookVerdict {
     Advise(String),
     /// Let a stop through, and say why: the next step is the user's.
     Release(String),
-    /// Let the user decide; a host that cannot ask denies.
-    Ask(String),
 }
 
 /// The decision for `event`: the run's own enforcement first, then, where
 /// that allows, the detectors over what the session recorded. What a send
 /// with findings tells the agent is added to whatever else the hook says.
-/// hook-rule: hook-self, egress
+/// hook-rule: egress
 pub fn hook(
     store: &dyn RunStore,
     repositories: &dyn RepositoryProvider,
@@ -124,18 +122,9 @@ fn decide(
     ) {
         eprintln!("haydn hook: could not record that a hook ran: {error}");
     }
-    if let HookEvent::Answered(reply) = event {
-        // The same words settle an approval asked for in the chat and, when
-        // the run waits for the operator, are kept verbatim as rulings.
-        super::rulings::capture(store, repositories, runner, store_path, clock, cwd, reply)?;
-        return super::chat_approval::answer(store, clock, reply);
-    }
-    if let HookEvent::Shell { command } = event
-        && super::shell::runs_hook(command)
-    {
-        return Ok(HookVerdict::Block(
-            "`haydn hook` is run by the host to report what happened, never by the agent: reporting events to itself would let it record answers the user never gave. Run the command you meant, or ask the user.".to_owned(),
-        ));
+    if let HookEvent::UserTurn(text) = event {
+        super::rulings::capture(store, repositories, clock, cwd, text)?;
+        return Ok(HookVerdict::Allow);
     }
     // No secret leaves through a path the hook sees; each send is recorded.
     match super::egress::gate(store, repositories, observer, cwd, event)? {
@@ -213,7 +202,7 @@ fn decide(
             // A host that reports the user's replies opens the store here; any
             // other leaves a session start alone without one.
             if let (Some(model), Some(session)) = (observer.model, observer.session)
-                && (store.exists() || observer.answers)
+                && store.exists()
             {
                 observe::record_model(store, repositories, clock, cwd, session, model)?;
             }
@@ -295,10 +284,10 @@ fn enforce(
         && let Some(path) = paths.iter().find(|path| crate::home::is_policy_path(path))
         && !(store.exists() && active_run(store.read()?.as_ref(), repositories, cwd)?.is_some())
     {
-        // A project's policy changes only as a proposal of a run, which the
-        // user approves adopting (ADR 0071).
+        // A project's policy changes only as a proposal of a run, adopted
+        // with `revise-policy` (ADR 0071).
         return Ok(HookVerdict::Block(format!(
-            "haydn: {} is a project's policy. An edit to it is a proposal for a run: `haydn start` first, then adopt it with `haydn revise-policy --adopt-home`, which the user confirms in the chat.",
+            "haydn: {} is a project's policy. An edit to it is a proposal for a run: `haydn start` first, then adopt it with `haydn revise-policy --adopt-home`.",
             path.display()
         )));
     }
@@ -339,39 +328,28 @@ fn enforce(
         {
             return Ok(HookVerdict::Block(reason));
         }
-        let unattended = run_is_unattended(records.as_ref(), &run);
-        let asked = if !run.hooks.destructive_commands {
+        let denied = if !run.hooks.destructive_commands {
             None
         } else if let Some(finding) = super::guard::assess(repositories, cwd, command) {
-            let bound =
-                checkout_of(repositories, cwd).is_some_and(|here| session::binds(&run, &here));
-            if unattended {
+            if run_is_unattended(records.as_ref(), &run) {
                 record_refusal(store, observer, &run, &finding)?;
             }
-            Some(super::guard::verdict(&finding, Some(id), bound, unattended))
+            Some(super::guard::verdict(&finding, Some(id)))
         } else {
             super::shell::consequential(command).map(|(what, why)| {
-                super::guard::unattended_denies(
-                    HookVerdict::Ask(format!(
-                        "haydn run {id}: {what}. {why} The user confirms it."
-                    )),
-                    unattended,
-                )
+                HookVerdict::Block(format!("haydn run {id}: {what}. {why} {OUTWARD}"))
             })
         };
-        if let Some(verdict) = asked {
+        if let Some(verdict) = denied {
             return Ok(verdict);
         }
         // The project's denials cannot be read: any command may be one.
         if run.hooks.destructive_commands
             && let Some(error) = &run.hooks.unreadable
         {
-            return Ok(super::guard::unattended_denies(
-                HookVerdict::Ask(format!(
-                    "haydn run {id}: the project's `[hooks]` policy does not parse ({error}), so what it denies is unknown. The user confirms this command."
-                )),
-                unattended,
-            ));
+            return Ok(HookVerdict::Block(format!(
+                "haydn run {id}: the project's `[hooks]` policy does not parse ({error}), so what it denies is unknown. Fix the policy file, then run the command again."
+            )));
         }
     }
     Ok(match event {
@@ -388,7 +366,7 @@ fn enforce(
                 return Ok(HookVerdict::Allow);
             }
             HookVerdict::Block(format!(
-                "haydn run {id} admits only {} and this edit writes {}. Keep the change in scope, or run `haydn revise-scope --run {id}`, which the user confirms in the chat.",
+                "haydn run {id} admits only {} and this edit writes {}. Keep the change in scope, or run `haydn revise-scope --run {id}`.",
                 run.scope.join(", "),
                 outside.join(", ")
             ))
@@ -538,23 +516,8 @@ fn held_run(
         .iter()
         .find(|command| matches!(command.actor, Actor::Agent))
     else {
-        let run_it = commands
-            .iter()
-            .map(|command| format!("`haydn {}`", command.argv.join(" ")))
-            .collect::<Vec<_>>()
-            .join(" or ");
-        return Ok(Some(Hold {
-            run: id,
-            next: key,
-            summary,
-            step: run_it.clone(),
-            reason: String::new(),
-            acts: Acts::User {
-                ask: format!(
-                    "Ask the user in the chat to decide it: run {run_it}, which files the request to put to them as a question, and run it again once they answer."
-                ),
-            },
-        }));
+        // No command an agent can run: nothing for a hold to name.
+        return Ok(None);
     };
     let step = match &next {
         NextAction::SelectVerifier { verifiers, .. } => match verifiers.as_slice() {
@@ -655,12 +618,15 @@ fn guard_alone(
     super::guard::assess(repositories, cwd, command).map_or_else(
         || {
             super::shell::consequential(command).map_or(HookVerdict::Allow, |(what, why)| {
-                HookVerdict::Ask(format!("{what}. {why} The user confirms it."))
+                HookVerdict::Block(format!("{what}. {why} {OUTWARD}"))
             })
         },
-        |finding| super::guard::verdict(&finding, None, false, false),
+        |finding| super::guard::verdict(&finding, None),
     )
 }
+
+/// What the agent does with a command that reaches beyond the checkout.
+const OUTWARD: &str = "It reaches beyond this checkout, so it is the user's to run: leave it out, and name the exact command in your report.";
 
 /// A command that discards work whatever the tree holds: a forced push, a
 /// removal of the checkout or the home directory (ADR 0095).
@@ -668,7 +634,7 @@ fn never(run: Option<&str>, command: &str) -> Option<String> {
     let (what, instead) = destructive(command)?;
     let prefix = run.map_or_else(String::new, |id| format!("haydn run {id}: "));
     Some(format!(
-        "{prefix}{what} can lose work. {instead} If it is still needed, tell the user what it would lose and why."
+        "{prefix}{what} can lose work. {instead} If it is still needed, say in your report what it would lose and why."
     ))
 }
 
@@ -906,7 +872,7 @@ fn worktree_block(
     let first = issues.first()?;
     let branch = bound.branch.as_deref().unwrap_or("a detached head");
     Some(format!(
-        "haydn run {} is bound to {} on {branch}: {}. {} Or relax `[gates] worktree` to `warning` with `haydn revise-policy`, which the user confirms in the chat.",
+        "haydn run {} is bound to {} on {branch}: {}. {} Or relax `[gates] worktree` to `warning` with `haydn revise-policy`.",
         run.id,
         bound.path.display(),
         issues

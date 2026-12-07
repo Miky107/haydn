@@ -3,35 +3,28 @@
 //! and quotes them wherever it cites a ruling. The agent never supplies the
 //! text: it can only mark the user's last turn as a ruling.
 //!
-//! Only two things are kept: the user's last turn in the context, replaced
-//! by the next, and the turns that answer a request of Haydn's, which are
-//! those that arrive while the run waits for the operator. A conversation
-//! is never stored.
+//! Only the user's last turn in the context is kept, replaced by the next. A
+//! conversation is never stored.
 
 use std::path::Path;
 
-use super::chat_approval::Reply;
 use super::observe::place;
-use super::ports::{Clock, RunnerOptions, SessionRecord};
-use super::status::{Actor, next_action};
+use super::ports::{Clock, SessionRecord};
 use super::*;
 use crate::detect::{Event, Observation, RulingSource};
-use crate::transfer::Ownership;
 
 /// The longest turn kept, in characters. A longer one is not kept at all,
 /// because a quote must be the whole of what the user said.
 const TURN_LIMIT: usize = 4000;
 
-/// Record what `reply` says in the context of `cwd`. Nothing is kept when no
-/// run is bound there.
+/// Keep `text` as the user's last turn in the context of `cwd`. Nothing is
+/// kept when no run is bound there.
 pub(super) fn capture(
     store: &dyn RunStore,
     repositories: &dyn RepositoryProvider,
-    runner: &dyn RunnerOptions,
-    store_path: Option<&Path>,
     clock: &dyn Clock,
     cwd: &Path,
-    reply: &Reply,
+    text: &str,
 ) -> Result<()> {
     if !store.exists() {
         return Ok(());
@@ -43,82 +36,23 @@ pub(super) fn capture(
     let Some(run) = place.run else {
         return Ok(());
     };
-    let now = clock.now_ms();
-    // An item the reviewer could not verify is the user's to accept.
-    let asking = awaits_the_operator(tx.as_ref(), &run, runner, store_path)?
-        || super::evaluation::cannot_verify_open(tx.as_ref(), &run)?;
-    let record = |key: String, observation: Observation| SessionRecord {
-        key,
-        session: String::new(),
-        run_id: Some(run.id.clone()),
-        event: Event {
-            observation,
-            repo: place.repo.clone(),
-            tree: None,
-            at_ms: now,
-        },
+    let kept = if text.chars().count() <= TURN_LIMIT {
+        text.to_owned()
+    } else {
+        String::new()
     };
-    match reply {
-        Reply::Message(text) => {
-            let kept = if text.chars().count() <= TURN_LIMIT {
-                text.clone()
-            } else {
-                String::new()
-            };
-            tx.replace_session_event(&record(
-                "user-turn".to_owned(),
-                Observation::UserTurn { text: kept.clone() },
-            ))?;
-            if asking && !kept.is_empty() {
-                // The same key as `log --quote-last-user-turn`, so a turn is
-                // quoted once.
-                tx.save_session_event(&record(
-                    format!("ruling:{now}"),
-                    Observation::Ruling {
-                        text: kept,
-                        source: RulingSource::Approval,
-                        asked: None,
-                        tag: None,
-                    },
-                ))?;
-            }
-        }
-        Reply::Questions(answers) => {
-            if asking {
-                for (index, (asked, text)) in answers.iter().enumerate() {
-                    if text.trim().is_empty() || text.chars().count() > TURN_LIMIT {
-                        continue;
-                    }
-                    tx.save_session_event(&record(
-                        format!("ruling:{now}:{index}"),
-                        Observation::Ruling {
-                            text: text.clone(),
-                            source: RulingSource::Approval,
-                            asked: Some(asked.clone()),
-                            tag: None,
-                        },
-                    ))?;
-                }
-            }
-        }
-    }
+    tx.replace_session_event(&SessionRecord {
+        key: "user-turn".to_owned(),
+        session: String::new(),
+        run_id: Some(run.id),
+        event: Event {
+            observation: Observation::UserTurn { text: kept },
+            repo: place.repo,
+            tree: None,
+            at_ms: clock.now_ms(),
+        },
+    })?;
     tx.commit()
-}
-
-/// The run's next step is one only a person can take: an approval, a
-/// confirmation, an attestation.
-fn awaits_the_operator(
-    records: &dyn Records,
-    run: &Run,
-    runner: &dyn RunnerOptions,
-    store: Option<&Path>,
-) -> Result<bool> {
-    let ownership = Ownership::from_records(&records.transfers(&run.id)?);
-    let next = next_action(records, run, &ownership, runner, store)?;
-    Ok(next
-        .commands()
-        .iter()
-        .any(|command| matches!(command.actor, Actor::Operator)))
 }
 
 /// The user's last turn in the run, as the hook recorded it, and when it was

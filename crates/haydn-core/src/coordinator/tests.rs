@@ -22,8 +22,8 @@ use std::rc::Rc;
 use super::limits::{Boundary, ChargeState, DeadlineState, Decision, Source, Usage};
 use super::ports::{
     ArtifactStore, Clock, Container, ContainerRuntime, ExecutionBackend, Executor, Ids,
-    LaunchError, Observation, Operator, Records, RunContext, RunStore, Snapshot, SnapshotStager,
-    Supervisor, Transaction,
+    LaunchError, Observation, Records, RunContext, RunStore, Snapshot, SnapshotStager, Supervisor,
+    Transaction,
 };
 use super::receipt::{Outcome, Receipt};
 use super::request::{Input, Request};
@@ -380,31 +380,6 @@ impl Transaction for Session {
         Ok(())
     }
 
-    fn save_chat_approval(&self, approval: &super::chat_approval::ChatApproval) -> Result<()> {
-        let mut tables = self.tables.borrow_mut();
-        match tables
-            .chat_approvals
-            .iter_mut()
-            .find(|held| held.id == approval.id)
-        {
-            Some(held) => *held = approval.clone(),
-            None => tables.chat_approvals.push(approval.clone()),
-        }
-        Ok(())
-    }
-
-    fn prune_chat_approvals(&self, before_ms: u64) -> Result<()> {
-        use super::chat_approval::ChatState;
-        self.tables.borrow_mut().chat_approvals.retain(|held| {
-            held.requested_ms >= before_ms
-                || matches!(
-                    held.state,
-                    ChatState::Pending | ChatState::Approved | ChatState::Refused
-                )
-        });
-        Ok(())
-    }
-
     fn save_compaction(&self, run: &str, recorded_ms: u64) -> Result<()> {
         self.tables
             .borrow_mut()
@@ -549,17 +524,6 @@ impl RepositoryView for SharedTree {
     }
     fn materialize(&self, tree: &str, target: &Path) -> Result<()> {
         self.0.materialize(tree, target)
-    }
-}
-
-struct Confirm;
-
-impl Operator for Confirm {
-    fn require_available(&self) -> Result<()> {
-        Ok(())
-    }
-    fn confirm(&self, _: &str, _: &str) -> Result<bool> {
-        Ok(true)
     }
 }
 
@@ -1873,12 +1837,6 @@ struct Automatic {
 impl super::ports::RunnerOptions for Automatic {
     fn arguments(&self, identity: &str) -> Option<Vec<String>> {
         Options.arguments(identity)
-    }
-    fn automation(&self, _: &Path) -> crate::automation::Automation {
-        crate::automation::Automation {
-            approval: crate::automation::Mode::Automatic,
-            delivery: crate::automation::Mode::Manual,
-        }
     }
     fn missing_environment(
         &self,
@@ -3325,17 +3283,6 @@ impl ContainerRuntime for Runtime {
     }
 }
 
-struct Decline;
-
-impl Operator for Decline {
-    fn require_available(&self) -> Result<()> {
-        Ok(())
-    }
-    fn confirm(&self, _: &str, _: &str) -> Result<bool> {
-        Ok(false)
-    }
-}
-
 fn archival<'a>(
     world: &'a World,
     payloads: &'a Payloads,
@@ -3870,126 +3817,86 @@ fn a_draft_carrying_a_secret_is_refused_and_not_kept() {
     drafted(&world, &run);
 }
 
-mod chat_approval_cycle {
+mod older_records {
     use super::*;
-    use crate::coordinator::{
-        ChatApproval, ChatOperator, ChatState, Reply, answer, ports::Operator,
-        settle_chat_approvals,
-    };
+    use crate::coordinator::{ChatApproval, ChatState};
 
-    fn pending(store: &MemoryStore) -> ChatApproval {
-        let all = store.read().unwrap().chat_approvals().unwrap();
-        all.into_iter().next().expect("a request was stored")
-    }
-
-    fn ask(store: &MemoryStore, clock: &FakeClock) -> (Result<bool>, Vec<ChatApproval>) {
-        let known = store.read().unwrap().chat_approvals().unwrap();
-        let operator = ChatOperator::new(known, "/r".into(), "t".into(), None, clock);
-        let outcome = operator.confirm("Admit publishing.\nRun: r", "publish");
-        settle_chat_approvals(store, clock, &operator.changes()).unwrap();
-        (outcome, store.read().unwrap().chat_approvals().unwrap())
-    }
-
-    fn said(verdict: crate::coordinator::HookVerdict) -> String {
-        match verdict {
-            crate::coordinator::HookVerdict::Advise(text) => text,
-            other => panic!("expected advice, got {other:?}"),
+    fn recorded(id: &str, run: &str, state: ChatState, at: u64) -> ChatApproval {
+        ChatApproval {
+            id: id.into(),
+            digest: "d".into(),
+            word: "revise".into(),
+            summary: "Publish the policy. More.".into(),
+            checkout: "/r".into(),
+            tree: "t".into(),
+            run_id: Some(run.into()),
+            requested_ms: at,
+            state,
+            decided_ms: (state != ChatState::Pending).then_some(at + 1),
+            used_ms: (state == ChatState::Used).then_some(at + 2),
+            channel: (state != ChatState::Pending).then(|| "question".to_owned()),
         }
     }
 
     #[test]
-    fn a_request_is_stored_answered_by_the_user_used_once_and_then_asked_again() {
-        let store = MemoryStore::default();
-        let clock = FakeClock(Cell::new(1_000));
-        let (first, held) = ask(&store, &clock);
-        assert!(first.is_err());
-        let request = pending(&store);
-        assert_eq!((held.len(), request.state), (1, ChatState::Pending));
-
-        // Nothing but the user's reply moves it: not a second command, not a long wait.
-        let (again, held) = ask(&store, &clock);
-        assert!(again.is_err());
-        assert_eq!(held, vec![request.clone()]);
-
-        let reply = Reply::Questions(vec![(
-            format!("{} {}", request.id, request.summary),
-            format!("Approve {}", request.id),
-        )]);
-        clock.0.set(2_000);
-        let text = said(answer(&store, &clock, &reply).unwrap());
+    fn a_store_with_rows_an_older_haydn_wrote_still_reads_in_the_trail_and_the_report() {
+        let world = World::new(Backend::default());
+        let run = world.opened(Vec::new(), Vec::new());
+        world.store.0.borrow_mut().chat_approvals = vec![
+            recorded("ap-1", &run, ChatState::Used, 10),
+            recorded("ap-2", &run, ChatState::Pending, 20),
+            recorded("ap-3", "other-run", ChatState::Used, 30),
+        ];
+        let rows = super::super::trail(world.context(), &run).unwrap();
+        let approvals: Vec<_> = rows.iter().filter(|row| row.kind == "approval").collect();
         assert!(
-            text.contains(&request.id) && text.contains("approval"),
-            "{text}"
+            approvals
+                .iter()
+                .any(|row| row.evidence == "approval:ap-1" && row.result == "used"),
+            "{approvals:?}"
         );
-        let approved = pending(&store);
-        assert_eq!(approved.state, ChatState::Approved);
-        assert_eq!(approved.channel.as_deref(), Some("question"));
-        assert_eq!(approved.decided_ms, Some(2_000));
-
-        clock.0.set(3_000);
-        let (used, held) = ask(&store, &clock);
-        assert!(used.unwrap());
-        assert_eq!(
-            (held[0].state, held[0].used_ms),
-            (ChatState::Used, Some(3_000))
+        let records = world.store.read().unwrap();
+        let section = super::super::observe::journal(records.as_ref(), &run, None).unwrap();
+        assert!(section.contains("Publish the policy (ap-1)"), "{section}");
+        assert!(
+            !section.contains("ap-2") && !section.contains("ap-3"),
+            "{section}"
         );
-
-        clock.0.set(4_000);
-        let (reused, held) = ask(&store, &clock);
-        assert!(reused.is_err(), "an approval is used once");
-        assert_eq!(held.len(), 2);
-        assert_ne!(held[1].id, request.id);
+        // Reading changes nothing, and nothing writes a row of its own.
+        let after = world.store.read().unwrap().chat_approvals().unwrap();
+        assert_eq!(after.len(), 3);
     }
 
     #[test]
-    fn a_refusal_is_recorded_and_reported_to_the_next_command_once() {
-        let store = MemoryStore::default();
-        let clock = FakeClock(Cell::new(1_000));
-        assert!(ask(&store, &clock).0.is_err());
-        let request = pending(&store);
-        let reply = Reply::Message(format!("deny {}", request.id));
-        let text = said(answer(&store, &clock, &reply).unwrap());
-        assert!(text.contains("refusal"), "{text}");
-        assert_eq!(pending(&store).state, ChatState::Refused);
-        let (declined, held) = ask(&store, &clock);
-        assert!(!declined.unwrap());
-        assert_eq!(held[0].state, ChatState::Closed);
-    }
-
-    #[test]
-    fn replies_that_do_not_answer_a_request_change_nothing_and_say_nothing() {
-        let store = MemoryStore::default();
-        let clock = FakeClock(Cell::new(1_000));
-        assert!(ask(&store, &clock).0.is_err());
-        let request = pending(&store);
-        for reply in [
-            Reply::Message("looks fine, go ahead".into()),
-            Reply::Message("approve".into()),
-            Reply::Questions(vec![("Which color?".into(), "Blue".into())]),
-        ] {
-            let verdict = answer(&store, &clock, &reply).unwrap();
-            assert_eq!(verdict, crate::coordinator::HookVerdict::Allow);
-            assert_eq!(pending(&store), request);
-        }
-    }
-
-    #[test]
-    fn an_answer_after_thirty_minutes_does_not_approve() {
-        let store = MemoryStore::default();
-        let clock = FakeClock(Cell::new(0));
-        assert!(ask(&store, &clock).0.is_err());
-        let request = pending(&store);
-        clock.0.set(crate::coordinator::APPROVAL_LIFETIME_MS);
-        let reply = Reply::Message(format!("approve {}", request.id));
-        let text = said(answer(&store, &clock, &reply).unwrap());
-        assert!(text.contains("expired"), "{text}");
-        assert_eq!(pending(&store).state, ChatState::Pending);
+    fn running_a_command_never_files_a_request() {
+        let world = World::with_policy(Backend::default(), &delivering_policy());
+        let run = world.opened(Vec::new(), Vec::new());
+        world.reserve(&run, "reserve", "unit");
+        assert!(
+            world
+                .store
+                .read()
+                .unwrap()
+                .chat_approvals()
+                .unwrap()
+                .is_empty()
+        );
+        let _ = continued(&world, &run, 8, Some(world.executor()));
+        assert!(
+            world
+                .store
+                .read()
+                .unwrap()
+                .chat_approvals()
+                .unwrap()
+                .is_empty()
+        );
     }
 }
 
 mod egress_gate {
     use super::*;
-    use crate::coordinator::{HookEvent, HookVerdict, Observed, Observer, Reply, answer};
+    use crate::coordinator::{HookEvent, HookVerdict, Observed, Observer};
     use crate::egress::ledger::{LedgerStore, Segment};
     use crate::egress::scan::{Content, FileAdds, Seeds, Unit};
     use crate::egress::{
@@ -4151,7 +4058,6 @@ mod egress_gate {
             call: None,
             working_tree: &working_tree,
             shipped_skills: &skills,
-            answers: true,
             agent: None,
             model: None,
             runner: &Options,
@@ -4340,7 +4246,6 @@ mod stop_holds {
             call: None,
             working_tree: &working_tree,
             shipped_skills: &|| None,
-            answers: false,
             agent,
             model: None,
             runner: &Options,

@@ -37,7 +37,7 @@ pub struct VerificationPolicy {
     /// The weakest isolation a delivery gate accepts. Defaults to `process`.
     #[serde(default)]
     pub isolation: Isolation,
-    /// `manual` has the operator approve every attempt.
+    /// Read and ignored: a reserved attempt is approved when it runs (ADR 0106).
     #[serde(default, skip_serializing_if = "is_automatic")]
     pub approval: Mode,
 }

@@ -1,8 +1,7 @@
 //! The guard for commands that destroy work (ADR 0095). It is on in every
 //! Git checkout and decides from what the checkout holds: a command that
-//! discards nothing is allowed, one that would discard work is put to the
-//! user, and unattended nothing waits for the user, so it is refused with a
-//! safe alternative.
+//! discards nothing is allowed, and one that would discard work is refused
+//! with what the agent does to keep it.
 //!
 //! It reads Git's plumbing through the repository port and the shell's
 //! grammar, never a language. A path it cannot resolve to a place is not
@@ -44,10 +43,6 @@ pub(super) struct Finding {
     pub what: &'static str,
     pub lost: String,
     pub instead: String,
-    /// An agent was denied this outright before the tree decided.
-    pub was_denied: bool,
-    /// Denied, attended or not: no one's confirmation makes it safe.
-    pub deny: bool,
 }
 
 /// The first thing `command` would destroy in `cwd`'s checkout or the one it
@@ -68,8 +63,6 @@ pub(super) fn assess(
                     what: "xargs removing without -r",
                     lost: "whatever empty input leaves it removing: GNU xargs runs the command once with no operand".to_owned(),
                     instead: "Add `-r` (`--no-run-if-empty`): `xargs -r rm ...`. It is safe on BSD too.".to_owned(),
-                    was_denied: false,
-                    deny: false,
                 });
             }
             let empty = paths
@@ -82,8 +75,6 @@ pub(super) fn assess(
                     instead: format!(
                         "Guard it so the command stops instead: `\"${{{name}:?}}/...\"`, or set `{name}=` to a plain word first."
                     ),
-                    was_denied: true,
-                    deny: true,
                 });
             }
         }
@@ -91,8 +82,6 @@ pub(super) fn assess(
             what: discard.intent.name(),
             lost,
             instead: discard.intent.instead().to_owned(),
-            was_denied: discard.intent.was_denied(),
-            deny: false,
         };
         lost(repositories, cwd, &discard, &variables, scratch).map(finding)
     })
@@ -414,45 +403,15 @@ fn root_of(repositories: &dyn RepositoryProvider, path: &Path) -> Option<PathBuf
         .map(|view| repositories.real_path(view.root()))
 }
 
-/// The verdict for `finding`: a hard denial where a bound run denied it
-/// before, an ask otherwise, a denial when nobody can confirm.
+/// The verdict for `finding`: a denial that says what the agent does to keep
+/// the work safe.
 /// hook-rule: destructive-command
-pub(super) fn verdict(
-    finding: &Finding,
-    run: Option<&str>,
-    bound: bool,
-    unattended: bool,
-) -> HookVerdict {
+pub(super) fn verdict(finding: &Finding, run: Option<&str>) -> HookVerdict {
     let prefix = run.map_or_else(String::new, |id| format!("haydn run {id}: "));
-    let said = format!("{prefix}{} would destroy {}.", finding.what, finding.lost);
-    if finding.deny {
-        return HookVerdict::Block(format!("{said} {}", finding.instead));
-    }
-    if unattended {
-        return HookVerdict::Block(format!(
-            "{said} Nothing is waiting for the user to confirm it. {}",
-            finding.instead
-        ));
-    }
-    if bound && finding.was_denied {
-        return HookVerdict::Block(format!(
-            "{said} This can lose work. {} If it is still needed, tell the user what it would lose and why.",
-            finding.instead
-        ));
-    }
-    HookVerdict::Ask(format!("{said} The user confirms it."))
-}
-
-/// What an unattended run does with a question for the user: it cannot
-/// wait, so it is a denial that says why.
-/// hook-rule: destructive-command
-pub(super) fn unattended_denies(verdict: HookVerdict, unattended: bool) -> HookVerdict {
-    match verdict {
-        HookVerdict::Ask(said) if unattended => HookVerdict::Block(format!(
-            "{said} The run is unattended and no one can confirm it, so it is refused. Take a different route, or stop and say what needs the user."
-        )),
-        other => other,
-    }
+    HookVerdict::Block(format!(
+        "{prefix}{} would destroy {}. {}",
+        finding.what, finding.lost, finding.instead
+    ))
 }
 
 #[cfg(test)]
@@ -555,19 +514,30 @@ mod tests {
             "rsync -a --delete src/ $D/",
         ] {
             let found = judge(Vec::new(), command).unwrap();
-            assert!(found.deny && found.instead.contains("${"), "{command}");
-            assert!(matches!(
-                verdict(&found, None, false, false),
-                HookVerdict::Block(_)
-            ));
+            assert!(
+                is_empty_variable(&found) && found.instead.contains("${"),
+                "{command}"
+            );
+            assert!(matches!(verdict(&found, None), HookVerdict::Block(_)));
         }
-        assert!(judge(Vec::new(), "rm -rf \"${DIR:?}/\"").is_some_and(|found| !found.deny));
+        assert!(
+            judge(Vec::new(), "rm -rf \"${DIR:?}/\"")
+                .is_some_and(|found| !is_empty_variable(&found))
+        );
         assert!(judge(Vec::new(), "DIR=build; rm -rf \"$DIR/\"").is_none());
-        assert!(judge(Vec::new(), "DIR=; rm -rf \"$DIR/\"").is_some_and(|found| found.deny));
+        assert!(
+            judge(Vec::new(), "DIR=; rm -rf \"$DIR/\"")
+                .is_some_and(|found| is_empty_variable(&found))
+        );
+    }
+
+    /// The removal through a variable that may be empty, which no tree state excuses.
+    fn is_empty_variable(found: &Finding) -> bool {
+        found.what == "a removal through a variable that may be empty"
     }
 
     #[test]
-    fn xargs_without_r_asks_and_with_r_is_the_safe_form() {
+    fn xargs_without_r_is_denied_and_with_r_is_the_safe_form() {
         for command in [
             "find . -name x | xargs rm -rf",
             "find . | xargs -0 rm",
@@ -576,7 +546,7 @@ mod tests {
         ] {
             let found = judge(Vec::new(), command).unwrap();
             assert!(
-                !found.deny && found.instead.contains("xargs -r"),
+                !is_empty_variable(&found) && found.instead.contains("xargs -r"),
                 "{command}"
             );
         }
@@ -591,51 +561,21 @@ mod tests {
     }
 
     #[test]
-    fn unattended_turns_a_question_into_a_denial_and_leaves_the_rest() {
-        let asked = HookVerdict::Ask("publish".into());
-        assert!(matches!(
-            unattended_denies(HookVerdict::Ask("publish".into()), true),
-            HookVerdict::Block(said) if said.contains("publish") && said.contains("unattended")
-        ));
-        assert_eq!(
-            unattended_denies(asked, false),
-            HookVerdict::Ask("publish".into())
-        );
-        assert_eq!(
-            unattended_denies(HookVerdict::Allow, true),
-            HookVerdict::Allow
-        );
-    }
-
-    #[test]
-    fn the_verdict_follows_the_run_and_whether_anyone_can_confirm() {
+    fn the_verdict_is_always_a_denial_that_says_how_to_keep_the_work() {
         let finding = Finding {
             what: "git reset --hard",
             lost: "2 tracked files with uncommitted changes".into(),
-            instead: "Keep the work first: `git stash push -u`.".to_owned(),
-            was_denied: true,
-            deny: false,
+            instead: "Keep the work first: `git stash push -u`, then run it again.".to_owned(),
         };
-        assert!(matches!(
-            verdict(&finding, Some("r1"), true, false),
-            HookVerdict::Block(said) if said.contains("can lose work")
-        ));
-        assert!(matches!(
-            verdict(&finding, None, false, false),
-            HookVerdict::Ask(_)
-        ));
-        let loss = Finding {
-            was_denied: false,
-            ..finding
-        };
-        assert!(matches!(
-            verdict(&loss, Some("r1"), true, false),
-            HookVerdict::Ask(_)
-        ));
-        assert!(matches!(
-            verdict(&loss, Some("r1"), true, true),
-            HookVerdict::Block(said) if said.contains("git stash push -u")
-        ));
+        for run in [Some("r1"), None] {
+            assert!(matches!(
+                verdict(&finding, run),
+                HookVerdict::Block(said)
+                    if said.contains("would destroy 2 tracked files")
+                        && said.contains("git stash push -u")
+                        && !said.to_lowercase().contains("confirm")
+            ));
+        }
     }
 
     /// A checkout whose answers a test sets.

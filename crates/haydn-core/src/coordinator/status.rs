@@ -148,8 +148,8 @@ struct PendingWrite {
     target_ref: String,
     body_digest: String,
     state: super::external::DraftState,
-    /// The user approves a draft in the chat; the agent records where it
-    /// published an approved one.
+    /// The agent approves the draft's exact body, then records where it
+    /// published it.
     command: Invocation,
 }
 
@@ -349,7 +349,7 @@ pub enum NextAction {
     },
     /// The latest reconciled candidate changes paths outside the scope.
     /// Revert the run's edits there and reconcile the corrected
-    /// candidate, or run `revise-scope`, which the user confirms in the chat.
+    /// candidate, or run `revise-scope`.
     ResolveScope {
         subject: String,
         /// Paths the run changed outside the scope.
@@ -374,7 +374,7 @@ pub enum NextAction {
         commands: Vec<Invocation>,
     },
     /// An integration checkpoint holds an integration; `checkpoint continue`
-    /// releases each hold, with the user's confirmation in the chat.
+    /// releases each hold.
     IntegrationHeld {
         hold_ids: Vec<String>,
         commands: Vec<Invocation>,

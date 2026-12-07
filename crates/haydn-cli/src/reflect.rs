@@ -1,5 +1,5 @@
 //! `haydn reflect` (ADR 0088): candidates from the store, the agent's
-//! verdicts, and writes to Haydn's home after the user approves each one.
+//! verdicts, and writes to Haydn's home for each accepted proposal.
 //!
 //! The decisions are `haydn_core::reflect`'s. This module reads the files
 //! they need and writes the ones they plan, and writes nothing to the
@@ -52,7 +52,7 @@ pub enum Action {
         proposal: Option<PathBuf>,
     },
     /// Present what was accepted, rejected and backlogged, then write each
-    /// accepted proposal to Haydn's home once the user approves it.
+    /// accepted proposal to Haydn's home.
     Apply,
 }
 

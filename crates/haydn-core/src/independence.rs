@@ -253,7 +253,7 @@ pub fn describe(identity: &ReviewIdentity, kind: Option<RunKind>) -> String {
     };
     let verdict = match judge(identity, kind) {
         Standing::Not(reason) => format!(
-            "It does not count: {reason}. Launch the reviewer as a separate agent{}, or attest the review with `haydn evaluate record`, which the user confirms in the chat.",
+            "It does not count: {reason}. Launch the reviewer as a separate agent{}, or attest the review with `haydn evaluate record`.",
             if kind.is_some_and(RunKind::needs_other_family) {
                 " from another model family"
             } else {

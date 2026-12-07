@@ -14,7 +14,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|apply_patch|Skill|AskUserQuestion|Read",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|apply_patch|Skill|Read",
         "hooks": [
           {
             "type": "command",
@@ -62,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook session-start --answers --reads",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/haydn/scripts/haydn\" hook session-start --reads",
             "timeout": 30
           }
         ]

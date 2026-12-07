@@ -273,7 +273,7 @@ fn event_row(
         } if own => row(
             "guard",
             format!("refused {what}: it would destroy {lost}"),
-            "the run is unattended and no one can confirm it".to_owned(),
+            "the run is unattended".to_owned(),
             Vec::new(),
             format!("instead: {instead}"),
         ),

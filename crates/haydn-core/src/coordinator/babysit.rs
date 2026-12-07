@@ -1,6 +1,6 @@
 //! Babysitting a change request (ADR 0085): Haydn computes the frontier
-//! from the provider's facts, the agent clears it, and the user approves
-//! every reply.
+//! from the provider's facts, the agent clears it, and each reply is recorded
+//! with its evidence.
 //!
 //! Everything here is a decision over explicit values. Reading the provider,
 //! the repository and the run, and writing what was observed, are the
@@ -393,7 +393,7 @@ pub enum Blocker {
 pub enum Action {
     /// Tell the user; never rebase, retarget or force-push.
     ReportRebase { instruction: String },
-    /// A sensitive thread: ask the user before touching it.
+    /// A sensitive thread: leave it open and name it in the report.
     Escalate {
         thread: String,
         topic: Topic,
@@ -592,7 +592,7 @@ fn next_action(facts: &Facts<'_>, rounds: u32, blockers: &[Blocker]) -> Action {
         };
         return Action::ReportRebase {
             instruction: format!(
-                "report: {branch} {why} {base}; it needs a rebase onto {base}; stop. Do not rebase, retarget or force-push: that is the user's decision.{drift}"
+                "report: {branch} {why} {base}; it needs a rebase onto {base}; stop. Do not rebase, retarget or force-push: that is the user's.{drift}"
             ),
         };
     }
@@ -632,7 +632,7 @@ fn next_action(facts: &Facts<'_>, rounds: u32, blockers: &[Blocker]) -> Action {
             return Action::Escalate {
                 thread: item.thread.clone(),
                 topic: item.escalate.unwrap_or(Topic::Security),
-                instruction: "ask the user about this thread before touching it: security, data, authentication and billing are never decided or disproved by the agent alone",
+                instruction: "leave this thread open and name it in your report: security, data, authentication and billing are never decided or disproved by the agent alone",
             };
         }
         if let Some(item) = threads.first() {
@@ -758,14 +758,14 @@ pub fn reply_gaps(
     }
     if !body.contains(evidence) {
         gaps.push(format!(
-            "the body does not cite the evidence {evidence}; the user approves what they read, so name it in the text"
+            "the body does not cite the evidence {evidence}; the reader checks the text, so name it in the text"
         ));
     }
     match reply.kind {
         ReplyKind::Fixed => {
             let Some(path) = target.path else {
                 gaps.push(
-                    "the thread names no path, so no commit can be shown to touch it; ask the user instead of claiming a fix".to_owned(),
+                    "the thread names no path, so no commit can be shown to touch it; do not claim a fix, and name the thread in your report".to_owned(),
                 );
                 return gaps;
             };
@@ -790,7 +790,7 @@ pub fn reply_gaps(
         ReplyKind::Disputed => {
             if let Some(topic) = target.escalate {
                 gaps.push(format!(
-                    "this thread touches {topic:?}; the agent never disproves it alone: ask the user"
+                    "this thread touches {topic:?}; the agent never disproves it alone: leave it open and name it in your report"
                 ));
             }
             if target.claim.is_some_and(|claim| claim.reproduced) {
@@ -1276,7 +1276,7 @@ mod tests {
             &facts,
         );
         assert!(
-            gaps.iter().any(|gap| gap.contains("ask the user")),
+            gaps.iter().any(|gap| gap.contains("leave it open")),
             "{gaps:?}"
         );
         let other = Claim {

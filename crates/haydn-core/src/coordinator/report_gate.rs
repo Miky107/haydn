@@ -901,7 +901,7 @@ pub enum SectionOutcome {
 pub struct DebtLine {
     #[serde(flatten)]
     pub debt: Debt,
-    /// The command that waives it, which the user confirms in the chat.
+    /// The command that waives it.
     pub waive: String,
 }
 
@@ -1204,7 +1204,7 @@ pub(super) fn improved_text(run: &Run, subject: &str) -> String {
     }
     let waived: Vec<&Waiver> = run.report_waivers.iter().collect();
     if !waived.is_empty() {
-        out.push_str("\n### Waived by the operator\n\n");
+        out.push_str("\n### Waived\n\n");
         for waiver in waived {
             let until = waiver.expires_ms.map_or_else(String::new, |end| {
                 format!(" (until {})", crate::lessons::day_of(end))

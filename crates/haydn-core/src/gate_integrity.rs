@@ -1111,7 +1111,7 @@ fn hit(kind: &str, class: &str, input: &Input, line: &str, rule: &str) -> Effect
 
 // ------------------------------------------------------------ approvals
 
-/// The user's approvals of gate changes, kept in Haydn's home.
+/// The gate changes accepted so far, kept in Haydn's home.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Approvals {
@@ -1119,7 +1119,7 @@ pub struct Approvals {
     pub approvals: Vec<Approval>,
 }
 
-/// One approval: the class and the exact effects the user confirmed.
+/// One acceptance: the class and the exact effects it covers.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Approval {
     pub class: String,
@@ -1128,6 +1128,9 @@ pub struct Approval {
     pub effects: Vec<String>,
     #[serde(default)]
     pub at_ms: u64,
+    /// Why the agent accepted them, for the report.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
 }
 
 fn approval_digest(class: &str, ids: &[String]) -> String {
@@ -1151,6 +1154,19 @@ impl Approvals {
         Ok(toml::to_string(self).map_err(|error| format!("gate approvals: {error}"))?)
     }
 
+    /// The reason recorded with the acceptance that covers `effect`.
+    pub fn reason_for(&self, effect: &Effect) -> Option<&str> {
+        let id = effect.id();
+        self.approvals
+            .iter()
+            .find(|approval| {
+                approval.class == effect.class
+                    && approval.digest == approval_digest(&approval.class, &approval.effects)
+                    && approval.effects.contains(&id)
+            })
+            .map(|approval| approval.reason.as_str())
+    }
+
     /// Whether an approval of the effect's class lists exactly this effect.
     /// A record whose digest no longer matches its contents covers nothing.
     pub fn covers(&self, effect: &Effect) -> bool {
@@ -1162,8 +1178,8 @@ impl Approvals {
         })
     }
 
-    /// Record the user's confirmation of `effects`, one approval per class.
-    pub fn approve(&mut self, effects: &[Effect], at_ms: u64) {
+    /// Record the acceptance of `effects`, one per class, with its reason.
+    pub fn approve(&mut self, effects: &[Effect], at_ms: u64, reason: &str) {
         let classes: BTreeSet<&String> = effects.iter().map(|effect| &effect.class).collect();
         for class in classes {
             let ids: Vec<String> = effects
@@ -1176,6 +1192,7 @@ impl Approvals {
                 digest: approval_digest(class, &ids),
                 effects: ids,
                 at_ms,
+                reason: reason.to_owned(),
             });
         }
     }
@@ -1187,19 +1204,6 @@ pub fn unapproved<'a>(approvals: &Approvals, effects: &'a [Effect]) -> Vec<&'a E
         .iter()
         .filter(|effect| !approvals.covers(effect))
         .collect()
-}
-
-/// What the user is asked to confirm for `effects`.
-pub fn presentation(effects: &[&Effect]) -> String {
-    let mut text = String::from("What it authorizes: delivering these gate changes.");
-    let classes: BTreeSet<&str> = effects.iter().map(|effect| effect.class.as_str()).collect();
-    for class in classes {
-        text.push_str(&format!(" [{class}]"));
-        for effect in effects.iter().filter(|effect| effect.class == class) {
-            text.push_str(&format!(" {};", effect.describe()));
-        }
-    }
-    text
 }
 
 // --------------------------------------------------------- repository
@@ -1298,7 +1302,7 @@ pub fn report_text(
         let state = if approvals.covers(effect) {
             "approved"
         } else {
-            "awaiting the user's approval"
+            "not recorded yet"
         };
         text.push_str(&format!(
             "- [{}] {} ({state})\n",
@@ -1341,7 +1345,7 @@ pub fn holds(
             (
                 format!("gate:{class}"),
                 format!(
-                    "{} gate change(s) in {class} need the user's confirmation: {}. Run `haydn gates approve`",
+                    "{} gate change(s) in {class} are not recorded: {}. Run `haydn gates approve --run RUN --reason WHY` to record them; the delivery then names each as weakened",
                     named.len(),
                     named.join("; ")
                 ),
@@ -1418,7 +1422,7 @@ pub fn propose(
                 .copied()
                 .unwrap_or(0);
             format!(
-                "What it authorizes: from now on an added line matching /{}/ in {} blocks delivery until the user confirms it ({}). Calibration: it would have flagged {hits} line(s) in the last {} commit(s).",
+                "From now on an added line matching /{}/ in {} blocks delivery ({}). Calibration: it would have flagged {hits} line(s) in the last {} commit(s).",
                 rule.pattern,
                 rule.class.as_deref().unwrap_or("every declared class"),
                 rule.reason,

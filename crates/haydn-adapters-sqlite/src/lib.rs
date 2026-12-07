@@ -286,8 +286,8 @@ fn format_13(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
     )
 }
 
-/// Requests for the user's approval of an operator action, and the answers
-/// (ADR 0083). Text of the action, never file content.
+/// The requests an older Haydn kept, and how each ended. Nothing writes the
+/// table now; a store that holds rows still reads them (ADR 0106).
 fn format_14(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
     tx.execute_batch(
         "CREATE TABLE chat_approvals(id TEXT PRIMARY KEY, digest TEXT NOT NULL, word TEXT NOT NULL,
@@ -938,37 +938,6 @@ impl Transaction for Session {
         self.0.execute(
             "DELETE FROM session_events WHERE recorded_ms < ?1 AND run_id IS NULL
                AND kind NOT IN ('mutation', 'survivor_resolved')",
-            [i64::try_from(before_ms)?],
-        )?;
-        Ok(())
-    }
-
-    fn save_chat_approval(&self, approval: &ChatApproval) -> Result<()> {
-        self.0.execute(
-            "INSERT OR REPLACE INTO chat_approvals(id, digest, word, summary, checkout, tree, run_id,
-                 requested_ms, state, decided_ms, used_ms, channel)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                approval.id,
-                approval.digest,
-                approval.word,
-                haydn_core::redact::redact(&approval.summary).0,
-                approval.checkout,
-                approval.tree,
-                approval.run_id,
-                i64::try_from(approval.requested_ms)?,
-                approval.state.as_str(),
-                approval.decided_ms.map(i64::try_from).transpose()?,
-                approval.used_ms.map(i64::try_from).transpose()?,
-                approval.channel,
-            ],
-        )?;
-        Ok(())
-    }
-
-    fn prune_chat_approvals(&self, before_ms: u64) -> Result<()> {
-        self.0.execute(
-            "DELETE FROM chat_approvals WHERE requested_ms < ?1 AND state IN ('used', 'closed')",
             [i64::try_from(before_ms)?],
         )?;
         Ok(())
@@ -2233,51 +2202,36 @@ mod tests {
     }
 
     #[test]
-    fn chat_approvals_round_trip_and_only_closed_ones_are_pruned() -> Result<()> {
+    fn rows_an_older_haydn_wrote_still_read_and_the_store_writes_none() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
-        let request = |id: &str, state, at| ChatApproval {
-            id: id.into(),
-            digest: "d".into(),
-            word: "revise".into(),
-            summary: "Do it.".into(),
-            checkout: "/r".into(),
-            tree: "t".into(),
-            run_id: Some("run".into()),
-            requested_ms: at,
-            state,
-            decided_ms: (state != ChatState::Pending).then_some(at + 1),
-            used_ms: (state == ChatState::Used).then_some(at + 2),
-            channel: (state != ChatState::Pending).then(|| "question".to_owned()),
-        };
-        let tx = store.begin()?;
-        let all = [
-            request("ap-1", ChatState::Used, 10),
-            request("ap-2", ChatState::Pending, 11),
-            request("ap-3", ChatState::Closed, 12),
-            request("ap-4", ChatState::Approved, 13),
-        ];
-        for each in &all {
-            tx.save_chat_approval(each)?;
+        let path = directory.path().join("state/runs.sqlite3");
+        let store = SqliteRunStore::new(path.clone());
+        store.begin()?.commit()?;
+        let raw = Connection::open(&path)?;
+        for (id, state, at) in [
+            ("ap-1", "used", 10),
+            ("ap-2", "pending", 11),
+            ("ap-3", "closed", 12),
+            ("ap-4", "approved", 13),
+        ] {
+            raw.execute(
+                "INSERT INTO chat_approvals(id, digest, word, summary, checkout, tree, run_id,
+                     requested_ms, state, decided_ms, used_ms, channel)
+                 VALUES (?1, 'd', 'revise', 'Do it.', '/r', 't', 'run', ?2, ?3, ?4, NULL, 'question')",
+                params![id, at, state, at + 1],
+            )?;
         }
-        let mut again = all[1].clone();
-        again.state = ChatState::Refused;
-        tx.save_chat_approval(&again)?;
-        tx.commit()?;
+        drop(raw);
         let held = store.read()?.chat_approvals()?;
-        assert_eq!(held.len(), 4);
-        assert_eq!(held[1], again);
-        assert_eq!(held[0], all[0]);
+        let ids: Vec<_> = held.iter().map(|approval| approval.id.as_str()).collect();
+        assert_eq!(ids, ["ap-1", "ap-2", "ap-3", "ap-4"]);
+        assert_eq!(held[0].state, ChatState::Used);
+        assert_eq!(held[0].run_id.as_deref(), Some("run"));
+        assert_eq!(held[0].decided_ms, Some(11));
+        // A transaction that commits leaves every row as it was.
         let tx = store.begin()?;
-        tx.prune_chat_approvals(100)?;
         tx.commit()?;
-        let kept: Vec<_> = store
-            .read()?
-            .chat_approvals()?
-            .into_iter()
-            .map(|a| a.id)
-            .collect();
-        assert_eq!(kept, ["ap-2", "ap-4"]);
+        assert_eq!(store.read()?.chat_approvals()?, held);
         Ok(())
     }
 

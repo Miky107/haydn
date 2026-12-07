@@ -27,7 +27,7 @@ pub(super) struct ExternalDraft {
     pub(super) body: String,
     /// `sha256:` digest of `body` as UTF-8.
     pub(super) body_digest: String,
-    /// The user approved `body_digest` in the chat.
+    /// `body_digest` was approved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) approved_ms: Option<u64>,
     /// The local operator refused `body_digest`; the draft stays as it is
@@ -179,7 +179,7 @@ pub(super) fn approve(
         DraftState::Rejected => {
             return Ok(refuse(
                 Disposition::Conflict,
-                "the operator rejected the draft; edit it and draft it again",
+                "the draft was rejected; edit it and draft it again",
             ));
         }
         _ => {
@@ -266,12 +266,12 @@ pub(super) fn record_published(
     if draft.state() == DraftState::Rejected {
         return Ok(refuse(
             Disposition::Conflict,
-            "the operator rejected the draft; edit it and draft it again before publishing",
+            "the draft was rejected; edit it and draft it again before publishing",
         ));
     }
     if draft.approved_ms.is_none() {
         return Ok(reject(
-            "the operator has not approved the draft; publish only an approved body",
+            "the draft is not approved; approve it with `external approve`, then publish its approved body",
         ));
     }
     if draft.body_digest != body_digest {

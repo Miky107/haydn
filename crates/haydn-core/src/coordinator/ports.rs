@@ -38,12 +38,6 @@ pub trait Clock {
 /// so a next action can repeat them.
 pub trait RunnerOptions {
     fn arguments(&self, identity: &str) -> Option<Vec<String>>;
-    /// The decisions the operator lets Haydn record for this repository
-    /// without asking (ADR 0057). None unless a runner says otherwise.
-    fn automation(&self, repository: &Path) -> crate::automation::Automation {
-        let _ = repository;
-        crate::automation::Automation::MANUAL
-    }
     /// The flags to offer before a runner is approved: container
     /// placeholders, or `--runtime process` where no container runtime
     /// responds. Empty when the operator's own config names the runner
@@ -132,32 +126,6 @@ pub trait ChangeGrouper {
     /// The grouping method, shown in the packet.
     fn basis(&self) -> String;
     fn group(&self, request: &GroupingRequest<'_>) -> Result<Vec<ChangeGroup>>;
-}
-
-pub trait Operator {
-    fn require_available(&self) -> Result<()>;
-    fn confirm(&self, presentation: &str, word: &str) -> Result<bool>;
-
-    /// Bind an approval carried across invocations to data outside the question.
-    fn confirm_bound(&self, presentation: &str, word: &str, _binding: &str) -> Result<bool> {
-        self.confirm(presentation, word)
-    }
-
-    /// Put several items to the operator at once and take a verdict on
-    /// each: `Some(true)` approves it, `Some(false)` rejects it, `None`
-    /// leaves it undecided. An operator that cannot take a verdict on each
-    /// item refuses; one answer is never stretched over several items.
-    fn choose(&self, _heading: &str, _items: &[Choice]) -> Result<Vec<Option<bool>>> {
-        Err("this operator cannot decide on each item separately".into())
-    }
-}
-
-/// One item of a group the operator decides on item by item.
-pub struct Choice {
-    /// A short name, such as the review thread a reply answers.
-    pub label: String,
-    /// The item in full, which is what an approval authorizes.
-    pub text: String,
 }
 
 pub trait RunStore {
@@ -252,10 +220,6 @@ pub trait Transaction: Records {
     fn replace_session_event(&self, record: &SessionRecord) -> Result<()>;
     /// Forget unbound observations recorded before `before_ms`.
     fn prune_session_events(&self, before_ms: u64) -> Result<()>;
-    /// Insert an approval request, or replace the one with its identifier.
-    fn save_chat_approval(&self, approval: &super::chat_approval::ChatApproval) -> Result<()>;
-    /// Forget approvals requested before `before_ms` that nothing can use.
-    fn prune_chat_approvals(&self, before_ms: u64) -> Result<()>;
     fn commit(self: Box<Self>) -> Result<()>;
 }
 

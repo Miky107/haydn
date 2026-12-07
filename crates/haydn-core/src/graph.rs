@@ -461,7 +461,7 @@ pub enum Authority {
     Ruling,
     /// A decision record the run kept.
     Record,
-    /// The operator, in the chat.
+    /// The operator.
     Operator,
 }
 
@@ -839,7 +839,7 @@ pub struct Limits {
 pub enum Halt {
     /// A budget of the run is spent.
     Budget,
-    /// The run is paused; `checkpoint continue` releases it, with the user's confirmation in the chat.
+    /// The run is paused; `checkpoint continue` releases it.
     Paused,
 }
 

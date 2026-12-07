@@ -392,11 +392,11 @@ fn failure(output: &Capture) -> Option<ProviderError> {
         Some(0) => return None,
         Some(4) => (
             ProviderFailure::Unauthenticated,
-            "gh is not signed in; ask the user in the chat to sign in with `gh auth login`".to_owned(),
+            "gh is not signed in: `gh auth login` signs it in, which only the user can do; leave this step undone and name it in your report".to_owned(),
         ),
         _ if said("HTTP 401") => (
             ProviderFailure::Unauthenticated,
-            "GitHub refused gh's sign-in; ask the user in the chat to sign in again with `gh auth login`".to_owned(),
+            "GitHub refused gh's sign-in: `gh auth login` signs it in again, which only the user can do; leave this step undone and name it in your report".to_owned(),
         ),
         _ if said("HTTP 404") => (
             ProviderFailure::ChangeNotFound,

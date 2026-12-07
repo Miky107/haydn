@@ -10,7 +10,7 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::coordinator::{HookEvent, HookVerdict, Observed, Reply};
+use crate::coordinator::{HookEvent, HookVerdict, Observed};
 
 /// The hook point a host calls `haydn hook` from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +81,7 @@ pub struct HookInput {
     /// The agent's final reply, which a detector reads and nothing keeps.
     #[serde(default)]
     pub last_assistant_message: Option<String>,
-    /// What the user typed, read for an answer to an approval request and kept by nothing.
+    /// What the user typed, kept as the run's last user turn when a run is bound.
     #[serde(default)]
     pub prompt: Option<String>,
     /// The model the session runs, when the host says.
@@ -91,7 +91,7 @@ pub struct HookInput {
     /// read by the delegation lint to tell a pasted history from a brief.
     #[serde(default)]
     pub transcript_path: Option<PathBuf>,
-    /// What a tool returned; read only for the user's answers to a question.
+    /// What a tool returned.
     #[serde(default)]
     pub tool_response: Option<serde_json::Value>,
 }
@@ -216,17 +216,9 @@ impl HookInput {
                 });
             }
             HookPoint::UserPromptSubmit => {
-                return self
-                    .prompt
-                    .clone()
-                    .map(|prompt| HookEvent::Answered(Reply::Message(prompt)));
+                return self.prompt.clone().map(HookEvent::UserTurn);
             }
             HookPoint::PreToolUse | HookPoint::PostToolUse => {}
-        }
-        if point == HookPoint::PostToolUse && self.tool_name.as_deref() == Some("AskUserQuestion") {
-            return self
-                .answers()
-                .map(|answers| HookEvent::Answered(Reply::Questions(answers)));
         }
         let input = self.tool_input.as_ref()?;
         let command = input.command.as_ref().map(CommandLine::text);
@@ -273,31 +265,6 @@ impl HookInput {
         } else {
             HookEvent::Edit { paths }
         })
-    }
-}
-
-impl HookInput {
-    /// The user's answers to a question the agent asked: each question's text and the
-    /// answer chosen or typed. Absent when the host reports none.
-    fn answers(&self) -> Option<Vec<(String, String)>> {
-        let answers = self.tool_response.as_ref()?.get("answers")?.as_object()?;
-        Some(
-            answers
-                .iter()
-                .map(|(question, answer)| {
-                    let answer = match answer {
-                        serde_json::Value::String(text) => text.clone(),
-                        serde_json::Value::Array(items) => items
-                            .iter()
-                            .filter_map(serde_json::Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        _ => String::new(),
-                    };
-                    (question.clone(), answer)
-                })
-                .collect(),
-        )
     }
 }
 
@@ -381,7 +348,6 @@ pub enum ToolHook {
 #[serde(rename_all = "snake_case")]
 pub enum Permission {
     Deny,
-    Ask,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -434,33 +400,13 @@ fn says_where_haydn_is(text: String) -> String {
 }
 
 /// The reply for a verdict at `point`; `None` prints nothing.
-pub fn reply(point: HookPoint, verdict: HookVerdict) -> Option<HookOutput> {
-    reply_for(point, verdict, false)
-}
-
-/// The reply where the host can ask the user; elsewhere an ask is a deny,
-/// so a host that does not know the word never lets the command through.
 /// hook-rule: forwards
-pub fn reply_for(point: HookPoint, verdict: HookVerdict, can_ask: bool) -> Option<HookOutput> {
+pub fn reply(point: HookPoint, verdict: HookVerdict) -> Option<HookOutput> {
     // Whatever Haydn tells the agent passes the redactor (ADR 0101).
     let clean = |text: String| crate::redact::redact(&text).0;
     let verdict = match verdict {
         HookVerdict::Block(text) => HookVerdict::Block(says_where_haydn_is(clean(text))),
         HookVerdict::Advise(text) => HookVerdict::Advise(clean(text)),
-        HookVerdict::Ask(text) => HookVerdict::Ask(says_where_haydn_is(clean(text))),
-        other => other,
-    };
-    let verdict = match verdict {
-        HookVerdict::Ask(reason) if point == HookPoint::PreToolUse && can_ask => {
-            return Some(HookOutput::Deny(Deny {
-                hook_specific_output: ToolDecision {
-                    hook_event_name: ToolHook::PreToolUse,
-                    permission_decision: Permission::Ask,
-                    permission_decision_reason: reason,
-                },
-            }));
-        }
-        HookVerdict::Ask(reason) => HookVerdict::Block(reason),
         other => other,
     };
     match (point, verdict) {
@@ -500,12 +446,10 @@ pub fn reply_for(point: HookPoint, verdict: HookVerdict, can_ask: bool) -> Optio
             proceed: true,
             system_message: Some(said),
         })),
-        (HookPoint::Stop, HookVerdict::Advise(_) | HookVerdict::Ask(_)) => {
-            Some(HookOutput::Proceed(Proceed {
-                proceed: true,
-                system_message: None,
-            }))
-        }
+        (HookPoint::Stop, HookVerdict::Advise(_)) => Some(HookOutput::Proceed(Proceed {
+            proceed: true,
+            system_message: None,
+        })),
         (
             HookPoint::PreToolUse
             | HookPoint::PostToolUse
@@ -567,7 +511,7 @@ mod tests {
             HookVerdict::Block(format!("no {token}")),
             HookVerdict::Advise(format!("see {token}")),
         ] {
-            let output = reply_for(HookPoint::PreToolUse, verdict, false).unwrap();
+            let output = reply(HookPoint::PreToolUse, verdict).unwrap();
             let text = serde_json::to_string(&output).unwrap();
             assert!(!text.contains(&token) && text.contains("[redacted:github_token]"));
         }
@@ -620,16 +564,6 @@ mod tests {
             })
         ));
         assert!("Stop".parse::<HookPoint>().is_err());
-    }
-
-    #[test]
-    fn a_declined_question_is_no_answer() {
-        let unanswered = event(
-            "post-tool-use",
-            r#"{"cwd":"/r","tool_name":"AskUserQuestion","tool_input":{"questions":[]},"tool_response":"declined"}"#,
-        );
-        assert!(unanswered.is_none());
-        assert_eq!(reply(HookPoint::UserPromptSubmit, HookVerdict::Allow), None);
     }
 
     #[test]
@@ -688,48 +622,29 @@ mod tests {
     }
 
     #[test]
-    fn the_users_replies_become_answers_and_nothing_else_does() {
-        let answered = |point, payload| match event(point, payload) {
-            Some(HookEvent::Answered(reply)) => Some(reply),
+    fn only_the_users_prompt_becomes_a_user_turn_and_a_question_answer_is_not_read() {
+        let turn = |point, payload| match event(point, payload) {
+            Some(HookEvent::UserTurn(text)) => Some(text),
             _ => None,
         };
-        assert!(matches!(
-            answered("user-prompt-submit", r#"{"cwd":"/r","prompt":"approve ap-1"}"#),
-            Some(Reply::Message(text)) if text == "approve ap-1"
-        ));
-        let asked = answered(
-            "post-tool-use",
-            r#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[]},
-                "tool_response":{"answers":{"Q one":"Approve ap-1","Q two":["A","B"]}}}"#,
+        assert_eq!(
+            turn("user-prompt-submit", r#"{"cwd":"/r","prompt":"go ahead"}"#).as_deref(),
+            Some("go ahead")
         );
-        match asked {
-            Some(Reply::Questions(answers)) => assert_eq!(
-                answers,
-                [
-                    ("Q one".to_owned(), "Approve ap-1".to_owned()),
-                    ("Q two".to_owned(), "A, B".to_owned())
-                ]
-            ),
-            _ => panic!("expected the answers"),
-        }
-        // A model's own words, in any other tool or hook, are not replies.
+        // A model's own words, or a tool's answer, in any other hook are not a turn.
         for (point, payload) in [
             (
                 "post-tool-use",
-                r#"{"tool_name":"Bash","tool_input":{"command":"echo approve ap-1"},"tool_response":{"answers":{"Q":"approve ap-1"}}}"#,
+                r#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[]},"tool_response":{"answers":{"Q":"go ahead"}}}"#,
             ),
-            (
-                "pre-tool-use",
-                r#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[]},"tool_response":{"answers":{"Q":"approve ap-1"}}}"#,
-            ),
-            ("stop", r#"{"last_assistant_message":"approve ap-1"}"#),
             (
                 "post-tool-use",
-                r#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[]},"tool_response":"approve ap-1"}"#,
+                r#"{"tool_name":"Bash","tool_input":{"command":"echo go"},"tool_response":{"answers":{"Q":"go"}}}"#,
             ),
+            ("stop", r#"{"last_assistant_message":"go ahead"}"#),
             ("user-prompt-submit", r#"{"cwd":"/r"}"#),
         ] {
-            assert!(answered(point, payload).is_none(), "{point} {payload}");
+            assert!(turn(point, payload).is_none(), "{point} {payload}");
         }
     }
 

@@ -63,7 +63,7 @@ pub enum Resolution {
     /// The operator settles who owns the paths from the baseline and the
     /// observed edits; existing work is never removed.
     ResolveOwnership,
-    /// The user approves the scope expanded to the group, in the chat.
+    /// The scope expanded to the group.
     ExpandScope {
         scope: Vec<String>,
         command: Box<Invocation>,

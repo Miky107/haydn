@@ -739,9 +739,6 @@ def check_capabilities(host, package):
         if file.suffix == ".json":
             wiring = json.loads(file.read_text())["hooks"]
             seen = {JSON_EVENTS[event] for event in wiring}
-            if any("--answers" in hook["command"] for group in wiring.get("SessionStart", [])
-                   for hook in group["hooks"]):
-                seen.add("answers")
             require(seen == set(row["events"]),
                     f"{host}: {hooks['file']} reports {sorted(seen)} but the capability table says "
                     f"{sorted(row['events'])}")

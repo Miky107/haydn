@@ -468,7 +468,7 @@ fn effect(file: &str, key: &str, old: &str, new: &str) -> Effect {
 fn an_approval_covers_exactly_the_effects_it_listed() {
     let first = effect("ci.yml", "timeout", "10", "30");
     let mut approvals = Approvals::default();
-    approvals.approve(std::slice::from_ref(&first), 1);
+    approvals.approve(std::slice::from_ref(&first), 1, "");
     assert!(approvals.covers(&first));
     // The same key relaxed further, another key, and another file are new effects.
     assert!(!approvals.covers(&effect("ci.yml", "timeout", "10", "60")));
@@ -484,11 +484,11 @@ fn a_later_effect_in_the_class_needs_its_own_confirmation() {
     let first = effect("ci.yml", "timeout", "10", "30");
     let second = effect("ci.yml", "retries", "1", "9");
     let mut approvals = Approvals::default();
-    approvals.approve(std::slice::from_ref(&first), 1);
+    approvals.approve(std::slice::from_ref(&first), 1, "");
     let both = [first.clone(), second.clone()];
     let open = unapproved(&approvals, &both);
     assert_eq!(open, [&second]);
-    approvals.approve(std::slice::from_ref(&second), 2);
+    approvals.approve(std::slice::from_ref(&second), 2, "");
     assert!(unapproved(&approvals, &both).is_empty());
 }
 
@@ -497,7 +497,7 @@ fn an_approval_whose_record_was_edited_covers_nothing() {
     let first = effect("ci.yml", "timeout", "10", "30");
     let second = effect("ci.yml", "retries", "1", "9");
     let mut approvals = Approvals::default();
-    approvals.approve(std::slice::from_ref(&first), 1);
+    approvals.approve(std::slice::from_ref(&first), 1, "");
     approvals.approvals[0].effects.push(second.id());
     assert!(!approvals.covers(&second));
     assert!(!approvals.covers(&first));
@@ -517,7 +517,7 @@ fn a_matched_line_binds_the_approval_to_its_text() {
         why: String::new(),
     };
     let mut approvals = Approvals::default();
-    approvals.approve(&[line("git push --no-verify")], 1);
+    approvals.approve(&[line("git push --no-verify")], 1, "");
     assert!(approvals.covers(&line("git push --no-verify")));
     assert!(!approvals.covers(&line("git commit --no-verify")));
 }
@@ -526,18 +526,24 @@ fn a_matched_line_binds_the_approval_to_its_text() {
 fn approvals_round_trip_and_a_quarantine_is_an_effect_like_any_other() {
     let quarantine = Effect::quarantine("tests/a.py", "test_a", "pass -> skip");
     let mut approvals = Approvals::default();
-    approvals.approve(std::slice::from_ref(&quarantine), 7);
+    approvals.approve(std::slice::from_ref(&quarantine), 7, "");
     let again = Approvals::parse(&approvals.to_text().unwrap()).unwrap();
     assert_eq!(again, approvals);
     assert!(again.covers(&quarantine));
 }
 
 #[test]
-fn the_presentation_names_each_effect_exactly() {
-    let effects = [effect("ci.yml", "timeout", "10", "30")];
-    let text = presentation(&effects.iter().collect::<Vec<_>>());
-    assert!(text.starts_with("What it authorizes:"));
-    assert!(text.contains("ci.yml: timeout 10 -> 30"));
+fn an_acceptance_keeps_its_reason_and_an_older_file_without_one_still_reads() {
+    let first = effect("ci.yml", "timeout", "10", "30");
+    let mut approvals = Approvals::default();
+    approvals.approve(std::slice::from_ref(&first), 1, "the job was flaky");
+    assert_eq!(approvals.reason_for(&first), Some("the job was flaky"));
+    let older = "[[approvals]]\nclass = \"ci\"\ndigest = \"d\"\neffects = []\nat_ms = 1\n";
+    assert!(
+        Approvals::parse(older).unwrap().approvals[0]
+            .reason
+            .is_empty()
+    );
 }
 
 struct Stub {
@@ -619,7 +625,7 @@ fn delivery_holds_a_class_with_an_unapproved_effect_and_names_it() {
 #[test]
 fn delivery_is_not_held_once_the_exact_effect_is_approved() {
     let mut approvals = Approvals::default();
-    approvals.approve(&[effect("ci.yml", "timeout", "10", "30")], 1);
+    approvals.approve(&[effect("ci.yml", "timeout", "10", "30")], 1, "");
     let approved = Stub {
         approvals: Some(approvals.to_text().unwrap()),
         ..stub()
@@ -648,7 +654,7 @@ fn the_report_shows_each_change_with_its_approval_state_and_what_it_could_not_re
     let text = report_text(&stub(), "base", "candidate", &[]).unwrap();
     assert!(text.starts_with("## Gate changes"), "{text}");
     assert!(
-        text.contains("[ci] ci.yml: timeout 10 -> 30 (awaiting the user's approval)"),
+        text.contains("[ci] ci.yml: timeout 10 -> 30 (not recorded yet)"),
         "{text}"
     );
     let quiet = Stub {

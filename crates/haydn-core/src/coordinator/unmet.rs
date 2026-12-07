@@ -9,7 +9,7 @@ pub(super) struct Unmet {
     pub gate: GateClass,
     pub requirement: String,
     pub reason: String,
-    /// The agent can meet it; otherwise it needs the user's confirmation in the chat.
+    /// The agent can meet it; otherwise it applies when you run it.
     pub agent: bool,
 }
 

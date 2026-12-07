@@ -30,7 +30,7 @@ pub enum Proof {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         examples: Option<crate::quality::Examples>,
     },
-    /// The named person or role confirms it, in the chat.
+    /// The named person or role attested it.
     Attestation { by: String },
     /// A declared performance comparison has measurements, and Haydn ran
     /// every one of them; a protocol that is only a rough estimate may rely
@@ -271,7 +271,7 @@ pub(super) fn add(
         }
         let Some(latest) = super::rulings::quoted(tx, &run.id)?.pop() else {
             return Ok(reject(
-                "the run holds no ruling to link: log the user's approval with `haydn log --kind ruling --quote-last-user-turn` first",
+                "the run holds no ruling to link: log the user's ruling with `haydn log --kind ruling --quote-last-user-turn` first",
             ));
         };
         Some(latest.at_ms)

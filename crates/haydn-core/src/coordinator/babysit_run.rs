@@ -337,10 +337,10 @@ pub(super) fn report_text(run: &Run) -> String {
                     .trim_matches('"'),
                 reply.evidence,
                 match draft.state() {
-                    DraftState::Drafted => "drafted, waiting for the user's approval",
-                    DraftState::Approved => "approved by the user, not yet published",
-                    DraftState::Rejected => "rejected by the user; edit it and draft it again",
-                    DraftState::Published => "approved by the user and published",
+                    DraftState::Drafted => "drafted, not yet approved",
+                    DraftState::Approved => "approved, not yet published",
+                    DraftState::Rejected => "rejected; edit it and draft it again",
+                    DraftState::Published => "approved and published",
                 }
             );
         }
@@ -710,8 +710,8 @@ pub fn claim_attempt(
         (true, _, Some(_)) => format!(
             "reproduced: the criterion is red. Fix it at the cause until `haydn check {verifier}` passes, push, then draft a reply that cites the pushed commit"
         ),
-        (true, _, None) => "reproduced, but no criterion could be recorded (see criterion_refused): ask the user to attest it or declare the verifier; do not dispute it".to_owned(),
-        (false, Some(_), _) => "not reproduced, but this thread is sensitive: the agent never disproves it alone; ask the user".to_owned(),
+        (true, _, None) => "reproduced, but no criterion could be recorded (see criterion_refused): attest it yourself with `criterion attest` or declare the verifier; do not dispute it".to_owned(),
+        (false, Some(_), _) => "not reproduced, but this thread is sensitive: the agent never disproves it alone; leave it open and name it in your report".to_owned(),
         (false, None, _) => format!(
             "not reproduced: a reply that disputes the thread cites `receipt:{attempt}` or a `path:line` on the head"
         ),

@@ -75,6 +75,12 @@ pub enum Change {
     Waiver(String),
     DroppedCriterion(String),
     EgressPastFindings(String),
+    /// A change to a gate's own inputs that was accepted: `relaxed` lowers a
+    /// key, `bypass`, `pattern` and `quarantine` skip or suppress a check.
+    GateChange {
+        kind: String,
+        subject: String,
+    },
     AddedCriterion(String),
     AddedVerifier(String),
     AddedProperty {
@@ -105,6 +111,10 @@ pub fn classify(change: &Change) -> Option<Weakening> {
         Change::Waiver(subject) => (Kind::Waiver, subject.clone()),
         Change::DroppedCriterion(subject) => (Kind::DroppedCriterion, subject.clone()),
         Change::EgressPastFindings(subject) => (Kind::EgressPastFindings, subject.clone()),
+        Change::GateChange { kind, subject } if kind == "relaxed" => {
+            (Kind::RelaxedGate, subject.clone())
+        }
+        Change::GateChange { subject, .. } => (Kind::Waiver, subject.clone()),
         Change::AddedCriterion(_)
         | Change::AddedVerifier(_)
         | Change::AddedProperty { .. }
@@ -276,6 +286,20 @@ mod tests {
             (
                 Change::EgressPastFindings("2 findings".into()),
                 "sent past scanner findings `2 findings`: why",
+            ),
+            (
+                Change::GateChange {
+                    kind: "relaxed".into(),
+                    subject: "ci.yml: retries 0 -> 3".into(),
+                },
+                "relaxed gate `ci.yml: retries 0 -> 3`: why",
+            ),
+            (
+                Change::GateChange {
+                    kind: "quarantine".into(),
+                    subject: "t.rs: case_a".into(),
+                },
+                "waiver `t.rs: case_a`: why",
             ),
         ];
         for (change, said) in cases {

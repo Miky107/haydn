@@ -295,12 +295,27 @@ fn disclose(
     run_id: &str,
     weakenings: Vec<crate::weakening::Weakening>,
 ) -> Result<()> {
+    record_weakenings(store, clock, run_id, weakenings, "egress_past_findings")
+}
+
+/// Record `weakenings` on the run, so `status`, `deliver` and the report name
+/// them. A run that is not known records nothing.
+pub fn record_weakenings(
+    store: &dyn RunStore,
+    clock: &dyn Clock,
+    run_id: &str,
+    weakenings: Vec<crate::weakening::Weakening>,
+    event: &str,
+) -> Result<()> {
+    if weakenings.is_empty() {
+        return Ok(());
+    }
     let tx = store.begin()?;
     let Some(mut run) = load_run(tx.as_ref(), run_id)? else {
         return Ok(());
     };
     run.weakenings.extend(weakenings);
-    record_run(tx.as_ref(), clock, &mut run, "egress_past_findings")?;
+    record_run(tx.as_ref(), clock, &mut run, event)?;
     tx.commit()
 }
 

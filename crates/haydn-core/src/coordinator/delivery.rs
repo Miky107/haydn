@@ -554,7 +554,7 @@ fn acceptance(
             isolation: None,
         });
     }
-    // A weakened gate holds delivery until the user confirms the change (ADR 0093).
+    // A gate change holds delivery until it is recorded with its reason (ADR 0093).
     match crate::gate_integrity::holds(
         repository,
         &run.baseline,

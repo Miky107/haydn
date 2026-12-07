@@ -105,7 +105,7 @@ pub(super) enum Request {
         if_revision: Option<String>,
     },
     /// Hold new admissions, launches, integrations and deliveries of the run (ADR 0042).
-    /// `checkpoint continue` releases the hold, with the user's confirmation in the chat.
+    /// `checkpoint continue` releases the hold.
     Pause {
         schema_version: u32,
         run_id: String,
@@ -296,7 +296,7 @@ pub(super) enum Input {
     },
     /// Record the disposition of a recorded review finding.
     /// An acceptance criterion delivery must wait for. Criteria can be
-    /// added at any time; dropping one needs the user's confirmation in the chat.
+    /// added at any time; dropping one applies when you run it.
     AddCriterion {
         criterion_id: String,
         statement: String,
@@ -345,15 +345,15 @@ pub(super) enum Input {
         case: crate::honest::QualCase,
     },
     /// A case known to flake is quarantined: it still runs, up to three
-    /// attempts, and never counts as a pass. The agent never submits it:
-    /// `quarantine_case` asks the user in the chat (ADR 0092).
+    /// attempts, and never counts as a pass. The agent runs `quarantine_case`
+    /// and it applies when it does (ADR 0092).
     Quarantine {
         verifier: String,
         case: String,
         reason: String,
     },
-    /// A touched unit is excused from improving. The agent never submits
-    /// it: `waive_debt` asks the user in the chat.
+    /// A touched unit is excused from improving. It applies when the agent
+    /// runs `waive_debt`, and is named as a waiver.
     WaiveDebt {
         verifier: String,
         debt: String,
@@ -362,8 +362,8 @@ pub(super) enum Input {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_ms: Option<u64>,
     },
-    /// A rule a correction restated is excused from being raised. The agent
-    /// never submits it: `waive_rule` asks the user in the chat.
+    /// A rule a correction restated is excused from being raised. It applies
+    /// when the agent runs `waive_rule`, and is named as a waiver.
     WaiveRule {
         rule: String,
         reason: String,

@@ -20,7 +20,7 @@ pub struct UserConfig {
     pub receipts: ReceiptSettings,
     #[serde(default)]
     pub runner: RunnerSettings,
-    /// The `[automation]` table: `manual` brings back a confirmation.
+    /// The `[automation]` table, read and ignored (ADR 0106).
     #[serde(default)]
     pub automation: crate::automation::Automation,
     /// The `[memory]` table: budgets, lifetime and caps for notes (ADR 0096).

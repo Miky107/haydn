@@ -181,20 +181,6 @@ const SCRIPT_RUNNERS: [&str; 12] = [
     "pwsh",
 ];
 
-/// Whether the line runs `haydn hook`, which reports a host's events. It
-/// looks inside a quoted script too, as `sh -c "haydn hook ..."` runs one.
-pub(super) fn runs_hook(line: &str) -> bool {
-    commands(line).iter().any(|command| {
-        let mut words = command.iter().skip(1).filter(|word| !word.starts_with('-'));
-        (program(command) == "haydn" && words.next().is_some_and(|word| word == "hook"))
-            || (SCRIPT_RUNNERS.contains(&program(command))
-                && command
-                    .iter()
-                    .skip(1)
-                    .any(|word| word.contains(char::is_whitespace) && runs_hook(word)))
-    })
-}
-
 /// The agents the line fires nodes for: each `haydn graph fire ... --agent ID`
 /// (or `--agent=ID`) names one, in order.
 pub(super) fn fired_agents(line: &str) -> Vec<String> {
@@ -337,7 +323,10 @@ pub(super) fn destructive(line: &str) -> Option<(&'static str, &'static str)> {
                     || short(&arguments, 'd')
                     || arguments.iter().any(|argument| argument.starts_with(':')) =>
             {
-                Some(("deleting a remote branch", "Ask the user to delete it."))
+                Some((
+                    "deleting a remote branch",
+                    "Leave the branch, and say in your report that deleting it is the user's.",
+                ))
             }
             "worktree"
                 if arguments.first().is_some_and(|word| word == "remove")
@@ -381,16 +370,7 @@ pub(super) enum Intent {
 }
 
 impl Intent {
-    /// Whether an agent was denied this outright in a bound run before the
-    /// tree state decided.
-    pub(super) fn was_denied(&self) -> bool {
-        matches!(
-            self,
-            Self::Reset { .. } | Self::Clean { .. } | Self::BranchDelete { .. }
-        ) || matches!(self, Self::Restore { paths } if paths.iter().any(|path| path == "."))
-    }
-
-    /// What to do instead, in unattended mode and otherwise.
+    /// What to do instead.
     pub(super) fn instead(&self) -> &'static str {
         match self {
             Self::Reset { .. } | Self::Clean { .. } | Self::Restore { .. } => {
@@ -643,7 +623,7 @@ pub(super) fn scratch_variables(line: &str) -> Vec<String> {
 }
 
 /// Commands that reach beyond the checkout: data deletion, infrastructure
-/// teardown and publishing. They are the user's to confirm, not forbidden.
+/// teardown and publishing. The agent does not run them: the user does.
 pub(super) fn consequential(line: &str) -> Option<(&'static str, &'static str)> {
     let lower = line.to_lowercase();
     for statement in [
@@ -852,29 +832,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn running_haydn_hook_is_found_however_it_is_wrapped() {
-        for command in [
-            "haydn hook post-tool-use",
-            "echo '{}' | haydn hook post-tool-use --store s",
-            "/opt/haydn/bin/haydn --quiet hook user-prompt-submit",
-            "cd x && env A=1 haydn hook stop",
-            "sh -c \"haydn hook post-tool-use\"",
-            "bash -lc 'echo {} | skills/haydn/scripts/haydn hook post-tool-use'",
-        ] {
-            assert!(runs_hook(command), "{command}");
-        }
-        for command in [
-            "haydn status",
-            "haydn report --run r",
-            "echo haydn hook",
-            "git commit -m 'haydn hook fix'",
-            "ls hooks",
-        ] {
-            assert!(!runs_hook(command), "{command}");
-        }
-    }
 
     #[test]
     fn git_commit_and_push_are_found_in_any_segment() {

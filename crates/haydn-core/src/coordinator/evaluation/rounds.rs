@@ -605,7 +605,7 @@ pub(super) fn admit(
             tier(round + 1)
         ),
         Next::Escalate { findings } => format!(
-            "Stop the loop and ask the user: {} still block after {} fix attempt(s). Give them the findings, the attempts and the trees. {}",
+            "Stop the loop: {} still block after {} fix attempt(s). Say in your report which findings block, the attempts and the trees. {}",
             findings.join(", "),
             round - 1,
             tier(round + 1)
@@ -745,24 +745,12 @@ pub(in crate::coordinator) fn hint(run: &Run, requirement: &str, reason: &str) -
             "{id} lost severity; record why with `haydn log --kind decision \"{id}: ...\" --because REASON`, or restore it"
         ),
         "cannot_verify_unresolved" => format!(
-            "resolve {id}: `haydn log --kind decision \"{id} verified by CHECK\"` after a passing check, `\"{id} out of scope\"` with a reason, or accept it yourself with `haydn dispose-finding`, which the user confirms in the chat"
+            "resolve {id}: `haydn log --kind decision \"{id} verified by CHECK\"` after a passing check, `\"{id} out of scope\"` with a reason, or accept it yourself with `haydn dispose-finding`"
         ),
         "reviewer_unqualified" => "the reviewer missed the seeded defect, so its empty review is not approval; get findings from a qualified reviewer".to_owned(),
         "reviewer_never_qualified" => qualify_command(run),
         _ => String::new(),
     }
-}
-
-/// A cannot-verify item of the run's latest candidate awaits a resolution,
-/// which the user may give by answering a question that names it.
-pub(in crate::coordinator) fn cannot_verify_open(records: &dyn Records, run: &Run) -> Result<bool> {
-    let reviewed = reviews(run, run.evaluations.len());
-    let Some(latest) = reviewed.last() else {
-        return Ok(false);
-    };
-    Ok(blockers(records, run, &latest.evaluation.subject)?
-        .iter()
-        .any(|(requirement, _)| requirement.starts_with("cannot_verify:")))
 }
 
 /// Who reviewed last, as a qualification is keyed.

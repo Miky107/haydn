@@ -267,7 +267,7 @@ pub enum ProblemKind {
     /// The anchor is in more than one step.
     Ambiguous,
     /// The change replaces a step a delivery gate of the run's kind rests
-    /// on; adopting that needs the user's confirmation in the chat.
+    /// on; adopting that applies when you run it.
     Refused,
 }
 
@@ -1049,7 +1049,7 @@ pub fn compose_in(
                                  steps but only the operator adopts replacing it, by listing {} \
                                  under [playbooks] adopted in the policy of the project's home \
                                  (`haydn home`), which `haydn revise-policy --adopt-home` \
-                                 records once the user confirms it in the chat",
+                                 records",
                                 kind.map_or("work-kind", WorkKind::as_str),
                                 record.change_digest.as_deref().unwrap_or_default()
                             ),

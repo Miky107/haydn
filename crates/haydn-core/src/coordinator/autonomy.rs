@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::chat_approval::ChatState;
 use super::observe::Observer;
 use super::ports::{ArtifactStore, RunnerOptions, SessionRecord};
 use super::status::{Actor, NextAction, next_action};
@@ -56,67 +55,13 @@ pub(super) fn describe(next: &NextAction) -> String {
 }
 
 /// What the run waits on the user for, from its records.
-fn waiting(
-    records: &dyn Records,
-    run: &Run,
-    next: &NextAction,
-    now: u64,
-    conflicts: &[String],
-) -> Result<Vec<Waiting>> {
+fn waiting(run: &Run, next: &NextAction, conflicts: &[String]) -> Vec<Waiting> {
     let mut found = Vec::new();
     let mut add = |kind, what: String| found.push(Waiting { kind, what });
-    for request in records.chat_approvals()? {
-        if request.state == ChatState::Pending
-            && request.live(now)
-            && request.run_id.as_deref().is_none_or(|id| id == run.id)
-        {
-            let kind = if request.word == "waive" {
-                WaitingKind::Waiver
-            } else {
-                WaitingKind::Approval
-            };
-            add(kind, format!("{}: {}", request.id, request.headline()));
-        }
-    }
-    for draft in &run.external_drafts {
-        if draft.state() == super::external::DraftState::Drafted {
-            add(
-                WaitingKind::Draft,
-                format!("{} for {}", draft.draft_id, draft.target_ref),
-            );
-        }
-    }
-    match next {
-        NextAction::AwaitApproval { attempt_id, .. } => {
-            add(WaitingKind::Approval, format!("attempt {attempt_id}"));
-        }
-        NextAction::AttestCriteria { criterion_ids, .. } => {
-            add(
-                WaitingKind::Approval,
-                format!("attest {}", criterion_ids.join(", ")),
-            );
-        }
-        NextAction::CheckpointHeld { hold_ids, .. }
-        | NextAction::Paused { hold_ids, .. }
-        | NextAction::IntegrationHeld { hold_ids, .. } => {
-            add(WaitingKind::Hold, hold_ids.join(", "));
-        }
-        NextAction::BudgetHeld { budget_ids, .. } => {
-            add(
-                WaitingKind::Hold,
-                format!("budget {}", budget_ids.join(", ")),
-            );
-        }
-        NextAction::RevisionHeld { decision_id, .. } => {
-            add(
-                WaitingKind::Hold,
-                format!(
-                    "task decision {}",
-                    decision_id.as_deref().unwrap_or("pending")
-                ),
-            );
-        }
-        _ => {}
+    // The agent runs every command a hold names; a pause the user asked for
+    // is the one hold it leaves alone.
+    if let NextAction::Paused { hold_ids, .. } = next {
+        add(WaitingKind::Hold, hold_ids.join(", "));
     }
     for unmet in super::unmet::unmet(run)
         .into_iter()
@@ -124,8 +69,6 @@ fn waiting(
     {
         if unmet.requirement == "external_approvals" {
             add(WaitingKind::Merge, unmet.requirement);
-        } else if unmet.requirement.starts_with("finding:") {
-            add(WaitingKind::Waiver, unmet.requirement);
         }
     }
     if !conflicts.is_empty() {
@@ -139,7 +82,7 @@ fn waiting(
                 .join(", "),
         );
     }
-    Ok(found)
+    found
 }
 
 /// The step the run takes next: the ready nodes of its graph when it has
@@ -321,7 +264,7 @@ pub(super) fn facts(
             observer.store_path,
         )?;
         let conflicts = (observer.conflicts)(cwd);
-        found.waiting = waiting(records, run, &next, observer.clock.now_ms(), &conflicts)?;
+        found.waiting = waiting(run, &next, &conflicts);
         found.next = Some(next_step(&next, ready));
     }
     Ok(found)

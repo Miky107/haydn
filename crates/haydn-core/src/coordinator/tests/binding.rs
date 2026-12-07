@@ -347,7 +347,6 @@ fn event_at(
         call: None,
         working_tree,
         shipped_skills: &|| None,
-        answers: false,
         agent: None,
         model: None,
         runner: &Options,

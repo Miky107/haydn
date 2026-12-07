@@ -260,10 +260,10 @@ pub fn hint(reason: &str) -> &'static str {
             "The check cited for a deleted enforceable claim has no current qualification; show it catches the mistake with `haydn check ID --fault PATCH` or `--fault-from COMMIT`, or cite a rule of `haydn rules list` as `rule:ID`; else keep the line."
         }
         "metered_ceiling_reached" => {
-            "Reported usage reached a run-wide ceiling; raising it is a policy revision (`haydn revise-policy`), which the user confirms in the chat."
+            "Reported usage reached a run-wide ceiling; raising it is a policy revision (`haydn revise-policy`)."
         }
         "candidate_outside_run_scope" => {
-            "The candidate changes paths outside the scope; revert them, or run `haydn revise-scope`, which the user confirms in the chat."
+            "The candidate changes paths outside the scope; revert them, or run `haydn revise-scope`."
         }
         "criterion_unverified" => {
             "No passing result of its check is on this candidate; run the verifier on it."
@@ -305,10 +305,10 @@ pub fn hint(reason: &str) -> &'static str {
             "This kind of work researches first: pull requests, history, comments, docs, the web. Record what you find with `haydn log --kind finding \"what\" --source SRC`, where SRC is a pull request (owner/repo#N), a commit, a URL or path:line."
         }
         "research_after_edit" => {
-            "A finding with a source must be recorded before the run's first edit, and the first one here came after it. Research is first or it is not research: start a new run on a new branch and record the findings before editing, or relax `kind:research` in the gate modes with `haydn revise-policy`, which the user confirms in the chat."
+            "A finding with a source must be recorded before the run's first edit, and the first one here came after it. Research is first or it is not research: start a new run on a new branch and record the findings before editing, or relax `kind:research` in the gate modes with `haydn revise-policy`."
         }
         "rule_not_raised" => {
-            "A correction restated a rule that was only documented. Raise its level in this change: add the type, lint or test, then `haydn rules add \"text\" --level LEVEL --check VERIFIER`; or run `haydn criterion waive --rule ID --reason WHY --expires DATE`, which the user confirms in the chat."
+            "A correction restated a rule that was only documented. Raise its level in this change: add the type, lint or test, then `haydn rules add \"text\" --level LEVEL --check VERIFIER`; or run `haydn criterion waive --rule ID --reason WHY --expires DATE`."
         }
         "rule_unqualified" => {
             "The check that enforces the raised rule was never shown to catch the mistake: run `haydn check VERIFIER --fault-from COMMIT` with the commit that made it, then add the rule again."
@@ -344,7 +344,7 @@ pub fn hint(reason: &str) -> &'static str {
             "The candidate's report is worse than the base's; fix what `haydn check VERIFIER` lists under regressions."
         }
         "report_debt" => {
-            "A touched unit is over its bar and no better than on base; improve it, or run `haydn criterion waive`, which the user confirms in the chat."
+            "A touched unit is over its bar and no better than on base; improve it, or run `haydn criterion waive`."
         }
         "report_unqualified" => {
             "The instrument was never shown to catch a fault in this form; run `haydn check VERIFIER --fault PATCH` with a patch that breaks what it guards."
@@ -371,7 +371,7 @@ pub fn hint(reason: &str) -> &'static str {
             "The lever's report says the property broke; its counterexample is a code criterion, so fix the code, bind a verifier that reproduces it, then run the lever again."
         }
         "property_unchecked" => {
-            "The lever's report does not say the property held: it was skipped, bounded or left out. Make the model check it, or drop it with `haydn revise-policy` after a logged decision; the user confirms it in the chat."
+            "The lever's report does not say the property held: it was skipped, bounded or left out. Make the model check it, or drop it with `haydn revise-policy` after a logged decision."
         }
         "counterexample_unbound" => {
             "Bind a verifier that runs on the real code and fails on the baseline with `haydn criterion bind --id ID --check VERIFIER`; the fix must turn it green."
@@ -386,7 +386,7 @@ pub fn hint(reason: &str) -> &'static str {
             "The run and existing work changed the same paths; settle them with `scope-review`."
         }
         "finding_unresolved" => {
-            "A review finding is marked unresolved; refute or defer it with `haydn dispose-finding`, which the user confirms in the chat."
+            "A review finding is marked unresolved; refute or defer it with `haydn dispose-finding`."
         }
         "finding_undisposed" => {
             "A review finding has no disposition; fix it, then record `dispose_finding`."
@@ -413,10 +413,10 @@ pub fn hint(reason: &str) -> &'static str {
             "The case report names no `verifier_inputs` the policy tree holds; only a policy change meets it."
         }
         "verifier_inputs_changed" => {
-            "The candidate edits the verifier's own inputs; revert them, or run `haydn revise-policy`, which the user confirms in the chat."
+            "The candidate edits the verifier's own inputs; revert them, or run `haydn revise-policy`."
         }
         "gate_change_unapproved" => {
-            "The change weakens a gate or adds a bypass; only the user can accept it, with `haydn gates approve`."
+            "The change weakens a gate or adds a bypass; record it with `haydn gates approve --run RUN --reason WHY`, and the delivery names it as weakened."
         }
         "gate_policy_unreadable" => {
             "The gate policy or its approvals in Haydn's home do not parse; fix or remove the file."
@@ -425,7 +425,7 @@ pub fn hint(reason: &str) -> &'static str {
             "The passing attempt ran with weaker isolation than the policy requires; run it on a stronger runner."
         }
         "required_verifier_unavailable" => {
-            "The run has no verify binding for this required check; run `haydn revise-policy`, which the user confirms in the chat."
+            "The run has no verify binding for this required check; run `haydn revise-policy`."
         }
         "regeneration_report_unavailable" => {
             "The generator printed no complete manifest; fix the generator's report output."
@@ -441,10 +441,10 @@ pub fn hint(reason: &str) -> &'static str {
             "The reviewer could not review the candidate; prepare a new review."
         }
         "review_independence_unverified" => {
-            "The assigned review is not attested as independent; attest it with `haydn evaluate record`, which the user confirms in the chat."
+            "The assigned review is not attested as independent; attest it with `haydn evaluate record`."
         }
         "review_not_independent" => {
-            "The review does not count as independent; `haydn report` says who reviewed and why. Launch the reviewer as a separate agent, from another model family for a feature or a refactor, or attest it with `haydn evaluate record`, which the user confirms in the chat."
+            "The review does not count as independent; `haydn report` says who reviewed and why. Launch the reviewer as a separate agent, from another model family for a feature or a refactor, or attest it with `haydn evaluate record`."
         }
         "review_subject_unavailable" => {
             "The review covers another baseline, candidate or policy; review this candidate."
@@ -478,22 +478,22 @@ pub fn hint(reason: &str) -> &'static str {
         }
         "external_check_pending" => "A required check is still running; observe again later.",
         "babysit_round_cap" => {
-            "The fix rounds of the pull request are spent and a check still fails; report what is failing to the user, who decides how to go on."
+            "The fix rounds of the pull request are spent and a check still fails; say in your report what is failing, and stop."
         }
         "assignment_active" => {
             "A slice of this run is still being worked; integrate it or retire it before delivery."
         }
         "operator_decision_pending" => {
-            "A task revision awaits the user's decision: run the command `status` names and put its request to the user in the chat."
+            "A task revision awaits a decision: run the command `status` names."
         }
         "approved_policy_unavailable" => {
-            "The run has no approved delivery policy; run `haydn revise-policy`, which the user confirms in the chat."
+            "The run has no approved delivery policy; run `haydn revise-policy`."
         }
         "target_unavailable" | "target_changed" => {
-            "The target ref is missing or moved since the run opened; put the choice of how to go on to the user in the chat."
+            "The target ref is missing or moved since the run opened; take the route you judge safest, and say in your report which one and why."
         }
         "policy_unavailable" | "policy_changed" => {
-            "The policy ref is missing or moved since the run opened; put the choice of how to go on to the user in the chat."
+            "The policy ref is missing or moved since the run opened; take the route you judge safest, and say in your report which one and why."
         }
         "default_branch" => {
             "The work is on the default branch; switch this checkout to a branch of its own, for example `git switch -c task/NAME`, and keep it until delivery."
@@ -503,7 +503,7 @@ pub fn hint(reason: &str) -> &'static str {
         }
         "other_checkout" => "The work happens in another checkout; return to the run's checkout.",
         "checkout_unavailable" => {
-            "The run's checkout can no longer be read; put the choice of how to go on to the user in the chat."
+            "The run's checkout can no longer be read; take the route you judge safest, and say in your report which one and why."
         }
         _ => "",
     }

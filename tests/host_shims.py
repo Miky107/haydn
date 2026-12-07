@@ -177,14 +177,14 @@ class OmpShimTests(unittest.TestCase):
                          [f"hook user-prompt-submit --store {STORE}"] * 3)
         first, second, third = payloads(seen["calls"])
         self.assertEqual(first, {"cwd": "/work", "hook_event_name": "UserPromptSubmit",
-                                 "session_id": "s11", "prompt": "approve ap-1a2b3c4d"})
+                                 "session_id": "s11", "prompt": "keep going"})
         # Not the rpc input or the subagent's: only the user's own turns.
-        self.assertEqual([second["prompt"], third["prompt"]], ["please continue", "x" * 300 + " ap-1a2b3c4d"])
+        self.assertEqual([second["prompt"], third["prompt"]], ["please continue", "x" * 300])
         self.assertEqual(len(seen["sent"]), 3)
 
-    def test_a_session_start_says_the_host_reports_answers(self):
+    def test_a_session_start_names_no_answers_flag(self):
         [call] = self.seen["session start advises"]["first"]["calls"]
-        self.assertEqual(call["argv"], f"hook session-start --store {STORE} --answers")
+        self.assertEqual(call["argv"], f"hook session-start --store {STORE}")
 
     def test_a_stop_says_it_reports_skill_loads_and_passes_the_last_reply(self):
         [call] = self.seen["a stop carries the reply"]["calls"]
@@ -286,30 +286,18 @@ class OpencodeShimTests(unittest.TestCase):
         self.assertEqual(seen["child"], [])
         self.assertEqual(self.seen["disposed"]["calls"], [])
 
-    def test_the_1x_generation_reports_every_text_the_user_typed_and_says_it_reports_answers(self):
+    def test_the_1x_generation_reports_every_text_the_user_typed(self):
         seen = self.seen["v1 the user types"]
         # Not the synthetic text or the blank one; every other text, long or not.
         self.assertEqual([call["argv"] for call in seen["calls"]], [f"hook user-prompt-submit --store {STORE}"] * 4)
         self.assertEqual([call["payload"]["prompt"] for call in seen["calls"]],
-                         ["approve ap-1a2b3c4d", "please continue", "x" * 300 + " ap-1a2b3c4d", "deny ap-1a2b3c4d"])
+                         ["keep going", "please continue", "x" * 300, "stop there"])
         self.assertEqual(len(seen["said"]), 4)
         [start] = self.seen["v1 session created"]["first"]["calls"]
-        self.assertEqual(start["argv"], f"hook session-start --store {STORE} --answers")
-        # The second generation has no such hook yet, so it never says it does.
-        [second] = self.seen["first prompt starts a session"]["first"]["calls"]
-        self.assertEqual(second["argv"], f"hook session-start --store {STORE}")
+        self.assertEqual(start["argv"], f"hook session-start --store {STORE}")
 
-    def test_an_answered_question_is_recorded_as_an_ask_user_question_answer(self):
-        seen = self.seen["v1 questions answered"]
-        # Once per request; never an unknown request or a child session's.
-        [call] = seen["calls"]
-        self.assertEqual(call["argv"], f"hook post-tool-use --store {STORE}")
-        self.assertEqual(call["payload"], {
-            "cwd": "/work", "hook_event_name": "PostToolUse", "session_id": "ses_v8",
-            "tool_name": "AskUserQuestion", "tool_use_id": "q1",
-            "tool_input": {"questions": [{"question": "Which color?"}, {"question": "Which size?"}]},
-            "tool_response": {"answers": {"Which color?": ["Blue"], "Which size?": ["S", "M"]}}})
-        self.assertEqual(len(seen["said"]), 1)
+    def test_an_answered_question_reaches_no_hook(self):
+        self.assertNotIn("v1 questions answered", self.seen)
 
     def test_the_1x_generation_runs_the_same_hooks(self):
         seen = self.seen["v1 tool call denied"]

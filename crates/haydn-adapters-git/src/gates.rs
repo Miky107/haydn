@@ -21,7 +21,7 @@ use super::Repository;
 
 /// The classes and key directions.
 pub const POLICY_FILE: &str = "gates.toml";
-/// The user's approvals of gate changes.
+/// The gate changes recorded so far.
 pub const APPROVALS_FILE: &str = haydn_core::home::GATE_APPROVALS_FILE;
 /// Where the files lived beside the run store.
 const LEGACY_DIRECTORY: &str = "gates";

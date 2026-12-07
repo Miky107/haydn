@@ -225,8 +225,8 @@ pub(super) struct Quarantined {
 
 /// The gate changes the case model reports (ADR 0093 §4): a case that passed
 /// on the base tree and is skipped or gone on `subject`. It reads the run's
-/// reports, so it holds for any report format. A quarantine is an operator
-/// command, which is already the user's confirmation.
+/// reports, so it holds for any report format. A quarantine applies when the
+/// agent runs it, and the run names it as a waiver.
 pub(super) fn case_effects(run: &Run, subject: &str) -> Vec<crate::gate_integrity::Effect> {
     use crate::gate_integrity::Effect;
     use crate::reports::cases::Outcome;

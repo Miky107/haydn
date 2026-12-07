@@ -23,8 +23,7 @@ type Answer = { verdict: Verdict | undefined; expires: number };
 const shared = ((globalThis as Record<symbol, unknown>)[Symbol.for("haydn.opencode")] ??= {
   answers: new Map<string, Answer>(),
   held: new Set<string>(),
-  questions: new Map<string, string[]>(),
-}) as { answers: Map<string, Answer>; held: Set<string>; questions: Map<string, string[]> };
+}) as { answers: Map<string, Answer>; held: Set<string> };
 
 function once(key: string | undefined, work: () => Verdict | undefined, window = Infinity) {
   if (!key) return { verdict: work(), fresh: true };
@@ -37,10 +36,10 @@ function once(key: string | undefined, work: () => Verdict | undefined, window =
   return { verdict, fresh: true };
 }
 
-function decide(event: "stop" | "pre-tool-use" | "post-tool-use" | "user-prompt-submit" | "session-start", payload: Record<string, unknown>, answers = false): Verdict | undefined {
+function decide(event: "stop" | "pre-tool-use" | "post-tool-use" | "user-prompt-submit" | "session-start", payload: Record<string, unknown>): Verdict | undefined {
   const store = process.env.HAYDN_RUN_STORE;
   // `--skills`: this host reports skill loads, so a stop can say which skills a reply names unloaded.
-  const argv = ["hook", event, ...(store ? ["--store", store] : []), ...(event === "stop" ? ["--skills"] : []), ...(event === "session-start" && answers ? ["--answers"] : [])];
+  const argv = ["hook", event, ...(store ? ["--store", store] : []), ...(event === "stop" ? ["--skills"] : [])];
   const result = spawnSync(executable, argv, {
     input: JSON.stringify(payload), encoding: "utf8", timeout: 30000, env: { ...process.env, HAYDN_PLUGIN_ROOT: root },
   });
@@ -61,8 +60,6 @@ function decide(event: "stop" | "pre-tool-use" | "post-tool-use" | "user-prompt-
 type Host = {
   session(id: string): Promise<{ main: boolean; directory: string }>;
   say(id: string, text: string, reply: boolean): Promise<unknown>;
-  // This generation reports what the user types, so the last turn can be quoted.
-  answers: boolean;
 };
 
 function behaviour(host: Host) {
@@ -113,11 +110,11 @@ function behaviour(host: Host) {
       if (!main) return;
       const { verdict, fresh } = once(`${source}:${sessionID}`, () => decide("session-start", {
         cwd: directory, hook_event_name: "SessionStart", session_id: sessionID, source,
-      }, host.answers), source === "startup" ? Infinity : 5000);
+      }), source === "startup" ? Infinity : 5000);
       if (fresh && verdict?.context) await host.say(sessionID, verdict.context, false);
     },
-    // What the user typed reaches `haydn hook` as on Claude Code: the last turn
-    // to quote.
+    // What the user typed reaches `haydn hook` as on Claude Code: the last
+    // turn to quote.
     async answer(sessionID: string, text: string) {
       if (!text.trim()) return;
       const { main, directory } = await host.session(sessionID);
@@ -125,27 +122,6 @@ function behaviour(host: Host) {
       const { verdict, fresh } = once(`answer:${sessionID}:${text}`, () => decide("user-prompt-submit", {
         cwd: directory, hook_event_name: "UserPromptSubmit", session_id: sessionID, prompt: text,
       }), 2000);
-      if (fresh && verdict?.context) await host.say(sessionID, verdict.context, false);
-    },
-    // The user's answers to a question the agent asked (`question.asked`, then
-    // `question.replied`), recorded as the ruling an `AskUserQuestion` answer is.
-    async asked(requestID: string, questions: { question?: string }[]) {
-      shared.questions.set(requestID, questions.map((item) => String(item.question ?? "")));
-      if (shared.questions.size > 64) shared.questions.delete(shared.questions.keys().next().value!);
-    },
-    async replied(sessionID: string, requestID: string, replies: string[][]) {
-      const texts = shared.questions.get(requestID);
-      shared.questions.delete(requestID);
-      if (!texts) return;
-      const { main, directory } = await host.session(sessionID);
-      if (!main) return;
-      const answers: Record<string, string[]> = {};
-      texts.forEach((text, index) => { if (text && replies[index]) answers[text] = replies[index]; });
-      if (Object.keys(answers).length === 0) return;
-      const { verdict, fresh } = once(`question:${requestID}`, () => decide("post-tool-use", {
-        cwd: directory, hook_event_name: "PostToolUse", session_id: sessionID, tool_name: "AskUserQuestion", tool_use_id: requestID,
-        tool_input: { questions: texts.map((question) => ({ question })) }, tool_response: { answers },
-      }));
       if (fresh && verdict?.context) await host.say(sessionID, verdict.context, false);
     },
     // A main session going idle; a hold sends the reason back as the next turn.
@@ -180,7 +156,6 @@ async function setup(context: any) {
       return info;
     },
     say: (id, text) => context.session.synthetic({ sessionID: id, text, metadata: { source: "haydn" } }).catch(() => undefined),
-    answers: false,
   });
   await context.tool.hook("execute.before", async (call: any) => {
     const reason = await behave.guard(call.sessionID, call.tool, call.id, call.input ?? {});
@@ -200,8 +175,6 @@ async function setup(context: any) {
   (async () => {
     for await (const event of context.event.subscribe({ signal: stream.signal })) {
       if (event.type === "session.compaction.ended") await behave.start(event.data.sessionID, "compact");
-      else if (event.type === "question.asked") await behave.asked(event.data.id, event.data.questions ?? []);
-      else if (event.type === "question.replied") await behave.replied(event.data.sessionID, event.data.requestID, event.data.answers ?? []);
     }
   })().catch(() => undefined);
   return () => stream.abort();
@@ -215,7 +188,6 @@ async function server({ client, directory }: any) {
       return { main: !record?.parentID, directory };
     },
     say: (id, text, reply) => client.session.prompt({ path: { id }, body: { noReply: !reply, parts: [{ type: "text", text }] } }).catch(() => undefined),
-    answers: true,
   });
   return {
     "chat.message": async (input: any, output: any) => {
@@ -233,8 +205,6 @@ async function server({ client, directory }: any) {
       if (event.type === "session.created") await behave.start(event.properties.info.id, "startup");
       else if (event.type === "session.compacted") await behave.start(event.properties.sessionID, "compact");
       else if (event.type === "session.idle") await behave.stop(event.properties.sessionID);
-      else if (event.type === "question.asked") await behave.asked(event.properties.id, event.properties.questions ?? []);
-      else if (event.type === "question.replied") await behave.replied(event.properties.sessionID, event.properties.requestID, event.properties.answers ?? []);
     },
   };
 }

@@ -24,18 +24,15 @@ use haydn_adapters_system::{
     supervisor::ProcessSupervisor,
     system, trials,
 };
-use haydn_core::automation::{Automation, Mode};
 use haydn_core::coordinator::{
     ports::{
-        Clock, ExecutionBackend, Executor, Ids as _, Operator, ProviderApprovals, RunContext,
+        Clock, ExecutionBackend, Executor, Ids as _, ProviderApprovals, RunContext,
         RunnerOptions as _, TrialRunner,
     },
     respond,
 };
 use serde::Serialize;
 
-mod authority;
-mod confirming;
 mod gates;
 mod memory;
 mod reflect;
@@ -157,8 +154,8 @@ enum Command {
         limit: usize,
     },
     /// Reflect on a run: list what it suggests learning, keep the agent's
-    /// verdicts, and write each accepted proposal to Haydn's home once the
-    /// user approves it. Reads the store only; never a transcript.
+    /// verdicts, and write each accepted proposal to Haydn's home. Reads the
+    /// store only; never a transcript.
     #[command(args_conflicts_with_subcommands = false)]
     Reflect {
         #[command(subcommand)]
@@ -240,7 +237,7 @@ enum Command {
         #[command(subcommand)]
         action: InterrogateAction,
     },
-    /// Confirm and record delivery of an inspected local candidate.
+    /// Record delivery of an inspected local candidate.
     Deliver {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -432,19 +429,14 @@ enum Command {
         /// What git passes to its `pre-push` hook.
         #[arg(trailing_var_arg = true)]
         git_arguments: Vec<String>,
-        /// The host can ask the user to confirm a command; without it a
-        /// command to confirm is denied.
+        /// Accepted and ignored: Haydn asks the user nothing (ADR 0106).
         #[arg(long)]
         ask: bool,
         /// The host reports every skill load to `post-tool-use`, so a stop
         /// can say which skills a reply names without loading them.
         #[arg(long)]
         skills: bool,
-        /// The host reports what the user answers and types, which is the
-        /// capability a host package declares with it. A command that needs
-        /// the user asks in the chat whether or not it is given (ADR 0083),
-        /// and the request waits for the answer a host reports; with it a
-        /// session start also opens the store to record the session's model.
+        /// Accepted and ignored: Haydn reads no answer to a question (ADR 0106).
         #[arg(long)]
         answers: bool,
         /// The host reports every finished file read to `post-tool-use`, so
@@ -629,7 +621,7 @@ enum Command {
         #[command(flatten)]
         runner: RunnerOptions,
     },
-    /// Record an acceptance criterion, or attest or drop one, which the user confirms in the chat.
+    /// Record an acceptance criterion, or attest or drop one.
     Criterion {
         #[command(subcommand)]
         action: CriterionAction,
@@ -663,7 +655,7 @@ enum Command {
         run: Option<String>,
         /// Print the run's timeline instead: what its sessions edited,
         /// loaded and launched, the checks with their results, the
-        /// approvals given in the chat and the journal, in time order.
+        /// approvals recorded and the journal, in time order.
         #[arg(long)]
         trail: bool,
         #[arg(long, value_enum, default_value_t = TrailKind::Tsv, requires = "trail")]
@@ -751,7 +743,7 @@ enum Command {
     /// check on each: a mutant it passes names logic no case covers. The
     /// candidate is checked again last.
     Mutants(MutantArguments),
-    /// Quarantine a case known to flake, which the user confirms in the chat. It still
+    /// Quarantine a case known to flake. It still
     /// runs, up to three attempts, and never counts as a pass.
     Quarantine {
         #[arg(long)]
@@ -807,13 +799,13 @@ enum Command {
         #[arg(long)]
         run: String,
     },
-    /// Save settings in the user's own config, which the user confirms in the chat.
+    /// Save settings in the user's own config.
     Setup {
         #[command(subcommand)]
         action: SetupAction,
     },
     /// Pause a run before its next admission, launch or delivery. Continue it with
-    /// `checkpoint continue --hold <pause id>`, which the user confirms in the chat.
+    /// `checkpoint continue --hold <pause id>`.
     Pause {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -871,7 +863,8 @@ enum Command {
         #[command(subcommand)]
         action: CheckpointAction,
     },
-    /// Confirm and record a change to the selected run's repository paths.
+    /// Record a change to the selected run's repository paths; one that widens
+    /// the scope is named in the report.
     ReviseScope {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -888,7 +881,8 @@ enum Command {
         #[arg(long)]
         reason: String,
     },
-    /// Confirm and record the policy tree a run uses from now on; work the
+    /// Record the policy tree a run uses from now on; a change that weakens a
+    /// check is named in `status` and `deliver`. Work the
     /// new policy no longer binds is retired or reconciled.
     RevisePolicy {
         #[arg(long)]
@@ -903,8 +897,8 @@ enum Command {
         /// its last commit records it; `REF::home=COMMIT` names another commit.
         #[arg(long)]
         policy_ref: String,
-        /// Adopt the policy files the home has now: after your confirmation they
-        /// are recorded as a new commit of the home, and the run moves to it.
+        /// Adopt the policy files the home has now: they are recorded as a new
+        /// commit of the home, and the run moves to it.
         #[arg(long)]
         adopt_home: bool,
         /// The project whose home `--adopt-home` records.
@@ -913,8 +907,9 @@ enum Command {
         #[arg(long)]
         reason: String,
     },
-    /// Confirm and record a new requested outcome and acceptance criteria;
-    /// work reserved under the earlier task waits on an operator decision.
+    /// Record a new requested outcome and acceptance criteria; a criterion
+    /// removed is named in `status` and `deliver`. Work reserved under the
+    /// earlier task waits on a decision.
     ReviseTask {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -932,7 +927,7 @@ enum Command {
         #[arg(long)]
         reason: String,
     },
-    /// Confirm one numbered option of the decision presentation with this digest.
+    /// Take one numbered option of the decision presentation with this digest.
     Decide {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -947,7 +942,7 @@ enum Command {
         #[arg(long)]
         request_id: String,
     },
-    /// Confirm and record that a review finding is refuted or deferred.
+    /// Record that a review finding is refuted or deferred.
     DisposeFinding {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -1158,7 +1153,7 @@ enum RunsAction {
         subject: Option<String>,
     },
     /// Cancel this repository's runs that are idle and either still at an early
-    /// state or have lost their branch. The user confirms in the chat; nothing is deleted.
+    /// state or have lost their branch. Nothing is deleted.
     Prune {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -1173,7 +1168,7 @@ enum RunsAction {
 
 #[derive(Subcommand)]
 enum RunAction {
-    /// Confirm, clean up owned containers, retain outputs and archive one settled run.
+    /// Clean up owned containers, retain outputs and archive one settled run.
     Archive {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -1334,8 +1329,8 @@ enum TextAction {
         #[arg(long, default_value = "HEAD")]
         policy_ref: String,
     },
-    /// Ask the user to declare which globs are the project's agent-facing
-    /// text. Without `--glob`, show what is declared and ask for nothing.
+    /// Declare which globs are the project's agent-facing text. Without
+    /// `--glob`, show what is declared.
     Propose {
         /// A repository-relative glob; repeat for several.
         #[arg(long = "glob", value_name = "GLOB")]
@@ -1422,7 +1417,7 @@ enum TextClass {
 
 #[derive(Subcommand)]
 enum PublishAction {
-    /// Record, once the user confirms in the chat, that the agent may push the run's
+    /// Record that the agent may push the run's
     /// branch to origin and open or edit its draft pull request.
     Admit {
         #[arg(long)]
@@ -2080,7 +2075,7 @@ enum NotesAction {
         /// The project this memory was imported from; it cannot be verified here and is served as data.
         #[arg(long)]
         imported_from: Option<String>,
-        /// Go over the project's budget; the user confirms in the chat.
+        /// Go over the project's budget; the note is recorded as over budget.
         #[arg(long)]
         over_budget: bool,
         /// The run store a correction is recorded in, for the detectors.
@@ -2178,17 +2173,16 @@ enum ExternalAction {
         #[arg(long, requires = "thread")]
         change: Option<String>,
     },
-    /// Show every drafted reply of the run in one confirmation and record a
-    /// verdict on each: approved, or rejected and kept as a draft to edit.
-    /// The user answers in the chat, as one multiple choice with an option
-    /// per reply. Each verdict is recorded alone, against its own text.
+    /// Record a verdict on every drafted reply of the run: approved, or
+    /// rejected and kept as a draft to edit. Each verdict is recorded alone,
+    /// against its own text.
     ApproveGroup {
         #[arg(long)]
         store: Option<PathBuf>,
         #[arg(long)]
         run: String,
     },
-    /// Approve a draft's exact body, which the user confirms in the chat.
+    /// Approve a draft's exact body.
     Approve {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -2198,7 +2192,7 @@ enum ExternalAction {
         draft: String,
         #[arg(long)]
         request_id: String,
-        /// The body digest the user approves.
+        /// The body digest recorded as approved.
         #[arg(long)]
         digest: String,
     },
@@ -2266,7 +2260,7 @@ enum TransferAction {
         #[arg(long)]
         store: Option<PathBuf>,
     },
-    /// Confirm, seal and record the handoff of one run to another store.
+    /// Seal and record the handoff of one run to another store.
     Export {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -2279,7 +2273,7 @@ enum TransferAction {
         #[arg(long)]
         to: PathBuf,
     },
-    /// Confirm and admit a bundle addressed to this store.
+    /// Admit a bundle addressed to this store.
     Import {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -2392,7 +2386,7 @@ impl From<TrailKind> for coordinator::TrailFormat {
 
 #[derive(Subcommand)]
 enum EvaluationAction {
-    /// Release a pinned review packet after the user confirms in the chat.
+    /// Release a pinned review packet.
     Prepare {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -2474,8 +2468,8 @@ struct ReturnAttestation {
     /// the file.
     #[arg(long)]
     file: Option<PathBuf>,
-    /// Opaque identifier of the session that wrote the return. The user
-    /// confirms the attestation in the chat.
+    /// Opaque identifier of the session that wrote the return, recorded with
+    /// the attestation.
     #[arg(long, requires_all = ["reviewer_evidence", "file"])]
     reviewer_session: Option<String>,
     /// Opaque evidence locator for that session, recorded as given.
@@ -2664,19 +2658,6 @@ impl coordinator::ports::RunnerOptions for LocalRunnerOptions {
         ProcessRunnerOptions
             .arguments(identity)
             .or_else(|| OciRunnerOptions.arguments(identity))
-    }
-
-    fn automation(&self, repository: &Path) -> Automation {
-        // A config that cannot be read allows nothing.
-        let Ok(config) = config::load_default() else {
-            return Automation::MANUAL;
-        };
-        let mut automation = config.automation;
-        let configured = config.runner.choose(repository).container.is_some();
-        if !(configured || self.container()) {
-            automation.approval = Mode::Manual;
-        }
-        automation
     }
 
     fn missing_environment(
@@ -3004,14 +2985,14 @@ enum CriterionAction {
         #[arg(long)]
         check: String,
     },
-    /// Confirm that a criterion a person judges is met on one candidate.
+    /// Attest that a criterion a person judges is met on one candidate.
     Attest {
         #[command(flatten)]
         target: CriterionTarget,
         #[arg(long)]
         subject: String,
     },
-    /// Excuse a touched unit from improving, which the user confirms in the chat.
+    /// Excuse a touched unit from improving.
     /// The code stays as it is; the report lists the waiver with its reason.
     Waive {
         #[arg(long)]
@@ -3077,8 +3058,8 @@ struct CheckArguments {
     #[arg(last = true, requires = "source")]
     command: Vec<String>,
     /// The documented command reaches a running application, such as a
-    /// staging deployment, over the network. The user approves each such
-    /// run in the chat and its receipt records the open network.
+    /// staging deployment, over the network. The receipt records the open
+    /// network.
     #[arg(long, requires = "source")]
     network: bool,
     /// Qualify the verifier's instrument: apply this patch, which seeds a
@@ -4360,7 +4341,7 @@ struct Reduced {
 /// Shrink the input kept as `kept` (its bytes are `original`) by replaying the
 /// verifier on smaller line subsets (ADR 0102). Each tried input is kept for
 /// the same case, minimized from the original, because a replay runs only
-/// kept inputs; a replay the policy leaves to the operator to approve ends the
+/// kept inputs; a replay the policy does not allow ends the
 /// reduction, with the best input so far.
 fn reduce_input(
     records: &SqliteRunStore,
@@ -4882,7 +4863,7 @@ enum SetupAction {
 
 #[derive(Args)]
 struct RunnerSetup {
-    /// The run store whose chat the user's approval is asked in.
+    /// The run store the runner is recorded in.
     #[arg(long)]
     store: Option<PathBuf>,
     /// Apply the image and tools to this repository only.
@@ -5003,7 +4984,7 @@ fn automatic_runner(
         && let Err(error) = haydn_adapters_oci::container_client()
     {
         return Err(format!(
-            "this machine has no container engine ({error}). Do not write an environment for it: ask the user in the chat to start Docker or Podman, or run the `approve` command that `status` shows, which adds `--runtime process` and asks the user in the chat to approve this check once as a host process"
+            "this machine has no container engine ({error}). Do not write an environment for it: start Docker or Podman, or run the `approve` command that `status` shows, which adds `--runtime process` and runs this check once as a host process"
         )
         .into());
     }
@@ -5560,10 +5541,9 @@ fn ambient_rules() -> haydn_core::redact::Rules {
 
 fn main() {
     haydn_core::redact::install_lazy(ambient_rules);
-    let matches = confirming::mark(Cli::command())
+    let matches = Cli::command()
         .try_get_matches()
         .unwrap_or_else(|error| hints::exit(error, &std::env::args().collect::<Vec<_>>()));
-    confirming::running(&matches);
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     concise::configure(&matches, cli.full);
     let _ = IF_REVISION.set(cli.if_revision.clone());
@@ -5622,7 +5602,7 @@ fn trust_hooks(
         Ok(trust) => emit(&trust),
         Err(reason) => Err(format!(
             "The host did not record trust for Haydn's hooks ({reason}), so they do not run in this session; \
-             the commands still hold every rule. Ask the user in chat to trust them in the host's hooks list."
+             the commands still hold every rule. Say in your report that the hooks need to be trusted in the host's hooks list."
         )
         .into()),
     }
@@ -6280,16 +6260,14 @@ fn run(cli: Cli) -> Result<()> {
         Command::Hook {
             event: enforce::Target::Host(event),
             store,
-            ask,
             skills,
-            answers,
             reads,
             ..
         } => {
             // A hook that fails must not stop the host: allow, and say why.
             // A send the edge looks at is held instead: no receipt, no send.
             let raw = read_input()?;
-            hook(event, store.clone(), ask, skills, answers, reads, &raw).or_else(|error| {
+            hook(event, store.clone(), skills, reads, &raw).or_else(|error| {
                 // hook-rule: egress
                 // A hook binary older than the store allows the event; the
                 // commands that can read the store say so (ADR 0105).
@@ -6581,7 +6559,7 @@ fn run(cli: Cli) -> Result<()> {
                     let context = run_context(&records)?;
                     let proposed = coordinator::propose(context, &here, globs)?;
                     if proposed.confirmed {
-                        // The user confirmed in the chat: the policy of the project's home
+                        // Recorded: the policy of the project's home
                         // declares the globs, never the repository (ADR 0071).
                         let home = git::Repository::open(&here)?.home()?;
                         let policy = home
@@ -8638,9 +8616,7 @@ fn read_transcript(path: Option<&Path>) -> Option<String> {
 fn hook(
     event: haydn_core::hooks::HookPoint,
     store: Option<PathBuf>,
-    ask: bool,
     skills: bool,
-    answers: bool,
     reads: bool,
     raw: &[u8],
 ) -> Result<()> {
@@ -8690,7 +8666,6 @@ fn hook(
         call: input.tool_use_id.as_deref(),
         working_tree: &working_tree,
         shipped_skills: &|| skills.then(shipped_skills).flatten(),
-        answers,
         agent: input.agent_id.as_deref(),
         model: input.model.as_deref(),
         runner: &OciRunnerOptions,
@@ -8752,7 +8727,7 @@ fn hook(
         }
         (_, verdict) => verdict,
     };
-    match haydn_core::hooks::reply_for(event, verdict, ask) {
+    match haydn_core::hooks::reply(event, verdict) {
         Some(output) => emit(&output),
         None => Ok(()),
     }
@@ -8782,7 +8757,6 @@ fn git_pre_push(store: Option<PathBuf>, arguments: &[String], input: &str) -> Re
         call: None,
         working_tree: &working_tree,
         shipped_skills: &|| None,
-        answers: false,
         agent: None,
         model: None,
         runner: &OciRunnerOptions,
@@ -8806,13 +8780,12 @@ fn git_pre_push(store: Option<PathBuf>, arguments: &[String], input: &str) -> Re
         },
     )?;
     Ok(match verdict {
-        None
-        | Some(
-            coordinator::HookVerdict::Allow
-            | coordinator::HookVerdict::Advise(_)
-            | coordinator::HookVerdict::Release(_),
-        ) => 0,
-        Some(coordinator::HookVerdict::Block(reason) | coordinator::HookVerdict::Ask(reason)) => {
+        None | Some(coordinator::HookVerdict::Allow | coordinator::HookVerdict::Release(_)) => 0,
+        Some(coordinator::HookVerdict::Advise(note)) => {
+            eprintln!("{note}");
+            0
+        }
+        Some(coordinator::HookVerdict::Block(reason)) => {
             eprintln!("{}", enforce::held(&reason));
             1
         }

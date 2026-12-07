@@ -17,7 +17,7 @@ mod delivery;
 mod egress;
 #[cfg(test)]
 pub(crate) use egress::gate as egress_gate;
-pub use egress::{gate_push, is_send};
+pub use egress::{gate_push, is_send, record_weakenings};
 mod enforcement;
 pub use enforcement::enforcement;
 mod evaluation;
@@ -123,10 +123,7 @@ pub use babysit_run::{
     ClaimJudgment, NextReport as BabysitNext, RerunReport, approve_group, claim_attempt,
     draft_reply, next as babysit_next, rerun as babysit_rerun,
 };
-pub use chat_approval::{
-    ChatApproval, ChatOperator, ChatState, LIFETIME_MS as APPROVAL_LIFETIME_MS, Reply, answer,
-    refused as refused_before, settle as settle_chat_approvals,
-};
+pub use chat_approval::{ChatApproval, ChatState};
 pub use continuation::{ContinueReport, approved_runner, attempt_runner, continue_run};
 use criteria::Criterion;
 pub use criteria::{Proof, Settlement, settle_criterion, undeclared_check};
