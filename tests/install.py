@@ -148,6 +148,28 @@ class InstallTests(unittest.TestCase):
         self.assertEqual((config / "haydn.ts").read_bytes(), payload)
         self.assertEqual((config / "another.ts").read_text(), "// existing plugin")
 
+    def test_a_skill_the_release_no_longer_ships_is_removed_and_others_are_kept(self):
+        filename = f"haydn-agents_{PLUGIN_VERSION}.tar.gz"
+        folder = self.release / f"v{PLUGIN_VERSION}"
+        payload = b"---\nname: haydn-build\n---\n"
+        with tarfile.open(folder / filename, "w:gz") as archive:
+            entry = tarfile.TarInfo("skills/haydn-build/SKILL.md")
+            entry.size = len(payload)
+            archive.addfile(entry, io.BytesIO(payload))
+        digest = hashlib.sha256((folder / filename).read_bytes()).hexdigest()
+        with (folder / "SHA256SUMS").open("a") as sums:
+            sums.write(f"{digest}  {filename}\n")
+        skills = self.home / ".agents/skills"
+        for name in ("haydn-principle-old", "haydn-build", "other-tool"):
+            (skills / name).mkdir(parents=True)
+            (skills / name / "SKILL.md").write_text(f"old {name}")
+        self.install("--agents")
+        # A Haydn skill this release dropped goes; one it ships is replaced.
+        self.assertFalse((skills / "haydn-principle-old").exists())
+        self.assertEqual((skills / "haydn-build" / "SKILL.md").read_bytes(), payload)
+        # What another tool installed stays.
+        self.assertEqual((skills / "other-tool" / "SKILL.md").read_text(), "old other-tool")
+
     def test_a_haydn_that_is_not_haydns_link_is_left_in_place_with_one_warning(self):
         self.bin.mkdir(parents=True)
         own = self.root / "cargo" / "haydn"
