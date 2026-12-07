@@ -63,8 +63,8 @@ ROLE_FIELDS = {"name", "description"}
 # the worker skill are for the model only; no skill may refuse the model,
 # because a host's Skill tool cannot then load it.
 MANIFEST = SOURCE / "skills.toml"
-SKILL_TYPES = {"router", "playbook", "technique", "principle", "internal"}
-HIDDEN_TYPES = {"principle", "internal"}
+SKILL_TYPES = {"router", "playbook", "technique", "internal"}
+HIDDEN_TYPES = {"internal"}
 SKILL_REFERENCE = re.compile(r"\bhaydn:([a-z0-9]+(?:-[a-z0-9]+)*)")
 # How each host package names a skill (scripts/package.py renders it).
 REFERENCE_STYLE = {"claude": "plugin", "cursor": "plugin", "codex": "plugin", "omp": "uri",
@@ -102,7 +102,7 @@ HOST_TOOLS = {
 UNLINTED_HOSTS = ("cursor", "omp", "opencode", "agents")
 # Two skill descriptions whose normalized word sets overlap more than this
 # (Jaccard) compete for the same triggers. The set today peaks at 0.29
-# (principle-research-first and research); 0.35 leaves room above that.
+# (the highest pair among the skills); 0.35 leaves room above that.
 OVERLAP_THRESHOLD = 0.35
 STOP_WORDS = frozenset(
     "a an the and or of to in on for with from by at as is are be it its this that these those use when asks "
@@ -394,7 +394,7 @@ def check_skills(budget, skills, allowed=frozenset()):
             require(name in SKILL_REFERENCE.findall(bodies[entry["router"]]),
                     f"router {entry['router']} does not route to its playbook {name}")
     for name, entry in skills.items():
-        if entry["type"] in {"technique", "principle"}:
+        if entry["type"] == "technique":
             require(name in routed, f"no router names `haydn:{name}`")
     for stem in sorted(p.stem for p in (SOURCE / "agents").glob("*.md")):
         first = frontmatter(SOURCE / f"agents/{stem}.md")[1].splitlines()[0]

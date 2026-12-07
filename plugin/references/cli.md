@@ -187,7 +187,7 @@ Each measurement set records every submission, success, failure and timeout, one
 
 ## Operator commands
 
-Run these yourself; each applies when you run it, and Haydn asks the user nothing. Never ask the user to approve, confirm or run one. A change that weakens how the work is judged applies too: Haydn records it with its reason and discloses it in `status`, delivery and `report`, and a run with one is never plain "verified". Name each weakening and why in your report; weaken a check only as a last resort (`haydn:principle-never-weaken-checks`). Marking a change ready, merging, closing and reopening stay the user's: Haydn denies them to you, so leave the change a draft and say so in the report. `artifact prune` cannot be undone: run it only when the user asks.
+Run these yourself; each applies when you run it, and Haydn asks the user nothing. Never ask the user to approve, confirm or run one. A change that weakens how the work is judged applies too: Haydn records it with its reason and discloses it in `status`, delivery and `report`, and a run with one is never plain "verified". Name each weakening and why in your report; weaken a check only as a last resort (`references/principles.md#never-weaken-checks`). Marking a change ready, merging, closing and reopening stay the user's: Haydn denies them to you, so leave the change a draft and say so in the report. `artifact prune` cannot be undone: run it only when the user asks.
 
 | Decision | Command |
 | --- | --- |

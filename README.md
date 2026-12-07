@@ -120,7 +120,7 @@ A refusal is evidence, not an obstacle: the agent reports it instead of retrying
 | Routers | `haydn`, `plan`, `build`, `review` | Enter an area of work and route the request to its playbook. |
 | Playbooks | `bugfix`, `feature`, `refactor`, `investigate`, `research`, `shape`, `ticket`, `review-change`, `security`, `performance` | Follow the numbered method for one kind of request. |
 | Techniques | `how`, `why`, `impact`, `design`, `evaluate`, `red-green`, `measure`, `ship` and more | Apply one technique when its trigger appears, even if nobody asked. |
-| Principles | `principle-*` | Apply one engineering principle when it can change a decision. |
+| Principles | `plugin/references/principles.md` | One short section per engineering principle, linked by the routers and told inline when a run's record calls for it. Not skills. |
 
 `plugin/skills.toml` lists every skill. A team adds its own method as a project playbook, not as a new skill.
 

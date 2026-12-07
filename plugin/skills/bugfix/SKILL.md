@@ -16,7 +16,7 @@ Done when the failure is reproduced on the baseline, gone on the candidate, and 
 7. **Fix at the owner**, with nothing the evidence does not justify. Revert changes made for refuted hypotheses.
 8. **Verify** with the same `check` on the candidate. For an intermittent failure, compare candidate and baseline with `scripts/haydn attribute --case NAME`; one passing retry proves nothing, and a case that passes on `check`'s rerun is FLAKY, not green.
 9. **Look for siblings**: the same wrong assumption elsewhere, and affected consumers (`haydn:impact`). Report them; widen scope only with approval.
-10. **Two fixes sharing a premise failed?** Stop fixing: the next action observes that premise with a debugger or an instrumented check (`haydn:principle-new-fact-per-attempt`).
+10. **Two fixes sharing a premise failed?** Stop fixing: the next action observes that premise with a debugger or an instrumented check ([new-fact-per-attempt](references/principles.md#new-fact-per-attempt)).
 11. **Report** the cause, the fix, the failing-then-passing receipts and what stays uncertain, after `haydn:evaluate`. Record the cause with `scripts/haydn notes add --id ID --kind trap --path PATH -- "cause"` when the code does not show it.
 
 [Change cases](references/cases-change.md) cover retries, configurations, releases and changed tests.

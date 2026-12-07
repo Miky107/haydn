@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
-use crate::detect::{CheckResult, CriterionFacts, EntryKind, Event, Observation};
+use crate::detect::{CheckResult, CriterionFacts, Detector, EntryKind, Event, Observation};
 use crate::generated::sha256_hex;
 use crate::lessons::Level;
 use crate::notes::Correction;
@@ -218,8 +218,8 @@ pub fn route_detector(name: &str) -> (Destination, Option<&'static str>) {
             (Destination::Prevent, None)
         }
         "missing_evaluation" => (Destination::Trigger, Some("evaluate")),
-        "unrecorded_choice" => (Destination::Trigger, Some("principle-state-assumptions")),
-        "research_first" => (Destination::Trigger, Some("principle-research-first")),
+        "unrecorded_choice" => (Destination::Trigger, Some("build")),
+        "research_first" => (Destination::Trigger, Some("build")),
         "edit_without_run" => (Destination::Trigger, Some("build")),
         "stale_report" => (Destination::Trigger, Some("haydn")),
         // A skill cited without loading and a generic delegation do not say
@@ -290,6 +290,11 @@ fn corrections(facts: &Facts, found: &mut Vec<Candidate>) {
 fn firings(facts: &Facts, found: &mut Vec<Candidate>) {
     for record in &facts.events {
         match &record.event.observation {
+            // A trigger told its guidance in time; nothing went wrong to reflect on.
+            Observation::Decision {
+                detector: Detector::Trigger,
+                ..
+            } => {}
             Observation::Decision { detector, scope } => {
                 let name = serde_json::to_value(detector)
                     .ok()

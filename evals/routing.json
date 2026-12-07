@@ -10,20 +10,38 @@
   "planifica la migración antes de programar",
   "compara opciones para el caché",
   "crea una historia para esto",
-  "define una idea para el onboarding"
+  "define una idea para el onboarding",
+  "planifica: la petición admite dos lecturas, cuál asumo",
+  "diseña el tipo: qué estados inválidos debe excluir",
+  "diseña esto: un patrón strategy, o el caso directo",
+  "planifica antes de programar: primero el repositorio o las fuentes primarias"
  ],
  "build": [
   "arregla el bug del login",
   "agrega soporte para usuarios",
   "cambia el código de exportación",
   "responde los comentarios del PR",
-  "corrige el cálculo del total"
+  "corrige el cálculo del total",
+  "cambia el código: voy a agregar un módulo y una dependencia nuevos, ya existe algo",
+  "cambia el código: esta regla ya vive en otro lado, la agrego aquí también",
+  "cambia el código que mezcla decisiones con escrituras a la base de datos",
+  "cambia el código y nombra la función extraída desde su llamador",
+  "cambia el código, reformateo todo el archivo de paso",
+  "cambia el código que otros equipos usan fuera del repositorio",
+  "cambia el código: reemplaza la ruta vieja, mueve los llamadores y bórrala",
+  "agrega el cambio: compila, así que funciona",
+  "cambia el código: este test nuevo nunca falló, puedo confiar en él",
+  "corrige el código: sube el timeout y salta el test inestable para que pase el CI",
+  "corrige el código: mi segundo intento falló con la misma premisa",
+  "cambia el código: este error se repite, agrega una regla de lint"
  ],
  "review": [
   "revisa esta rama",
   "audita los cambios de autorización",
   "revisa el rendimiento de este cambio",
-  "revisa la seguridad de este cambio"
+  "revisa la seguridad de este cambio",
+  "revisa el rendimiento: cita la medición del benchmark y qué la limita",
+  "revisa el cambio: cómo reporto lo que queda sin verificar"
  ],
  "bugfix": [
   "fix the crash when the list is empty",
@@ -74,7 +92,7 @@
  ],
  "performance": [
   "did this change make it faster",
-  "is the new version slower in throughput",
+  "is the new version slower, did latency or throughput get worse",
   "does this use more memory"
  ],
  "how": [
@@ -108,7 +126,7 @@
   "record the criterion and see its check fail before the change"
  ],
  "measure": [
-  "what is the complexity of this module",
+  "what is the complexity of this module, by coverage and analyzer findings",
   "what is our test coverage now",
   "how many analyzer findings did this add"
  ],
@@ -148,61 +166,6 @@
   "check says no_runner",
   "write the container environment for the tests",
   "check the running app's login page"
- ],
- "principle-state-assumptions": [
-  "this request could be read two ways"
- ],
- "principle-subtract-first": [
-  "I'm about to add a new module and a dependency for this"
- ],
- "principle-one-owner": [
-  "this rule already lives somewhere else, should I add it here too"
- ],
- "principle-name-the-data": [
-  "which invalid states should this type rule out"
- ],
- "principle-values-then-effects": [
-  "this logic mixes decisions with database writes"
- ],
- "principle-pattern-needs-scenario": [
-  "should I introduce an interface and a strategy pattern here"
- ],
- "principle-readable-call-site": [
-  "what should I name this extracted function"
- ],
- "principle-smallest-change": [
-  "should I also reformat the whole file while editing"
- ],
- "principle-preserve-consumers": [
-  "I'm changing the output format other teams use outside the repo"
- ],
- "principle-migrate-then-delete": [
-  "replace the old route, move the callers and delete it"
- ],
- "principle-real-artifact": [
-  "it compiles, so it works, right?"
- ],
- "principle-test-can-fail": [
-  "this new test passes, can I trust it",
-  "write the failing test first"
- ],
- "principle-never-weaken-checks": [
-  "just raise the timeout and skip the flaky test so CI passes"
- ],
- "principle-explain-the-number": [
-  "quote the benchmark measurement in the report"
- ],
- "principle-unknown-is-a-result": [
-  "how do I report what stays unverified"
- ],
- "principle-research-first": [
-  "read the repository first or the primary sources first"
- ],
- "principle-new-fact-per-attempt": [
-  "my second fix failed on the same premise"
- ],
- "principle-fix-at-the-boundary": [
-  "this mistake keeps recurring, add a lint rule"
  ],
  "lever": [
   "build a script to check this behavior instead of doing it by hand",

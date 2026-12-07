@@ -18,6 +18,6 @@ Two questions: why the code was written so (history), and why it behaves so at r
 
 1. Reproduce it with a check that fails.
 2. Observe the value that decides the behavior: a debugger in batch mode (a script of breakpoints and prints, run without interaction), a logpoint, or a test that asserts or prints it. Explore interactively with the host's tools if that helps; the observation you rely on is the reproducible one, recorded with `scripts/haydn check NAME --source FILE -- COMMAND`.
-3. Never state a runtime value you did not observe. When two fixes based on one premise failed, observe that premise next (`haydn:principle-new-fact-per-attempt`).
+3. Never state a runtime value you did not observe. When two fixes based on one premise failed, observe that premise next ([new-fact-per-attempt](references/principles.md#new-fact-per-attempt)).
 
 Report the answer, the commits or receipts it rests on, and what stays inference.

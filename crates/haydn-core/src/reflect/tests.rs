@@ -173,7 +173,7 @@ fn a_detector_firing_names_its_detector_and_routes_by_it() {
             Detector::UnrecordedChoice,
             "unrecorded_choice",
             Destination::Trigger,
-            Some("principle-state-assumptions"),
+            Some("build"),
         ),
         (
             Detector::StaleReport,
@@ -204,7 +204,7 @@ fn a_detector_firing_names_its_detector_and_routes_by_it() {
 fn a_detector_this_release_does_not_know_routes_to_a_skill_the_agent_names() {
     assert_eq!(
         route_detector("research_first"),
-        (Destination::Trigger, Some("principle-research-first"))
+        (Destination::Trigger, Some("build"))
     );
     assert_eq!(
         route_detector("repeated_correction"),
@@ -726,4 +726,21 @@ fn a_lesson_is_compared_as_the_operators_memory_compares_it() {
         "ask before deleting"
     );
     assert_eq!(normalize("Same."), normalize("same"));
+}
+
+#[test]
+fn a_trigger_that_told_its_guidance_is_no_candidate() {
+    let told = record(
+        "t",
+        Observation::Decision {
+            detector: Detector::Trigger,
+            scope: "target".to_owned(),
+        },
+        None,
+    );
+    let facts = Facts {
+        events: vec![told],
+        ..Facts::default()
+    };
+    assert!(only(&facts, Kind::DetectorFiring).is_empty());
 }

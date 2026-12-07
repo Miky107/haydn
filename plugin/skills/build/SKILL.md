@@ -9,13 +9,13 @@ Make the smallest change that meets every criterion, and prove it. The bar is th
 
 ## Triggers
 
-- Before any action: research → `haydn:principle-research-first`.
-- A reversible choice → `haydn:principle-state-assumptions`; never ask.
+- Before any action: research → [research-first](references/principles.md#research-first).
+- A reversible choice → [state-assumptions](references/principles.md#state-assumptions); never ask.
 - Before the first edit: a task branch, a run, every criterion recorded → `haydn:red-green`.
 - The change crosses a function or module boundary, or moves a contract → `haydn:design`; competing whole implementations → `haydn:arena`.
 - Claiming nothing uses something, or changing a signature, default or output → `haydn:impact`.
 - A claim about complexity, analyzers, tests or coverage → `haydn:measure`.
-- A runtime value matters → `haydn:why`. Two fixes sharing a premise failed → `haydn:principle-new-fact-per-attempt`.
+- A runtime value matters → `haydn:why`. Two fixes sharing a premise failed → [new-fact-per-attempt](references/principles.md#new-fact-per-attempt).
 - The user corrects you or a mistake recurs → `haydn:prevent`. The run ends or the user says reflect → `haydn:reflect`.
 - A criterion about an endpoint, command or screen, or `no_runner` → `haydn:environment`.
 - You think you are done → `haydn:evaluate`.
@@ -39,26 +39,26 @@ Runs and delivery: `haydn:haydn`.
 
 ## Principles
 
-Apply the principle that can change a decision; its skill says how. A repository rule wins.
+Apply the principle that can change a decision; its section says how. A repository rule wins.
 
-- `haydn:principle-state-assumptions`: a request read two ways.
-- `haydn:principle-subtract-first`: before adding code.
-- `haydn:principle-one-owner`: a rule that lives elsewhere.
-- `haydn:principle-name-the-data`: types before flow.
-- `haydn:principle-values-then-effects`: decisions mixed with effects.
-- `haydn:principle-pattern-needs-scenario`: before an abstraction.
-- `haydn:principle-readable-call-site`: naming an extraction.
-- `haydn:principle-smallest-change`: every line has a criterion.
-- `haydn:principle-preserve-consumers`: changing what others use.
-- `haydn:principle-migrate-then-delete`: replacing your own route.
-- `haydn:principle-real-artifact`: before saying it works.
-- `haydn:principle-test-can-fail`: trusting a test.
-- `haydn:principle-never-weaken-checks`: a check loosened.
-- `haydn:principle-explain-the-number`: quoting a measurement.
-- `haydn:principle-unknown-is-a-result`: what is unverified.
-- `haydn:principle-new-fact-per-attempt`: two failed fixes, one premise.
-- `haydn:principle-fix-at-the-boundary`: a recurring mistake.
+- [state-assumptions](references/principles.md#state-assumptions): a request read two ways.
+- [subtract-first](references/principles.md#subtract-first): before adding code.
+- [one-owner](references/principles.md#one-owner): a rule that lives elsewhere.
+- [name-the-data](references/principles.md#name-the-data): types before flow.
+- [values-then-effects](references/principles.md#values-then-effects): decisions mixed with effects.
+- [pattern-needs-scenario](references/principles.md#pattern-needs-scenario): before an abstraction.
+- [readable-call-site](references/principles.md#readable-call-site): naming an extraction.
+- [smallest-change](references/principles.md#smallest-change): every line has a criterion.
+- [preserve-consumers](references/principles.md#preserve-consumers): changing what others use.
+- [migrate-then-delete](references/principles.md#migrate-then-delete): replacing your own route.
+- [real-artifact](references/principles.md#real-artifact): before saying it works.
+- [test-can-fail](references/principles.md#test-can-fail): trusting a test.
+- [never-weaken-checks](references/principles.md#never-weaken-checks): a check loosened.
+- [explain-the-number](references/principles.md#explain-the-number): quoting a measurement.
+- [unknown-is-a-result](references/principles.md#unknown-is-a-result): what is unverified.
+- [new-fact-per-attempt](references/principles.md#new-fact-per-attempt): two failed fixes, one premise.
+- [fix-at-the-boundary](references/principles.md#fix-at-the-boundary): a recurring mistake.
 
 ## Report
 
-Name each principle or technique skill that changed a decision, and what it changed; cite only skills loaded this session. Every fact cites its command output or receipt; mark the rest as inference or unverified.
+Name each principle or technique that changed a decision, and what it changed; cite only skills loaded this session. Every fact cites its command output or receipt; mark the rest as inference or unverified.

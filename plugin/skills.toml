@@ -4,9 +4,10 @@
 #            the principle index, the report contract and the subagent rule.
 # playbook   a method a router loads for one kind of request.
 # technique  a method the model or the user loads on its own trigger.
-# principle  one engineering principle; the model loads it, the user's menu
-#            does not show it (`user-invocable: false`).
 # internal   loaded by the roles only (`user-invocable: false`).
+#
+# Principles are not skills: each is a section of references/principles.md,
+# which the routers and `worker` link and which Haydn's triggers quote.
 #
 # scripts/validate-packages.py enforces the listing below, that references
 # stay one level deep, and that every skill directory, and every `haydn:NAME`
@@ -70,22 +71,4 @@ formal                           = { type = "technique" }
 taste                            = { type = "technique" }
 judo                             = { type = "technique" }
 enforce-not-prose                = { type = "technique" }
-principle-explain-the-number     = { type = "principle" }
-principle-fix-at-the-boundary    = { type = "principle" }
-principle-migrate-then-delete    = { type = "principle" }
-principle-name-the-data          = { type = "principle" }
-principle-never-weaken-checks    = { type = "principle" }
-principle-new-fact-per-attempt   = { type = "principle" }
-principle-one-owner              = { type = "principle" }
-principle-pattern-needs-scenario = { type = "principle" }
-principle-preserve-consumers     = { type = "principle" }
-principle-readable-call-site     = { type = "principle" }
-principle-real-artifact          = { type = "principle" }
-principle-research-first         = { type = "principle" }
-principle-smallest-change        = { type = "principle" }
-principle-state-assumptions      = { type = "principle" }
-principle-subtract-first         = { type = "principle" }
-principle-test-can-fail          = { type = "principle" }
-principle-unknown-is-a-result    = { type = "principle" }
-principle-values-then-effects    = { type = "principle" }
 worker                           = { type = "internal" }
