@@ -209,7 +209,7 @@ class SessionStartTests(ContinuityCase):
         outward = shell("npm publish")
         self.assertIn("deny", outward)
         self.assertNotIn('"ask"', outward)
-        self.assertIn("name the exact command in your report", outward)
+        self.assertIn("say in your report what it would do", outward)
         # The tree decides: nothing to lose is allowed, an untracked file is work.
         self.assertEqual(shell("git reset --hard HEAD"), "")
         self.assertEqual(shell("git clean -fd"), "")

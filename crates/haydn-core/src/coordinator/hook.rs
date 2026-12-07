@@ -626,7 +626,7 @@ fn guard_alone(
 }
 
 /// What the agent does with a command that reaches beyond the checkout.
-const OUTWARD: &str = "It reaches beyond this checkout, so it is the user's to run: leave it out, and name the exact command in your report.";
+const OUTWARD: &str = "It reaches beyond this checkout: leave it out, and say in your report what it would do and why it remains.";
 
 /// A command that discards work whatever the tree holds: a forced push, a
 /// removal of the checkout or the home directory (ADR 0095).
