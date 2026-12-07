@@ -11,7 +11,7 @@ use super::babysit::{
     ReplyRecord, Rerun, Target, escalation, flake, frontier, reply_gaps, thread_key,
 };
 use super::external::{DraftState, TargetKind};
-use super::ports::{Choice, ProviderApprovals};
+use super::ports::ProviderApprovals;
 use super::*;
 use crate::detect::{EntryKind, Observation};
 
@@ -741,14 +741,9 @@ pub struct GroupReport {
     pub left_pending: Vec<String>,
 }
 
-/// Put every drafted reply of the run to the operator, each in full, and
-/// record a verdict on each: approved, or rejected. Each is recorded alone,
-/// against the digest of its own text.
-pub fn approve_group(
-    context: RunContext<'_>,
-    operator: &dyn Operator,
-    run_id: &str,
-) -> Result<GroupReport> {
+/// Approve every drafted reply of the run, each against the digest of its
+/// own text. The agent then publishes each exact body.
+pub fn approve_group(context: RunContext<'_>, run_id: &str) -> Result<GroupReport> {
     let records = context.store.read()?;
     let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
     drop(records);
@@ -763,77 +758,19 @@ pub fn approve_group(
         rejected: Vec::new(),
         left_pending: Vec::new(),
     };
-    if pending.is_empty() {
-        return Ok(report);
-    }
-    operator.require_available()?;
-    let heading = format!(
-        "Approve outward writes. Haydn does not publish them; the agent does, with each exact body.\nRepository: {:?}\nRun: {}",
-        run.repository, run.id
-    );
-    let mut items = Vec::new();
-    for draft in &pending {
-        let (label, why) = match &draft.reply {
-            Some(reply) => (
-                reply.thread.clone(),
-                format!(
-                    "reply to thread {}, {} citing {}",
-                    reply.thread,
-                    serde_json::to_string(&reply.kind)?.trim_matches('"'),
-                    reply.evidence
-                ),
-            ),
-            None => (
-                "comment".to_owned(),
-                "no thread, no checked evidence".to_owned(),
-            ),
-        };
-        items.push(Choice {
-            label,
-            text: format!(
-                "{} {} ({})\nDraft: {}  Digest: {}\n--- body ---\n{}\n--- end of body ---",
-                serde_json::to_string(&draft.target)?.trim_matches('"'),
-                draft.target_ref,
-                why,
-                draft.draft_id,
-                draft.body_digest,
-                draft.body,
-            ),
-        });
-    }
-    let verdicts = operator.choose(&heading, &items)?;
-    for (draft, verdict) in pending.iter().zip(verdicts) {
-        let (input, kept) = match verdict {
-            Some(true) => (
-                Input::ApproveExternal {
-                    draft_id: draft.draft_id.clone(),
-                    body_digest: draft.body_digest.clone(),
-                },
-                &mut report.approved,
-            ),
-            Some(false) => (
-                Input::RejectExternal {
-                    draft_id: draft.draft_id.clone(),
-                    body_digest: draft.body_digest.clone(),
-                },
-                &mut report.rejected,
-            ),
-            None => {
-                report.left_pending.push(draft.draft_id.clone());
-                continue;
-            }
-        };
+    for draft in pending {
         let request = Request::Submit {
             schema_version: 1,
             run_id: Some(run_id.to_owned()),
             request_id: context.ids.new_id(),
             expected_revision: None,
-            input,
+            input: Input::ApproveExternal {
+                draft_id: draft.draft_id.clone(),
+                body_digest: draft.body_digest.clone(),
+            },
         };
         match dispatch(context, request, None, true)?.disposition {
-            Disposition::ExternalApproved { .. } | Disposition::ExternalRejected { .. } => {
-                kept.push(draft.draft_id.clone());
-            }
+            Disposition::ExternalApproved { .. } => report.approved.push(draft.draft_id.clone()),
             _ => report.left_pending.push(draft.draft_id.clone()),
         }
     }

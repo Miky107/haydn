@@ -11,7 +11,6 @@ mod quality;
 mod replay;
 mod resume;
 mod retention;
-mod standing;
 mod undeclared_verifier;
 mod usage;
 
@@ -31,7 +30,7 @@ use super::request::{Input, Request};
 use super::response::{AttemptDecision, Disposition, Response};
 use super::{
     ApprovalTarget, Archival, AttemptState, BudgetReport, Run, approve, archive_run, budget_report,
-    respond, revoke_standing, show_artifact, supervise,
+    respond, show_artifact, supervise,
 };
 use crate::Result;
 use crate::artifacts::{
@@ -939,11 +938,9 @@ impl World {
         let approved = approve(
             &self.store,
             &self.clock,
-            &Confirm,
             ApprovalTarget {
                 run_id: &run,
                 attempt_id: &attempt_id,
-                standing: None,
             },
             &self.backend,
             None,
@@ -1194,69 +1191,7 @@ fn a_backend_deadline_is_recorded_and_stops_the_execution() {
 }
 
 #[test]
-fn a_host_process_approval_shows_the_path_the_command_sees() {
-    struct Shown(RefCell<String>);
-    impl Operator for Shown {
-        fn require_available(&self) -> Result<()> {
-            Ok(())
-        }
-        fn confirm(&self, presentation: &str, _: &str) -> Result<bool> {
-            self.0.replace(presentation.to_owned());
-            Ok(true)
-        }
-    }
-    let world = World::new(Backend {
-        process: true,
-        ..Backend::default()
-    });
-    let run = world.opened(Vec::new(), Vec::new());
-    let reserved = world.reserve(&run, "reserve", "unit");
-    let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
-        panic!("{}", shown(&reserved));
-    };
-    let operator = Shown(RefCell::default());
-    approve(
-        &world.store,
-        &world.clock,
-        &operator,
-        ApprovalTarget {
-            run_id: &run,
-            attempt_id: &attempt_id,
-            standing: None,
-        },
-        &world.backend,
-        None,
-    )
-    .unwrap();
-    let presentation = operator.0.into_inner();
-    assert!(
-        presentation.starts_with("Approve one host process execution?\n"),
-        "{presentation}"
-    );
-    assert!(
-        presentation.contains("\nPATH: /usr/bin:/bin; a program installed elsewhere"),
-        "{presentation}"
-    );
-    assert!(
-        presentation.contains(
-            "\nLimits: 256 MiB of memory, 64 processes, the deadline in CPU time and no network, each applied only where the platform can; the receipt records which were enforced"
-        ),
-        "{presentation}"
-    );
-}
-
-#[test]
 fn declared_resources_are_approved_applied_and_recorded() {
-    struct Shown(RefCell<String>);
-    impl Operator for Shown {
-        fn require_available(&self) -> Result<()> {
-            Ok(())
-        }
-        fn confirm(&self, presentation: &str, _: &str) -> Result<bool> {
-            self.0.replace(presentation.to_owned());
-            Ok(true)
-        }
-    }
     let policy = format!(
         "{POLICY_TEXT}\n[verifications.resources]\nmemory_mib = 1024\nprocesses = 256\nwork_mib = 512\n"
     );
@@ -1266,26 +1201,18 @@ fn declared_resources_are_approved_applied_and_recorded() {
     let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
         panic!("{}", shown(&reserved));
     };
-    let operator = Shown(RefCell::default());
     approve(
         &world.store,
         &world.clock,
-        &operator,
         ApprovalTarget {
             run_id: &run,
             attempt_id: &attempt_id,
-            standing: None,
         },
         &world.backend,
         None,
     )
     .unwrap();
     let limits = "1024 MiB of memory, 256 processes, a 64 MiB /tmp, a 512 MiB executable /work";
-    let presentation = operator.0.into_inner();
-    assert!(
-        presentation.contains(&format!("\nLimits: {limits}")),
-        "{presentation}"
-    );
     world.launch(&run, &attempt_id, Some(world.executor()));
     let (_, _, handoff) = world.supervisor.0.borrow()[0].clone();
     supervise(
@@ -1391,47 +1318,31 @@ fn default_limits_leave_the_receipt_unchanged() {
 }
 
 #[test]
-fn a_declined_approval_says_declined_and_names_the_container() {
+fn an_approval_applies_when_it_is_run_and_records_the_runner() {
     let world = World::new(Backend::default());
     let run = world.opened(Vec::new(), Vec::new());
     let reserved = world.reserve(&run, "reserve", "unit");
     let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
         panic!("{}", shown(&reserved));
     };
-    struct Refuse(RefCell<String>);
-    impl Operator for Refuse {
-        fn require_available(&self) -> Result<()> {
-            Ok(())
-        }
-        fn confirm(&self, presentation: &str, _: &str) -> Result<bool> {
-            self.0.replace(presentation.to_owned());
-            Ok(false)
-        }
-    }
-    let operator = Refuse(RefCell::default());
-    let declined = approve(
+    let approved = approve(
         &world.store,
         &world.clock,
-        &operator,
         ApprovalTarget {
             run_id: &run,
             attempt_id: &attempt_id,
-            standing: None,
         },
         &world.backend,
         None,
     )
     .unwrap();
-    assert!(matches!(declined.disposition, Disposition::Declined(_)));
+    let Disposition::Approved(approval) = approved.disposition else {
+        panic!("{}", shown(&approved));
+    };
+    assert_eq!(approval.runner, "memory");
     assert_eq!(
-        serde_json::to_value(&declined).unwrap()["disposition"],
-        "declined"
-    );
-    assert!(
-        operator
-            .0
-            .into_inner()
-            .starts_with("Approve one container execution?\n")
+        status_of(&world, &run)["current_attempt"]["disposition"],
+        "approved"
     );
 }
 
@@ -2081,8 +1992,8 @@ fn status_names_the_next_action_from_the_records_alone() {
         panic!("{}", shown(&reserved));
     };
     let awaiting = status_of(&world, &run);
-    assert_eq!(awaiting["next_action"]["action"], "await_approval");
-    assert_eq!(awaiting["next_action"]["command"]["actor"], "operator");
+    assert_eq!(awaiting["next_action"]["action"], "approve_automatically");
+    assert_eq!(awaiting["next_action"]["command"]["actor"], "agent");
     assert_eq!(
         awaiting["current_attempt"]["attempt_id"],
         attempt_id.as_str()
@@ -2091,11 +2002,9 @@ fn status_names_the_next_action_from_the_records_alone() {
     approve(
         &world.store,
         &world.clock,
-        &Confirm,
         ApprovalTarget {
             run_id: &run,
             attempt_id: &attempt_id,
-            standing: None,
         },
         &world.backend,
         None,
@@ -2151,13 +2060,14 @@ fn status_names_the_next_action_from_the_records_alone() {
             .iter()
             .any(|arg| arg == "handoff")
     );
-    assert_eq!(commands[1]["actor"], "operator");
+    assert_eq!(commands[1]["actor"], "agent");
     assert!(
         commands[1]["argv"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|arg| arg == "deliver")
+            .any(|arg| arg == "continue"),
+        "a candidate that meets its delivery policy is delivered by continue"
     );
 }
 
@@ -2183,11 +2093,9 @@ fn a_clean_exit_satisfies_a_verifier_without_a_case_report() {
     approve(
         &world.store,
         &world.clock,
-        &Confirm,
         ApprovalTarget {
             run_id: &run,
             attempt_id: &attempt_id,
-            standing: None,
         },
         &world.backend,
         None,
@@ -2254,11 +2162,9 @@ fn a_failed_exit_without_a_case_report_still_holds_delivery() {
     approve(
         &world.store,
         &world.clock,
-        &Confirm,
         ApprovalTarget {
             run_id: &run,
             attempt_id: &attempt_id,
-            standing: None,
         },
         &world.backend,
         None,
@@ -2315,11 +2221,9 @@ fn an_unmet_check_says_whether_its_receipt_is_missing_pending_or_failed() {
     approve(
         &world.store,
         &world.clock,
-        &Confirm,
         ApprovalTarget {
             run_id: &run,
             attempt_id: &attempt_id,
-            standing: None,
         },
         &world.backend,
         None,
@@ -2906,7 +2810,6 @@ fn a_task_revision_that_removes_a_criterion_is_named_wherever_the_run_is_verifie
     revise_task(&world, &run, "first", "export totals first");
     super::revise_task(
         world.context(),
-        &Confirm,
         run.clone(),
         world.revision(&run),
         "second".into(),
@@ -2922,11 +2825,9 @@ fn a_task_revision_that_removes_a_criterion_is_named_wherever_the_run_is_verifie
     approve(
         &world.store,
         &world.clock,
-        &Confirm,
         ApprovalTarget {
             run_id: &run,
             attempt_id: &attempt_id,
-            standing: None,
         },
         &world.backend,
         None,
@@ -2948,13 +2849,13 @@ fn a_task_revision_that_removes_a_criterion_is_named_wherever_the_run_is_verifie
 }
 
 #[test]
-fn continue_launches_and_reconciles_then_hands_back_for_delivery() {
+fn continue_launches_reconciles_and_records_the_delivery() {
     let world = World::with_policy(Backend::default(), &delivering_policy());
     let (run, attempt) = world.approved_attempt();
     let offered = status_of(&world, &run)["next_action"]["command"]["stdin"]["request_id"].clone();
 
     let report = continued(&world, &run, 8, Some(world.executor()));
-    assert_eq!(steps(&report), ["launch", "reconcile_attempt"]);
+    assert_eq!(steps(&report), ["launch", "reconcile_attempt", "deliver"]);
     let launch = &report["transitions"][0];
     assert_eq!(
         launch["request_id"], offered,
@@ -2962,8 +2863,8 @@ fn continue_launches_and_reconciles_then_hands_back_for_delivery() {
     );
     assert_eq!(launch["attempt_id"], attempt.as_str());
     assert_eq!(launch["response"]["disposition"], "launch_claimed");
-    assert_eq!(report["stop"]["reason"], "needs_agent");
-    assert_eq!(report["next_action"]["action"], "deliver");
+    assert_eq!(report["stop"]["reason"], "delivered");
+    assert_eq!(report["next_action"]["action"], "delivered");
     assert_eq!(report["revision"], world.revision(&run));
     assert_eq!(world.receipt(&run).outcome, Outcome::CommandSucceeded);
 }
@@ -3026,8 +2927,8 @@ fn continue_never_takes_an_agent_or_operator_step() {
     let revision = world.revision(&run);
     let approving = continued(&world, &run, 8, Some(world.executor()));
     assert!(steps(&approving).is_empty());
-    assert_eq!(approving["stop"]["reason"], "needs_operator");
-    assert_eq!(approving["next_action"]["action"], "await_approval");
+    assert_eq!(approving["stop"]["reason"], "needs_agent");
+    assert_eq!(approving["next_action"]["action"], "approve_automatically");
     assert_eq!(world.revision(&run), revision);
     assert!(matches!(
         world.state(&run).attempts[0].disposition,
@@ -3137,7 +3038,6 @@ fn offered_request_ids_are_derived_and_run_as_written() {
 fn revise_task(world: &World, run: &str, request_id: &str, outcome: &str) -> Response {
     super::revise_task(
         world.context(),
-        &Confirm,
         run.into(),
         world.revision(run),
         request_id.into(),
@@ -3171,7 +3071,6 @@ fn decide(
 ) -> Response {
     super::decide(
         world.context(),
-        &Confirm,
         run.into(),
         decision.into(),
         digest.into(),
@@ -3465,7 +3364,7 @@ fn archive_removes_the_owned_container_and_preserves_a_replacement() {
     let payloads = Payloads::default();
     world.set_clock(5_000);
 
-    let report = archive_run(archival(&world, &payloads, Some(&runtime)), &Confirm, &run).unwrap();
+    let report = archive_run(archival(&world, &payloads, Some(&runtime)), &run).unwrap();
 
     assert_eq!(*runtime.removed.borrow(), ["execution-1"]);
     let [cleanup] = report.cleanups.as_slice() else {
@@ -3488,7 +3387,7 @@ fn archive_removes_the_owned_container_and_preserves_a_replacement() {
     let archived: Run = serde_json::from_str(shown.content.as_deref().unwrap()).unwrap();
     assert_eq!(archived.revision + 1, state.revision);
 
-    let again = archive_run(archival(&world, &payloads, Some(&runtime)), &Confirm, &run);
+    let again = archive_run(archival(&world, &payloads, Some(&runtime)), &run);
     assert!(again.unwrap_err().to_string().contains("was archived"));
     let late = serde_json::to_vec(&Request::Submit {
         schema_version: 1,
@@ -3534,7 +3433,7 @@ fn a_container_without_the_owned_identity_is_absent_and_kept() {
     runtime.holds(&attempt, "execution-1", Some("someone-else"));
     let payloads = Payloads::default();
 
-    let report = archive_run(archival(&world, &payloads, Some(&runtime)), &Confirm, &run).unwrap();
+    let report = archive_run(archival(&world, &payloads, Some(&runtime)), &run).unwrap();
 
     assert!(runtime.removed.borrow().is_empty());
     assert_eq!(report.cleanups[0].disposition, CleanupDisposition::Absent);
@@ -3542,7 +3441,7 @@ fn a_container_without_the_owned_identity_is_absent_and_kept() {
 }
 
 #[test]
-fn archive_refuses_unsettled_foreign_or_unnamed_runtimes_and_declines() {
+fn archive_refuses_unsettled_foreign_or_unnamed_runtimes() {
     let world = World::new(Backend {
         keeps: true,
         ..Backend::default()
@@ -3550,7 +3449,7 @@ fn archive_refuses_unsettled_foreign_or_unnamed_runtimes_and_declines() {
     let (run, attempt) = world.approved_attempt();
     let payloads = Payloads::default();
     let memory = Runtime::new("memory");
-    let unsettled = archive_run(archival(&world, &payloads, Some(&memory)), &Confirm, &run);
+    let unsettled = archive_run(archival(&world, &payloads, Some(&memory)), &run);
     assert!(
         unsettled
             .unwrap_err()
@@ -3559,7 +3458,7 @@ fn archive_refuses_unsettled_foreign_or_unnamed_runtimes_and_declines() {
     );
 
     finish(&world, &run, &attempt);
-    let missing = archive_run(archival(&world, &payloads, None), &Confirm, &run);
+    let missing = archive_run(archival(&world, &payloads, None), &run);
     assert!(
         missing
             .unwrap_err()
@@ -3567,10 +3466,8 @@ fn archive_refuses_unsettled_foreign_or_unnamed_runtimes_and_declines() {
             .contains("--container-client")
     );
     let foreign = Runtime::new("elsewhere");
-    let refused = archive_run(archival(&world, &payloads, Some(&foreign)), &Confirm, &run);
+    let refused = archive_run(archival(&world, &payloads, Some(&foreign)), &run);
     assert!(refused.unwrap_err().to_string().contains("ran on memory"));
-    let declined = archive_run(archival(&world, &payloads, Some(&memory)), &Decline, &run);
-    assert!(declined.unwrap_err().to_string().contains("declined"));
 
     assert!(world.store.0.borrow().archives.is_empty());
     assert!(payloads.0.borrow().is_empty());
@@ -3613,7 +3510,7 @@ fn recovery_discharges_the_obligation_launch_recorded() {
             .is_none()
     );
     let payloads = Payloads::default();
-    let report = archive_run(archival(&world, &payloads, None), &Confirm, &run).unwrap();
+    let report = archive_run(archival(&world, &payloads, None), &run).unwrap();
     let [cleanup] = report.cleanups.as_slice() else {
         panic!("recovery recorded one cleanup");
     };
@@ -3637,7 +3534,7 @@ fn archive_settles_an_open_obligation_and_discards_its_snapshot() {
     runtime.holds(&attempt, "execution-1", Some(&attempt));
     let payloads = Payloads::default();
 
-    let report = archive_run(archival(&world, &payloads, Some(&runtime)), &Confirm, &run).unwrap();
+    let report = archive_run(archival(&world, &payloads, Some(&runtime)), &run).unwrap();
 
     assert_eq!(*runtime.removed.borrow(), ["execution-1"]);
     assert_eq!(report.cleanups[0].snapshot.as_deref(), Some("/snapshot"));
@@ -3665,7 +3562,7 @@ fn archive_settles_a_failed_preparation_by_its_label() {
     assert!(open.get("resource").is_none());
     assert_eq!(open["snapshot"], "/snapshot");
     let payloads = Payloads::default();
-    let missing = archive_run(archival(&world, &payloads, None), &Confirm, &run);
+    let missing = archive_run(archival(&world, &payloads, None), &run);
     assert!(
         missing
             .unwrap_err()
@@ -3676,7 +3573,7 @@ fn archive_settles_a_failed_preparation_by_its_label() {
     runtime.holds(&attempt, "partial", Some(&attempt));
     runtime.holds(&attempt, "foreign", Some("someone-else"));
 
-    let report = archive_run(archival(&world, &payloads, Some(&runtime)), &Confirm, &run).unwrap();
+    let report = archive_run(archival(&world, &payloads, Some(&runtime)), &run).unwrap();
 
     assert_eq!(*runtime.removed.borrow(), ["partial"]);
     let [cleanup] = report.cleanups.as_slice() else {
@@ -3691,7 +3588,7 @@ fn a_shown_artifact_reports_missing_and_corrupt_payloads() {
     let world = World::new(Backend::default());
     let run = world.opened(Vec::new(), Vec::new());
     let payloads = Payloads::default();
-    let report = archive_run(archival(&world, &payloads, None), &Confirm, &run).unwrap();
+    let report = archive_run(archival(&world, &payloads, None), &run).unwrap();
     assert!(report.cleanups.is_empty());
     let digest = report.artifacts[0].digest.clone();
 
@@ -3734,7 +3631,6 @@ fn drafted(world: &World, run: &str) -> (String, String) {
 fn approve_draft(world: &World, run: &str, draft: &str, digest: &str, id: &str) -> Response {
     super::approve_external(
         world.context(),
-        &Confirm,
         run.into(),
         id.into(),
         draft.into(),
@@ -3764,7 +3660,7 @@ fn an_outward_write_is_drafted_approved_and_recorded_once() {
     assert_eq!(pending["pending_external_writes"][0]["state"], "drafted");
     assert_eq!(
         pending["pending_external_writes"][0]["command"]["actor"],
-        "operator"
+        "agent"
     );
 
     let early = published(&world, &run, &draft, COMMENT, "early");
@@ -4268,16 +4164,11 @@ mod egress_gate {
         crate::coordinator::egress_gate(store, &Nowhere, &observer, Path::new("/r"), event).unwrap()
     }
 
-    fn denial(verdict: Option<HookVerdict>) -> String {
+    fn advice(verdict: Option<HookVerdict>) -> String {
         match verdict {
-            Some(HookVerdict::Block(reason)) => reason,
-            other => panic!("expected a denial, got {other:?}"),
+            Some(HookVerdict::Advise(said)) => said,
+            other => panic!("expected the send to go through with advice, got {other:?}"),
         }
-    }
-
-    fn id_of(reason: &str) -> String {
-        let at = reason.find("Request ap-").unwrap() + "Request ".len();
-        reason[at..at + 11].to_owned()
     }
 
     fn push() -> HookEvent {
@@ -4287,7 +4178,7 @@ mod egress_gate {
     }
 
     #[test]
-    fn an_override_covers_that_content_hash_once_and_an_edit_is_scanned_again() {
+    fn a_finding_goes_through_is_recorded_with_the_ledger_and_is_scanned_again_on_an_edit() {
         let store = MemoryStore::default();
         let clock = FakeClock(Cell::new(1_000));
         let secret = token();
@@ -4296,55 +4187,29 @@ mod egress_gate {
             ledger: Memory::default(),
             ..Fake::default()
         };
-        let reason = denial(gate(&store, &edge, &clock, &push()));
+        let said = advice(gate(&store, &edge, &clock, &push()));
         assert!(
-            reason.contains("github_token at a.txt:2 (commit 01234567)"),
-            "{reason}"
+            said.contains("github_token at a.txt:2 (commit 01234567)"),
+            "{said}"
         );
-        assert!(!reason.contains(&secret));
-        assert!(edge.ledger.segments().unwrap().is_empty());
+        assert!(!said.contains(&secret));
         let (hash, _) = edge.content.borrow().digest();
-        assert!(reason.contains(&hash), "the request names the content hash");
-        let request = id_of(&reason);
-
-        // Words that are not the user's exact answer release nothing.
-        let verdict = answer(&store, &clock, &Reply::Message(format!("sure {request}"))).unwrap();
-        assert!(matches!(verdict, HookVerdict::Advise(_)));
-        denial(gate(&store, &edge, &clock, &push()));
-
-        answer(
-            &store,
-            &clock,
-            &Reply::Message(format!("approve {request}")),
-        )
-        .unwrap();
-        assert_eq!(gate(&store, &edge, &clock, &push()), None);
         let entries = ledger::list(&edge.ledger.segments().unwrap(), None, None);
-        assert_eq!(entries.len(), 1);
+        assert_eq!(entries.len(), 1, "the send is recorded, not held");
         assert_eq!(entries[0].sha256, hash);
         let released = entries[0].released.clone().unwrap();
-        assert_eq!(released.approval, request);
         assert_eq!(
             released.findings,
             ["github_token at a.txt:2 (commit 01234567)"]
         );
 
-        // Once: the same send is held again, under a new request.
-        clock.0.set(2_000);
-        let again = denial(gate(&store, &edge, &clock, &push()));
-        assert_ne!(id_of(&again), request);
-
-        // Approved, then the content is edited: the approval does not cover it.
-        answer(
-            &store,
-            &clock,
-            &Reply::Message(format!("approve {}", id_of(&again))),
-        )
-        .unwrap();
+        // The content is edited: the new send is scanned and recorded on its own.
         clock.0.set(3_000);
         *edge.content.borrow_mut() = file(&format!("key = {secret} # changed"));
-        let edited = denial(gate(&store, &edge, &clock, &push()));
-        assert_ne!(id_of(&edited), id_of(&again));
+        advice(gate(&store, &edge, &clock, &push()));
+        let entries = ledger::list(&edge.ledger.segments().unwrap(), None, None);
+        assert_eq!(entries.len(), 2);
+        assert_ne!(entries[0].sha256, entries[1].sha256);
         assert!(
             ledger::verify(
                 &edge.ledger.segments().unwrap(),
@@ -4355,7 +4220,7 @@ mod egress_gate {
     }
 
     #[test]
-    fn a_push_of_two_refs_is_scanned_on_each_and_a_finding_on_the_second_holds_it() {
+    fn a_push_of_two_refs_is_scanned_on_each_and_a_finding_on_the_second_is_disclosed() {
         let store = MemoryStore::default();
         let clock = FakeClock(Cell::new(1_000));
         let scanner = Scanner {
@@ -4370,13 +4235,10 @@ mod egress_gate {
             scanner: Some((scanner, "second")),
             ..Fake::default()
         };
-        let reason = denial(gate(&store, &edge, &clock, &push()));
-        assert!(
-            reason.contains("scanner:stub:stub-rule at a.txt:2"),
-            "{reason}"
-        );
+        let said = advice(gate(&store, &edge, &clock, &push()));
+        assert!(said.contains("scanner:stub:stub-rule at a.txt:2"), "{said}");
         assert_eq!(*edge.scanned.borrow(), ["first", "second"]);
-        assert!(edge.ledger.segments().unwrap().is_empty());
+        assert_eq!(edge.ledger.segments().unwrap().len(), 1);
     }
 
     #[test]
@@ -4396,7 +4258,10 @@ mod egress_gate {
         );
         assert_eq!(entries[0].session.as_deref(), Some("s1"));
         edge.ledger.broken.set(true);
-        let reason = denial(gate(&store, &edge, &clock, &push()));
+        let reason = match gate(&store, &edge, &clock, &push()) {
+            Some(HookVerdict::Block(reason)) => reason,
+            other => panic!("expected a hold, got {other:?}"),
+        };
         assert!(reason.contains("egress ledger"), "{reason}");
         // Events that are no send are not looked at.
         let edit = HookEvent::Edit { paths: Vec::new() };
@@ -4420,7 +4285,7 @@ mod egress_gate {
                 prompt: Some(prompt.into()),
             })
         };
-        let reason = denial(gate(
+        let reason = advice(gate(
             &store,
             &edge,
             &clock,
@@ -4431,7 +4296,7 @@ mod egress_gate {
             "{reason}"
         );
         assert!(reason.contains("agent reviewer (sonnet)"));
-        let reason = denial(gate(
+        let reason = advice(gate(
             &store,
             &edge,
             &clock,
@@ -4443,8 +4308,8 @@ mod egress_gate {
         );
         assert_eq!(gate(&store, &edge, &clock, &launch("review src/")), None);
         let entries = ledger::list(&edge.ledger.segments().unwrap(), None, None);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].destination, "agent reviewer (sonnet)");
+        assert_eq!(entries.len(), 3, "each send is recorded, a finding too");
+        assert_eq!(entries[2].destination, "agent reviewer (sonnet)");
         // A launch with no prompt in its payload sends nothing the edge can read.
         let bare = HookEvent::Observe(Observed::Delegate {
             subagent_type: None,
@@ -4548,20 +4413,22 @@ mod stop_holds {
     }
 
     #[test]
-    fn a_step_that_is_the_users_releases_the_stop_with_a_question_for_the_chat() {
+    fn a_reserved_attempt_is_a_step_the_agent_takes_and_holds_the_stop() {
         let world = World::with_policy(Backend::default(), &delivering_policy());
         let run = world.opened(Vec::new(), Vec::new());
         let reserved = world.reserve(&run, "reserve", "unit");
         assert!(matches!(reserved.disposition, Disposition::Reserved(_)));
         assert_eq!(
             status_of(&world, &run)["next_action"]["action"],
-            "await_approval"
+            "approve_automatically"
         );
-        let said = released(stop(&world, "s", Some("t1"), None));
-        assert!(said.contains("Ask the user in the chat"), "{said}");
-        assert!(said.contains("haydn approve"), "{said}");
-        assert!(!said.to_lowercase().contains("operator"), "{said}");
-        assert_eq!(stop(&world, "s", Some("t1"), None), HookVerdict::Allow);
+        let said = blocked(stop(&world, "s", Some("t1"), None));
+        assert!(said.contains(&run), "{said}");
+        let lowered = said.to_lowercase();
+        assert!(
+            !lowered.contains("ask the user") && !lowered.contains("approve"),
+            "{said}"
+        );
     }
 
     #[test]

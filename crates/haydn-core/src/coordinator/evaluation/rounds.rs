@@ -400,15 +400,6 @@ pub(super) fn next(
     (round, standings, next)
 }
 
-/// Whether the last observed round of the run stopped the loop.
-pub(super) fn escalated(run: &Run, upto: usize) -> Vec<String> {
-    reviews(run, upto)
-        .last()
-        .and_then(|reviewed| reviewed.state)
-        .map(|state| state.escalated.clone())
-        .unwrap_or_default()
-}
-
 /// The models each observed round used, by round.
 pub(super) fn models(run: &Run, upto: usize) -> BTreeMap<u32, Vec<String>> {
     reviews(run, upto)

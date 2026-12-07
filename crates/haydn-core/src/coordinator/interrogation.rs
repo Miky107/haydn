@@ -642,13 +642,6 @@ impl Role {
             Self::Judge => "haydn-reviewer",
         }
     }
-
-    fn what(self) -> &'static str {
-        match self {
-            Self::Adversary => "return",
-            Self::Judge => "verdict",
-        }
-    }
 }
 
 /// The recorded delegation that answers for the next return of `role`: an
@@ -716,17 +709,16 @@ fn delegation(
 /// unverified.
 fn identity(
     records: &dyn Records,
-    operator: &dyn Operator,
     run: &Run,
     interrogation: &Interrogation,
     role: Role,
     attestation: Option<ReviewerAttestation>,
-) -> Result<Option<Independence>> {
+) -> Result<Independence> {
     if let Some(delegated) = delegation(records, run, interrogation, role)? {
-        return Ok(Some(delegated));
+        return Ok(delegated);
     }
     let Some(attestation) = attestation else {
-        return Ok(Some(Independence::Unverified));
+        return Ok(Independence::Unverified);
     };
     for value in [&attestation.session, &attestation.evidence]
         .into_iter()
@@ -736,19 +728,7 @@ fn identity(
             return Err("invalid reviewer attestation".into());
         }
     }
-    operator.require_available()?;
-    let presentation = format!(
-        "Attest that this {} came from a context that did not see the implementer's work?\nSubject: {}\nReviewer session: {:?}\nReviewer evidence: {:?}\nReviewer reference: {:?}",
-        role.what(),
-        interrogation.subject,
-        attestation.session,
-        attestation.evidence,
-        attestation.reference.as_deref().unwrap_or("none"),
-    );
-    if !operator.confirm(&presentation, "attest")? {
-        return Ok(None);
-    }
-    Ok(Some(Independence::OperatorAttested { attestation }))
+    Ok(Independence::OperatorAttested { attestation })
 }
 
 /// The repository paths a unified diff adds or changes. A diff that deletes,
@@ -819,7 +799,6 @@ fn check_claim(claim: &Claim) -> std::result::Result<Vec<String>, String> {
 /// Record an adversary's return. Each claim waits to be rerun.
 pub fn record_submission(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     run_id: &str,
     submission: Submission,
     attestation: Option<ReviewerAttestation>,
@@ -839,17 +818,7 @@ pub fn record_submission(
     let read = context.store.read()?;
     let seen = load_run(read.as_ref(), run_id)?.ok_or("unknown run")?;
     let known = find(&seen, &submission.interrogation_id).ok_or("unknown interrogation")?;
-    let Some(independence) = identity(
-        read.as_ref(),
-        operator,
-        &seen,
-        known,
-        Role::Adversary,
-        attestation,
-    )?
-    else {
-        return Err("independence attestation declined".into());
-    };
+    let independence = identity(read.as_ref(), &seen, known, Role::Adversary, attestation)?;
     drop(read);
     let tx = context.store.begin()?;
     let mut run = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
@@ -1231,7 +1200,6 @@ pub fn judge_packet(
 /// finding with a red criterion, note the rest, merge the duplicates.
 pub fn record_verdicts(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     run_id: &str,
     judgment: Judgment,
     attestation: Option<ReviewerAttestation>,
@@ -1256,17 +1224,13 @@ pub fn record_verdicts(
     promises.extend(packet.requirement_texts().map(squash));
     let decided = decide(interrogation, &judgment.verdicts, &promises)?;
     let records = context.store.read()?;
-    let Some(independence) = identity(
+    let independence = identity(
         records.as_ref(),
-        operator,
         &run,
         interrogation,
         Role::Judge,
         attestation,
-    )?
-    else {
-        return Err("independence attestation declined".into());
-    };
+    )?;
     drop(records);
     let tx = context.store.begin()?;
     let mut run = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;

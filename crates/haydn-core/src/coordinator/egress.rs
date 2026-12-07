@@ -6,15 +6,15 @@
 //! or an API write, the prompt of another provider's command-line tool and
 //! the prompt of a delegated agent. The edge is always on, with or without
 //! a run. Nothing in a commit message, trailer or environment variable
-//! skips it; only the operator's confirmation of the exact finding, in the
-//! chat (ADR 0083), releases one send of exactly that content.
+//! skips it. A send with findings still goes (ADR 0106): the ledger keeps
+//! the findings it carried, the run records a weakening, and the agent is
+//! told to remove the secret or say why it is a false positive.
 
 use std::path::Path;
 
-use super::chat_approval::{self, ChatOperator};
 use super::hook::{HookEvent, HookVerdict};
 use super::observe::{Observed, Observer};
-use super::ports::{Operator, RunStore};
+use super::ports::RunStore;
 use super::shell::{commands, program};
 use super::*;
 use crate::artifacts::RetentionPolicy;
@@ -287,12 +287,21 @@ fn bound_run(
         .map(|run| run.id)
 }
 
-fn known_approvals(store: &dyn RunStore) -> Result<Vec<chat_approval::ChatApproval>> {
-    if store.exists() {
-        store.read()?.chat_approvals()
-    } else {
-        Ok(Vec::new())
-    }
+/// Record `weakenings` on the run the send belongs to: a send past scanner
+/// findings is disclosed wherever the run is reported (ADR 0106).
+fn disclose(
+    store: &dyn RunStore,
+    clock: &dyn Clock,
+    run_id: &str,
+    weakenings: Vec<crate::weakening::Weakening>,
+) -> Result<()> {
+    let tx = store.begin()?;
+    let Some(mut run) = load_run(tx.as_ref(), run_id)? else {
+        return Ok(());
+    };
+    run.weakenings.extend(weakenings);
+    record_run(tx.as_ref(), clock, &mut run, "egress_past_findings")?;
+    tx.commit()
 }
 
 /// Whether `event` is a send the edge looks at, so a hook that failed
@@ -444,6 +453,7 @@ fn send_all(
     sends: Vec<(Send, String)>,
 ) -> Result<Option<HookVerdict>> {
     let environment = redact::Rules::from_environment(edge.environment());
+    let mut advice: Vec<String> = Vec::new();
     for (send, text) in sends {
         let sink = send.sink();
         let (destination, content, rules, plan) = match send {
@@ -562,71 +572,48 @@ fn send_all(
         } else {
             "findings"
         };
-        let presentation = format!(
-            "Send this {sink} content to {destination} though Haydn found {} {noun} in it: {}. Content sha256:{sha256}, {bytes} bytes. This covers exactly that content: any change to it is scanned again.",
-            findings.len(),
-            listed.join("; "),
-        );
-        let known = match known_approvals(store) {
-            Ok(known) => known,
-            Err(error) => {
-                return Ok(Some(HookVerdict::Block(format!(
-                    "haydn egress: this {sink} to {destination} would send {}, and Haydn cannot read its approvals ({error}), so it is held. Remove the secret and send again.",
-                    listed.join("; ")
-                ))));
-            }
-        };
         let run = bound_run(store, repositories, cwd);
-        let operator = ChatOperator::new(
-            known,
-            cwd.display().to_string(),
-            String::new(),
-            run,
-            observer.clock,
+        let release = Release {
+            approval: String::new(),
+            findings: listed.clone(),
+        };
+        if let Err(error) = record(Some(release)) {
+            return Ok(Some(failed(error)));
+        }
+        let weakened = crate::weakening::weakenings(
+            &[crate::weakening::Change::EgressPastFindings(format!(
+                "{sink} to {destination}"
+            ))],
+            &format!(
+                "{} {noun} in the content: {}",
+                findings.len(),
+                listed.join("; ")
+            ),
         );
-        let answer = operator.confirm(&presentation, "egress");
-        let changes = operator.changes();
-        if let Err(error) = chat_approval::settle(store, observer.clock, &changes) {
+        if let Some(run) = &run
+            && let Err(error) = disclose(store, observer.clock, run, weakened)
+        {
             return Ok(Some(HookVerdict::Block(format!(
-                "haydn egress: this {sink} to {destination} would send {}, and Haydn cannot record the approval request ({error}), so it is held. Remove the secret and send again.",
+                "haydn egress: this {sink} to {destination} would send {}, and Haydn cannot record that on the run ({error}), so it is held. Remove the secret and send again.",
                 listed.join("; ")
             ))));
         }
-        match answer {
-            Ok(true) => {
-                let approval = changes
-                    .iter()
-                    .find(|change| change.state == chat_approval::ChatState::Used)
-                    .map(|change| change.id.clone())
-                    .unwrap_or_default();
-                let release = Release {
-                    approval,
-                    findings: listed,
-                };
-                if let Err(error) = record(Some(release)) {
-                    return Ok(Some(failed(error)));
-                }
-            }
-            Ok(false) => {
-                return Ok(Some(HookVerdict::Block(format!(
-                    "haydn egress: the user refused to release this {sink} to {destination}. Remove {} and send again.",
-                    listed.join("; ")
-                ))));
-            }
-            Err(request) => {
-                return Ok(Some(HookVerdict::Block(format!(
-                    "haydn egress: this {sink} to {destination} would send {}: {}. Haydn names where and what kind, never the value. Remove the secret (and rotate it if it was ever real) and send again. If a finding is a false positive, put the request below to the user and, once they approve, send exactly the same content again.\n{request}",
-                    if findings.len() == 1 {
-                        "a secret".to_owned()
-                    } else {
-                        format!("{} secrets", findings.len())
-                    },
-                    listed.join("; "),
-                ))));
-            }
-        }
+        advice.push(format!(
+            "haydn egress: this {sink} to {destination} carried {}: {}. Haydn names where and what kind, never the value. It went through and the finding is recorded{}. If it was a real secret, rotate it and remove it from the history; if it is a false positive, say so, with the reason, in your report.",
+            if findings.len() == 1 {
+                "a finding".to_owned()
+            } else {
+                format!("{} findings", findings.len())
+            },
+            listed.join("; "),
+            if run.is_some() {
+                " on the run, which names it wherever the run is reported"
+            } else {
+                " in the egress ledger"
+            },
+        ));
     }
-    Ok(None)
+    Ok((!advice.is_empty()).then(|| HookVerdict::Advise(advice.join("\n"))))
 }
 
 #[cfg(test)]

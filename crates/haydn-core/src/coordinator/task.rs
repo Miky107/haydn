@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     Result,
-    coordinator::ports::{Clock, Ids, Operator, RunContext, Transaction},
+    coordinator::ports::{Clock, Ids, RunContext, Transaction},
     generated::sha256_hex,
     weakening,
 };
@@ -275,7 +275,6 @@ fn unchanged(run: &Run, outcome: &str, criteria: &[String]) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn revise_task(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     run_id: String,
     revision: String,
     request_id: String,
@@ -316,28 +315,6 @@ pub fn revise_task(
             Disposition::Unchanged,
             "the requested outcome and criteria match the current task",
         ));
-    }
-    operator.require_available()?;
-    let (held, reconciling) = affected(&run);
-    let task = run.task_revisions.last();
-    let presentation = format!(
-        "Confirm the task revision for the selected run.\nRepository: {:?}\nRun: {}\nRevision: {}\nTask revision: {} -> {}\nCurrent outcome: {:?}\nRequested outcome: {:?}\nCurrent criteria: {:?}\nRequested criteria: {:?}\nReason: {:?}\nAttempts held for a decision: {:?}\nAttempts to reconcile: {:?}\nObligations kept in force: {:?}",
-        run.repository,
-        run.id,
-        revision,
-        current(&run),
-        current(&run) + 1,
-        task.map(|task| &task.outcome),
-        outcome,
-        task.map_or(&[][..], |task| &task.criteria),
-        criteria,
-        reason,
-        held,
-        reconciling,
-        obligations(&run),
-    );
-    if !operator.confirm(&presentation, "revise")? {
-        return Ok(refuse(Disposition::Declined, "task revision declined"));
     }
     drop(conn);
     dispatch(context, request, None, true)
@@ -470,7 +447,6 @@ pub(super) fn apply_task_revision(
 
 pub fn decide(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     run_id: String,
     decision_id: String,
     digest: String,
@@ -512,40 +488,12 @@ pub fn decide(
                 "the digest does not name this decision's presentation",
             ));
         }
-        let chosen = decision
+        if !decision
             .options
             .iter()
-            .find(|choice| choice.number == option)
-            .ok_or("the decision has no such option")?;
-        operator.require_available()?;
-        let options: String = decision
-            .options
-            .iter()
-            .map(|choice| {
-                format!(
-                    "\n  {}. {}: {}",
-                    choice.number, choice.label, choice.consequence
-                )
-            })
-            .collect();
-        let task = run.task_revisions.last();
-        let presentation = format!(
-            "Confirm the answer to this decision for the selected run.\nRepository: {:?}\nRun: {}\nDecision: {}\nDigest: {}\nTask revision: {}\nOutcome: {:?}\nCriteria: {:?}\nAttempts: {:?}\nQuestion: {}\nOptions:{}\nChosen: {}. {}",
-            run.repository,
-            run.id,
-            decision.id,
-            decision.digest,
-            current(&run),
-            task.map(|task| &task.outcome),
-            task.map_or(&[][..], |task| &task.criteria),
-            decision.attempt_ids,
-            decision.question,
-            options,
-            chosen.number,
-            chosen.label,
-        );
-        if !operator.confirm(&presentation, "decide")? {
-            return Ok(refuse(Disposition::Declined, "decision declined"));
+            .any(|choice| choice.number == option)
+        {
+            return Err("the decision has no such option".into());
         }
     }
     drop(conn);

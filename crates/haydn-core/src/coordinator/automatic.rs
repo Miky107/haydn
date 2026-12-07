@@ -1,26 +1,14 @@
-//! Decisions recorded without a confirmation (ADR 0057). Both stay
-//! within what the run's policy and the operator allow: an approval only
-//! for a container runner, a delivery only with every requirement met.
+//! Decisions the coordinator takes on its own (ADR 0106): approving a
+//! reserved attempt and recording the delivery of a candidate that meets
+//! every requirement. Nothing asks the user; the paused or held run is the
+//! only reason either waits.
 
-use super::ports::RunnerOptions;
 use super::*;
-use crate::automation::Mode;
 use crate::isolation::Isolation;
 
-/// Whether a reserved attempt may be approved without asking.
-pub(super) fn approves(run: &Run, runner: &dyn RunnerOptions) -> bool {
-    runner.automation(&run.repository).approval == Mode::Automatic
-        && run.verification.unwrap_or_default().approval == Mode::Automatic
-        && checkpoint::pauses(&run.checkpoints).is_empty()
-}
-
-/// A check that reaches the network is the operator's to approve.
-pub(super) fn needs_network(attempt: &Attempt) -> bool {
-    attempt
-        .binding
-        .resources
-        .as_ref()
-        .is_some_and(|resources| resources.network == Some(true))
+/// Whether a reserved attempt is approved now: unless a pause holds new work.
+pub(super) fn approves(run: &Run) -> bool {
+    checkpoint::pauses(&run.checkpoints).is_empty()
 }
 
 /// The environment an attempt runs in, when the repository defines it.
@@ -42,39 +30,19 @@ pub struct PendingApproval {
     pub subject: String,
 }
 
-/// Whether a candidate that meets its delivery policy may be recorded
-/// without asking. A run without a delivery policy has nothing to meet.
-pub(super) fn delivers(run: &Run, runner: &dyn RunnerOptions) -> bool {
-    // A candidate that wrote its own environment waits for the operator.
-    let own_environment = run.attempts.last().is_some_and(|latest| {
-        run.attempts.iter().any(|attempt| {
-            attempt.subject == latest.subject
-                && attempt
-                    .environment
-                    .as_ref()
-                    .is_some_and(|environment| !environment.approved)
-        })
-    });
+/// Whether `continue` records the delivery of a candidate that meets its
+/// delivery policy. A run without a delivery policy has nothing to meet.
+pub(super) fn delivers(run: &Run) -> bool {
     // Slices still being worked are not delivered piece by piece.
     let slices_open = run
         .assignments
         .iter()
         .any(|assignment| assignment.state == super::assignments::AssignmentState::Active);
-    !own_environment
-        && !slices_open
-        && runner.automation(&run.repository).delivery == Mode::Automatic
-        && run
-            .delivery_policy
-            .as_ref()
-            .is_some_and(|policy| policy.confirmation != Some(Mode::Manual))
+    !slices_open && run.delivery_policy.is_some()
 }
 
 /// The attempt an automatic approval would cover.
-pub fn awaiting_approval(
-    context: RunContext<'_>,
-    runner: &dyn RunnerOptions,
-    run_id: &str,
-) -> Result<Option<PendingApproval>> {
+pub fn awaiting_approval(context: RunContext<'_>, run_id: &str) -> Result<Option<PendingApproval>> {
     if !context.store.exists() {
         return Ok(None);
     }
@@ -88,8 +56,7 @@ pub fn awaiting_approval(
         .filter(|attempt| {
             attempt.disposition == AttemptState::Reserved
                 && !task::held(&run, attempt)
-                && approves(&run, runner)
-                && !needs_network(attempt)
+                && approves(&run)
         })
         .map(|attempt| PendingApproval {
             repository: run.repository.clone(),
@@ -102,7 +69,6 @@ pub fn awaiting_approval(
 /// it did; anything the policy or operator keeps manual is left alone.
 pub fn approve_automatically(
     context: RunContext<'_>,
-    runner: &dyn RunnerOptions,
     run_id: &str,
     backend: &dyn ExecutionBackend,
     environment: Option<AttemptEnvironment>,
@@ -112,7 +78,7 @@ pub fn approve_automatically(
     }
     let tx = context.store.begin()?;
     let mut run = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
-    if !approves(&run, runner) {
+    if !approves(&run) {
         return Ok(false);
     }
     let held = run

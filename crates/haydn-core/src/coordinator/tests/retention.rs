@@ -56,8 +56,7 @@ fn retention_reclaims_only_what_no_live_run_holds_once_it_elapses() {
     let held = shared(&world, &payloads, &[&run, live]);
     world.set_clock(5_000);
     let runtime = Runtime::new("memory");
-    let archived =
-        archive_run(archival(&world, &payloads, Some(&runtime)), &Confirm, &run).unwrap();
+    let archived = archive_run(archival(&world, &payloads, Some(&runtime)), &run).unwrap();
     let record = archived.artifacts[0].digest.clone();
 
     let early = pruned(&world, &payloads, 5_000 + 2 * DAY - 1);

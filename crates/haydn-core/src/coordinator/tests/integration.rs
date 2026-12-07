@@ -257,7 +257,7 @@ fn work_from_an_older_task_revision_does_not_integrate() {
 }
 
 #[test]
-fn an_integration_checkpoint_holds_the_swap_until_the_operator_continues() {
+fn an_integration_checkpoint_holds_the_swap_until_the_hold_is_continued() {
     let world = World::new(Backend::default());
     let run = world.opened(Vec::new(), Vec::new());
     let id = admitted(&world, &run, "a", &["src"]);
@@ -286,11 +286,10 @@ fn an_integration_checkpoint_holds_the_swap_until_the_operator_continues() {
     assert_eq!(refs.get(TARGET), "base");
     let next = &status_of(&world, &run)["next_action"];
     assert_eq!(next["action"], "integration_held");
-    assert_eq!(next["commands"][0]["actor"], "operator");
+    assert_eq!(next["commands"][0]["actor"], "agent");
 
     super::super::control_checkpoint(
         world.context(),
-        &Confirm,
         run.clone(),
         checkpoint_ids[0].clone(),
         world.revision(&run),

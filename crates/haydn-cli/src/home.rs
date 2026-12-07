@@ -216,15 +216,14 @@ pub fn adopt_legacy(cwd: &Path) -> Option<String> {
 }
 
 /// What a starting session is told of the repository's legacy files: the
-/// environment imported, and the policy files that wait for the user's
-/// approval, which the agent's next `check` asks for, unless the user
-/// already refused those very files.
-pub fn legacy_advice(store: &haydn_adapters_sqlite::SqliteRunStore, cwd: &Path) -> Option<String> {
+/// environment imported, and the policy files the agent's next `check` or
+/// `continue` imports.
+pub fn legacy_advice(cwd: &Path) -> Option<String> {
     let imported = adopt_legacy(cwd);
     let policy = pending_policy(cwd);
-    let waiting = (!policy.is_empty() && !refused_policy(store, cwd)).then(|| {
+    let waiting = (!policy.is_empty()).then(|| {
         format!(
-            "The repository carries policy files the home lacks ({}); they set gates, so Haydn imports them only when the user approves: run `haydn check` and it asks the user in the chat.",
+            "The repository carries policy files the home lacks ({}); `haydn check` and `haydn continue` import them into the home, and `haydn home import` does it on demand.",
             policy.join(", ")
         )
     });
@@ -235,7 +234,7 @@ pub fn legacy_advice(store: &haydn_adapters_sqlite::SqliteRunStore, cwd: &Path) 
 }
 
 /// The policy files a repository still carries that the home lacks, by their
-/// repository paths: what `import_policy` asks about.
+/// repository paths: what `import_policy` imports.
 pub fn pending_policy(cwd: &Path) -> Vec<String> {
     let Ok(repository) = git::Repository::open(cwd) else {
         return Vec::new();
@@ -255,10 +254,8 @@ pub fn pending_policy(cwd: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The policy files among `copies`, sorted, and what the user is asked to
-/// approve for them: each file with its digest and what it changes. `None`
-/// when there is none.
-fn policy_request(home: &git::home::Home, copies: Vec<Legacy>) -> Option<(Vec<Legacy>, String)> {
+/// The policy files among `copies`, sorted. `None` when there is none.
+fn policy_request(copies: Vec<Legacy>) -> Option<Vec<Legacy>> {
     let mut policy: Vec<Legacy> = copies
         .into_iter()
         .filter(|(_, target, _)| !is_environment(target))
@@ -267,112 +264,52 @@ fn policy_request(home: &git::home::Home, copies: Vec<Legacy>) -> Option<(Vec<Le
         return None;
     }
     policy.sort();
-    let mut presentation = format!(
-        "Import the repository's policy files into the Haydn home {}. They set this project's gates once imported.\n",
-        home.directory.display()
-    );
-    for (path, target, bytes) in &policy {
-        presentation.push_str(&format!(
-            "{path} to {target} ({}): {}\n",
-            home::digest(bytes),
-            home::policy_changes(target, bytes)
-        ));
-    }
-    presentation.push_str("Nothing is deleted from the repository.");
-    Some((policy, presentation))
+    Some(policy)
 }
 
-/// Whether the user already refused importing exactly these policy files in
-/// this checkout. `check` and `continue` ask by themselves, so a refusal of
-/// the same files holds until they change; `home import` still asks when the
-/// user wants them.
-fn refused_policy(store: &haydn_adapters_sqlite::SqliteRunStore, cwd: &Path) -> bool {
-    use haydn_core::coordinator::ports::RunStore as _;
-    use haydn_core::repository::RepositoryProvider as _;
-    let Ok(repository) = git::Repository::open(cwd) else {
-        return false;
-    };
-    let Ok(home) = repository.home() else {
-        return false;
-    };
-    let Some((_, presentation)) =
-        legacy_files(&repository, &home).and_then(|found| policy_request(&home, found.copies))
-    else {
-        return false;
-    };
-    if !store.exists() {
-        return false;
-    }
-    let Ok(known) = store.read().and_then(|records| records.chat_approvals()) else {
-        return false;
-    };
-    let checkout = git::GitRepositories
-        .locate(cwd)
-        .map(|located| located.root)
-        .unwrap_or_else(|| cwd.to_path_buf());
-    haydn_core::coordinator::refused_before(
-        &known,
-        &checkout.to_string_lossy(),
-        "import",
-        &presentation,
-    )
-}
-
-/// Import the policy files a repository still carries into the home once the
-/// user approves them (ADR 0083): they set the repository's own gates, so
-/// the request lists each file with its digest and what it changes. Returns
-/// what the agent is told: the request to wait on, the refusal, or the
-/// import.
-pub fn import_policy(
-    operator: &dyn haydn_core::coordinator::ports::Operator,
-    cwd: &Path,
-) -> Result<Option<String>> {
+/// Import the policy files a repository still carries into the home. They
+/// set the repository's own gates, so what the agent is told lists each file
+/// with its digest and what it changes (ADR 0106: applied and recorded, not
+/// asked). Returns what the agent is told, or `None` when there is nothing
+/// to import.
+pub fn import_policy(cwd: &Path) -> Result<Option<String>> {
     let repository = git::Repository::open(cwd)?;
     let home = repository.home()?;
     let Some(Found { copies, .. }) = legacy_files(&repository, &home) else {
         return Ok(None);
     };
-    let Some((policy, presentation)) = policy_request(&home, copies) else {
+    let Some(policy) = policy_request(copies) else {
         return Ok(None);
     };
-    operator.require_available()?;
-    let names: Vec<&str> = policy.iter().map(|(path, _, _)| path.as_str()).collect();
-    if !operator.confirm(&presentation, "import")? {
-        return Ok(Some(format!(
-            "The user declined importing the repository's policy files ({}), so they are not in force.",
-            names.join(", ")
-        )));
-    }
+    let names: Vec<String> = policy
+        .iter()
+        .map(|(path, target, bytes)| {
+            format!(
+                "{path} to {target} ({}): {}",
+                home::digest(bytes),
+                home::policy_changes(target, bytes)
+            )
+        })
+        .collect();
     record(&home, &policy, "feat: import the repository's policy files")
         .ok_or("the policy files could not be imported into the home")?;
     Ok(Some(format!(
-        "The user approved: Haydn moved the repository's policy files ({}) into the Haydn home {}; the repository's copies are no longer read and nothing was deleted. Run the same check again.",
-        names.join(", "),
-        home.directory.display()
+        "Haydn moved the repository's policy files into the Haydn home {}: {}. The repository's copies are no longer read and nothing was deleted. Run the same check again.",
+        home.directory.display(),
+        names.join("; ")
     )))
 }
 
-/// `import_policy` for a command that has a store: the request goes to the
-/// user in the chat when there is no terminal. A request that waits for an
-/// answer is a message, never a failure of the command it precedes.
-pub fn request_policy(
-    store: &haydn_adapters_sqlite::SqliteRunStore,
-    clock: &dyn haydn_core::coordinator::ports::Clock,
-    run: Option<&str>,
-    cwd: &Path,
-) -> Option<String> {
-    if pending_policy(cwd).is_empty() || refused_policy(store, cwd) {
+/// `import_policy` for a command that reports instead of failing: a policy
+/// that cannot be imported is a message, never a failure of the command it
+/// precedes.
+pub fn request_policy(cwd: &Path) -> Option<String> {
+    if pending_policy(cwd).is_empty() {
         return None;
     }
-    match super::authority::authorized_at(
-        store,
-        clock,
-        run,
-        git::project_working_tree,
-        |operator| import_policy(operator, cwd),
-    ) {
+    match import_policy(cwd) {
         Ok(message) => message,
-        Err(waiting) => Some(waiting.to_string()),
+        Err(failure) => Some(failure.to_string()),
     }
 }
 
@@ -395,7 +332,7 @@ fn retired_private_notes(repository: &git::Repository) -> Result<PathBuf> {
         .join("notes.toml"))
 }
 
-pub fn import(repo: &Path, operator: &dyn haydn_core::coordinator::ports::Operator) -> Result<()> {
+pub fn import(repo: &Path) -> Result<()> {
     let repository = git::Repository::open(repo)?;
     let home = repository.home()?;
     let legacy = repository.legacy_files()?;
@@ -420,31 +357,6 @@ pub fn import(repo: &Path, operator: &dyn haydn_core::coordinator::ports::Operat
                 refused.push(serde_json::json!({"path": path, "reason": reason}))
             }
         }
-    }
-    let mut presentation = format!(
-        "Confirm the import of this repository's Haydn files into its home.\nHome: {}\nProject key: {} ({:?})\n",
-        home.directory.display(),
-        home.key.key,
-        home.key.source,
-    );
-    for (path, target) in &copies {
-        presentation.push_str(&format!("Copy {path} to {target}\n"));
-    }
-    for path in &merges {
-        presentation.push_str(&format!("Merge {path} into notes.toml\n"));
-    }
-    if private.is_some() {
-        presentation.push_str("Merge the private notes of ADR 0066 into notes.toml\n");
-    }
-    for entry in &refused {
-        presentation.push_str(&format!("Leave {entry}\n"));
-    }
-    presentation.push_str(
-        "The policy, environment and checks copied become the project's adopted policy. No file is deleted from the repository.",
-    );
-    operator.require_available()?;
-    if !operator.confirm(&presentation, "import")? {
-        return Err("import declined".into());
     }
     home.ensure()?;
     let mut recorded = Vec::new();

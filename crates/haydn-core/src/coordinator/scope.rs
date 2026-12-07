@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     Result,
-    coordinator::ports::{Clock, Operator, RunContext, Transaction},
+    coordinator::ports::{Clock, RunContext, Transaction},
     repository::{
         Binding, RepositoryPolicy, RepositoryProvider, RepositoryView, policy_on_tree,
         validate_path,
@@ -36,7 +36,6 @@ struct ScopeChange {
 
 pub fn revise_scope(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     run_id: String,
     revision: String,
     request_id: String,
@@ -81,30 +80,6 @@ pub fn revise_scope(
             Disposition::Unchanged,
             "the requested paths match the current scope",
         ));
-    }
-    operator.require_available()?;
-    let change = plan_scope_change(context.repositories, &run, &scope)?;
-    let verifiers: Vec<_> = change
-        .discovery
-        .verifications
-        .iter()
-        .map(|binding| &binding.id)
-        .collect();
-    let presentation = format!(
-        "Confirm scope revision for the selected run. Empty scope means the entire repository.\nRepository: {:?}\nRun: {}\nRevision: {}\nPolicy tree: {}\nCurrent paths: {:?}\nRequested paths: {:?}\nReason: {:?}\nEligible verifiers: {:?}\nRetiring attempts: {:?}\nAttempts to reconcile: {:?}",
-        run.repository,
-        run.id,
-        revision,
-        run.policy_tree,
-        run.scope,
-        scope,
-        reason,
-        verifiers,
-        change.retired_attempts,
-        change.reconciling_attempts,
-    );
-    if !operator.confirm(&presentation, "revise")? {
-        return Ok(refuse(Disposition::Declined, "scope revision declined"));
     }
     drop(conn);
     dispatch(context, request, None, true)

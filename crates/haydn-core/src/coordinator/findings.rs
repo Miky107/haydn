@@ -308,11 +308,11 @@ pub(super) fn finding_blockers(
     Ok(blockers)
 }
 
-/// Refute or defer a finding at an interactive local terminal.
+/// Refute or defer a finding: it applies when the agent runs it, with the
+/// reason recorded.
 #[allow(clippy::too_many_arguments)]
 pub fn dispose_finding(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     run_id: String,
     revision: String,
     request_id: String,
@@ -321,11 +321,12 @@ pub fn dispose_finding(
     disposition: FindingDisposition,
 ) -> Result<Response> {
     validate_id(&request_id)?;
-    let word = match &disposition {
-        FindingDisposition::Refuted { .. } => "refute",
-        FindingDisposition::Deferred { .. } => "defer",
-        _ => return Err("the operator refutes or defers a finding".into()),
-    };
+    if !matches!(
+        disposition,
+        FindingDisposition::Refuted { .. } | FindingDisposition::Deferred { .. }
+    ) {
+        return Err("only a refutation or a deferral is recorded here".into());
+    }
     let request = Request::Submit {
         schema_version: 1,
         run_id: Some(run_id.clone()),
@@ -352,30 +353,12 @@ pub fn dispose_finding(
             "a finding disposition requires the current run revision",
         ));
     }
-    let findings = recorded_findings(&run);
-    let Some(found) = findings.iter().find(|found| found.id == finding_id) else {
+    if !recorded_findings(&run)
+        .iter()
+        .any(|found| found.id == finding_id)
+    {
         return Ok(reject("the run records no such finding"));
-    };
-    operator.require_available()?;
-    let presentation = format!(
-        "Confirm the disposition of a review finding.\nRepository: {:?}\nRun: {}\nRevision: {}\nFinding: {}\nTitle: {:?}\nPath: {}\nReviewed candidate: {}\nCriterion: {}\nDisposition: {}",
-        run.repository,
-        run.id,
-        revision,
-        found.id,
-        found.finding.title(),
-        found.finding.path(),
-        found.subject,
-        criterion,
-        serde_json::to_string(&disposition)?,
-    );
-    if !operator.confirm(&presentation, word)? {
-        return Ok(refuse(
-            Disposition::Declined,
-            "finding disposition declined",
-        ));
     }
-    drop(findings);
     drop(conn);
     dispatch(context, request, None, true)
 }

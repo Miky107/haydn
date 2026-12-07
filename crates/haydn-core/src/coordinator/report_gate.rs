@@ -1061,11 +1061,11 @@ pub fn compare_report(
     )
 }
 
-/// The operator's waiver of one touched unit's debt, confirmed at the terminal.
+/// Waive one touched unit's debt: it applies when the agent runs it, with
+/// the reason, and is disclosed as a weakening (ADR 0106).
 #[allow(clippy::too_many_arguments)]
 pub fn waive_debt(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     run_id: String,
     request_id: String,
     verifier: String,
@@ -1081,7 +1081,7 @@ pub fn waive_debt(
     if expires_ms.is_some_and(|end| end <= context.clock.now_ms()) {
         return Ok(reject("a waiver must expire after today"));
     }
-    let (revision, presentation) = {
+    let revision = {
         let conn = context.store.read()?;
         let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
         let subject =
@@ -1099,28 +1099,13 @@ pub fn waive_debt(
                 GateResult::Incomparable { .. } => None,
             })
         };
-        let Some(owed) = owed else {
+        if owed.is_none() {
             return Ok(reject(format!(
                 "{verifier} owes no debt {debt:?} on the latest candidate; list the debts with `haydn check {verifier}`"
             )));
-        };
-        (
-            run.revision.to_string(),
-            format!(
-                "Waive a touched unit's improvement; the code stays as it is.\nRepository: {:?}\nRun: {}\nVerifier: {verifier}\nUnit: {}\nOwes: {}\nNow: {}\nReason: {reason:?}\nExpires: {}",
-                run.repository,
-                run.id,
-                owed.unit,
-                owed.detail,
-                owed.value,
-                expires.as_deref().unwrap_or("never"),
-            ),
-        )
+        }
+        run.revision.to_string()
     };
-    operator.require_available()?;
-    if !operator.confirm(&presentation, "waive")? {
-        return Ok(refuse(Disposition::Declined, "waiver declined"));
-    }
     let request = Request::Submit {
         schema_version: 1,
         run_id: Some(run_id),

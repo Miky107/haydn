@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     Result,
-    coordinator::ports::{Clock, Operator, RunContext, Transaction},
+    coordinator::ports::{Clock, RunContext, Transaction},
     gates::{GateClass, GateMode},
     repository::{RepositoryPolicy, RepositoryProvider, policy_on_tree},
     weakening,
@@ -62,7 +62,6 @@ struct PolicyChange {
 
 pub fn revise_policy(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     run_id: String,
     revision: String,
     request_id: String,
@@ -110,7 +109,7 @@ pub fn revise_policy(
     }
     let change = plan_policy_change(context.repositories, &run, &policy_tree)?;
     // A property a formal lever no longer declares is a rule nobody checks
-    // any more: say why it went before the operator is asked (ADR 0087).
+    // any more: say why it went before the revision applies (ADR 0087).
     let removed_properties =
         super::properties::removed(&run.bindings, &change.discovery.verifications);
     let missing = super::properties::undecided(
@@ -123,101 +122,12 @@ pub fn revise_policy(
             .map(|(verifier, property)| format!("{verifier}/{property}"))
             .collect();
         return Ok(super::reject(format!(
-            "the revision removes or renames {}, which no logged decision names; run `haydn log --kind decision \"PROPERTY no longer holds because ...\" --because \"why the rule is gone\"` for each, then run `haydn revise-policy` again, which the user confirms in the chat",
+            "the revision removes or renames {}, which no logged decision names; run `haydn log --kind decision \"PROPERTY no longer holds because ...\" --because \"why the rule is gone\"` for each, then run `haydn revise-policy` again",
             names.join(", ")
         )));
     }
-    operator.require_available()?;
-    let conflicts: Vec<_> = change
-        .discovery
-        .conflicts
-        .iter()
-        .map(|conflict| &conflict.verifier)
-        .collect();
-    let files = adopted_files(
-        repository_for_run(context.repositories, &run)?.as_ref(),
-        &run.policy_tree,
-        &policy_tree,
-    )?;
-    let presentation = format!(
-        "Confirm policy revision for the selected run.\nRepository: {:?}\nRun: {}\nRevision: {}\nScope: {:?}\nCurrent policy tree: {}\nRequested policy tree: {} ({:?})\nReason: {:?}\nPolicy and environment files adopted: {}\nAdded verifiers: {:?}\nRemoved verifiers: {:?}\nRemoved properties: {:?}\nChanged verifiers: {:?}\nVerifiers pending a policy conflict: {:?}\nRetiring attempts: {:?}\nAttempts to reconcile: {:?}",
-        run.repository,
-        run.id,
-        revision,
-        run.scope,
-        run.policy_tree,
-        policy_tree,
-        policy_ref,
-        reason,
-        files,
-        change.added_verifiers,
-        change.removed_verifiers,
-        removed_properties,
-        change.changed_verifiers,
-        conflicts,
-        change.retired_attempts,
-        change.reconciling_attempts,
-    );
-    if !operator.confirm(&presentation, "revise")? {
-        return Ok(refuse(Disposition::Declined, "policy revision declined"));
-    }
     drop(conn);
     dispatch(context, request, None, true)
-}
-
-/// Whether a path of a policy tree is a policy or an environment file: what
-/// adopting the tree puts in force.
-fn is_adopted_file(path: &str) -> bool {
-    path != crate::home::MARKER
-        && (path == ".haydn.toml"
-            || path.ends_with("/.haydn.toml")
-            || crate::environment::owns(std::path::Path::new(path)))
-}
-
-/// Every policy and environment file that differs between two policy trees,
-/// as `added|changed|removed PATH (sha256:DIGEST)`, so the one who approves
-/// the revision sees what it puts in force. Nothing differing is "none".
-fn adopted_files(
-    repository: &dyn crate::repository::RepositoryView,
-    from: &str,
-    to: &str,
-) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    let read = |tree: &str| -> Result<std::collections::BTreeMap<String, (String, String)>> {
-        let mut found = std::collections::BTreeMap::new();
-        for entry in repository.entries(tree)? {
-            if entry.is_regular() && is_adopted_file(&entry.path) {
-                // A file too large to read is named by its object identity.
-                let digest = match repository.blob(&entry.object, 1024 * 1024) {
-                    Ok(bytes) => format!("sha256:{:x}", Sha256::digest(&bytes)),
-                    Err(_) => format!("git:{}", entry.object),
-                };
-                found.insert(entry.path, (entry.object, digest));
-            }
-        }
-        Ok(found)
-    };
-    let (old, new) = (read(from)?, read(to)?);
-    let mut lines = Vec::new();
-    for (path, (_, digest)) in &new {
-        match old.get(path) {
-            None => lines.push(format!("added {path} ({digest})")),
-            Some((_, was)) if was != digest => {
-                lines.push(format!("changed {path} ({digest}, was {was})"));
-            }
-            Some(_) => {}
-        }
-    }
-    for (path, (_, digest)) in &old {
-        if !new.contains_key(path) {
-            lines.push(format!("removed {path} (was {digest})"));
-        }
-    }
-    Ok(if lines.is_empty() {
-        "none".to_owned()
-    } else {
-        lines.join("; ")
-    })
 }
 
 fn plan_policy_change(

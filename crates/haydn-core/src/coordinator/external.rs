@@ -291,10 +291,10 @@ pub(super) fn record_published(
     .into())
 }
 
-/// Approve a draft's exact body at an interactive local terminal.
+/// Approve a draft's exact body: it applies when the agent runs it, and the
+/// agent then publishes that body and records where it landed.
 pub fn approve_external(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     run_id: String,
     request_id: String,
     draft_id: String,
@@ -322,29 +322,12 @@ pub fn approve_external(
         return Ok(result);
     }
     let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
-    let Some(draft) = run
+    if !run
         .external_drafts
         .iter()
-        .find(|draft| draft.draft_id == draft_id)
-    else {
+        .any(|draft| draft.draft_id == draft_id)
+    {
         return Ok(reject("the run records no such draft"));
-    };
-    // A stale digest or a settled draft only reports; nothing needs the operator.
-    if draft.body_digest == body_digest && draft.state() == DraftState::Drafted {
-        operator.require_available()?;
-        let presentation = format!(
-            "Approve this outward write. Haydn does not publish it; the agent does, with this exact body.\nRepository: {:?}\nRun: {}\nDraft: {}\nTarget: {}\nTarget ref: {}\nBody digest: {}\n--- body ---\n{}\n--- end of body ---",
-            run.repository,
-            run.id,
-            draft.draft_id,
-            serde_json::to_string(&draft.target)?.trim_matches('"'),
-            draft.target_ref,
-            draft.body_digest,
-            draft.body,
-        );
-        if !operator.confirm(&presentation, "approve")? {
-            return Ok(refuse(Disposition::Declined, "draft approval declined"));
-        }
     }
     drop(conn);
     dispatch(context, request, None, true)

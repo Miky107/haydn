@@ -62,9 +62,6 @@ pub struct StatusReport {
     /// Acceptance criteria and whether the latest candidate meets each.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     criteria: Vec<super::criteria::CriterionState>,
-    /// Confirmations that still approve later attempts (ADR 0056).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    standing_approvals: Vec<super::standing::StandingSummary>,
     /// Changes that applied and weaken how the work is judged, each with its
     /// reason (ADR 0106). A run with any is never plainly verified.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -189,14 +186,11 @@ struct CurrentAttempt {
     runner: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     isolation: Option<crate::isolation::Isolation>,
-    /// The standing approval that approved it without a new confirmation.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    standing_approval: Option<String>,
     outcome: Option<Outcome>,
 }
 
-/// Who answers for a command. The agent runs every one; `operator` marks
-/// a command that asks the user to confirm in the chat.
+/// Who runs a command. The agent runs every one (ADR 0106); `operator` is
+/// read from stores written before, and nothing writes it now.
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Actor {
@@ -243,9 +237,9 @@ impl NextAction {
 }
 
 impl Invocation {
-    pub(super) fn operator(argv: Vec<String>) -> Self {
+    pub(super) fn agent(argv: Vec<String>) -> Self {
         Self {
-            actor: Actor::Operator,
+            actor: Actor::Agent,
             argv,
             stdin: None,
         }
@@ -469,7 +463,6 @@ pub fn status(
             disposition: attempt.disposition,
             runner: attempt.runner.clone(),
             isolation: attempt.isolation(),
-            standing_approval: attempt.standing_approval.clone(),
             outcome: attempt.receipt.as_ref().map(|receipt| receipt.outcome),
         }),
         lease: LeaseStatus::observe(run.lease, &ownership, context.clock),
@@ -503,7 +496,6 @@ pub fn status(
             .unwrap_or_default(),
         handoff: handoff_advice(records.as_ref(), &run, store)?,
         criteria: super::criteria::states(&run),
-        standing_approvals: super::standing::summaries(&run),
         weakened: run.weakenings.clone(),
         cancelled: run.cancelled.clone(),
         environment_changed: environment_change(&run),
@@ -526,7 +518,7 @@ fn pending_writes(
     for draft in &run.external_drafts {
         let state = draft.state();
         let (action, actor) = match state {
-            DraftState::Drafted => ("approve", Actor::Operator),
+            DraftState::Drafted => ("approve", Actor::Agent),
             DraftState::Approved => ("record-published", Actor::Agent),
             DraftState::Rejected | DraftState::Published => continue,
         };
@@ -644,7 +636,7 @@ pub(super) fn next_action(
             return Ok(NextAction::BudgetHeld {
                 attempt_id: launching.map(|attempt| attempt.id.clone()),
                 budget_ids: held.into_iter().map(|held| held.budget_id).collect(),
-                commands: vec![line.operator("budget", &[])],
+                commands: vec![line.with("budget", &[])],
             });
         }
     }
@@ -655,8 +647,7 @@ pub(super) fn next_action(
     Ok(match step {
         Next::SelectVerifier => line.select_verifier(records)?,
         Next::AwaitApproval
-            if super::automatic::approves(run, runner)
-                && !super::automatic::needs_network(attempt)
+            if super::automatic::approves(run)
                 && let Some(missing) = runner.missing_environment(
                     &run.repository,
                     &run.policy_tree,
@@ -676,10 +667,7 @@ pub(super) fn next_action(
                 },
             }
         }
-        Next::AwaitApproval
-            if super::automatic::approves(run, runner)
-                && !super::automatic::needs_network(attempt) =>
-        {
+        Next::AwaitApproval if super::automatic::approves(run) => {
             NextAction::ApproveAutomatically {
                 command: line.continuation(records)?,
                 attempt_id,
@@ -690,7 +678,7 @@ pub(super) fn next_action(
             let mut arguments = vec!["--attempt", &attempt.id];
             arguments.extend(flags.iter().map(String::as_str));
             NextAction::AwaitApproval {
-                command: line.operator("approve", &arguments),
+                command: line.with("approve", &arguments),
                 attempt_id,
             }
         }
@@ -708,7 +696,7 @@ pub(super) fn next_action(
                     let step = format!("checkpoint {hold} {}", control[0]);
                     let id = request_id(records, run, &step)?;
                     let flags = ["--hold", hold, "--revision", &revision, "--request-id", &id];
-                    commands.push(line.operator("checkpoint", &[&flags[..], &control].concat()));
+                    commands.push(line.with("checkpoint", &[&flags[..], &control].concat()));
                 }
             }
             NextAction::CheckpointHeld {
@@ -725,7 +713,7 @@ pub(super) fn next_action(
                     let option = option.to_string();
                     let step = format!("decide {} {option}", decision.id());
                     let id = request_id(records, run, &step)?;
-                    commands.push(line.operator(
+                    commands.push(line.with(
                         "decide",
                         &[
                             "--decision",
@@ -796,11 +784,9 @@ pub(super) fn next_action(
             subject: attempt.subject.clone(),
             weakened: weakened_lines(run),
         },
-        Next::Deliver => line.deliver(
-            records,
-            &attempt.subject,
-            super::automatic::delivers(run, runner),
-        )?,
+        Next::Deliver => {
+            line.deliver(records, &attempt.subject, super::automatic::delivers(run))?
+        }
         Next::Delivered => NextAction::Delivered {
             subject: attempt.subject.clone(),
             delivery_id: run
@@ -921,12 +907,12 @@ impl Line<'_> {
         argv
     }
 
-    fn operator(&self, command: &str, arguments: &[&str]) -> Invocation {
+    fn with(&self, command: &str, arguments: &[&str]) -> Invocation {
         let mut argv = self.base(command);
         argv.extend(["--run".to_owned(), self.run.id.clone()]);
         argv.extend(arguments.iter().map(|argument| (*argument).to_owned()));
         Invocation {
-            actor: Actor::Operator,
+            actor: Actor::Agent,
             argv,
             stdin: None,
         }
@@ -986,7 +972,7 @@ impl Line<'_> {
                         subject: "SUBJECT_TREE".to_owned(),
                     },
                 )?,
-                self.operator(
+                self.with(
                     "revise-scope",
                     &[
                         "--revision",
@@ -1087,7 +1073,7 @@ impl Line<'_> {
                         },
                     },
                 )?,
-                self.operator(
+                self.with(
                     "dispose-finding",
                     &[
                         &control(&refute_id)[..],
@@ -1101,7 +1087,7 @@ impl Line<'_> {
                     ]
                     .concat(),
                 ),
-                self.operator(
+                self.with(
                     "dispose-finding",
                     &[
                         &control(&defer_id)[..],
@@ -1147,7 +1133,7 @@ impl Line<'_> {
         for hold in hold_ids {
             let id = request_id(records, self.run, &format!("checkpoint {hold} continue"))?;
             let flags = ["--hold", hold, "--revision", &revision, "--request-id", &id];
-            commands.push(self.operator("checkpoint", &[&flags[..], &["continue"]].concat()));
+            commands.push(self.with("checkpoint", &[&flags[..], &["continue"]].concat()));
         }
         Ok(commands)
     }
@@ -1205,7 +1191,7 @@ impl Line<'_> {
                     &request,
                 ],
             );
-            commands.push(Invocation::operator(argv));
+            commands.push(Invocation::agent(argv));
         }
         Ok(NextAction::AttestCriteria {
             subject: subject.to_owned(),
@@ -1226,7 +1212,7 @@ impl Line<'_> {
         let record = if automatic {
             self.continuation(records)?
         } else {
-            self.operator("deliver", &["--subject", subject, "--request-id", &id])
+            self.with("deliver", &["--subject", subject, "--request-id", &id])
         };
         Ok(NextAction::Deliver {
             subject: subject.to_owned(),

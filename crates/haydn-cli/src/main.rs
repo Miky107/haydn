@@ -39,7 +39,6 @@ mod confirming;
 mod gates;
 mod memory;
 mod reflect;
-use authority::authorized;
 
 use haydn_core::environment;
 use haydn_core::receipts::{self, Signer, SignerTrust, Trust};
@@ -616,7 +615,7 @@ enum Command {
         #[command(flatten)]
         runner: RunnerOptions,
     },
-    /// Authorize one exact reservation, which the user confirms in the chat.
+    /// Approve one exact reservation: it applies when you run it, and `continue` does the same.
     Approve {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -624,8 +623,7 @@ enum Command {
         run: String,
         #[arg(long)]
         attempt: String,
-        /// Also approve up to this many later attempts of the same verifier in this run,
-        /// on the same container runner.
+        /// Accepted and ignored: standing approvals no longer exist, every attempt is approved when it is run.
         #[arg(long, value_name = "USES")]
         standing: Option<u32>,
         #[command(flatten)]
@@ -802,7 +800,7 @@ enum Command {
     /// Run one check on the working copy and wait for its result: reserve,
     /// launch and report in one step.
     Check(CheckArguments),
-    /// Withdraw every standing approval of a run. Attempts already approved keep theirs.
+    /// Accepted and ignored: standing approvals no longer exist, so there is none to withdraw.
     RevokeStanding {
         #[arg(long)]
         store: Option<PathBuf>,
@@ -3433,15 +3431,12 @@ fn interrogate(action: InterrogateAction) -> Result<coordinator::Interrogated> {
             let (records, store, run) = scope(selected)?;
             let (bytes, attestation) = attestation.read()?;
             let submission: coordinator::Submission = serde_json::from_slice(&bytes)?;
-            let recorded = authorized(&records, clock()?, Some(&run), |operator| {
-                coordinator::record_submission(
-                    run_context(&records)?,
-                    operator,
-                    &run,
-                    submission,
-                    attestation,
-                )
-            })?;
+            let recorded = coordinator::record_submission(
+                run_context(&records)?,
+                &run,
+                submission,
+                attestation,
+            )?;
             let id = recorded.interrogation_id().to_owned();
             reproduce(&records, store.as_deref(), &run, &id)
         }
@@ -3481,15 +3476,12 @@ fn interrogate(action: InterrogateAction) -> Result<coordinator::Interrogated> {
             let (records, _, run) = scope(selected)?;
             let (bytes, attestation) = attestation.read()?;
             let judgment: coordinator::Judgment = serde_json::from_slice(&bytes)?;
-            Ok(authorized(&records, clock()?, Some(&run), |operator| {
-                coordinator::record_verdicts(
-                    run_context(&records)?,
-                    operator,
-                    &run,
-                    judgment,
-                    attestation,
-                )
-            })?)
+            Ok(coordinator::record_verdicts(
+                run_context(&records)?,
+                &run,
+                judgment,
+                attestation,
+            )?)
         }
         InterrogateAction::Verify {
             scope: selected,
@@ -4845,14 +4837,13 @@ fn advance(
 ) -> Result<Advanced> {
     let options = LocalRunnerOptions::default();
     let mut no_runner = None;
-    if let Some(pending) = coordinator::awaiting_approval(run_context(records)?, &options, run)? {
+    if let Some(pending) = coordinator::awaiting_approval(run_context(records)?, run)? {
         // A runner that cannot be prepared is the agent's to fix: the
         // attempt stays reserved and the reason is reported.
         match automatic_runner(&pending) {
             Ok((backend, environment)) => {
                 coordinator::approve_automatically(
                     run_context(records)?,
-                    &options,
                     run,
                     &backend,
                     environment,
@@ -4923,14 +4914,10 @@ struct RunnerSaved {
 }
 
 fn setup_runner(setup: RunnerSetup) -> Result<RunnerSaved> {
-    let store = run_store(setup.store.clone())?;
-    authorized(&store, clock()?, None, |operator| {
-        save_runner(setup, operator)
-    })
+    save_runner(setup)
 }
 
-fn save_runner(setup: RunnerSetup, operator: &dyn Operator) -> Result<RunnerSaved> {
-    operator.require_available()?;
+fn save_runner(setup: RunnerSetup) -> Result<RunnerSaved> {
     if setup.image.is_none() && setup.tool.is_empty() && setup.directory.is_empty() {
         return Err("name a runner image with --image, or tools with --tool or --path".into());
     }
@@ -4995,14 +4982,6 @@ fn save_runner(setup: RunnerSetup, operator: &dyn Operator) -> Result<RunnerSave
         Err(error) => return Err(error.into()),
     };
     let updated = UserConfig::with_runner(&text, &runner)?;
-    let question = format!(
-        "Save these verification runner settings?\nThey go to the operator's own config, so they outlast this run: every later run on this machine uses them without asking again.\nConfig: {}\n{}",
-        path.display(),
-        serde_json::to_string_pretty(&runner)?
-    );
-    if !operator.confirm(&question, "save")? {
-        return Err("runner settings were not saved".into());
-    }
     config::write(&path, &updated)?;
     Ok(RunnerSaved {
         schema_version: 1,
@@ -5180,16 +5159,6 @@ fn notes_action(action: NotesAction) -> Result<()> {
                 },
             ) {
                 Err(refusal) if over_budget && refusal.to_string().starts_with("refused:") => {
-                    let records = run_store(None)?;
-                    let confirmed = authorized(&records, clock()?, None, |operator| {
-                        operator.confirm(
-                            &format!("Go over the project's notes budget on purpose.\n{refusal}"),
-                            "override",
-                        )
-                    })?;
-                    if !confirmed {
-                        return Err(refusal);
-                    }
                     added(true, stamp)?
                 }
                 other => other?,
@@ -5688,17 +5657,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Operator { action } => home::operator(action),
         Command::Home { action, repo, json } => match action {
-            Some(home::HomeAction::Import { repo }) => {
-                // The user confirms at a terminal or, with none, in the chat.
-                let store = run_store(None)?;
-                authority::authorized_at(
-                    &store,
-                    clock()?,
-                    None,
-                    git::project_working_tree,
-                    |operator| home::import(&repo, operator),
-                )
-            }
+            Some(home::HomeAction::Import { repo }) => home::import(&repo),
             Some(home::HomeAction::Tree { repo, reference }) => home::tree(&repo, &reference),
             None => home::show(&repo, json),
         },
@@ -5964,15 +5923,12 @@ fn run(cli: Cli) -> Result<()> {
                 request_id,
             } => {
                 let store = run_store(store)?;
-                emit(&authorized(&store, clock()?, Some(&run), |operator| {
-                    coordinator::prepare_review(
-                        run_context(&store)?,
-                        operator,
-                        &run,
-                        &subject,
-                        &request_id,
-                    )
-                })?)
+                emit(&coordinator::prepare_review(
+                    run_context(&store)?,
+                    &run,
+                    &subject,
+                    &request_id,
+                )?)
             }
             EvaluationAction::Record {
                 store,
@@ -5999,17 +5955,14 @@ fn run(cli: Cli) -> Result<()> {
                             reference: reviewer_ref,
                         });
                 let store = run_store(store)?;
-                emit(&authorized(&store, clock()?, Some(&run), |operator| {
-                    coordinator::record_review(
-                        run_context(&store)?,
-                        operator,
-                        &run,
-                        &request_id,
-                        submission,
-                        evidence,
-                        &|role| role_digest(plugin_root.as_deref(), role),
-                    )
-                })?)
+                emit(&coordinator::record_review(
+                    run_context(&store)?,
+                    &run,
+                    &request_id,
+                    submission,
+                    evidence,
+                    &|role| role_digest(plugin_root.as_deref(), role),
+                )?)
             }
             EvaluationAction::QualifyPrepare { fixture } => {
                 emit(&coordinator::seeded_assignment(fixture.as_deref())?)
@@ -6059,9 +6012,12 @@ fn run(cli: Cli) -> Result<()> {
             request_id,
         } => {
             let store = run_store(store)?;
-            emit(&authorized(&store, clock()?, Some(&run), |operator| {
-                coordinator::deliver(run_context(&store)?, operator, &run, &subject, &request_id)
-            })?)
+            emit(&coordinator::deliver(
+                run_context(&store)?,
+                &run,
+                &subject,
+                &request_id,
+            )?)
         }
         Command::Gates { action } => gates::run(action),
         Command::Integrate {
@@ -6216,9 +6172,12 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let store = run_store(store)?;
             let context = run_context(&store)?;
-            emit(&authorized(&store, clock()?, None, |operator| {
-                coordinator::prune_runs(context, operator, &std::env::current_dir()?, days, dry_run)
-            })?)
+            emit(&coordinator::prune_runs(
+                context,
+                &std::env::current_dir()?,
+                days,
+                dry_run,
+            )?)
         }
         Command::Request {
             action: RequestAction::Show { store, request_id },
@@ -6403,7 +6362,7 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(adopted) = home::adopt_legacy(&here) {
                 eprintln!("haydn: {adopted}");
             }
-            if let Some(asked) = home::request_policy(&records, clock()?, Some(&run), &here) {
+            if let Some(asked) = home::request_policy(&here) {
                 eprintln!("haydn: {asked}");
             }
             let advanced = advance(
@@ -6554,12 +6513,7 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(adopted) = home::adopt_legacy(&here) {
                 eprintln!("haydn: {adopted}");
             }
-            if let Some(asked) = home::request_policy(
-                &run_store(check.store.clone())?,
-                clock()?,
-                check.run.as_deref(),
-                &here,
-            ) {
+            if let Some(asked) = home::request_policy(&here) {
                 eprintln!("haydn: {asked}");
             }
             let store = check.store.clone();
@@ -6586,18 +6540,14 @@ fn run(cli: Cli) -> Result<()> {
             let records = run_store(store)?;
             let context = run_context(&records)?;
             let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
-            let hint = run.clone();
-            emit(&authorized(&records, clock()?, Some(&hint), |operator| {
-                coordinator::quarantine_case(
-                    context,
-                    operator,
-                    run,
-                    system::RandomIds.new_id(),
-                    verifier,
-                    case,
-                    reason,
-                )
-            })?)
+            emit(&coordinator::quarantine_case(
+                context,
+                run,
+                system::RandomIds.new_id(),
+                verifier,
+                case,
+                reason,
+            )?)
         }
         Command::Text { action } => {
             let here = std::env::current_dir()?;
@@ -6629,9 +6579,7 @@ fn run(cli: Cli) -> Result<()> {
                 TextAction::Propose { globs, store } => {
                     let records = run_store(store)?;
                     let context = run_context(&records)?;
-                    let proposed = authorized(&records, clock()?, None, |operator| {
-                        coordinator::propose(context, operator, &here, globs)
-                    })?;
+                    let proposed = coordinator::propose(context, &here, globs)?;
                     if proposed.confirmed {
                         // The user confirmed in the chat: the policy of the project's home
                         // declares the globs, never the repository (ADR 0071).
@@ -6685,9 +6633,7 @@ fn run(cli: Cli) -> Result<()> {
                 let records = run_store(store)?;
                 let context = run_context(&records)?;
                 let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
-                emit(&authorized(&records, clock()?, Some(&run), |operator| {
-                    coordinator::admit_publication(context, operator, &run)
-                })?)
+                emit(&coordinator::admit_publication(context, &run)?)
             }
             PublishAction::Revoke { store, run } => {
                 let records = run_store(store)?;
@@ -7415,19 +7361,16 @@ fn run(cli: Cli) -> Result<()> {
                 (Some(bin), Some(socket)) => Some(OciRuntime::local(&bin, &socket)?),
                 _ => None,
             };
-            emit(&authorized(&store, clock()?, Some(&run), |operator| {
-                coordinator::archive_run(
-                    coordinator::Archival {
-                        store: &store,
-                        artifacts: &artifacts,
-                        clock: clock()?,
-                        runtime: runtime.as_ref().map(|runtime| runtime as _),
-                        stager: &stager,
-                    },
-                    operator,
-                    &run,
-                )
-            })?)
+            emit(&coordinator::archive_run(
+                coordinator::Archival {
+                    store: &store,
+                    artifacts: &artifacts,
+                    clock: clock()?,
+                    runtime: runtime.as_ref().map(|runtime| runtime as _),
+                    stager: &stager,
+                },
+                &run,
+            )?)
         }
         Command::Preview {
             store,
@@ -7622,27 +7565,23 @@ fn run(cli: Cli) -> Result<()> {
             store,
             run,
             attempt,
-            standing,
             runner,
+            ..
         } => {
             let store = run_store(store)?;
             let repository = coordinator::run_repository(&store, &run)?;
             let choice = config::load_default()?.runner.choose(&repository);
             let (backend, selection) = runner.configured(choice).approval(&store)?;
-            emit(&authorized(&store, clock()?, Some(&run), |operator| {
-                coordinator::approve(
-                    &store,
-                    clock()?,
-                    operator,
-                    coordinator::ApprovalTarget {
-                        run_id: &run,
-                        attempt_id: &attempt,
-                        standing: standing.map(|uses| (uses, system::RandomIds.new_id())),
-                    },
-                    backend.port(),
-                    selection.warning,
-                )
-            })?)
+            emit(&coordinator::approve(
+                &store,
+                clock()?,
+                coordinator::ApprovalTarget {
+                    run_id: &run,
+                    attempt_id: &attempt,
+                },
+                backend.port(),
+                selection.warning,
+            )?)
         }
         Command::Criterion {
             action:
@@ -7800,35 +7739,24 @@ fn run(cli: Cli) -> Result<()> {
             let records = run_store(store)?;
             let context = run_context(&records)?;
             let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
-            let hint = run.clone();
             match (rule, verifier, debt) {
-                (Some(rule), _, _) => {
-                    emit(&authorized(&records, clock()?, Some(&hint), |operator| {
-                        coordinator::waive_rule(
-                            context,
-                            operator,
-                            run,
-                            system::RandomIds.new_id(),
-                            rule,
-                            reason,
-                            expires,
-                        )
-                    })?)
-                }
-                (None, Some(verifier), Some(debt)) => {
-                    emit(&authorized(&records, clock()?, Some(&hint), |operator| {
-                        coordinator::waive_debt(
-                            context,
-                            operator,
-                            run,
-                            system::RandomIds.new_id(),
-                            verifier,
-                            debt,
-                            reason,
-                            expires,
-                        )
-                    })?)
-                }
+                (Some(rule), _, _) => emit(&coordinator::waive_rule(
+                    context,
+                    run,
+                    system::RandomIds.new_id(),
+                    rule,
+                    reason,
+                    expires,
+                )?),
+                (None, Some(verifier), Some(debt)) => emit(&coordinator::waive_debt(
+                    context,
+                    run,
+                    system::RandomIds.new_id(),
+                    verifier,
+                    debt,
+                    reason,
+                    expires,
+                )?),
                 _ => Err("name a debt with --verifier and --debt, or a rule with --rule".into()),
             }
         }
@@ -7848,23 +7776,21 @@ fn run(cli: Cli) -> Result<()> {
                 }
             };
             let store = run_store(target.store)?;
-            let hint = target.run.clone();
-            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
-                coordinator::settle_criterion(
-                    run_context(&store)?,
-                    operator,
-                    target.run,
-                    target.revision,
-                    target.request_id,
-                    target.criterion,
-                    settlement,
-                )
-            })?)
+            emit(&coordinator::settle_criterion(
+                run_context(&store)?,
+                target.run,
+                target.revision,
+                target.request_id,
+                target.criterion,
+                settlement,
+            )?)
         }
-        Command::RevokeStanding { store, run } => {
-            let store = run_store(store)?;
-            emit(&coordinator::revoke_standing(run_context(&store)?, &run)?)
-        }
+        Command::RevokeStanding { run, .. } => emit(&serde_json::json!({
+            "schema_version": 1,
+            "run_id": run,
+            "revoked": [],
+            "message": "standing approvals no longer exist: every attempt is approved when `approve` or `continue` runs it",
+        })),
         Command::Setup {
             action: SetupAction::Runner(setup),
         } => emit(&setup_runner(setup)?),
@@ -7925,18 +7851,14 @@ fn run(cli: Cli) -> Result<()> {
                 CheckpointAction::Continue => checkpoint::Control::Continue,
                 CheckpointAction::Withdraw => checkpoint::Control::Withdraw,
             };
-            let hint = run.clone();
-            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
-                coordinator::control_checkpoint(
-                    run_context(&store)?,
-                    operator,
-                    run,
-                    hold,
-                    revision,
-                    request_id,
-                    action,
-                )
-            })?)
+            emit(&coordinator::control_checkpoint(
+                run_context(&store)?,
+                run,
+                hold,
+                revision,
+                request_id,
+                action,
+            )?)
         }
         Command::ReviseScope {
             store,
@@ -7948,18 +7870,14 @@ fn run(cli: Cli) -> Result<()> {
             reason,
         } => {
             let store = run_store(store)?;
-            let hint = run.clone();
-            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
-                coordinator::revise_scope(
-                    run_context(&store)?,
-                    operator,
-                    run,
-                    revision,
-                    request_id,
-                    scope,
-                    reason,
-                )
-            })?)
+            emit(&coordinator::revise_scope(
+                run_context(&store)?,
+                run,
+                revision,
+                request_id,
+                scope,
+                reason,
+            )?)
         }
         Command::RevisePolicy {
             store,
@@ -7981,18 +7899,14 @@ fn run(cli: Cli) -> Result<()> {
             } else {
                 policy_ref
             };
-            let hint = run.clone();
-            let response = authorized(&store, clock()?, Some(&hint), |operator| {
-                coordinator::revise_policy(
-                    run_context(&store)?,
-                    operator,
-                    run,
-                    revision,
-                    request_id,
-                    policy_ref,
-                    reason.clone(),
-                )
-            })?;
+            let response = coordinator::revise_policy(
+                run_context(&store)?,
+                run,
+                revision,
+                request_id,
+                policy_ref,
+                reason.clone(),
+            )?;
             if adopt_home && serde_json::to_value(&response)?["disposition"] == "policy_revised" {
                 let home = git::Repository::open(&repo)?.home()?;
                 home.adopt(&format!("feat: adopt the policy\n\n{reason}"))?;
@@ -8009,19 +7923,15 @@ fn run(cli: Cli) -> Result<()> {
             reason,
         } => {
             let store = run_store(store)?;
-            let hint = run.clone();
-            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
-                coordinator::revise_task(
-                    run_context(&store)?,
-                    operator,
-                    run,
-                    revision,
-                    request_id,
-                    outcome,
-                    criteria,
-                    reason,
-                )
-            })?)
+            emit(&coordinator::revise_task(
+                run_context(&store)?,
+                run,
+                revision,
+                request_id,
+                outcome,
+                criteria,
+                reason,
+            )?)
         }
         Command::Decide {
             store,
@@ -8032,18 +7942,14 @@ fn run(cli: Cli) -> Result<()> {
             request_id,
         } => {
             let store = run_store(store)?;
-            let hint = run.clone();
-            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
-                coordinator::decide(
-                    run_context(&store)?,
-                    operator,
-                    run,
-                    decision,
-                    digest,
-                    option,
-                    request_id,
-                )
-            })?)
+            emit(&coordinator::decide(
+                run_context(&store)?,
+                run,
+                decision,
+                digest,
+                option,
+                request_id,
+            )?)
         }
         Command::DisposeFinding {
             store,
@@ -8080,19 +7986,15 @@ fn run(cli: Cli) -> Result<()> {
                 },
             };
             let store = run_store(store)?;
-            let hint = run.clone();
-            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
-                coordinator::dispose_finding(
-                    run_context(&store)?,
-                    operator,
-                    run,
-                    revision,
-                    request_id,
-                    finding,
-                    criterion,
-                    disposition,
-                )
-            })?)
+            emit(&coordinator::dispose_finding(
+                run_context(&store)?,
+                run,
+                revision,
+                request_id,
+                finding,
+                criterion,
+                disposition,
+            )?)
         }
     }
 }
@@ -8156,10 +8058,7 @@ fn external(action: ExternalAction) -> Result<()> {
         }
         ExternalAction::ApproveGroup { store, run } => {
             let store = run_store(store)?;
-            let hint = run.clone();
-            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
-                coordinator::approve_group(run_context(&store)?, operator, &run)
-            })?)
+            emit(&coordinator::approve_group(run_context(&store)?, &run)?)
         }
         ExternalAction::Approve {
             store,
@@ -8169,17 +8068,13 @@ fn external(action: ExternalAction) -> Result<()> {
             digest,
         } => {
             let store = run_store(store)?;
-            let hint = run.clone();
-            emit(&authorized(&store, clock()?, Some(&hint), |operator| {
-                coordinator::approve_external(
-                    run_context(&store)?,
-                    operator,
-                    run,
-                    request_id,
-                    draft,
-                    digest,
-                )
-            })?)
+            emit(&coordinator::approve_external(
+                run_context(&store)?,
+                run,
+                request_id,
+                draft,
+                digest,
+            )?)
         }
         ExternalAction::RecordPublished {
             store,
@@ -8338,22 +8233,7 @@ fn transfer(action: TransferAction) -> Result<()> {
             to,
         } => {
             let store = run_store(store)?;
-            let history = coordinator::history(&store, &run)?;
-            let presentation = format!(
-                "Hand run {run} to store {to_store}?\n\
-                 This store ({}) keeps a read-only copy and refuses every further \
-                 change to the run. The authority outlasts this run: from now on only \
-                 the other store decides about it.\n{}",
-                history.store_id().unwrap_or("unknown"),
-                serde_json::to_string_pretty(history.ownership())?
-            );
-            let hint = run.clone();
-            authorized(&store, clock()?, Some(&hint), |operator| {
-                if !operator.confirm(&presentation, "transfer")? {
-                    return Err("transfer declined; nothing was recorded".into());
-                }
-                emit(&sqlite::export(store.path(), &run, &to_store, &to)?)
-            })
+            emit(&sqlite::export(store.path(), &run, &to_store, &to)?)
         }
         TransferAction::Import { store, from } => {
             const LIMIT: u64 = 64 * 1024 * 1024;
@@ -8364,28 +8244,9 @@ fn transfer(action: TransferAction) -> Result<()> {
             if bytes.len() as u64 > LIMIT {
                 return Err("transfer bundle exceeds 64 MiB".into());
             }
-            let bundle = haydn_core::transfer::Bundle::open(&bytes)?;
-            let content = &bundle.content;
-            let presentation = format!(
-                "Take ownership of run {} at revision {} from store {}?\n\
-                 The bundle is addressed to store {} and carries {} revisions and {} \
-                 requests. The authority outlasts this run: this store decides about \
-                 it from now on.",
-                content.run_id,
-                content.revision,
-                content.source_store,
-                content.destination_store,
-                content.events.len(),
-                content.requests.len()
-            );
+            haydn_core::transfer::Bundle::open(&bytes)?;
             let store = run_store(store)?;
-            let hint = content.run_id.clone();
-            authorized(&store, clock()?, Some(&hint), |operator| {
-                if !operator.confirm(&presentation, "transfer")? {
-                    return Err("transfer declined; nothing was recorded".into());
-                }
-                emit(&sqlite::import(store.path(), &bytes)?)
-            })
+            emit(&sqlite::import(store.path(), &bytes)?)
         }
     }
 }
@@ -8860,7 +8721,7 @@ fn hook(
     // Only a starting session imports the repository's legacy files: every
     // other event is on the hot path and costs no extra git process.
     let adopted = (event == haydn_core::hooks::HookPoint::SessionStart)
-        .then(|| home::legacy_advice(&records, &resolved(&cwd)))
+        .then(|| home::legacy_advice(&resolved(&cwd)))
         .flatten();
     let verdict = match (adopted, verdict) {
         (Some(adopted), coordinator::HookVerdict::Allow) => {

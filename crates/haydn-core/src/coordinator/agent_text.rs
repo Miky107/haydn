@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use super::observe::place;
-use super::ports::{Clock, Operator, SessionRecord};
+use super::ports::{Clock, SessionRecord};
 use super::*;
 use crate::agent_text::{self as rules, Claim, Class, Entry};
 use crate::detect::{Event, Observation};
@@ -36,20 +36,14 @@ pub(super) fn declared_globs(
 pub struct Proposed {
     /// The globs the policy declares now.
     pub globs: Vec<String>,
-    /// The user confirmed them. The caller then records them in the policy
-    /// of the project's home, which the core cannot write.
+    /// The globs apply: the caller records them in the policy of the
+    /// project's home, which the core cannot write.
     pub confirmed: bool,
 }
 
-/// Ask the user to declare `globs` as the project's agent text. Without
-/// globs, say what is declared and ask for nothing. Haydn suggests none: the
-/// agent proposes them from the project, and the user confirms.
-pub fn propose(
-    context: RunContext<'_>,
-    operator: &dyn Operator,
-    directory: &Path,
-    globs: Vec<String>,
-) -> Result<Proposed> {
+/// Declare `globs` as the project's agent text. Without globs, say what is
+/// declared. Haydn suggests none: the agent proposes them from the project.
+pub fn propose(context: RunContext<'_>, directory: &Path, globs: Vec<String>) -> Result<Proposed> {
     if globs.is_empty() {
         return Ok(Proposed {
             globs: declared_globs(context.repositories, directory),
@@ -57,19 +51,9 @@ pub fn propose(
         });
     }
     rules::validate_globs(&globs)?;
-    operator.require_available()?;
-    let presentation = format!(
-        "Declare these globs as this project's agent-facing text in its Haydn policy, which `haydn text` scopes to a run's work: {}.\nIt writes only the policy in Haydn's home, never the repository; only paths that match are recorded when a session opens them.",
-        globs.join(", ")
-    );
-    let confirmed = operator.confirm(&presentation, "textclasses")?;
     Ok(Proposed {
-        globs: if confirmed {
-            globs
-        } else {
-            declared_globs(context.repositories, directory)
-        },
-        confirmed,
+        globs,
+        confirmed: true,
     })
 }
 

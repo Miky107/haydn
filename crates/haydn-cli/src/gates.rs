@@ -12,7 +12,7 @@ use haydn_core::gate_integrity::{self as gate, Approvals, Direction, Effect, Pro
 use haydn_core::repository::RepositoryView;
 use serde::Serialize;
 
-use super::{authorized, clock, emit, run_context, run_store};
+use super::{clock, emit, run_context, run_store};
 
 const COMMITS: usize = 50;
 
@@ -241,14 +241,6 @@ fn approve(range: &Range, named: &[String]) -> Result<()> {
             "coverage": found.inventory.summary,
         }));
     }
-    let text = gate::presentation(&open);
-    let store = run_store(range.store.clone())?;
-    let confirmed = authorized(&store, clock()?, range.run.as_deref(), |operator| {
-        operator.confirm(&text, "approve")
-    })?;
-    if !confirmed {
-        return emit(&serde_json::json!({ "approved": [], "refused": true }));
-    }
     let mut approvals = found.approvals.clone();
     let covered: Vec<Effect> = open.iter().map(|effect| (*effect).clone()).collect();
     approvals.approve(&covered, clock()?.now_ms());
@@ -267,7 +259,6 @@ fn approve(range: &Range, named: &[String]) -> Result<()> {
 }
 
 fn propose(arguments: Propose) -> Result<()> {
-    let store = run_store(arguments.store.clone())?;
     let view = open(&arguments.repo, arguments.store.clone())?;
     let (current, _) = gate::home(&view)?;
     let proposal = match (&arguments.pattern, &arguments.direction, &arguments.class) {
@@ -305,12 +296,6 @@ fn propose(arguments: Propose) -> Result<()> {
     };
     let adopted = gate::propose(&view, &current, &proposal, arguments.commits)?;
     let text = adopted.text.clone();
-    let confirmed = authorized(&store, clock()?, arguments.run.as_deref(), |operator| {
-        operator.confirm(&text, "adopt")
-    })?;
-    if !confirmed {
-        return emit(&serde_json::json!({ "adopted": false, "proposal": text }));
-    }
     let home = view.home()?;
     match &adopted.rule {
         Some(rule) => {

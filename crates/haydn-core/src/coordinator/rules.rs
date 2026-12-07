@@ -477,10 +477,10 @@ pub(super) fn waive(
     .into())
 }
 
-/// The operator's waiver of a rule's escalation, confirmed at the terminal.
+/// Waive a rule's escalation: it applies when the agent runs it, with the
+/// reason, and is disclosed as a weakening (ADR 0106).
 pub fn waive_rule(
     context: RunContext<'_>,
-    operator: &dyn ports::Operator,
     run_id: String,
     request_id: String,
     rule: String,
@@ -489,33 +489,16 @@ pub fn waive_rule(
 ) -> Result<Response> {
     validate_id(&request_id)?;
     let expires_ms = expires.as_deref().map(lessons::parse_day).transpose()?;
-    let (revision, presentation) = {
+    let revision = {
         let conn = context.store.read()?;
         let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
-        let Some(entry) = table(&run)
-            .into_iter()
-            .find(|entry| entry.rule.id() == rule)
-        else {
+        if !table(&run).iter().any(|entry| entry.rule.id() == rule) {
             return Ok(reject(format!(
                 "the table has no rule {rule:?}; list them with `haydn rules list`"
             )));
-        };
-        (
-            run.revision.to_string(),
-            format!(
-                "Waive raising a rule's level; nothing then enforces it.\nRepository: {:?}\nRun: {}\nRule: {}\nLevel: {}\nReason: {reason:?}\nExpires: {}",
-                run.repository,
-                run.id,
-                entry.rule.text,
-                entry.rule.level,
-                expires.as_deref().unwrap_or("never"),
-            ),
-        )
+        }
+        run.revision.to_string()
     };
-    operator.require_available()?;
-    if !operator.confirm(&presentation, "waive")? {
-        return Ok(refuse(Disposition::Declined, "waiver declined"));
-    }
     dispatch(
         context,
         Request::Submit {

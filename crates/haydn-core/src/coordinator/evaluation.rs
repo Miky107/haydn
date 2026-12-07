@@ -18,7 +18,7 @@ pub(super) use rounds::{
     never_qualified as unqualified_reviewer,
 };
 
-use super::ports::{Operator, RunContext};
+use super::ports::RunContext;
 use super::request::Request;
 use super::{
     Disposition, Response, Run, load_run, record_request, record_run, refuse, reject, replay,
@@ -138,7 +138,6 @@ pub struct ReviewerAttestation {
 
 pub fn prepare_review(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     run_id: &str,
     subject: &str,
     request_id: &str,
@@ -154,7 +153,6 @@ pub fn prepare_review(
     if let Some(result) = replay(conn.as_ref(), request_id, &payload)? {
         return Ok(result);
     }
-    operator.require_available()?;
     let run = load_run(conn.as_ref(), run_id)?.ok_or("unknown run")?;
     let repo = repository_for_run(context.repositories, &run)?;
     let subject = repo.tree(subject)?;
@@ -169,56 +167,7 @@ pub fn prepare_review(
             protocol::policy::LAST_ROUND
         )));
     }
-    let stopped = rounds::escalated(&run, upto);
-    // Past the cap, or after the loop escalated, only the user continues.
-    let beyond = round > protocol::policy::MAX_ROUNDS || !stopped.is_empty();
     let advice = protocol::tier_advice(round);
-    let repository = run
-        .repository
-        .file_name()
-        .unwrap_or(run.repository.as_os_str())
-        .to_string_lossy();
-    let mut scope = manifest
-        .scope
-        .iter()
-        .take(3)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    if manifest.scope.len() > 3 {
-        scope.push_str(&format!(" and {} more paths", manifest.scope.len() - 3));
-    }
-    if scope.is_empty() {
-        scope = "the repository".to_owned();
-    }
-    let snapshot = subject.get(..12).unwrap_or(&subject);
-    let mut presentation = format!(
-        "Start an independent code review of {repository} (round {round}, snapshot {snapshot})? \
-         Scope: {scope}. Approving shares the scoped changes and supporting evidence with a reviewer. \
-         Declining keeps this review pending."
-    );
-    if beyond {
-        presentation.push_str(&format!(
-            "\nThe review loop stopped: {} rounds is the cap{}. Continue only if you decide to.",
-            protocol::policy::MAX_ROUNDS,
-            if stopped.is_empty() {
-                String::new()
-            } else {
-                format!(", and a blocker persisted ({})", stopped.join(", "))
-            },
-        ));
-    }
-    let binding = serde_json::to_string(&(&run.id, packet.brief_hash()))?;
-    if !operator.confirm_bound(
-        &presentation,
-        if beyond { "continue" } else { "review" },
-        &binding,
-    )? {
-        return Ok(refuse(
-            Disposition::Declined,
-            "review packet release declined",
-        ));
-    }
     drop(conn);
     let tx = context.store.begin()?;
     if let Some(result) = replay(tx.as_ref(), request_id, &payload)? {
@@ -268,7 +217,6 @@ pub fn prepare_review(
 
 pub fn record_review(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     run_id: &str,
     request_id: &str,
     submission: ReviewSubmission,
@@ -343,21 +291,6 @@ pub fn record_review(
             {
                 return Err("invalid reviewer attestation".into());
             }
-        }
-        let presentation = format!(
-            "Attest that this review was performed independently of the implementer, from this packet only?\nAssignment: {}\nSubject: {}\nReviewer session: {:?}\nReviewer evidence: {:?}\nReviewer reference: {:?}\nReview: {}",
-            assigned.id,
-            assigned.subject,
-            attestation.session,
-            attestation.evidence,
-            attestation.reference.as_deref().unwrap_or("none"),
-            serde_json::to_string(&review)?
-        );
-        if !operator.confirm(&presentation, "attest")? {
-            return Ok(refuse(
-                Disposition::Declined,
-                "independence attestation declined",
-            ));
         }
         Independence::OperatorAttested { attestation }
     } else if identity

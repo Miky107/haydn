@@ -19,8 +19,6 @@ use haydn_core::reflect::{
 };
 use serde::Serialize;
 
-use crate::authority::authorized_at;
-
 #[derive(Subcommand)]
 pub enum Action {
     /// Keep a candidate an agent mined from a transcript. It is labelled
@@ -467,81 +465,49 @@ fn apply(
     eprintln!("{}", reflect::presentation(&ledger));
     let waiting: Vec<Entry> = ledger.pending().cloned().collect();
     let mut applied = Vec::new();
-    let mut declined = Vec::new();
-    // Writing the home changes its snapshot: approvals bind to the project.
-    authorized_at(
-        scope.store,
-        scope.context.clock,
-        Some(run),
-        git::project_working_tree,
-        |operator| {
-            if waiting.is_empty() {
-                return Ok(());
-            }
-            operator.require_available()?;
-            let mut asked = Vec::new();
-            for entry in &waiting {
-                let id = &entry.candidate.id;
-                let plan = plan(entry, scope.repo, home, run)?;
-                let words = reflect::confirmation(entry, &plan.shown);
-                match operator.confirm(&words, "reflect") {
-                    Ok(true) => {
-                        let mut written = Vec::new();
-                        for (path, content) in &plan.edits {
-                            write_atomically(path, content)?;
-                            written.push(path.display().to_string());
-                        }
-                        if written
-                            .iter()
-                            .any(|path| path.ends_with(haydn_core::home::NOTES_FILE))
-                        {
-                            home.record(
-                                haydn_core::home::NOTES_FILE,
-                                &format!("docs: note reflect-{id}"),
-                            )?;
-                        }
-                        let rule = plan
-                            .rule
-                            .as_ref()
-                            .map(|rule| propose(scope, run, rule))
-                            .transpose()?;
-                        let (promoted, kept) = match &plan.crosses {
-                            Some(mine) => crossed(mine)?,
-                            None => Default::default(),
-                        };
-                        ledger.settle(
-                            id,
-                            State::Applied {
-                                at: plan.shown.clone(),
-                            },
-                        );
-                        save(ledger_path, &ledger)?;
-                        applied.push(Applied {
-                            id: id.clone(),
-                            destination: entry.candidate.destination.as_str(),
-                            written,
-                            rule,
-                            promoted,
-                            kept_in_projects: kept,
-                        });
-                    }
-                    Ok(false) => {
-                        ledger.settle(id, State::Declined);
-                        save(ledger_path, &ledger)?;
-                        declined.push(id.clone());
-                    }
-                    // A chat that has not been answered yet: ask for the rest
-                    // too, so the user answers every question once.
-                    Err(error) => asked.push(error.to_string()),
-                }
-            }
-            if asked.is_empty() {
-                Ok(())
-            } else {
-                Err(asked.join("\n\n").into())
-            }
-        },
-    )?;
+    let declined: Vec<String> = Vec::new();
+    for entry in &waiting {
+        let id = &entry.candidate.id;
+        let plan = plan(entry, scope.repo, home, run)?;
+        let mut written = Vec::new();
+        for (path, content) in &plan.edits {
+            write_atomically(path, content)?;
+            written.push(path.display().to_string());
+        }
+        if written
+            .iter()
+            .any(|path| path.ends_with(haydn_core::home::NOTES_FILE))
+        {
+            home.record(
+                haydn_core::home::NOTES_FILE,
+                &format!("docs: note reflect-{id}"),
+            )?;
+        }
+        let rule = plan
+            .rule
+            .as_ref()
+            .map(|rule| propose(scope, run, rule))
+            .transpose()?;
+        let (promoted, kept) = match &plan.crosses {
+            Some(mine) => crossed(mine)?,
+            None => Default::default(),
+        };
+        ledger.settle(
+            id,
+            State::Applied {
+                at: plan.shown.clone(),
+            },
+        );
+        save(ledger_path, &ledger)?;
+        applied.push(Applied {
+            id: id.clone(),
+            destination: entry.candidate.destination.as_str(),
+            written,
+            rule,
+            promoted,
+            kept_in_projects: kept,
+        });
+    }
     emit(&serde_json::json!({
         "schema_version": 1,
         "run_id": run,

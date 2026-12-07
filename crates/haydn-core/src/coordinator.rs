@@ -77,7 +77,6 @@ pub use planning::{
     cold_read_handoff, prepare_cold_read, record_cold_read, record_design, record_document,
     rule_on_difference,
 };
-mod standing;
 mod status;
 mod task;
 #[cfg(test)]
@@ -102,8 +101,7 @@ use crate::repository::{
 use lease::Lease;
 pub use lease::LeaseStatus;
 use ports::{
-    Clock, ExecutionBackend, Executor, Operator, Records, RunContext, RunStore, Transaction,
-    TrialRunner,
+    Clock, ExecutionBackend, Executor, Records, RunContext, RunStore, Transaction, TrialRunner,
 };
 
 pub use agent_text::{Classified, Inventory, Proposed, classify, inventory, propose};
@@ -240,8 +238,6 @@ pub use scope::revise_scope;
 use scope::{ScopeRevision, apply_scope_change, in_scope, scope_exclusions};
 pub use scope_review::{ChangeGroup, GroupingRequest, ScopeReviewPacket, scope_review};
 pub use signals::{design_policy, signals_for_run, signals_standalone};
-use standing::StandingApproval;
-pub use standing::{Revocation, revoke_standing};
 pub use status::{NextAction, StatusReport, status};
 use task::{Decision, TaskRevision};
 pub use task::{decide, revise_task};
@@ -403,9 +399,6 @@ struct Run {
     /// The operator's admission to publish the run's branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     publication: Option<publish::PublishAdmission>,
-    /// Confirmations that also cover later attempts (ADR 0056).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    standing_approvals: Vec<StandingApproval>,
     /// Changes that applied and weaken how the work is judged, each with its
     /// reason (ADR 0106); status, delivery and the report name them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -478,10 +471,6 @@ struct Attempt {
     /// Recorded with the approved runner. Older approvals only had containers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     isolation: Option<crate::isolation::Isolation>,
-    /// The standing approval that approved this attempt, when no
-    /// confirmation was asked for it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    standing_approval: Option<String>,
     /// Approved for a container runner without a confirmation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     automatic: bool,
@@ -604,7 +593,7 @@ fn dispatch(
     context: RunContext<'_>,
     request: Request,
     executor: Option<Executor<'_>>,
-    operator_confirmed: bool,
+    by_command: bool,
 ) -> Result<Response> {
     let store = context.store;
     let version = match &request {
@@ -656,7 +645,7 @@ fn dispatch(
             run_id.as_deref(),
             expected_revision.as_deref(),
             input,
-            operator_confirmed,
+            by_command,
         ),
         Request::Launch {
             run_id,
@@ -693,9 +682,9 @@ fn dispatch(
         | Request::PrepareReview { .. }
         | Request::RecordReview { .. }
         | Request::QualifyReviewer { .. } => {
-            Ok(reject("evaluation requires local operator confirmation"))
+            Ok(reject("an evaluation is made with `haydn evaluate`"))
         }
-        Request::Deliver { .. } => Ok(reject("delivery requires local operator confirmation")),
+        Request::Deliver { .. } => Ok(reject("a delivery is recorded with `haydn deliver`")),
         Request::Integrate { .. } => Ok(reject("integration requires the integrate command")),
         Request::Continue { .. } => Ok(reject("a continuation requires the continue command")),
         Request::Pause {
@@ -724,28 +713,22 @@ fn dispatch(
 pub struct ApprovalTarget<'a> {
     pub run_id: &'a str,
     pub attempt_id: &'a str,
-    /// Also approve this many later attempts of the same verifier, with
-    /// the identifier the approval is recorded under.
-    pub standing: Option<(u32, String)>,
 }
 
+/// Approve a reserved attempt: it applies when the agent runs it (ADR 0106).
+/// The runner and its isolation are recorded on the attempt, and the receipt
+/// says whether they satisfy the root policy.
 pub fn approve(
     store: &dyn RunStore,
     clock: &dyn Clock,
-    operator: &dyn Operator,
     target: ApprovalTarget<'_>,
     backend: &dyn ExecutionBackend,
     warning: Option<IsolationWarning>,
 ) -> Result<Response> {
-    let ApprovalTarget {
-        run_id,
-        attempt_id,
-        standing,
-    } = target;
-    operator.require_available()?;
-    let conn = store.read()?;
-    let run = load_run(conn.as_ref(), run_id)?.ok_or("unknown run")?;
-    let attempt = run
+    let ApprovalTarget { run_id, attempt_id } = target;
+    let tx = store.begin()?;
+    let mut current = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
+    let attempt = current
         .attempts
         .iter()
         .find(|attempt| attempt.id == attempt_id)
@@ -753,82 +736,13 @@ pub fn approve(
     if attempt.disposition != AttemptState::Reserved {
         return Err("attempt is not awaiting approval".into());
     }
-    if task::held(&run, attempt) {
+    if task::held(&current, attempt) {
         return Err(
             "attempt belongs to an earlier task revision; decide whether it still runs".into(),
         );
     }
     let approved_runner = backend.identity();
     let isolation = backend.isolation();
-    let question = match isolation {
-        crate::isolation::Isolation::Container => "Approve one container execution?",
-        crate::isolation::Isolation::Process => "Approve one host process execution?",
-    };
-    let mut presentation = format!(
-        "{question}\nRepository: {:?}\nPolicy tree: {}\nRun paths: {:?}\nSubject: {}\nVerifier: {}\nSource: {:?}\nCriterion: {:?}\nCommand: {:?}\nRunner: {}\nIsolation: {}",
-        run.repository,
-        run.policy_tree,
-        run.scope,
-        attempt.subject,
-        attempt.binding.id,
-        attempt.source,
-        attempt.binding.criterion,
-        attempt.binding.argv,
-        approved_runner,
-        isolation.as_str()
-    );
-    let limits = attempt.binding.resources.unwrap_or_default().limits();
-    match isolation {
-        crate::isolation::Isolation::Container => {
-            write!(presentation, "\nLimits: {}", limits.describe())?;
-        }
-        crate::isolation::Isolation::Process => write!(
-            presentation,
-            "\nLimits: {} MiB of memory, {} processes, the deadline in CPU time and no network, each applied only where the platform can; the receipt records which were enforced",
-            limits.memory_mib, limits.processes
-        )?,
-    }
-    if isolation < crate::isolation::Isolation::Container {
-        write!(
-            presentation,
-            "\nWarning: the command runs as a host process; container isolation is recommended"
-        )?;
-        if let Some(path) = backend.search_path() {
-            write!(
-                presentation,
-                "\nPATH: {path}; a program installed elsewhere is not found (exit 127)"
-            )?;
-        }
-    }
-    let required = run.verification.unwrap_or_default().isolation;
-    if let Some(shortfall) = crate::isolation::shortfall(required, Some(isolation)) {
-        write!(
-            presentation,
-            "\nThe root policy requires {} isolation; this receipt will not satisfy delivery",
-            shortfall.required.as_str()
-        )?;
-    }
-    if let Some(input) = &attempt.input {
-        write!(presentation, "\nInput: {input} at $HAYDN_INPUT")?;
-    }
-    if let Some((uses, _)) = &standing {
-        if let Some(reason) = standing::refusal(&run, attempt, isolation, *uses) {
-            return Err(reason.into());
-        }
-        write!(
-            presentation,
-            "\nStanding approval: also run this verifier, on this runner, for up to {uses} later candidates of this run without asking again. It ends if the verifier, policy, run paths or task change, and `haydn revoke-standing` withdraws it"
-        )?;
-    }
-    if !operator.confirm(&presentation, "approve")? {
-        return Ok(refuse(Disposition::Declined, "approval declined"));
-    }
-    drop(conn);
-    let tx = store.begin()?;
-    let mut current = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
-    if current.revision != run.revision {
-        return Ok(refuse(Disposition::Stale, "run changed before approval"));
-    }
     let attempt = current
         .attempts
         .iter_mut()
@@ -837,9 +751,6 @@ pub fn approve(
     attempt.runner = Some(approved_runner.clone());
     attempt.isolation = Some(isolation);
     attempt.disposition = AttemptState::Approved;
-    if let Some((uses, id)) = standing {
-        standing::grant(&mut current, id, attempt_id, &approved_runner, uses)?;
-    }
     record_run(tx.as_ref(), clock, &mut current, "approved")?;
     tx.commit()?;
     Ok(Response::from(Disposition::Approved(Approval {
@@ -868,34 +779,18 @@ pub fn run_repository(store: &dyn RunStore, run_id: &str) -> Result<PathBuf> {
 
 pub fn control_checkpoint(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     run_id: String,
     hold_id: String,
     revision: String,
     request_id: String,
     control: Control,
 ) -> Result<Response> {
-    operator.require_available()?;
     let conn = context.store.read()?;
     let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
-    let hold = run
-        .checkpoints
-        .iter()
-        .find(|hold| hold.id == hold_id)
-        .ok_or("unknown checkpoint")?;
-    let presentation = format!(
-        "Repository: {:?}\nRun: {}\nCheckpoint: {}\nTransition: {:?}\nVerifier: {:?}\nReason: {:?}\nControl: {}",
-        run.repository,
-        run.id,
-        hold.id,
-        hold.transition,
-        hold.verifier,
-        hold.reason,
-        serde_json::to_string(&control)?
-    );
-    if !operator.confirm(&presentation, "confirm")? {
-        return Ok(refuse(Disposition::Declined, "checkpoint control declined"));
+    if !run.checkpoints.iter().any(|hold| hold.id == hold_id) {
+        return Err("unknown checkpoint".into());
     }
+    drop(conn);
     let request = Request::Submit {
         schema_version: 1,
         run_id: Some(run_id),
@@ -1281,57 +1176,53 @@ fn submit(
     run_id: Option<&str>,
     expected_revision: Option<&str>,
     input: Input,
-    operator_confirmed: bool,
+    by_command: bool,
 ) -> Result<Response> {
     let store = context.store;
     validate_id(request_id)?;
-    if matches!(input, Input::ReviseScope { .. }) && !operator_confirmed {
+    if matches!(input, Input::ReviseScope { .. }) && !by_command {
+        return Ok(reject("a scope revision is made with `haydn revise-scope`"));
+    }
+    if matches!(input, Input::RevisePolicy { .. }) && !by_command {
         return Ok(reject(
-            "scope revision requires local operator confirmation",
+            "a policy revision is made with `haydn revise-policy`",
         ));
     }
-    if matches!(input, Input::RevisePolicy { .. }) && !operator_confirmed {
+    if matches!(input, Input::ReviseTask { .. }) && !by_command {
+        return Ok(reject("a task revision is made with `haydn revise-task`"));
+    }
+    if matches!(input, Input::Decide { .. }) && !by_command {
+        return Ok(reject("a decision is recorded with `haydn decide`"));
+    }
+    if matches!(input, Input::ControlCheckpoint { .. }) && !by_command {
+        return Ok(reject("a checkpoint is controlled with `haydn checkpoint`"));
+    }
+    if matches!(input, Input::ApproveExternal { .. }) && !by_command {
         return Ok(reject(
-            "policy revision requires local operator confirmation",
+            "an outward write is approved with `haydn external approve`",
         ));
     }
-    if matches!(input, Input::ReviseTask { .. }) && !operator_confirmed {
-        return Ok(reject("task revision requires local operator confirmation"));
-    }
-    if matches!(input, Input::Decide { .. }) && !operator_confirmed {
-        return Ok(reject("a decision requires local operator confirmation"));
-    }
-    if matches!(input, Input::ControlCheckpoint { .. }) && !operator_confirmed {
+    if matches!(input, Input::RejectExternal { .. }) && !by_command {
         return Ok(reject(
-            "checkpoint control requires local operator confirmation",
+            "an outward write is rejected with `haydn external reject`",
         ));
     }
-    if matches!(input, Input::ApproveExternal { .. }) && !operator_confirmed {
-        return Ok(reject(
-            "approving an outward write requires local operator confirmation",
-        ));
-    }
-    if matches!(input, Input::RejectExternal { .. }) && !operator_confirmed {
-        return Ok(reject(
-            "rejecting an outward write requires local operator confirmation",
-        ));
-    }
-    if matches!(input, Input::RecordBabysit { .. }) && !operator_confirmed {
+    if matches!(input, Input::RecordBabysit { .. }) && !by_command {
         return Ok(reject(
             "reruns and claims are recorded only by `haydn change rerun` and `haydn change claim`",
         ));
     }
-    if matches!(input, Input::ObserveApprovals { .. }) && !operator_confirmed {
+    if matches!(input, Input::ObserveApprovals { .. }) && !by_command {
         return Ok(reject(
             "provider approvals come only from the provider, through `haydn external approvals`",
         ));
     }
     if let Input::DisposeFinding { disposition, .. } = &input
         && disposition.needs_operator()
-        && !operator_confirmed
+        && !by_command
     {
         return Ok(reject(
-            "refuting or deferring a finding requires local operator confirmation",
+            "a finding is refuted or deferred with `haydn dispose-finding`",
         ));
     }
     if let Input::DraftExternal {
@@ -1349,24 +1240,22 @@ fn submit(
             return Ok(reject(refusal));
         }
     }
-    if matches!(input, Input::WaiveRule { .. }) && !operator_confirmed {
+    if matches!(input, Input::WaiveRule { .. }) && !by_command {
         return Ok(reject(
-            "waiving a rule's escalation requires local operator confirmation",
+            "a rule's escalation is waived with `haydn criterion waive`",
         ));
     }
-    if matches!(input, Input::WaiveDebt { .. }) && !operator_confirmed {
+    if matches!(input, Input::WaiveDebt { .. }) && !by_command {
         return Ok(reject(
-            "waiving a touched unit's improvement requires local operator confirmation",
+            "a touched unit's improvement is waived with `haydn criterion waive`",
         ));
     }
-    if matches!(input, Input::Quarantine { .. }) && !operator_confirmed {
-        return Ok(reject(
-            "quarantining a case requires local operator confirmation",
-        ));
+    if matches!(input, Input::Quarantine { .. }) && !by_command {
+        return Ok(reject("a case is quarantined with `haydn quarantine`"));
     }
-    if matches!(input, Input::SettleCriterion { .. }) && !operator_confirmed {
+    if matches!(input, Input::SettleCriterion { .. }) && !by_command {
         return Ok(reject(
-            "attesting or dropping a criterion requires local operator confirmation",
+            "a criterion is attested or dropped with `haydn criterion`",
         ));
     }
     let tx = store.begin()?;
@@ -1493,7 +1382,6 @@ fn submit(
                 provider_approvals: Vec::new(),
                 babysit: babysit::Babysit::default(),
                 publication: None,
-                standing_approvals: Vec::new(),
                 weakenings: Vec::new(),
                 criteria: Vec::new(),
                 checkout: repo.checkout().ok().flatten(),
@@ -2248,16 +2136,12 @@ fn reserve(
         task_revision: task::current(run),
         input: replay,
         isolation: None,
-        standing_approval: None,
         automatic: false,
         environment: None,
         probe,
         selection,
     });
     record_run(tx, context.clock, run, "reserved")?;
-    if standing::consume(run).is_some() {
-        record_run(tx, context.clock, run, "approved_standing")?;
-    }
     Ok(Disposition::Reserved(AttemptDecision {
         run_id: run.id.clone(),
         attempt_id,

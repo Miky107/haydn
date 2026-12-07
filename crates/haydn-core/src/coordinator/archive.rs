@@ -6,10 +6,9 @@
 //! record and the attempts' retained outputs, and records the archive. From
 //! the commit on, the store refuses every state change for the run.
 
-use std::fmt::Write as _;
 use std::path::Path;
 
-use super::ports::{ArtifactStore, Clock, ContainerRuntime, Operator, RunStore, SnapshotStager};
+use super::ports::{ArtifactStore, Clock, ContainerRuntime, RunStore, SnapshotStager};
 use super::{AttemptState, load_run, obligations, record_run};
 use crate::Result;
 use crate::artifacts::{
@@ -48,12 +47,7 @@ struct Owned<'a> {
     snapshot: Option<String>,
 }
 
-pub fn archive_run(
-    ports: Archival<'_>,
-    operator: &dyn Operator,
-    run_id: &str,
-) -> Result<ArchiveReport> {
-    operator.require_available()?;
+pub fn archive_run(ports: Archival<'_>, run_id: &str) -> Result<ArchiveReport> {
     let records = ports.store.read()?;
     let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
     refuse_closed(records.as_ref(), run_id)?;
@@ -117,33 +111,6 @@ pub fn archive_run(
     }
     let state = records.run_state(run_id)?.ok_or("unknown run")?;
     let payloads = payloads(&run.attempts, state)?;
-    let mut presentation = format!(
-        "Archive run {run_id} at revision {}?\n\
-         The store keeps the run's history and refuses every further change to it.\n\
-         Retained artifacts: {}",
-        run.revision,
-        payloads.len()
-    );
-    if let Some((_, identity)) = &runtime {
-        write!(presentation, "\nContainer runtime: {identity}")?;
-    }
-    for item in &owned {
-        match &item.execution_id {
-            Some(execution_id) => write!(
-                presentation,
-                "\nRemove if still owned: execution {execution_id} of attempt {}",
-                item.attempt_id
-            )?,
-            None => write!(
-                presentation,
-                "\nRemove if still owned: containers labelled for attempt {}",
-                item.attempt_id
-            )?,
-        }
-    }
-    if !operator.confirm(&presentation, "archive")? {
-        return Err("archive declined at the terminal; nothing was recorded".into());
-    }
     drop(records);
 
     let tx = ports.store.begin()?;

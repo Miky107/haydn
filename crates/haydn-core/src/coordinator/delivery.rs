@@ -691,21 +691,22 @@ fn acceptance(
     Ok(())
 }
 
+/// Record the delivery of a candidate that meets every requirement. It
+/// applies when the agent runs it; the record names any weakened check.
 pub fn deliver(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     run_id: &str,
     subject: &str,
     request_id: &str,
 ) -> Result<Response> {
-    record_delivery(context, Some(operator), run_id, subject, request_id)
+    record_delivery(context, false, run_id, subject, request_id)
 }
 
-/// Record delivery of a candidate that meets every requirement. Without
-/// an operator the record is automatic (ADR 0057); holds apply either way.
+/// Record delivery of a candidate that meets every requirement. `automatic`
+/// marks the record `continue` made; holds apply either way.
 pub(super) fn record_delivery(
     context: RunContext<'_>,
-    operator: Option<&dyn Operator>,
+    automatic: bool,
     run_id: &str,
     subject: &str,
     request_id: &str,
@@ -751,36 +752,11 @@ pub(super) fn record_delivery(
             &preview.subject,
         )?
         else {
-            return Ok(refuse(
-                Disposition::Stale,
-                "run changed before delivery confirmation",
-            ));
+            return Ok(refuse(Disposition::Stale, "run changed before delivery"));
         };
         record_request(tx.as_ref(), request_id, &payload, &result)?;
         tx.commit()?;
         return Ok(result);
-    }
-    if let Some(operator) = operator {
-        operator.require_available()?;
-        let mut presentation = format!(
-            "Confirm the local delivery record after comparing the applicable evidence.\nRepository: {:?}\nEvidence: {}",
-            run.repository,
-            serde_json::to_string(&preview)?
-        );
-        if run.attempts.iter().any(|attempt| {
-            attempt.subject == preview.subject
-                && attempt
-                    .environment
-                    .as_ref()
-                    .is_some_and(|environment| !environment.approved)
-        }) {
-            presentation.push_str(
-                "\nThis candidate writes or changes the environment that verified it: review the home's policy and environment files before you confirm.",
-            );
-        }
-        if !operator.confirm(&presentation, "deliver")? {
-            return Ok(refuse(Disposition::Declined, "local delivery declined"));
-        }
     }
     drop(conn);
     let tx = store.begin()?;
@@ -789,10 +765,7 @@ pub(super) fn record_delivery(
     }
     let mut current = load_run(tx.as_ref(), run_id)?.ok_or("run disappeared before delivery")?;
     if current.revision != run.revision {
-        return Ok(refuse(
-            Disposition::Stale,
-            "run changed before delivery confirmation",
-        ));
+        return Ok(refuse(Disposition::Stale, "run changed before delivery"));
     }
     let evidence = delivery_evidence_held(
         tx.as_ref(),
@@ -806,7 +779,7 @@ pub(super) fn record_delivery(
     } else if evidence != preview {
         refuse(
             Disposition::Stale,
-            "delivery evidence changed before confirmation",
+            "delivery evidence changed before the record",
         )
     } else {
         let id = if let Some(existing) = current
@@ -821,7 +794,7 @@ pub(super) fn record_delivery(
             current.deliveries.push(Delivery {
                 id: id.clone(),
                 evidence,
-                automatic: operator.is_none(),
+                automatic,
                 report_totals,
                 at_ms: context.clock.now_ms(),
             });

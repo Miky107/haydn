@@ -156,7 +156,7 @@ pub fn scope_review(
         argv.extend(["--reason".to_owned(), "REASON".to_owned()]);
         resolutions.push(Resolution::ExpandScope {
             scope,
-            command: Box::new(Invocation::operator(argv)),
+            command: Box::new(Invocation::agent(argv)),
         });
         groups.push(ReviewGroup {
             id: format!("group-{}", index + 1),

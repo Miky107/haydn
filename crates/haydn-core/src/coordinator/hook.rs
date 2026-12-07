@@ -69,7 +69,8 @@ pub enum HookVerdict {
 }
 
 /// The decision for `event`: the run's own enforcement first, then, where
-/// that allows, the detectors over what the session recorded.
+/// that allows, the detectors over what the session recorded. What a send
+/// with findings tells the agent is added to whatever else the hook says.
 /// hook-rule: hook-self, egress
 pub fn hook(
     store: &dyn RunStore,
@@ -79,6 +80,36 @@ pub fn hook(
     cwd: &Path,
     event: &HookEvent,
     observer: &Observer<'_>,
+) -> Result<HookVerdict> {
+    let mut sent = None;
+    let verdict = decide(
+        store,
+        repositories,
+        runner,
+        store_path,
+        cwd,
+        event,
+        observer,
+        &mut sent,
+    )?;
+    Ok(match (sent, verdict) {
+        (Some(note), HookVerdict::Allow) => HookVerdict::Advise(note),
+        (Some(note), HookVerdict::Advise(more)) => HookVerdict::Advise(format!("{note}\n{more}")),
+        (_, verdict) => verdict,
+    })
+}
+
+/// `hook`, with the note a send past scanner findings leaves in `sent`.
+#[allow(clippy::too_many_arguments)]
+fn decide(
+    store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
+    runner: &dyn RunnerOptions,
+    store_path: Option<&Path>,
+    cwd: &Path,
+    event: &HookEvent,
+    observer: &Observer<'_>,
+    sent: &mut Option<String>,
 ) -> Result<HookVerdict> {
     let clock = observer.clock;
     // A hook that ran is how the commands know the host's hooks fire at all
@@ -107,8 +138,10 @@ pub fn hook(
         ));
     }
     // No secret leaves through a path the hook sees; each send is recorded.
-    if let Some(verdict) = super::egress::gate(store, repositories, observer, cwd, event)? {
-        return Ok(verdict);
+    match super::egress::gate(store, repositories, observer, cwd, event)? {
+        Some(HookVerdict::Advise(note)) => *sent = Some(note),
+        Some(verdict) => return Ok(verdict),
+        None => {}
     }
     if let HookEvent::Shell { command } = event
         && store.exists()

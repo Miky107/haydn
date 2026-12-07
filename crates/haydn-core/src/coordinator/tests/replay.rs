@@ -46,11 +46,9 @@ fn run_once(world: &World, run: &str, step: &str, input: Option<&str>, stdout: &
     approve(
         &world.store,
         &world.clock,
-        &Confirm,
         ApprovalTarget {
             run_id: run,
             attempt_id: &attempt_id,
-            standing: None,
         },
         &world.backend,
         None,

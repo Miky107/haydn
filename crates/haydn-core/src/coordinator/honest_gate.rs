@@ -330,10 +330,10 @@ pub(super) fn quarantine(
     .into())
 }
 
-/// The operator quarantines a case at the terminal.
+/// Quarantine a case known to flake: it still runs, up to three attempts,
+/// and never counts as a pass. It applies when the agent runs it.
 pub fn quarantine_case(
     context: RunContext<'_>,
-    operator: &dyn super::ports::Operator,
     run_id: String,
     request_id: String,
     verifier: String,
@@ -341,21 +341,11 @@ pub fn quarantine_case(
     reason: String,
 ) -> Result<Response> {
     validate_id(&request_id)?;
-    let (revision, presentation) = {
+    let revision = {
         let conn = context.store.read()?;
         let run = load_run(conn.as_ref(), &run_id)?.ok_or("unknown run")?;
-        (
-            run.revision.to_string(),
-            format!(
-                "Quarantine a case known to flake. It still runs, up to 3 attempts, and never counts as a pass.\nRepository: {:?}\nRun: {}\nVerifier: {verifier}\nCase: {case}\nReason: {reason:?}",
-                run.repository, run.id
-            ),
-        )
+        run.revision.to_string()
     };
-    operator.require_available()?;
-    if !operator.confirm(&presentation, "quarantine")? {
-        return Ok(refuse(Disposition::Declined, "quarantine declined"));
-    }
     let request = Request::Submit {
         schema_version: 1,
         run_id: Some(run_id),

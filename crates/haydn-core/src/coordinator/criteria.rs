@@ -840,10 +840,10 @@ pub(super) fn awaiting_attestation(run: &Run) -> Vec<String> {
         .collect()
 }
 
-/// Attest or drop a criterion at the operator's terminal.
+/// Attest or drop a criterion. It applies when the agent runs it; a drop is
+/// disclosed as a weakening (ADR 0106).
 pub fn settle_criterion(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     run_id: String,
     revision: String,
     request_id: String,
@@ -851,10 +851,6 @@ pub fn settle_criterion(
     settlement: Settlement,
 ) -> Result<Response> {
     validate_id(&request_id)?;
-    let word = match &settlement {
-        Settlement::Attest { .. } => "attest",
-        Settlement::Drop { .. } => "drop",
-    };
     let request = Request::Submit {
         schema_version: 1,
         run_id: Some(run_id.clone()),
@@ -880,21 +876,8 @@ pub fn settle_criterion(
             "a criterion decision requires the current run revision",
         ));
     }
-    let Some(criterion) = run.criteria.iter().find(|found| found.id == criterion_id) else {
+    if !run.criteria.iter().any(|found| found.id == criterion_id) {
         return Ok(reject("the run has no such criterion"));
-    };
-    operator.require_available()?;
-    let presentation = format!(
-        "Confirm a decision about an acceptance criterion.\nRepository: {:?}\nRun: {}\nCriterion: {}\nStatement: {:?}\nProof: {}\nDecision: {}",
-        run.repository,
-        run.id,
-        criterion.id,
-        criterion.statement,
-        serde_json::to_string(&criterion.proof)?,
-        serde_json::to_string(&settlement)?,
-    );
-    if !operator.confirm(&presentation, word)? {
-        return Ok(refuse(Disposition::Declined, "criterion decision declined"));
     }
     drop(conn);
     dispatch(context, request, None, true)

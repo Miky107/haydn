@@ -40,13 +40,9 @@ fn admitted(run: &Run) -> Option<&str> {
         .map(|admission| admission.branch.as_str())
 }
 
-/// Ask the operator to admit publishing the run's branch.
-pub fn admit_publication(
-    context: RunContext<'_>,
-    operator: &dyn Operator,
-    run_id: &str,
-) -> Result<PublishDecision> {
-    operator.require_available()?;
+/// Admit publishing the run's branch: a plain push to origin and its draft
+/// pull request, until `publish revoke`. It applies when the agent runs it.
+pub fn admit_publication(context: RunContext<'_>, run_id: &str) -> Result<PublishDecision> {
     let tx = context.store.begin()?;
     let mut run = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
     let branch = run
@@ -57,13 +53,6 @@ pub fn admit_publication(
             (Some(branch) != bound.default_branch.as_ref()).then(|| branch.clone())
         })
         .ok_or("the run has no branch of its own to publish")?;
-    let presentation = format!(
-        "Run {run_id} in {}\nLet the agent push branch {branch} to origin without force, and open or edit its draft pull request, until you revoke it.\nComments, marking ready and merging stay yours.",
-        run.repository.display()
-    );
-    if !operator.confirm(&presentation, "publish")? {
-        return Ok(decision(run_id, None, "not confirmed; nothing changed"));
-    }
     run.publication = Some(PublishAdmission {
         branch: branch.clone(),
         revoked: false,
@@ -92,31 +81,32 @@ pub fn revoke_publication(context: RunContext<'_>, run_id: &str) -> Result<Publi
 }
 
 /// Why the hook denies `publication` in `here`, the checkout `run` is bound
-/// to. Each reason ends in what the agent does next, and that is never
-/// something for the user to run: Haydn raises the request, or the agent
-/// asks the user in the chat.
+/// to. Each reason ends in what the agent does next. Marking ready, merging,
+/// closing and reopening are the user's, and the agent never asks the user
+/// to approve one through Haydn: it leaves the change a draft and says so in
+/// its report (ADR 0106).
 pub(super) fn denial(run: &Run, here: &Checkout, publication: &Publication) -> Option<String> {
     let id = &run.id;
     let allowed = admitted(run).filter(|branch| here.branch.as_deref() == Some(*branch));
     let reason = match (publication, allowed) {
         (Publication::Decision, _) => {
-            "marking ready, merging, closing and reopening are the user's decisions; ask the user in the chat"
+            "marking ready, merging, closing and reopening are the user's decisions, not yours: leave the change as a draft and say in your report that marking it ready and merging are the user's"
                 .to_owned()
         }
         (Publication::OtherPush, _) => {
-            "only a plain push of the run's own branch to origin can be admitted (no options and no refspec); for any other push, ask the user in the chat"
+            "only a plain push of the run's own branch to origin can be admitted (no options and no refspec); push the run's branch that way, and leave any other push undone, saying so in your report"
                 .to_owned()
         }
         (Publication::ReadyChange, _) => {
-            "open the pull request with --draft; marking it ready is the user's decision, so ask the user in the chat"
+            "open the pull request with --draft; marking it ready is the user's decision, so leave it a draft and say in your report that marking it ready and merging are the user's"
                 .to_owned()
         }
         (Publication::Push { branch: Some(named) }, Some(own)) if named != own => {
-            format!("only branch {own} is admitted; to publish another, ask the user in the chat")
+            format!("only branch {own} is admitted; to publish another, check it out in its own run and run `haydn publish admit` there")
         }
         (Publication::Push { .. } | Publication::Change, Some(_)) => return None,
         (Publication::Push { .. } | Publication::Change, None) => format!(
-            "publishing this branch is not admitted; run `haydn publish admit --run {id}`, which raises the request for the user to answer in the chat"
+            "publishing this branch is not admitted; run `haydn publish admit --run {id}` and push again"
         ),
     };
     Some(format!("haydn run {id}: {reason}."))

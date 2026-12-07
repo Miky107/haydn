@@ -183,13 +183,14 @@ pub fn continue_run(
             NextAction::ReconcileAttempt { attempt_id, .. } => {
                 (Step::ReconcileAttempt, attempt_id.clone())
             }
-            NextAction::Deliver { .. } if super::automatic::delivers(&run, runner) => {
+            NextAction::Deliver { .. } if super::automatic::delivers(&run) => {
                 let latest = super::current_attempt(&run).ok_or("a delivery follows an attempt")?;
                 (Step::Deliver, latest.id.clone())
             }
             NextAction::SelectVerifier { .. }
             | NextAction::InterpretReceipt { .. }
             | NextAction::ApproveAutomatically { .. }
+            | NextAction::AwaitApproval { .. }
             | NextAction::DefineEnvironment { .. }
             | NextAction::Deliver { .. }
             | NextAction::ResolveScope { .. }
@@ -198,8 +199,7 @@ pub fn continue_run(
             | NextAction::AssignmentHeld { .. } => {
                 return stop(Stop::NeedsAgent, transitions, action);
             }
-            NextAction::AwaitApproval { .. }
-            | NextAction::CheckpointHeld { .. }
+            NextAction::CheckpointHeld { .. }
             | NextAction::Paused { .. }
             | NextAction::RevisionHeld { .. }
             | NextAction::IntegrationHeld { .. }
@@ -236,7 +236,7 @@ pub fn continue_run(
             NextAction::Deliver { subject, .. } => {
                 let ordinal = u32::try_from(transitions.len())?;
                 let id = step_id(&format!("{request_id}-deliver"), ordinal);
-                let response = record_delivery(context, None, run_id, &subject, &id)?;
+                let response = record_delivery(context, true, run_id, &subject, &id)?;
                 (id, response)
             }
             NextAction::Launch { command, .. } | NextAction::ReconcileAttempt { command, .. } => {

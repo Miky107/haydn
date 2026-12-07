@@ -138,11 +138,10 @@ fn selection(
     Ok(hygiene::stale(&footprints, &git, now_ms, days))
 }
 
-/// Cancel this repository's stale runs after the operator confirms. With
-/// `dry_run` it only lists them. Nothing is deleted.
+/// Cancel this repository's stale runs. With `dry_run` it only lists them.
+/// Nothing is deleted.
 pub fn prune_runs(
     context: RunContext<'_>,
-    operator: &dyn Operator,
     cwd: &Path,
     days: u64,
     dry_run: bool,
@@ -166,26 +165,6 @@ pub fn prune_runs(
         days,
     )?;
     if dry_run || selected.is_empty() {
-        return Ok(report(selected, false, Vec::new()));
-    }
-    operator.require_available()?;
-    let lines: Vec<String> = selected
-        .iter()
-        .map(|item| {
-            let cause = match item.cause {
-                hygiene::Cause::Early => "never past its first step",
-                hygiene::Cause::BranchLost => "its branch is gone",
-            };
-            format!("- {} ({cause}; idle {} days)", item.run_id, item.idle_days)
-        })
-        .collect();
-    let presentation = format!(
-        "Cancel {} run(s) of {}, idle for {days} days or more:\n{}\nA cancelled run stays readable and takes no more work. Nothing is deleted.",
-        selected.len(),
-        view.root().display(),
-        lines.join("\n")
-    );
-    if !operator.confirm(&presentation, "prune")? {
         return Ok(report(selected, false, Vec::new()));
     }
     let tx = context.store.begin()?;
