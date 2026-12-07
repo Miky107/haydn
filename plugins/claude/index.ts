@@ -88,7 +88,7 @@ export default function (pi: ExtensionAPI) {
   const root = dirname(dirname(dirname(dirname(executable))));
   const decide = (event: "stop" | "pre-tool-use" | "post-tool-use" | "user-prompt-submit" | "session-start", payload: Record<string, unknown>): Verdict | undefined => {
     const store = process.env.HAYDN_RUN_STORE;
-    const argv = ["hook", event, ...(store ? ["--store", store] : []), ...(event === "stop" ? ["--skills"] : []), ...(event === "session-start" ? ["--answers"] : [])];
+    const argv = ["hook", event, ...(store ? ["--store", store] : []), ...(event === "stop" ? ["--skills"] : [])];
     const result = spawnSync(executable, argv, {
       input: JSON.stringify(payload), encoding: "utf8", timeout: 30000, env: { ...process.env, HAYDN_PLUGIN_ROOT: root },
     });
@@ -164,8 +164,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   // What the user types reaches `haydn hook` as on Claude Code, so it can
-  // read an approval answer (`approve ap-...`) and keep the last turn to
-  // quote; only the user's own interactive input counts.
+  // keep the last turn to quote; only the user's own interactive input counts.
   pi.on("input", async (event, ctx) => {
     if (event.source !== "interactive" || ctx.agent?.kind === "sub") return;
     const text = String(event.text ?? "");

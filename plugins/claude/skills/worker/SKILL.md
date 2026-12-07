@@ -19,7 +19,7 @@ Before acting, and before any change, research all you can with your own tools: 
 
 ## Choices
 
-Never ask about a reversible choice: make it and record it with `scripts/haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"`. Note anything else you observe with `scripts/haydn log "text"`. Only operator-authority actions stop for the user: waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes.
+Never ask about a reversible choice: make it and record it with `scripts/haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"`. Note anything else you observe with `scripts/haydn log "text"`. Operator-authority actions go back to your parent, which runs them: waivers, `publish admit`, `revise-policy`, deploys, deletions and force-pushes.
 
 ## Your packet
 
@@ -36,7 +36,7 @@ It names the candidate, the question or slice, your paths, the allowed effects a
 
 ## Operator rules
 
-A command the user confirms (`cli.md#commands-the-user-confirms`) is your parent's to run, with the user in the chat: return its exact command. Never push or post outside the repository. A denied push or send names where its secret is: remove it, or return the request for the parent to put to the user. Never paste a secret into a subagent prompt. A refusal or hook denial is a fact to report, never to get around; the guard asks only for work at risk: take its alternative.
+An operator command (`cli.md#operator-commands`) is your parent's to run, and it applies: return its exact command and reason. Never push or post outside the repository. A denied push or send names where its secret is: remove it, or return the request for the parent. Never paste a secret into a subagent prompt. A refusal or hook denial is a fact to report, never to get around; the guard asks only for work at risk: take its alternative.
 
 ## Return
 

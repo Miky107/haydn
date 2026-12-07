@@ -19,7 +19,7 @@ description: "Operates the haydn CLI: runs, checks, receipts, delivery. Use when
 - A reversible choice → `haydn:principle-state-assumptions`; never ask.
 - Parallel slices → `haydn:parallel`. The user is away or the work runs long → `haydn:autonomy`.
 - The user corrects you → `haydn:prevent`.
-- A [command the user confirms](references/cli.md#commands-the-user-confirms): run it, and put its request to the user.
+- An [operator command](references/cli.md#operator-commands): run it and it applies; Haydn asks the user nothing, and the report names any weakening.
 - A subagent is a `haydn-*` role that loads `haydn:worker`, never a general-purpose one.
 
 ## References

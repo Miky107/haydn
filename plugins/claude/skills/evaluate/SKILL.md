@@ -13,7 +13,7 @@ Your own report is a claim. Done means an independent pass judged each criterion
    - Pass the packet verbatim, with its `brief` hash and the model set; never paraphrase, trim, prejudge or add history.
    - Only a finding with a demonstrable effect (failing check, broken behavior, data loss) blocks; the rest are notes and start no round. A finding leaves or loses severity only through `haydn log --kind decision` naming its id.
    - Resolve each cannot-verify item with a decision (verified by a check, out of scope) or `dispose-finding`; never guess it.
-   - Re-reviews mark every previous finding. Three rounds, or a blocker that persists after a fix: stop and ask the user with the findings, attempts and trees. Rounds 4 and 5 need the user, a fresh implementer and a stronger model.
+   - Re-reviews mark every previous finding. Three rounds, or a blocker that persists after a fix: stop and report the findings, attempts and trees. Rounds 4 and 5 need the operator's `continue` (it applies), a fresh implementer and a stronger model.
 4. **Settle findings**: `scripts/haydn findings --run RUN_UUID` lists each finding and its state. Fix it and record it `corrected` on the later candidate, or `unresolved` with the reason ([settle findings](references/coordinator.md#settle-scope-and-review-findings)). Refuting or deferring one is the operator's `dispose-finding`.
 5. **Report** from `scripts/haydn report` (add `--full` for the text you paste or quote): what was verified on which tree, what is open, and who acts.
 

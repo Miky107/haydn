@@ -2,7 +2,7 @@
 
 Haydn builds one container image from the candidate and runs the verifier inside it, with whichever container client the machine has (docker or podman). It knows no language, package manager or container product: you define the environment from what the repository already uses.
 
-The environment lives in the project's Haydn home, never in its repository. `scripts/haydn home` prints that directory; the files below are written there. The run sees them as `.haydn/...` in its snapshot. A Containerfile a repository still carries moves into the home by itself; its policy files move when the user approves in the chat. When the home's environment changes mid-run, Haydn measures the run's base again in it, so a comparison never mixes environments.
+The environment lives in the project's Haydn home, never in its repository. `scripts/haydn home` prints that directory; the files below are written there. The run sees them as `.haydn/...` in its snapshot. A Containerfile a repository still carries moves into the home by itself; its policy files move with `home import`. When the home's environment changes mid-run, Haydn measures the run's base again in it, so a comparison never mixes environments.
 
 ## Write it
 
@@ -22,7 +22,7 @@ tmp_mib = 512           # default 64, at most 4096
 work_mib = 4096         # a writable, executable /work; none by default
 ```
 
-4. Run the same `check` again: it takes the home's files as they are, as a proposal, and retires the attempt that had no runner. Nothing goes into the repository. The files bind other runs only after `revise-policy --adopt-home` adopts them, which the user confirms in the chat.
+4. Run the same `check` again: it takes the home's files as they are, as a proposal, and retires the attempt that had no runner. Nothing goes into the repository. The files bind other runs only after `revise-policy --adopt-home` adopts them.
 
 ## How the run sees it
 
@@ -48,6 +48,6 @@ A service that needs privileges, a container runtime or a hosted system cannot r
 
 ## Honesty
 
-The environment must run the repository's real tools. Never stub a tool, skip a test or change a command so that a check passes. When the home's files differ from the adopted ones, the operator reviews them before delivery. Keep check scripts in the home so that this covers them. Once it is on the default branch, later work runs without asking.
+The environment must run the repository's real tools. Never stub a tool, skip a test or change a command so that a check passes. When the home's files differ from the adopted ones, delivery names the difference. Keep check scripts in the home so that this covers them. Once it is on the default branch, later work runs on it.
 
 If the build fails, read its output, fix the definition and try again. After three failures, report what is missing and leave the check pending.

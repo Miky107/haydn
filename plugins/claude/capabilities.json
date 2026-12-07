@@ -13,8 +13,7 @@
         "pre-tool",
         "post-tool",
         "stop",
-        "delegate-stop",
-        "answers"
+        "delegate-stop"
       ]
     }
   }

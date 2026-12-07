@@ -1,6 +1,6 @@
 # Babysit a pull request
 
-Haydn computes the frontier from the provider's facts; the agent clears it; the user approves every reply (ADR 0085). Nothing here merges, rebases, retargets or force-pushes, and nothing marks a failing check as not required.
+Haydn computes the frontier from the provider's facts; the agent clears it and posts each reply under the host's permissions, listing each in the report. Nothing here merges, rebases, retargets or force-pushes, and nothing marks a failing check as not required.
 
 ## Declare the mode
 
@@ -35,7 +35,7 @@ Haydn computes the frontier from the provider's facts; the agent clears it; the 
 
 `change claim --change N --thread KEY` takes the reproduction a thread calls for:
 
-- `--attempt ID` reads an attempt the run already finished (when its approval had to wait), or
+- `--attempt ID` reads an attempt the run already finished, or
 - `NAME --source FILE [--probe-file LOCAL=PATH] -- COMMAND` runs it now through the check runner.
 
 Haydn reads the outcome from the receipt, by the rule `interrogate reproduce` applies to an adversary's claim. A failing command reproduces the claim: it becomes the red criterion `claim-KEY` that the same check must turn green. A passing one does not: the reply cites `receipt:ATTEMPT`. A reproduction that did not finish is neither.
@@ -52,4 +52,4 @@ Haydn reads the pull request again and refuses a draft whose evidence does not h
 - `disputed`: `receipt:ATTEMPT` (the attempt `change claim` ran for this thread) or `path:line` that exists on the head. Never for an escalated thread, and never for a claim that reproduced.
 - The body must name the evidence, and the thread must still be open.
 
-`external approve-group --run RUN` puts every drafted reply to the user in full, and the user decides on each one. The command prints one request for each reply: ask a single multi-select question that quotes them all, with one option per reply labelled as printed (the reply's full text as its description) and `Reject all`; split it into questions of three replies if the tool limits options. The replies the user selects are approved; the rest are rejected and stay drafts marked rejected. Each verdict is recorded alone against that reply's text. Edit a rejected reply and draft it again; never post it. Post only approved bodies, then `external record-published`. A draft made without `--thread` is a plain comment: its evidence is unchecked, and the confirmation says so.
+`external approve-group --run RUN` approves every drafted reply in one call and records a verdict on each, against that reply's text: approved, or rejected and kept as a draft. Reject a reply that fails your own read; edit it and draft it again, never post it. Post only approved bodies, under the host's permissions and the user's instructions (Haydn does not gate the post), then `external record-published`. The report lists each post with where it landed. A draft made without `--thread` is a plain comment: its evidence is unchecked, and the report says so.

@@ -1,10 +1,10 @@
 # Independent review of a released packet
 
-An independent review is a review written from a pinned packet by someone who has not seen the implementer's reasoning. Haydn releases the packet, validates the returned review against the packet's sources, and records it. Haydn does not know who wrote the review. Independence is a fact that the user attests to, not something Haydn infers.
+An independent review is a review written from a pinned packet by someone who has not seen the implementer's reasoning. Haydn releases the packet, validates the returned review against the packet's sources, and records it. Haydn does not know who wrote the review. Independence is a fact the attestation records, not something Haydn infers.
 
 ## 1. Release the packet
 
-Run `evaluate prepare` with the run and the exact candidate tree; the user confirms the release in the chat. Use the same store as the run.
+Run `evaluate prepare` with the run and the exact candidate tree; it applies. Use the same store as the run.
 
 ```sh
 scripts/haydn evaluate prepare --run RUN_UUID --subject CANDIDATE_TREE --request-id REQUEST_UUID
@@ -42,7 +42,7 @@ Record it as an ordinary review by passing it on standard input:
 scripts/haydn evaluate record --run RUN_UUID --request-id NEW_REQUEST_UUID < return.json
 ```
 
-Record it with an attestation only when you can point to the actual reviewer session and evidence of what it received. Save the return to a file and run the command; the user confirms the attestation in the chat:
+Record it with an attestation only when you can point to the actual reviewer session and evidence of what it received. Save the return to a file and run the command; it applies:
 
 ```sh
 scripts/haydn evaluate record --run RUN_UUID --request-id NEW_REQUEST_UUID --draft return.json \
