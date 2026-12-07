@@ -1,11 +1,11 @@
-"""The user confirms in the chat; the agent runs every command (ADR 0083).
+"""Haydn asks the user nothing; the agent runs every command (ADR 0106).
 
 Text and messages never hand a command to the user. A static scan reads the
 shipped text (the plugin, the README, the message literals and the `--help`
 of the binary) for the ways that mistake was worded, and a run of the
-commands that were once terminal-only (`setup runner`, `transfer`) checks
-that each asks in the chat and that no refusal tells the user to run
-anything.
+commands that once asked (`setup runner`, `transfer`, `evaluate prepare`,
+`notes add --over-budget`, `approve --runtime process`) checks that each
+applies when it runs and that nothing it prints names a request.
 """
 
 import json
@@ -213,103 +213,101 @@ class ReadmeTests(unittest.TestCase):
         self.assertEqual(broken_links(text, tracked), ["2: docs/x.md", "2: #gone"])
 
 
-class Chat(unittest.TestCase):
-    """A host that reports the user's answers, and a store of its own."""
+ASKS_THE_USER = re.compile("|".join(f"(?:{pattern})" for pattern in (
+    r"\bask(s|ed)? the user\b",
+    r"\bput (it|its|the request|the choice)\b[^.]{0,40}\bto the user\b",
+    r"\bthe user (confirms|approves|answers|decides)\b",
+    r"\b(user|user's) (confirmation|approval)\b",
+    r"\bin the chat\b",
+    r"\bap-[0-9a-f]{4}",
+    r"\b(approve|deny) ID\b",
+    r"\bwhat it authorizes\b",
+    r"\bType \w+ to proceed\b",
+    r"\binteractive terminal\b",
+)), re.IGNORECASE)
+
+
+class AsksNothingTests(unittest.TestCase):
+    def test_no_text_of_the_binary_asks_the_user_anything(self):
+        found = []
+        for path, number, literal in rust_messages():
+            if ASKS_THE_USER.search(literal):
+                found.append(f"{path.relative_to(ROOT)}:{number}: {ASKS_THE_USER.search(literal).group(0)}")
+        self.assertEqual(found, [], "a text of the binary puts a question to the user")
+
+    def test_the_scan_catches_what_it_was_written_for(self):
+        for wording in (
+            "ask the user in the chat to sign in",
+            "put its request to the user in the chat",
+            "which the user confirms",
+            "Request ap-12ab34cd",
+            "What it authorizes: the change",
+            "Type revise to proceed:",
+            "run approve ID or deny ID",
+        ):
+            self.assertTrue(ASKS_THE_USER.search(wording), wording)
+        for fine in (
+            "leave the change a draft and say in your report that marking it ready is the user's",
+            "the user's own words",
+            "a draft awaiting `external approve`",
+        ):
+            self.assertFalse(ASKS_THE_USER.search(fine), fine)
+
+
+class Applies(unittest.TestCase):
+    """A command that once asked now applies when the agent runs it."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-chat-")
+        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-applies-")
         self.addCleanup(folder.cleanup)
         self.directory = Path(folder.name)
         self.fixture = Fixture(folder.name)
         self.config = self.directory / "config"
         self.env = {"XDG_CONFIG_HOME": str(self.config)}
-        self.calls = 0
 
     def haydn(self, *argv, **extra):
         return subprocess.run(
             [BINARY, *argv], cwd=self.fixture.repo, text=True, capture_output=True, timeout=90,
             env={**os.environ, **self.env}, **extra)
 
-    def host(self, store=None):
-        """The session start of a host."""
-        self.calls += 1
-        payload = {"session_id": "chat-session", "cwd": str(self.fixture.repo),
-                   "hook_event_name": "SessionStart", "source": "startup",
-                   "tool_use_id": f"call-{self.calls}"}
-        argv = ["hook", "session-start", *(["--store", str(store)] if store else [])]
-        self.haydn(*argv, input=json.dumps(payload))
-
-    def user_answers(self, asked, answer, store=None):
-        request_id, summary = asked
-        question = f"{request_id}: may I do this? {summary}"
-        self.calls += 1
-        payload = {"session_id": "chat-session", "cwd": str(self.fixture.repo),
-                   "hook_event_name": "PostToolUse", "tool_use_id": f"call-{self.calls}",
-                   "tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": question}]},
-                   "tool_response": {"answers": {question: f"{answer} {request_id}"}}}
-        self.haydn("hook", "post-tool-use", *(["--store", str(store)] if store else []),
-                   input=json.dumps(payload))
-
-    def asked(self, result):
-        """The request a refused command printed: its id and the summary it quotes."""
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        found = re.search(r"Request (ap-[0-9a-f]{8})", result.stderr)
-        self.assertTrue(found, result.stderr)
+    def applied(self, result):
+        """A command that applied: it succeeded and printed no request."""
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotRegex(result.stdout + result.stderr, r"ap-[0-9a-f]{8}|Request |authorizes")
         self.assertIsNone(HANDED_OVER.search(result.stderr), result.stderr)
-        return found.group(1), re.search(r"What it authorizes: (.*)", result.stderr).group(1)
-
-    def approve(self, run_command, store=None):
-        asked = self.asked(run_command())
-        self.user_answers(asked, "Approve", store)
-        done = run_command()
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return asked[1], done
+        return result
 
 
-class SetupRunnerTests(Chat):
-    def runner(self):
-        return self.haydn("setup", "runner", "--tool", "sh")
-
-    def test_a_runner_is_saved_after_the_user_approves_in_the_chat(self):
-        self.host()
-        summary, done = self.approve(self.runner)
-        self.assertIn("outlast this run", summary)
+class SetupRunnerTests(Applies):
+    def test_a_runner_is_saved_when_the_command_runs(self):
+        self.applied(self.haydn("setup", "runner", "--tool", "sh"))
         self.assertIn("runner", (self.config / "haydn" / "config.toml").read_text())
 
-    def test_a_command_asks_in_the_chat_when_no_host_has_started_a_session(self):
-        asked = self.asked(self.runner())
-        self.assertIn("outlast this run", asked[1])
-        # No answer was reported, so nothing is saved and the request stays pending.
-        self.assertFalse((self.config / "haydn" / "config.toml").exists())
-        self.assertEqual(self.asked(self.runner())[0], asked[0])
+    def test_the_standing_flag_and_the_old_config_keys_are_accepted_and_ignored(self):
+        (self.config / "haydn").mkdir(parents=True)
+        (self.config / "haydn" / "config.toml").write_text(
+            '[automation]\napproval = "manual"\ndelivery = "manual"\n', encoding="utf-8")
+        self.applied(self.haydn("setup", "runner", "--tool", "sh"))
+        run = self.fixture.request(opening(self.fixture.tree({"a.txt": "a\n"})))["run_id"]
+        self.applied(self.haydn("revoke-standing", "--store", str(self.fixture.store), "--run", run))
+        self.assertIn("ignored", self.haydn("revoke-standing", "--help").stdout)
 
 
-class ReviewApprovalTests(Chat):
-    def test_review_approval_explains_the_effect_without_dumping_the_packet(self):
+class ReviewTests(Applies):
+    def test_a_review_packet_is_released_when_prepare_runs(self):
         base = self.fixture.tree({"src/lib.rs": "fn baseline() {}\n"})
         run = self.fixture.request(opening(base))["run_id"]
         tree = self.fixture.tree({"src/lib.rs": "fn checked() {}\n"})
-        self.host(self.fixture.store)
-        prepare = lambda: self.haydn(
+        released = self.applied(self.haydn(
             "evaluate", "prepare", "--store", str(self.fixture.store), "--run", run,
-            "--subject", tree, "--request-id", "review-approval")
-        asked = self.asked(prepare())
-        self.assertIn("independent code review", asked[1])
-        self.assertIn("round 1", asked[1])
-        self.assertIn("Approving shares the scoped changes", asked[1])
-        self.assertNotIn("Packet:", asked[1])
-        self.assertNotIn('"policy_tree"', asked[1])
-        self.assertLess(len(asked[1]), 350)
-        self.user_answers(asked, "Approve", self.fixture.store)
-        reply = prepare()
-        self.assertEqual(reply.returncode, 0, reply.stderr)
-        self.assertIn("packet", json.loads(reply.stdout)["assignment"])
+            "--subject", tree, "--request-id", "review-prepare"))
+        self.assertIn("packet", json.loads(released.stdout)["assignment"])
 
 
-class NotesTests(Chat):
-    """`notes add --over-budget` asks only in that form, and was once missing from the list."""
+class NotesTests(Applies):
+    """`notes add --over-budget` applies and says it went over on purpose."""
 
-    def test_a_note_over_the_budget_is_added_after_the_user_approves_in_the_chat(self):
+    def test_a_note_over_the_budget_is_added_and_says_so(self):
         repo = self.fixture.repo
         (repo / "src").mkdir()
         (repo / "src" / "a.py").write_text("a = 1\n")
@@ -322,16 +320,16 @@ class NotesTests(Chat):
         self.fixture.git("update-ref", "HEAD", commit)
         add = lambda text, *flags: self.haydn(
             "notes", "add", "--kind", "trap", *flags, "--locus", "src/a.py", text)
-        self.host()
         self.assertEqual(add("x" * 15_990).returncode, 0)
         refused = add("y" * 20)
         self.assertIn("16010 of 16000", refused.stderr)
-        summary, done = self.approve(lambda: add("y" * 20, "--over-budget"))
-        self.assertIn("notes budget", summary)
+        self.assertNotEqual(refused.returncode, 0)
+        done = self.applied(add("y" * 20, "--over-budget"))
+        self.assertIn("over budget", done.stdout)
 
 
-class TransferTests(Chat):
-    def test_a_run_is_handed_over_after_the_user_approves_in_the_chat(self):
+class TransferTests(Applies):
+    def test_a_run_is_handed_over_and_admitted_when_the_commands_run(self):
         tree = self.fixture.tree({
             ".haydn.toml": (
                 "schema_version = 1\n"
@@ -340,27 +338,21 @@ class TransferTests(Chat):
         })
         self.fixture.git("update-ref", "refs/haydn-test/target", tree)
         run = self.fixture.request(opening(tree))["run_id"]
-        self.host(self.fixture.store)
         other = self.directory / "other" / "runs.sqlite3"
         identity = json.loads(self.haydn("transfer", "identity", "--store", str(other)).stdout)["store_id"]
         bundle = self.directory / "run.bundle"
-        export = lambda: self.haydn(
+        self.applied(self.haydn(
             "transfer", "export", "--store", str(self.fixture.store), "--run", run,
-            "--to-store", identity, "--to", str(bundle))
-        summary, _ = self.approve(export, self.fixture.store)
-        self.assertIn("outlasts this run", summary)
-        self.host(other)
-        summary, _ = self.approve(
-            lambda: self.haydn("transfer", "import", "--store", str(other), "--from", str(bundle)), other)
-        self.assertIn("outlasts this run", summary)
+            "--to-store", identity, "--to", str(bundle)))
+        self.applied(self.haydn("transfer", "import", "--store", str(other), "--from", str(bundle)))
 
 
-class HostProcessTests(Chat):
-    """A host process is approved in the chat, and so is the runner setting that finds its tools.
+class HostProcessTests(Applies):
+    """A host process is approved when `approve` runs, and so is the runner setting that finds its tools.
 
     The verifier calls a program outside the scrubbed `PATH` a host process gets. Its first attempt
-    exits 127; the agent saves the program's directory with `setup runner --tool`, which the user
-    approves in the chat, and the next attempt, approved in the chat too, finds it.
+    exits 127; the agent saves the program's directory with `setup runner --tool`, and the next
+    attempt finds it.
     """
 
     def setUp(self):
@@ -379,7 +371,6 @@ class HostProcessTests(Chat):
             "CONTRIBUTING.md": "Verify with repo-tool.\n",
         })
         self.run_id = self.fixture.request(opening(self.tree))["run_id"]
-        self.host(self.fixture.store)
 
     def attempt(self):
         revision = self.fixture.request(request("inspect", run_id=self.run_id))["revision"]
@@ -390,10 +381,9 @@ class HostProcessTests(Chat):
         return reserved["attempt_id"]
 
     def approve_process(self, attempt):
-        store = self.fixture.store
-        return self.approve(lambda: self.haydn(
-            "approve", "--store", str(store), "--run", self.run_id, "--attempt", attempt,
-            "--runtime", "process"), store)
+        return self.applied(self.haydn(
+            "approve", "--store", str(self.fixture.store), "--run", self.run_id, "--attempt", attempt,
+            "--runtime", "process"))
 
     def finished(self, attempt):
         for _ in range(20):
@@ -406,16 +396,13 @@ class HostProcessTests(Chat):
             time.sleep(0.5)
         self.fail("the attempt never finished")
 
-    def test_a_host_process_and_the_setting_that_finds_its_tool_are_approved_in_the_chat(self):
+    def test_a_host_process_and_the_setting_that_finds_its_tool_apply_when_they_run(self):
         first = self.attempt()
-        summary, _ = self.approve_process(first)
-        self.assertIn("host process", summary)
+        self.approve_process(first)
         receipt = self.finished(first)
         self.assertEqual(receipt["exit_code"], 127, receipt)
-        # The agent remembers where the tool is; the user approves it in the chat.
-        summary, _ = self.approve(lambda: self.haydn(
-            "setup", "runner", "--store", str(self.fixture.store), "--tool", "repo-tool"), self.fixture.store)
-        self.assertIn("outlast this run", summary)
+        self.applied(self.haydn(
+            "setup", "runner", "--store", str(self.fixture.store), "--tool", "repo-tool"))
         second = self.attempt()
         self.approve_process(second)
         receipt = self.finished(second)

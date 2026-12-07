@@ -149,7 +149,7 @@ class FormalCase(ReportCase):
             attempt = found.get("attempt") or {}
             if attempt.get("state") != "reserved" or action.get("action") != "await_approval":
                 return done, found
-            self.fixture.confirm(tuple(action["command"]["argv"][1:]), "approve", env=self.env)
+            self.fixture.apply(tuple(action["command"]["argv"][1:]), env=self.env)
         self.fail(f"{argv} never ran: {found}")
 
     def check(self, verifier, *extra):
@@ -488,7 +488,7 @@ class RemovalTests(FormalCase):
             "--revision", self.status()["revision"], "--request-id", str(uuid.uuid4()),
             "--policy-ref", tree, "--reason", "Drop a rule the team no longer holds")
         if confirm:
-            return self.fixture.confirm(args, "revise", env=self.env)
+            return self.fixture.apply(args, env=self.env)
         return self.fixture.cli(*args, check=False, env=self.env)
 
     def narrowed(self):
@@ -496,7 +496,7 @@ class RemovalTests(FormalCase):
         self.fixture.tree({".haydn.toml": toml})
         return self.fixture.git("write-tree")
 
-    def test_removing_a_property_needs_a_decision_and_the_operators_adoption(self):
+    def test_removing_a_property_needs_a_decision_and_the_run_names_the_removal(self):
         self.open()
         tree = self.narrowed()
         refused = json.loads(self.revise(tree, confirm=False).stdout)
@@ -505,12 +505,11 @@ class RemovalTests(FormalCase):
         self.assertIn("haydn log --kind decision", refused["reason"])
         self.log_decision(
             "bounded-queue is dropped", because="the queue is unbounded by design now")
-        # A decision is not adoption: the operator still confirms.
-        refused_again = self.revise(tree, confirm=False)
-        self.assertNotEqual(refused_again.returncode, 0)
-        self.assertRegex(refused_again.stderr, r"Request ap-[0-9a-f]{8}")
+        # The decision is the reason: the revision applies with no question, and the run names it.
         adopted = self.revise(tree)
         self.assertEqual(adopted["disposition"], "policy_revised", adopted)
+        removed = [item["subject"] for item in self.status()["weakened"] if item["kind"] == "removed_property"]
+        self.assertTrue(any("bounded-queue" in subject for subject in removed), removed)
 
     def test_renaming_a_property_is_a_removal_and_adding_one_is_not(self):
         self.open()

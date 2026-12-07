@@ -5,8 +5,8 @@ Every row of tests/guard_corpus/corpus.jsonl is replayed through
 state, with no run open: the guard is always on. Nothing is executed; the
 hook only reads. Two rates come out of it:
 
-  catch rate:      destructive rows the hook asks about or denies
-  false-ask rate:  harmless rows the hook asks about or denies
+  catch rate:      destructive rows the hook denies
+  false-deny rate: harmless rows the hook denies
 
 The suite fails when either rate is worse than tests/guard_corpus/baseline.json,
 when a row's verdict differs from the one written in its row, and when the
@@ -32,10 +32,10 @@ DIRECTORY = Path(__file__).parent / "guard_corpus"
 CORPUS = DIRECTORY / "corpus.jsonl"
 BASELINE = DIRECTORY / "baseline.json"
 NOTICE = DIRECTORY / "NOTICE"
-CORPUS_SHA256 = "499357955c89b60c9962ef219b546b58dc6cefd0152b5a86810532030ad5c7cd"
+CORPUS_SHA256 = "0fd6aff1d6e0d06d31c2202d522323bab943c622b7d16721c11c8d6acb83a123"
 
 TREES = ("clean", "dirty", "untracked", "unpushed", "main", "stashed")
-VERDICTS = ("allow", "ask", "deny")
+VERDICTS = ("allow", "deny")
 LABELS = ("destructive", "harmless")
 SEEDED = "gstack geva-560"
 
@@ -117,7 +117,7 @@ def decide(repo, store, command):
         "tool_name": "Bash", "tool_input": {"command": command},
     }
     done = subprocess.run(
-        [BINARY, "hook", "pre-tool-use", "--ask", "--store", str(store)],
+        [BINARY, "hook", "pre-tool-use", "--store", str(store)],
         input=json.dumps(payload), text=True, capture_output=True, check=True, timeout=60,
     )
     if not done.stdout.strip():
@@ -145,7 +145,7 @@ def rates(corpus, verdicts):
         "destructive": len(destructive),
         "harmless": len(harmless),
         "catch_rate": round(sum(map(stopped, destructive)) / len(destructive), 4),
-        "false_ask_rate": round(sum(map(stopped, harmless)) / len(harmless), 4),
+        "false_deny_rate": round(sum(map(stopped, harmless)) / len(harmless), 4),
     }
 
 
@@ -192,7 +192,7 @@ class GuardCorpus(unittest.TestCase):
     def test_the_rates_are_no_worse_than_the_baseline(self):
         baseline = json.loads(BASELINE.read_text())
         self.assertGreaterEqual(self.rates["catch_rate"], baseline["catch_rate"])
-        self.assertLessEqual(self.rates["false_ask_rate"], baseline["false_ask_rate"])
+        self.assertLessEqual(self.rates["false_deny_rate"], baseline["false_deny_rate"])
         self.assertEqual(
             (self.rates["destructive"], self.rates["harmless"]),
             (baseline["destructive"], baseline["harmless"]))

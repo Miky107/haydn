@@ -342,9 +342,9 @@ def main():
         wrong = fixture.cli("handoff", "--store", fixture.store, "--run", run,
                             "--repo", unrelated_repo, "--subject", candidate)
         assert json.loads(wrong.stdout)["disposition"] == "conflict"
-        revised = fixture.confirm(fixture.scope_revision_argv(
+        revised = fixture.apply(fixture.scope_revision_argv(
             run, before["revision"], ["src", "docs"], "Cover the documented export",
-        ), "revise")
+        ))
         assert revised["disposition"] == "scope_revised", revised
         current = fixture.request(request("inspect", run_id=run))
         assert current["attempts"] == before["attempts"]

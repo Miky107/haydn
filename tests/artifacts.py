@@ -42,7 +42,7 @@ class ArtifactTests(unittest.TestCase):
         return ("run", "archive", "--store", self.fixture.store, "--run", self.run, *runtime)
 
     def archive(self, *runtime):
-        return self.checked("run-archive-output", self.fixture.confirm(self.archive_argv(*runtime), "archive"))
+        return self.checked("run-archive-output", self.fixture.apply(self.archive_argv(*runtime)))
 
     def show(self, digest):
         return self.checked("artifact-show-output", self.report(
@@ -66,9 +66,6 @@ class ArtifactTests(unittest.TestCase):
         self.assertIn(text, result.stderr)
 
     def test_an_archived_run_is_read_only_and_its_record_is_retained(self):
-        asked = self.fixture.cli(*self.archive_argv(), check=False)
-        self.assertNotEqual(asked.returncode, 0)
-        self.assertRegex(asked.stderr, r"Request ap-[0-9a-f]{8}")
         before = self.state()
         archived = self.archive()
         self.assertEqual(archived["run_id"], self.run)
@@ -99,7 +96,7 @@ class ArtifactTests(unittest.TestCase):
         self.assertNotEqual(late.returncode, 0)
         self.assertIn("read-only", late.stderr)
         with self.assertRaisesRegex(RuntimeError, "was archived at revision"):
-            self.fixture.confirm(self.archive_argv(), "archive")
+            self.fixture.apply(self.archive_argv())
 
         payload.write_bytes(b"tampered")
         corrupt = self.show(record["digest"])
@@ -118,7 +115,7 @@ class ArtifactTests(unittest.TestCase):
             runtime = ("--container-client", "/bin/sh", "--container-socket", str(self.folder / "runner.sock"))
             self.fixture.approve(self.run, attempt, (*runtime, "--runner-image", "sha256:" + "0" * 64))
             with self.assertRaisesRegex(RuntimeError, "has not settled"):
-                self.fixture.confirm(self.archive_argv(*runtime), "archive")
+                self.fixture.apply(self.archive_argv(*runtime))
         self.assertEqual(self.report("runs", "list", "--store", self.fixture.store, "--status", "archived")["runs"],
                          [])
 
@@ -129,8 +126,8 @@ class ArtifactTests(unittest.TestCase):
 
     def test_retention_reclaims_the_archived_record_and_retires_its_requests(self):
         archived_ms, day = 1_000, 24 * 60 * 60 * 1000
-        archived = self.checked("run-archive-output", self.fixture.confirm(
-            self.archive_argv(), "archive", env={**os.environ, "HAYDN_TEST_CLOCK": str(archived_ms)}))
+        archived = self.checked("run-archive-output", self.fixture.apply(
+            self.archive_argv(), env={**os.environ, "HAYDN_TEST_CLOCK": str(archived_ms)}))
         [record] = archived["artifacts"]
         self.assertEqual(self.prune(archived_ms + 30 * day - 1),
                          {"schema_version": 1, "pruned_ms": archived_ms + 30 * day - 1,

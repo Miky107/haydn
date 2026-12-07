@@ -71,14 +71,14 @@ class TaskRevisionTests(unittest.TestCase):
                 "--reason", "The requester wants totals first")
 
     def revise(self, outcome):
-        return self.fixture.confirm(self.revise_args(outcome), "revise")
+        return self.fixture.apply(self.revise_args(outcome))
 
     def decide_args(self, decision, digest, option, request_id=None):
         return ("decide", "--store", self.fixture.store, "--run", self.run, "--decision", decision,
                 "--digest", digest, "--option", str(option), "--request-id", request_id or str(uuid.uuid4()))
 
     def decide(self, decision, digest, option, request_id=None):
-        return self.fixture.confirm(self.decide_args(decision, digest, option, request_id), "decide")
+        return self.fixture.apply(self.decide_args(decision, digest, option, request_id))
 
     def answer(self, decision, digest, option, request_id=None):
         return json.loads(self.fixture.cli(*self.decide_args(decision, digest, option, request_id)).stdout)
@@ -91,12 +91,9 @@ class TaskRevisionTests(unittest.TestCase):
         rejected = self.submit("revise_task", outcome="Export totals first", criteria=[], reason="agent")
         self.assertEqual(rejected["disposition"], "rejected")
         self.assertEqual(self.inspect(), initial)
-        refused = self.fixture.cli(*self.revise_args("Export totals first"), check=False)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertRegex(refused.stderr, r"Request ap-[0-9a-f]{8}")
 
         args = self.revise_args("Export totals first")
-        revised = self.fixture.confirm(args, "revise")
+        revised = self.fixture.apply(args)
         self.assertEqual(revised["disposition"], "task_revised", revised)
         entry = revised["task_revision"]
         self.assertEqual((entry["number"], entry["source"]), (1, "local_operator"))
@@ -125,7 +122,7 @@ class TaskRevisionTests(unittest.TestCase):
         self.assertEqual(status["status"], "revision_held")
         action = status["next_action"]
         self.assertEqual((action["action"], action["digest"]), ("revision_held", decision["digest"]))
-        self.assertEqual([command["actor"] for command in action["commands"]], ["operator", "operator"])
+        self.assertEqual([command["actor"] for command in action["commands"]], ["agent", "agent"])
         self.assertEqual(action["commands"][0]["argv"][1], "decide")
         self.assertEqual(self.status()["next_action"], action)
         proceeded = json.loads(self.fixture.cli(
@@ -141,9 +138,7 @@ class TaskRevisionTests(unittest.TestCase):
 
         answer = self.submit("decide", decision_id=decision["id"], digest=decision["digest"], option=1)
         self.assertEqual(answer["disposition"], "rejected")
-        refused = self.fixture.cli(*self.decide_args(decision["id"], decision["digest"], 1), check=False)
-        self.assertNotEqual(refused.returncode, 0)
-        # Answers that settle nothing new are reported without the terminal.
+        # Answers that settle nothing new are reported.
         stale = self.answer(decision["id"], "0" * 64, 1)
         self.assertEqual(stale["disposition"], "stale")
 

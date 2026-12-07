@@ -70,14 +70,11 @@ class PolicyRevisionTests(unittest.TestCase):
         rejected = self.submit("revise_policy", policy_tree=self.revised, reason="No operator")
         self.assertEqual(rejected["disposition"], "rejected")
         self.assertEqual(self.state(), initial)
-        denied = self.fixture.cli(*self.args(self.revised), check=False)
-        self.assertNotEqual(denied.returncode, 0)
-        self.assertRegex(denied.stderr, r"Request ap-[0-9a-f]{8}")
         unchanged = json.loads(self.fixture.cli(*self.args(self.baseline)).stdout)
         self.assertEqual(unchanged["disposition"], "unchanged")
-        stale = self.fixture.confirm(
-            self.args(self.revised), "revise",
-            before_confirm=lambda: self.submit("arm_checkpoint", verifier="unrelated"),
+        stale = self.fixture.apply(
+            self.args(self.revised),
+            before=lambda: self.submit("arm_checkpoint", verifier="unrelated"),
         )
         self.assertEqual(stale["disposition"], "stale")
         self.assertEqual(self.state()["policy_tree"], self.baseline)
@@ -85,7 +82,7 @@ class PolicyRevisionTests(unittest.TestCase):
         present = self.state()
         decision = str(uuid.uuid4())
         args = self.args(self.revised, present["revision"], decision)
-        revised = self.fixture.confirm(args, "revise")
+        revised = self.fixture.apply(args)
         self.assertEqual(revised["disposition"], "policy_revised", revised)
         self.assertEqual(json.loads(self.fixture.cli(*args).stdout), revised)
         entry = revised["policy_revision"]
@@ -114,7 +111,7 @@ class PolicyRevisionTests(unittest.TestCase):
     def test_removing_a_verifier_retires_its_reserved_attempt(self):
         reserved = self.submit("reserve", verifier="check", subject=self.baseline)
         self.assertEqual(reserved["disposition"], "reserved", reserved)
-        revised = self.fixture.confirm(self.args(self.removed), "revise")
+        revised = self.fixture.apply(self.args(self.removed))
         entry = revised["policy_revision"]
         self.assertEqual(entry["removed_verifiers"], ["check"])
         self.assertEqual(entry["retired_attempts"], [reserved["attempt_id"]])
@@ -122,6 +119,26 @@ class PolicyRevisionTests(unittest.TestCase):
         self.assertEqual(attempt["disposition"], "retired")
         self.assertNotIn("workflow", self.state())
         self.assertNotIn("workflow_step", self.next_action())
+
+    def test_removing_a_verifier_applies_with_no_question_and_status_names_it_weakened(self):
+        before = json.loads(self.fixture.cli(
+            "status", "--store", self.fixture.store, "--run", self.run).stdout)
+        self.assertEqual(before.get("weakened", []), [])
+        done = self.fixture.cli(*self.args(self.removed), env={})
+        text = done.stdout + done.stderr
+        self.assertEqual(json.loads(done.stdout)["disposition"], "policy_revised", text)
+        self.assertNotRegex(text, r"(?i)\bap-|approv|terminal|confirm")
+        status = json.loads(self.fixture.cli(
+            "status", "--store", self.fixture.store, "--run", self.run).stdout)
+        weakened = status["weakened"]
+        self.assertEqual([(item["kind"], item["subject"]) for item in weakened],
+                         [("removed_verifier", "check")], weakened)
+        self.assertIn("Lint before the export check", weakened[0]["reason"])
+        delivery = json.loads(self.fixture.cli(
+            "deliver", "--store", self.fixture.store, "--run", self.run, "--subject", self.removed,
+            "--request-id", str(uuid.uuid4()), check=False).stdout)
+        self.assertEqual([(item["kind"], item["subject"]) for item in delivery["evidence"]["weakened"]],
+                         [("removed_verifier", "check")], delivery)
 
     def test_a_nested_policy_replaces_or_conflicts_by_scope(self):
         nested = self.fixture.tree({

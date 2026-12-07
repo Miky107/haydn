@@ -120,8 +120,8 @@ class ProtocolCase(unittest.TestCase):
         return self.fixture.tree({"src/lib.rs": text})
 
     def release(self, subject, word="review"):
-        return self.fixture.confirm(
-            (*review_args(self.fixture, "prepare", self.run), "--subject", subject), word)
+        return self.fixture.apply(
+            (*review_args(self.fixture, "prepare", self.run), "--subject", subject))
 
     def brief(self, released):
         packet = released["assignment"]["packet"]
@@ -159,9 +159,9 @@ class ProtocolCase(unittest.TestCase):
             ("--answers",))
 
     def deliver(self, subject):
-        return self.fixture.confirm(
+        return self.fixture.apply(
             ("deliver", "--store", self.fixture.store, "--run", self.run, "--subject", subject,
-             "--request-id", str(uuid.uuid4())), "deliver")
+             "--request-id", str(uuid.uuid4())))
 
     def blockers(self, subject):
         preview = self.fixture.request(
@@ -281,7 +281,7 @@ class FindingTests(ProtocolCase):
         self.log(f"{item} out of scope", "the migration belongs to another run")
         self.assertEqual(self.blockers(subject), [])
 
-    def test_an_item_the_user_accepted_by_name_lets_delivery_proceed(self):
+    def test_a_cannot_verify_item_is_resolved_by_a_decision_that_names_it(self):
         subject = self.candidate()
         released, _ = self.round(
             review(cannot_verify=[{"item": "the migration path", "reason": "no schema in the packet"},
@@ -289,16 +289,14 @@ class FindingTests(ProtocolCase):
             subject)
         first, second = (released["evaluation_id"] + f".cv{n}" for n in (1, 2))
         self.assertEqual(len(self.reasons(subject, "cannot_verify:")), 2)
-        # The agent's own note cannot accept an item for the user.
+        # A note that only says it is accepted resolves nothing.
         self.log(f"{first} accepted", "it looks safe to me")
         self.assertEqual(self.reasons(subject, f"cannot_verify:{first}"), ["cannot_verify_unresolved"])
-        # The user answers a question that names the first item only.
-        self.hook("session-start", self.payload("SessionStart", source="startup", model=SONNET),
-                  ("--answers",))
-        self.user_answers(f"Accept {first} (the migration path) as unverified?", "Accept it")
+        # A decision that names the item out of scope, with its reason, resolves it; nothing is asked.
+        self.log(f"{first} out of scope", "the packet's scope excludes the migration")
         self.assertEqual(self.reasons(subject, f"cannot_verify:{first}"), [])
         self.assertEqual(self.reasons(subject, f"cannot_verify:{second}"), ["cannot_verify_unresolved"])
-        self.user_answers(f"Accept {second} (the rollback) as unverified?", "Yes")
+        self.log(f"{second} out of scope", "no runbook belongs to this change")
         self.assertEqual(self.blockers(subject), [])
         self.assertEqual(self.deliver(subject)["disposition"], "local_delivery_recorded")
 
@@ -365,11 +363,10 @@ class RoundTests(ProtocolCase):
         self.assertEqual(escalation["findings"], [found])
         self.assertEqual(escalation["attempts"], 1)
         self.assertEqual(len(escalation["trees"]), 2)
-        self.assertIn("Stop the loop and ask the user", second["protocol"]["next"])
-        # Another round is the user's to allow: the ordinary word is not enough.
+        self.assertIn("Stop the loop", second["protocol"]["next"])
+        self.assertNotRegex(second["protocol"]["next"], r"(?i)ask the user")
+        # Another round is allowed when the agent releases it: nothing is asked.
         self.edit()
-        with self.assertRaises(RuntimeError):
-            self.release(self.candidate("fn a() { again() }\n"), "review")
         self.release(self.candidate("fn a() { again() }\n"), "continue")
 
     def test_blockers_that_keep_coming_stop_at_round_three(self):

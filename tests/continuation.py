@@ -65,7 +65,7 @@ class ContinueTests(unittest.TestCase):
         self.assertEqual(command["argv"][0], "haydn")
         argv = command["argv"][1:]
         if command["actor"] == "operator":
-            return self.fixture.confirm(argv, "confirm" if argv[0] == "checkpoint" else argv[0],
+            return self.fixture.apply(argv,
                                         env=self.env(clock))
         return json.loads(self.at(clock, *argv, payload=json.dumps(command["stdin"])).stdout)
 
@@ -75,8 +75,8 @@ class ContinueTests(unittest.TestCase):
             "kind": "reserve", "verifier": "unit", "subject": self.tree}))["attempt_id"]
 
     def approve(self, clock, run, attempt, runner):
-        return self.fixture.confirm(("approve", "--store", self.fixture.store, "--run", run,
-                                     "--attempt", attempt, *runner), "approve", env=self.env(clock))
+        return self.fixture.apply(("approve", "--store", self.fixture.store, "--run", run,
+                                     "--attempt", attempt, *runner), env=self.env(clock))
 
     def fake_runner(self):
         path = self.directory / "runner.sock"
@@ -86,7 +86,7 @@ class ContinueTests(unittest.TestCase):
         return ["--container-client", "/bin/sh", "--container-socket", str(path),
                 "--runner-image", "sha256:" + "0" * 64]
 
-    def test_it_stops_at_once_for_the_agent_and_the_operator(self):
+    def test_it_stops_at_once_for_the_agent_and_at_a_reserved_attempt(self):
         run = self.send(1_000, opening(self.tree))["run_id"]
         selecting = self.proceed(1_000, run)
         self.assertEqual(selecting["transitions"], [])
@@ -98,8 +98,8 @@ class ContinueTests(unittest.TestCase):
         revision = self.status(1_000, run)["revision"]
         approving = self.proceed(1_000, run)
         self.assertEqual((approving["transitions"], approving["stop"]),
-                         ([], {"reason": "needs_operator"}))
-        self.assertEqual(approving["next_action"]["action"], "await_approval")
+                         ([], {"reason": "needs_agent"}))
+        self.assertEqual(approving["next_action"]["action"], "define_environment")
         after = self.status(1_000, run)
         self.assertEqual((after["revision"], after["current_attempt"]["disposition"]),
                          (revision, "reserved"))
@@ -173,10 +173,10 @@ class ContinueTests(unittest.TestCase):
         run = self.send(1_000, opening(self.tree))["run_id"]
         other = self.directory / "other" / "runs.sqlite3"
         destination = json.loads(self.at(1_000, "transfer", "identity", "--store", other).stdout)["store_id"]
-        self.fixture.confirm((
+        self.fixture.apply((
             "transfer", "export", "--store", self.fixture.store, "--run", run,
             "--to-store", destination, "--to", self.directory / "run.bundle",
-        ), "transfer", env=self.env(1_000))
+        ), env=self.env(1_000))
         report = self.proceed(1_000, run)
         self.assertEqual((report["transitions"], report["stop"]), ([], {"reason": "transferred"}))
         self.assertEqual(report["next_action"]["store_id"], destination)

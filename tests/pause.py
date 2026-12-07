@@ -1,7 +1,7 @@
 """Run pauses, attempt cancellation and delivery checkpoints (ADRs 0042, 0050 and 0024).
 
-An agent may pause a run or cancel an attempt through the CLI. Only the local operator
-continues a pause or a reached checkpoint, through the terminal confirmation.
+An agent may pause a run or cancel an attempt through the CLI. The command that continues
+a pause or a reached checkpoint applies when the agent runs it; the coordinator JSON refuses it.
 """
 
 import json
@@ -90,7 +90,7 @@ class PauseTests(unittest.TestCase):
     def checkpoints(self):
         return {hold["id"]: hold for hold in self.inspect()["checkpoints"]}
 
-    def test_a_pause_holds_new_work_until_the_operator_continues_it(self):
+    def test_a_pause_holds_new_work_until_it_is_continued(self):
         attempt = self.reserve()
         pause_id = str(uuid.uuid4())
         reason = "Inspect the CSV export before more work runs."
@@ -109,7 +109,7 @@ class PauseTests(unittest.TestCase):
         status = json.loads(self.fixture.cli("status", "--store", self.fixture.store, "--run", self.run).stdout)
         self.assertEqual(status["next_action"]["action"], "paused")
         self.assertEqual(status["next_action"]["hold_ids"], [hold])
-        self.assertEqual([command["actor"] for command in status["next_action"]["commands"]], ["operator"])
+        self.assertEqual([command["actor"] for command in status["next_action"]["commands"]], ["agent"])
         self.assertEqual(status["next_action"]["commands"][0]["argv"][-1], "continue")
         self.assertEqual(status["holds"][0]["transition"], "pause")
 
@@ -131,22 +131,18 @@ class PauseTests(unittest.TestCase):
         self.assertEqual((delivery["boundary"], delivery["subject"]), ("delivery", self.candidate))
         self.assertEqual(self.inspect()["deliveries"], [])
 
-        # Resuming is terminal-only: the coordinator JSON and a non-terminal CLI are refused.
+        # Resuming is the CLI command's: the coordinator JSON is refused.
         resumed = self.submit("control_checkpoint", hold_id=hold, control={"action": "continue"})
         self.assertEqual(resumed["disposition"], "rejected")
-        refused = self.fixture.cli(*self.checkpoint_args(hold, "continue"), check=False)
-        self.assertNotEqual(refused.returncode, 0)
-        refused = self.fixture.cli(*self.checkpoint_args(hold, "withdraw"), check=False)
-        self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(self.checkpoints()[hold]["state"], "held")
-        withdrawn = self.fixture.confirm(self.checkpoint_args(hold, "withdraw"), "confirm")
+        withdrawn = self.fixture.apply(self.checkpoint_args(hold, "withdraw"))
         self.assertEqual(withdrawn["disposition"], "conflict")
 
-        continued = self.fixture.confirm(self.checkpoint_args(hold, "continue"), "confirm")
+        continued = self.fixture.apply(self.checkpoint_args(hold, "continue"))
         self.assertEqual(continued["disposition"], "continued")
         self.assertEqual(self.checkpoints()[hold]["state"], "released")
         self.assertNotEqual(self.inspect()["next"], "paused")
-        delivered = self.fixture.confirm(self.deliver_args(), "deliver")
+        delivered = self.fixture.apply(self.deliver_args())
         self.assertEqual(delivered["disposition"], "local_delivery_recorded")
         history = json.loads(self.fixture.cli("history", "--store", self.fixture.store,
                                               "--run", self.run).stdout)
@@ -194,22 +190,20 @@ class PauseTests(unittest.TestCase):
         self.assertEqual(again["checkpoint_ids"], [hold])
         self.assertEqual(self.inspect()["revision"], revision)
         self.assertEqual(self.inspect()["deliveries"], [])
-        stepped = self.fixture.cli(*self.checkpoint_args(hold, "step"), "--attempt", attempt, check=False)
-        self.assertNotEqual(stepped.returncode, 0)
 
-        self.assertEqual(self.fixture.confirm(self.checkpoint_args(hold, "continue"), "confirm")["disposition"],
+        self.assertEqual(self.fixture.apply(self.checkpoint_args(hold, "continue"))["disposition"],
                          "continued")
-        delivered = self.fixture.confirm(self.deliver_args(), "deliver")
+        delivered = self.fixture.apply(self.deliver_args())
         self.assertEqual(delivered["disposition"], "local_delivery_recorded")
 
     def test_an_integration_checkpoint_is_armed_without_holding_delivery(self):
         hold = self.submit("arm_checkpoint", transition="integration")["checkpoint_id"]
         armed = self.checkpoints()[hold]
         self.assertEqual((armed["transition"], armed["state"]), ("integration", "armed"))
-        delivered = self.fixture.confirm(self.deliver_args(), "deliver")
+        delivered = self.fixture.apply(self.deliver_args())
         self.assertEqual(delivered["disposition"], "local_delivery_recorded")
         self.assertEqual(self.checkpoints()[hold]["state"], "armed")
-        withdrawn = self.fixture.confirm(self.checkpoint_args(hold, "withdraw"), "confirm")
+        withdrawn = self.fixture.apply(self.checkpoint_args(hold, "withdraw"))
         self.assertEqual(withdrawn["disposition"], "withdrawn")
 
     def test_pause_and_cancel_outputs_match_their_published_schemas(self):

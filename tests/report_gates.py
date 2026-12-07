@@ -86,7 +86,13 @@ class ReportCase(unittest.TestCase):
         self.configure("manual")
 
     def configure(self, delivery):
-        """Write the operator config: checks run unasked; delivery as given."""
+        """Write the operator config, and let the run deliver when the policy is met or hold it open.
+
+        `continue` records a delivery whose policy is met (ADR 0106). A run that must
+        stay open for the next check waits on an independent review, which the
+        meters under test do not provide.
+        """
+        self.holds = delivery == "manual"
         config = self.config
         if RUNNER:
             runner = json.loads(RUNNER)
@@ -99,11 +105,11 @@ class ReportCase(unittest.TestCase):
             )
         else:
             text = ""
-        # A run stays open for the next check unless the test lets it deliver.
-        text += f'[automation]\napproval = "automatic"\ndelivery = "{delivery}"\n'
         config.write_text(text, encoding="utf-8")
 
     def commit(self, toml, files=None, branch="task/reports"):
+        if self.holds:
+            toml = toml.replace("independent_review = false", "independent_review = true")
         git = self.fixture.git
         git("symbolic-ref", "HEAD", "refs/heads/main")
         self.fixture.tree({
@@ -227,7 +233,7 @@ class DeclarationTests(ReportCase):
             "input": {"kind": "waive_debt", "verifier": "meter", "debt": "x", "reason": "easier"},
         })
         self.assertEqual(submitted["disposition"], "rejected", submitted)
-        self.assertIn("operator", submitted["reason"])
+        self.assertIn("haydn criterion waive", submitted["reason"])
         unknown = json.loads(self.cli(
             "criterion", "waive", "--store", self.fixture.store, "--verifier", "meter",
             "--debt", "x", "--reason", "easier").stdout)
@@ -285,11 +291,11 @@ class MetricsTests(ReportCase):
         commit = self.fixture.git("commit-tree", tree, "-p", "HEAD", "-m", "format")
         self.fixture.git("update-ref", POLICY2, commit)
         revision = self.status()["revision"]
-        self.fixture.confirm((
+        self.fixture.apply((
             "revise-policy", "--store", self.fixture.store, "--run", self.status()["run_id"],
             "--revision", revision, "--request-id", str(uuid.uuid4()),
             "--policy-ref", POLICY2, "--reason", "report the instrument as SARIF",
-        ), "revise", env=self.env)
+        ), env=self.env)
         second = self.check("meter")["report"]
         self.assertEqual(second["base_source"], "executed", second)
         self.assertNotEqual(second["base"], first["base"])
@@ -311,17 +317,17 @@ class MetricsTests(ReportCase):
         # h (14) is untouched: held to no regression only.
         self.assertNotIn("h", " ".join(debt["unit"] for debt in report["debts"]))
         debt = report["debts"][0]["id"]
-        # Without the operator's terminal nothing is waived.
-        piped = self.cli("criterion", "waive", "--store", self.fixture.store, "--verifier", "meter",
-                         "--debt", debt, "--reason", "easier", check=False)
-        self.assertNotEqual(piped.returncode, 0)
-        self.assertEqual(self.states()["C1"], "report_debt")
-        waived = self.fixture.confirm((
+        # The waiver applies when the command runs, and the status names it as a weakened check.
+        self.assertIsNone(self.status().get("weakened"))
+        waived = self.fixture.apply((
             "criterion", "waive", "--store", self.fixture.store, "--verifier", "meter",
             "--debt", debt, "--reason", "g is rewritten in the next task",
-        ), "waive", env=self.env)
+        ), env=self.env)
         self.assertEqual(waived["disposition"], "report_recorded", waived)
         self.assertEqual(self.states()["C1"], "report_unqualified")
+        [weakening] = self.status()["weakened"]
+        self.assertEqual(weakening["kind"], "waiver", weakening)
+        self.assertIn("g is rewritten in the next task", weakening["reason"])
 
     def test_improving_a_touched_unit_meets_the_bar_by_being_better(self):
         self.commit(policy([METER]))
@@ -468,11 +474,11 @@ class QualificationTests(ReportCase):
         commit = self.fixture.git(
             "commit-tree", self.fixture.tree({".haydn.toml": renamed}), "-p", "HEAD", "-m", "cmd")
         self.fixture.git("update-ref", POLICY2, commit)
-        self.fixture.confirm((
+        self.fixture.apply((
             "revise-policy", "--store", self.fixture.store, "--run", self.status()["run_id"],
             "--revision", self.status()["revision"], "--request-id", str(uuid.uuid4()),
             "--policy-ref", POLICY2, "--reason", "run the meter from its new name",
-        ), "revise", env=self.env)
+        ), env=self.env)
         report = self.check("meter")["report"]
         self.assertEqual(report["qualification"]["status"], "verifier_changed", report)
 

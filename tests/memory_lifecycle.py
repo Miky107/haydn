@@ -231,10 +231,11 @@ class MemoryTests(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("16010 of 16000", refused.stderr)
         self.assertIn("--supersedes", refused.stderr)
-        # Going over takes the operator's confirmation, which no one gave here.
+        # Going over on purpose applies and says so.
         forced = self.run_cli("notes", "add", "--kind", "trap", "--over-budget",
                               "--locus", "src/a.py", "y" * 20, check=False)
-        self.assertNotEqual(forced.returncode, 0)
+        self.assertEqual(forced.returncode, 0, forced.stderr)
+        self.assertIn("over budget", forced.stdout)
         # Superseding frees room.
         old = self.notes()["notes"][0]["id"]
         done = self.run_cli("notes", "add", "--kind", "trap", "--locus", "src/a.py",

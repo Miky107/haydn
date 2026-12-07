@@ -141,8 +141,7 @@ class Harness:
             "submit", run_id=run, expected_revision=revision,
             input={"kind": "reserve", "verifier": "unit", "subject": subject}))
         attempt = reserved["attempt_id"]
-        fixture.confirm(("approve", "--store", self.store, "--run", run, "--attempt", attempt),
-                        "approve", env=NO_CONTAINERS)
+        fixture.apply(("approve", "--store", self.store, "--run", run, "--attempt", attempt), env=NO_CONTAINERS)
         launched = json.loads(fixture.cli(
             "coordinator", "--store", self.store, "--runtime", "process",
             payload=json.dumps(request("launch", run_id=run, attempt_id=attempt)),
@@ -446,8 +445,8 @@ class Records(unittest.TestCase):
         (self.wt / "src" / "lib.rs").write_text("fn a() { 1 }\n", encoding="utf-8")
         subject = self.h.working_tree(self.wt)
         fixture = self.h.fixture
-        released = fixture.confirm(
-            (*review_args(fixture, "prepare", self.run), "--subject", subject), "review")
+        released = fixture.apply(
+            (*review_args(fixture, "prepare", self.run), "--subject", subject))
         self.assertEqual(released["disposition"], "evaluation_claimed", released)
         finding = {
             "title": "The function now returns a value",

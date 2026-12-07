@@ -371,9 +371,9 @@ class SelectionTests(PlaybookCase):
         run = json.loads(self.run_cli("start", "--store", store, "--kind", "bugfix").stdout)["run_id"]
         self.run_cli("playbook", "use", "standalone", "--store", store)
         subject = self.fixture.tree({"src/a.txt": "after\n"})
-        released = self.fixture.confirm((
+        released = self.fixture.apply((
             "evaluate", "prepare", "--store", store, "--run", run,
-            "--request-id", str(uuid.uuid4()), "--subject", subject), "review",
+            "--request-id", str(uuid.uuid4()), "--subject", subject),
             env={**os.environ, **self.env})
         carried = released["assignment"]["packet"]["playbooks"]
         self.assertEqual(

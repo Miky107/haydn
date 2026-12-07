@@ -326,16 +326,20 @@ class DocOnlyRepeatTests(Case):
         rule = self.rules()["rules"][0]["id"]
         argv = ("criterion", "waive", "--store", self.fixture.store, "--rule", rule,
                 "--reason", "the lint lands next week", *extra)
-        return self.fixture.confirm(argv, "waive", env={**self.env, "HAYDN_TEST_CLOCK": str(clock)})
+        return self.fixture.apply(argv, env={**self.env, "HAYDN_TEST_CLOCK": str(clock)})
 
-    def test_only_the_operator_waives_it(self):
+    def test_a_waiver_applies_when_the_command_runs_and_the_run_names_it(self):
         self.open(extra=DOC_RULE)
         self.note("c1", RULE, "src")
         rule = self.rules()["rules"][0]["id"]
-        piped = self.tool("criterion", "waive", "--store", self.fixture.store, "--rule", rule,
-                          "--reason", "easier", check=False)
-        self.assertNotEqual(piped.returncode, 0)
         self.assertEqual(self.blockers().get(f"rule:{rule}"), "rule_not_raised")
+        waived = self.tool("criterion", "waive", "--store", self.fixture.store, "--rule", rule,
+                           "--reason", "easier", check=False)
+        self.assertEqual(waived.returncode, 0, waived.stderr)
+        self.assertEqual(json.loads(waived.stdout)["disposition"], "rule_recorded", waived.stdout)
+        self.assertNotIn(f"rule:{rule}", self.blockers())
+        status = json.loads(self.tool("status", "--store", self.fixture.store).stdout)
+        self.assertEqual([item["kind"] for item in status["weakened"]], ["waiver"], status)
 
     def test_an_expired_waiver_applies_the_gate_again(self):
         self.open(extra=DOC_RULE)
@@ -369,11 +373,12 @@ class DocOnlyRepeatTests(Case):
         self.open(extra=DOC_RULE)
         self.note("c1", RULE, "src")
         rule = self.rules()["rules"][0]["id"]
-        for day in ("2020-01-01", "soon"):
-            argv = ("criterion", "waive", "--store", self.fixture.store, "--rule", rule,
-                    "--reason", "r", "--expires", day)
-            refused = self.tool(*argv, clock=NOON, check=False)
-            self.assertNotEqual(refused.returncode, 0, day)
+        argv = ("criterion", "waive", "--store", self.fixture.store, "--rule", rule, "--reason", "r")
+        past = self.tool(*argv, "--expires", "2020-01-01", clock=NOON, check=False)
+        self.assertEqual(json.loads(past.stdout)["disposition"], "rejected", past.stdout)
+        self.assertIn("must expire after today", past.stdout)
+        soon = self.tool(*argv, "--expires", "soon", clock=NOON, check=False)
+        self.assertNotEqual(soon.returncode, 0)
 
 
 @unittest.skipUnless(RUNNER, "requires a local Docker runner")
@@ -444,10 +449,10 @@ class DebtWaiverExpiryTests(Case):
         checked = self.check("meter")
         debt = checked["report"]["debts"][0]["id"]
         subject = checked["attempt"]["subject"]
-        waived = self.fixture.confirm((
+        waived = self.fixture.apply((
             "criterion", "waive", "--store", self.fixture.store, "--verifier", "meter",
             "--debt", debt, "--reason", "g is rewritten in the next task", "--expires", "2027-01-20",
-        ), "waive", env={**self.env, "HAYDN_TEST_CLOCK": str(NOON)})
+        ), env={**self.env, "HAYDN_TEST_CLOCK": str(NOON)})
         self.assertEqual(waived["disposition"], "report_recorded", waived)
         before = self.blockers_for(subject, NOON + DAY)
         self.assertEqual(before.get("criterion:C1"), "report_unqualified", before)
@@ -463,10 +468,10 @@ class DebtWaiverExpiryTests(Case):
         self.write("src/code.txt", "unit f 3\nunit g 12 \nunit h 14\n")
         checked = self.check("meter")
         debt = checked["report"]["debts"][0]["id"]
-        self.fixture.confirm((
+        self.fixture.apply((
             "criterion", "waive", "--store", self.fixture.store, "--verifier", "meter",
             "--debt", debt, "--reason", "g is rewritten in the next task", "--expires", "2027-01-20",
-        ), "waive", env={**self.env, "HAYDN_TEST_CLOCK": str(NOON)})
+        ), env={**self.env, "HAYDN_TEST_CLOCK": str(NOON)})
 
         def standing(clock):
             status = json.loads(self.tool(

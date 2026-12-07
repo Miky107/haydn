@@ -65,9 +65,8 @@ class Repository:
         reserved = self.send(kind="reserve", verifier=verifier, subject=tree)
         self.case.assertEqual(reserved["disposition"], "reserved", reserved)
         attempt = reserved["attempt_id"]
-        self.fixture.confirm(
-            ("approve", "--store", self.fixture.store, "--run", self.run_id, "--attempt", attempt),
-            "approve", env=NO_CONTAINERS)
+        self.fixture.apply(
+            ("approve", "--store", self.fixture.store, "--run", self.run_id, "--attempt", attempt), env=NO_CONTAINERS)
         launch = request("launch", run_id=self.run_id, attempt_id=attempt)
         claimed = json.loads(self.fixture.cli(
             "coordinator", "--store", self.fixture.store, "--runtime", "process",

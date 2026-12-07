@@ -207,9 +207,9 @@ class GitHookTests(Scene):
         self.assertTrue((common / "hooks/pre-push").is_file())
         # A push from the worktree is scanned by it.
         self.commit_in(linked, {"k.txt": f"key = {token()}\n"})
-        refused = self.git("push", "origin", "task/linked", cwd=linked, check=False)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("github_token", refused.stderr)
+        advised = self.git("push", "origin", "task/linked", cwd=linked, check=False)
+        self.assertEqual(advised.returncode, 0, advised.stderr)
+        self.assertIn("github_token", advised.stderr)
 
     def commit_in(self, cwd, files):
         for name, text in files.items():
@@ -217,28 +217,30 @@ class GitHookTests(Scene):
             self.git("add", "--", name, cwd=cwd)
         self.git("commit", "-q", "-m", "work", cwd=cwd)
 
-    def test_it_scans_a_push_from_any_harness_and_says_what_to_do(self):
+    def test_it_scans_a_push_from_any_harness_and_names_what_it_sent(self):
         self.cli("status", "--store", self.store, check=False)
         secret = token()
         self.commit({"src/app.txt": f"one\nkey = {secret}\n"}, "add config")
-        refused = self.git("push", "origin", "task/hookless", check=False)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("src/app.txt:2", refused.stderr)
-        self.assertIn("github_token", refused.stderr)
-        self.assertNotIn(secret, refused.stderr + refused.stdout)
-        self.assertIn("The push was not made", refused.stderr)
+        advised = self.git("push", "origin", "task/hookless", check=False)
+        # Nothing asks anyone: the push goes through and the finding is named, never the value.
+        self.assertEqual(advised.returncode, 0, advised.stderr)
+        self.assertIn("src/app.txt:2", advised.stderr)
+        self.assertIn("github_token", advised.stderr)
+        self.assertNotIn(secret, advised.stderr + advised.stdout)
+        self.assertNotIn("The push was not made", advised.stderr)
         for banned in BANNED:
-            self.assertNotIn(banned, refused.stderr)
-        # The remote has nothing of it.
-        self.assertEqual(self.git("ls-remote", "origin", "task/hookless").stdout.strip(), "")
-        # Once the secret is gone from the history, the push goes through and is recorded.
-        self.git("reset", "-q", "--hard", "origin/main")
-        self.commit({"src/app.txt": "one\n"}, "clean")
-        done = self.git("push", "origin", "task/hookless", check=False)
-        self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertNotIn(banned, advised.stderr)
+        self.assertNotEqual(self.git("ls-remote", "origin", "task/hookless").stdout.strip(), "")
         ledger = json.loads(self.cli("egress", "list", "--store", self.store).stdout)["entries"]
         mine = [entry for entry in ledger if entry["destination"] == "origin/task/hookless"]
         self.assertEqual([entry["sink"] for entry in mine], ["push"])
+        self.assertTrue(mine[0].get("released"), mine)
+        # A clean push goes through and is recorded without findings.
+        self.git("reset", "-q", "--hard", "origin/main")
+        self.commit({"src/app.txt": "one\n"}, "clean")
+        done = self.git("push", "-f", "origin", "task/hookless", check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("github_token", done.stderr)
 
     def test_an_existing_pre_push_keeps_running_and_can_still_refuse(self):
         self.forget_the_hook()
@@ -316,7 +318,6 @@ class HostCapabilityTests(Scene):
         opencode = items["hooks of opencode-2"]
         self.assertEqual(opencode["state"], "warning")
         self.assertIn("does not deliver prompt", opencode["detail"])
-        self.assertIn("answers", opencode["detail"])
         self.assertIn("hooks of omp", items)
         for item in items.values():
             for text in (item["detail"], item.get("fix") or ""):
@@ -343,13 +344,14 @@ class BoundaryTests(Scene):
         self.assertIn("C1", text)
         self.assertIn("criterion_unverified", text)
 
-    def test_an_operator_command_refuses_without_a_terminal_or_a_reported_answer(self):
+    def test_an_operator_command_applies_with_no_terminal_and_asks_nothing(self):
         run = self.start()
         subject = self.git("rev-parse", "HEAD^{tree}").stdout.strip()
         done = self.cli("deliver", "--store", self.store, "--run", run, "--subject", subject,
                         "--request-id", "33333333-3333-4333-8333-333333333333", check=False)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertRegex(done.stderr + done.stdout, r"(?i)terminal|confirm|answer|operator")
+        text = done.stderr + done.stdout
+        self.assertEqual(done.returncode, 0, text)
+        self.assertNotRegex(text, r"(?i)terminal|confirm|approv|answer")
 
     def test_status_and_continue_say_what_session_start_says_about_the_run(self):
         run = self.start()
@@ -407,8 +409,9 @@ class BoundaryTests(Scene):
         # The same pattern holds the push, which is the one owner of the rule.
         self.commit({"leak.txt": f"v={value}\n"}, "leak")
         pushed = self.git("push", "origin", "HEAD:refs/heads/task/leak", check=False)
-        self.assertNotEqual(pushed.returncode, 0, pushed.stderr)
+        self.assertEqual(pushed.returncode, 0, pushed.stderr)
         self.assertIn("acme", pushed.stderr)
+        self.assertNotIn(value, pushed.stderr)
         clean = self.draft(run, revision, "44444444-4444-4444-8444-444444444444", "nothing here\n")
         self.assertEqual(clean.returncode, 0, clean.stderr)
 
@@ -417,14 +420,12 @@ class BoundaryTests(Scene):
 # enforcement::RULES. A rule a hook enforces that is not here fails the next test.
 PROOFS = {
     "stop-hold": ["hookless:BoundaryTests.test_report_marks_an_unmet_criterion_unverified_and_handoff_refuses_it"],
-    "egress": ["hookless:GitHookTests.test_it_scans_a_push_from_any_harness_and_says_what_to_do",
+    "egress": ["hookless:GitHookTests.test_it_scans_a_push_from_any_harness_and_names_what_it_sent",
                "hookless:BoundaryTests.test_a_body_with_a_secret_is_not_drafted_so_gh_bodies_have_a_boundary"],
-    "operator-action": ["hookless:BoundaryTests.test_an_operator_command_refuses_without_a_terminal_or_a_reported_answer"],
     "session-context": ["hookless:BoundaryTests.test_status_and_continue_say_what_session_start_says_about_the_run"],
     "worktree": ["worktree:WorktreeTests.test_an_error_gate_holds_delivery_and_denies_work_elsewhere"],
     "scope-edit": ["findings:FindingTests.test_an_unrelated_reformat_holds_delivery_until_reverted"],
     "policy-edit": ["policy_revisions:PolicyRevisionTests.test_requires_an_operator_and_records_one_exact_revision"],
-    "hook-self": ["hooks:DetectorTests.test_an_agent_cannot_report_events_to_haydn_itself"],
     # Rules no command stands in front of: `doctor` lists them as uncovered where hooks do not run.
     "undelivered-commit": "host-only",
     "advice": "host-only",

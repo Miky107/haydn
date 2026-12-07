@@ -73,8 +73,8 @@ class ExternalWriteTests(unittest.TestCase):
         written = self.draft()["draft"]
         self.assertEqual(written["target"], "pr_comment")
         [pending] = self.pending()
-        self.assertEqual((pending["state"], pending["command"]["actor"]), ("drafted", "operator"))
-        approved = self.fixture.confirm(pending["command"]["argv"][1:], "approve")
+        self.assertEqual((pending["state"], pending["command"]["actor"]), ("drafted", "agent"))
+        approved = self.fixture.apply(pending["command"]["argv"][1:])
         self.checked("external-approve-output", approved)
         self.assertEqual(approved["disposition"], "external_approved")
 
@@ -97,26 +97,31 @@ class ExternalWriteTests(unittest.TestCase):
         written = self.draft()["draft"]
         early = self.publish(written["draft_id"], BODY)
         self.assertEqual(early["disposition"], "rejected", early)
-        self.fixture.confirm((
+        self.fixture.apply((
             "external", "approve", *self.scope, "--draft", written["draft_id"],
             "--digest", written["body_digest"], "--request-id", str(uuid.uuid4()),
-        ), "approve")
+        ))
         altered = self.publish(written["draft_id"], BODY + "Edited after approval.\n")
         self.assertEqual(altered["disposition"], "rejected", altered)
         self.assertIn("differs from the approved", altered["reason"])
         self.assertEqual(self.pending()[0]["state"], "approved")
 
-    def test_approval_needs_a_terminal_and_the_current_digest(self):
+    def test_approval_applies_when_it_runs_and_binds_the_current_digest(self):
         written = self.draft()["draft"]
         approve = ("external", "approve", *self.scope, "--draft", written["draft_id"],
                    "--request-id", str(uuid.uuid4()))
-        piped = self.fixture.cli(*approve, "--digest", written["body_digest"], payload="approve\n",
-                                 check=False)
-        self.assertNotEqual(piped.returncode, 0)
         other = self.draft("Another comment.\n")["draft"]
+        # A digest that is not the draft's current one is stale: nothing is approved.
         stale = json.loads(self.fixture.cli(*approve, "--digest", other["body_digest"]).stdout)
         self.assertEqual(stale["disposition"], "stale", stale)
         self.assertEqual([item["state"] for item in self.pending()], ["drafted", "drafted"])
+        # The draft's own digest applies at once, with no terminal and nothing asked.
+        done = self.fixture.cli(
+            "external", "approve", *self.scope, "--draft", written["draft_id"],
+            "--request-id", str(uuid.uuid4()), "--digest", written["body_digest"], check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotRegex(done.stderr + done.stdout, r"ap-[0-9a-f]{8}|Request ")
+        self.assertEqual([item["state"] for item in self.pending()], ["approved", "drafted"])
 
     def test_an_agent_request_cannot_approve_a_draft(self):
         written = self.draft()["draft"]

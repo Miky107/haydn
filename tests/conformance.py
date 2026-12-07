@@ -5,8 +5,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import pty
-import select
 import signal
 import socket
 import sqlite3
@@ -67,12 +65,10 @@ def schema_errors(value, schema, root=None, at="$"):
     return errors
 
 
-# The suites exercise the operator's confirmations, so their shared config keeps
-# every decision manual; tests of automatic decisions set their own.
+# The suites read an empty user config of their own.
 _CONFIG = tempfile.TemporaryDirectory(prefix="haydn-test-config-")
 (Path(_CONFIG.name) / "haydn").mkdir()
-(Path(_CONFIG.name) / "haydn" / "config.toml").write_text(
-    '[automation]\napproval = "manual"\ndelivery = "manual"\n', encoding="utf-8")
+(Path(_CONFIG.name) / "haydn" / "config.toml").write_text("", encoding="utf-8")
 os.environ["XDG_CONFIG_HOME"] = _CONFIG.name
 
 
@@ -200,9 +196,8 @@ class Fixture:
         raise AssertionError("The test did not observe a supervised running container")
 
     def approve(self, run, attempt, runner):
-        return self.confirm(
+        return self.apply(
             ("approve", "--store", self.store, "--run", run, "--attempt", attempt, *runner),
-            "approve",
         )
 
     def scope_revision_argv(self, run, revision, scope, reason, request_id=None):
@@ -210,33 +205,15 @@ class Fixture:
         return ("revise-scope", "--store", self.store, "--run", run, "--revision", revision,
                 "--request-id", request_id or str(uuid.uuid4()), "--reason", reason, *paths)
 
-    def confirm(self, arguments, word, env=None, before_confirm=None):
-        master, slave = pty.openpty()
-        try:
-            with subprocess.Popen(
-                [BINARY, "--full", *arguments],
-                cwd=self.repo, stdin=slave, stderr=slave, stdout=subprocess.PIPE, text=True,
-                env=env,
-            ) as process:
-                try:
-                    prompt = b""
-                    while f"Type {word} to proceed:".encode() not in prompt:
-                        if not select.select([master], [], [], 5)[0]:
-                            raise RuntimeError(f"confirmation prompt unavailable: {prompt!r}")
-                        prompt += os.read(master, 4096)
-                    if before_confirm:
-                        before_confirm()
-                    os.write(master, f"{word}\n".encode())
-                    stdout, _ = process.communicate(timeout=10)
-                    if process.returncode:
-                        raise RuntimeError(f"confirmation failed: {stdout}")
-                    return json.loads(stdout)
-                finally:
-                    if process.poll() is None:
-                        process.kill()
-        finally:
-            os.close(slave)
-            os.close(master)
+    def apply(self, arguments, env=None, before=None):
+        """Run a command that changes how the work is judged: it applies at once, and
+        `before` runs first, for a test that moves something under it."""
+        if before:
+            before()
+        result = self.cli(*arguments, check=False, env=env)
+        if result.returncode:
+            raise RuntimeError(f"{arguments[0]} failed: {result.stdout}{result.stderr}")
+        return json.loads(result.stdout)
 
 
 def request(operation, **values):
@@ -321,8 +298,8 @@ def submit_review(fixture, run, assignment, review, *, attested):
         return json.loads(fixture.cli(*args, payload=json.dumps(submission)).stdout)
     draft = fixture.store.parent / "review-return.json"
     draft.write_text(json.dumps(submission), encoding="utf-8")
-    return fixture.confirm((*args, "--draft", draft, "--reviewer-session", "fixture-session",
-                            "--reviewer-evidence", "controlled reviewer session record"), "attest")
+    return fixture.apply((*args, "--draft", draft, "--reviewer-session", "fixture-session",
+                            "--reviewer-evidence", "controlled reviewer session record"))
 
 
 class Conformance(unittest.TestCase):
@@ -401,9 +378,8 @@ class Conformance(unittest.TestCase):
                 # Past three rounds with a blocker standing, the loop asks to
                 # be continued on purpose (ADR 0098).
                 rounds.append(subject)
-                released = fixture.confirm(
-                    (*review_args(fixture, "prepare", run), "--subject", subject),
-                    "continue" if len(rounds) > 3 else "review")
+                released = fixture.apply(
+                    (*review_args(fixture, "prepare", run), "--subject", subject))
                 self.assertEqual(released["disposition"], "evaluation_claimed")
                 recorded = submit_review(fixture, run, released["evaluation_id"], draft, attested=attested)
                 self.assertEqual(recorded["disposition"], "evaluation_recorded")
@@ -462,9 +438,9 @@ class Conformance(unittest.TestCase):
                              "candidate_outside_run_scope")
 
             def revise(paths):
-                return fixture.confirm(fixture.scope_revision_argv(
+                return fixture.apply(fixture.scope_revision_argv(
                     run, inspect()["revision"], paths, "Exercise the affected review criteria",
-                ), "revise")
+                ))
 
             self.assertEqual(revise(["src", "analyses"])["disposition"], "scope_revised")
             self.assertEqual(preview()["evidence"]["independent_evaluation_id"], evaluation)
@@ -474,7 +450,7 @@ class Conformance(unittest.TestCase):
             self.assertEqual(preview()["evidence"]["independent_evaluation_id"], evaluation)
 
             challenged = deliver_args()
-            refusal = fixture.confirm(challenged, "deliver", before_confirm=lambda: (
+            refusal = fixture.apply(challenged, before=lambda: (
                 fixture.git("update-ref", target_ref, candidate)
             ))
             self.assertEqual(refusal["disposition"], "delivery_pending")
@@ -483,14 +459,13 @@ class Conformance(unittest.TestCase):
             self.assertIn("target ref", refusal["evidence"]["blockers"][0]["hint"])
             self.assertEqual(inspect()["deliveries"], [])
             fixture.git("update-ref", target_ref, baseline)
-            self.assertEqual(json.loads(fixture.cli(*challenged).stdout), refusal)
             fixture.git("update-ref", policy_ref, changed_policy)
             self.assertEqual(reasons(), {"policy": "policy_changed"})
             fixture.git("update-ref", policy_ref, baseline)
             refs = fixture.git("show-ref")
             index = (fixture.repo / ".git/index").read_bytes()
             args = deliver_args()
-            delivered = fixture.confirm(args, "deliver")
+            delivered = fixture.apply(args)
             self.assertEqual(delivered["disposition"], "local_delivery_recorded")
             self.assertEqual(delivered["evidence"]["subject"], candidate)
             self.assertEqual(delivered["evidence"]["verifier_attempts"], [["export", attempt]])
@@ -516,11 +491,9 @@ class Conformance(unittest.TestCase):
             attempted = fixture.request(request("prepare_review", run_id=run, subject=subject))
             self.assertEqual(attempted["disposition"], "rejected")
             args = (*review_args(fixture, "prepare", run), "--subject", subject)
-            self.assertNotEqual(fixture.cli(*args, check=False).returncode, 0)
             ref = "refs/haydn-test/candidate"
             fixture.git("update-ref", ref, subject)
-            released = fixture.confirm((*args[:-1], ref), "review",
-                                       before_confirm=lambda: fixture.git("update-ref", ref, baseline))
+            released = fixture.apply((*args[:-1], ref))
             assignment = released["assignment"]
             identity = assignment["assignment_id"]
             self.assertEqual(identity, released["evaluation_id"])
@@ -535,11 +508,6 @@ class Conformance(unittest.TestCase):
             valid = {"schema_version": 1, "assignment_id": identity,
                      "review": {"findings": [], "coverage_gaps": []}}
             record = review_args(fixture, "record", run)
-            draft_path = fixture.store.parent / "draft.json"
-            draft_path.write_text(json.dumps(valid))
-            unconfirmed = fixture.cli(*record, "--draft", draft_path, "--reviewer-session", "session",
-                                       "--reviewer-evidence", "unconfirmed claim", check=False)
-            self.assertNotEqual(unconfirmed.returncode, 0)
             invalid = json.loads(json.dumps(valid))
             invalid["review"]["findings"] = [{"title": "Unsupported claim", "impact": "Out of packet",
                 "location": {"side": "candidate", "path": "src/unchanged.md", "start_line": 1, "end_line": 1}}]
@@ -562,11 +530,11 @@ class Conformance(unittest.TestCase):
             self.assertEqual(lookup["decision"], observed)
 
             prepare = (*review_args(fixture, "prepare", run), "--subject", subject)
-            later = fixture.confirm(prepare, "review")
+            later = fixture.apply(prepare)
             revision = fixture.request(request("inspect", run_id=run))["revision"]
-            revised = fixture.confirm(fixture.scope_revision_argv(
+            revised = fixture.apply(fixture.scope_revision_argv(
                 run, revision, ["src/interface.txt"], "Narrow review scope",
-            ), "revise")
+            ))
             self.assertEqual(revised["disposition"], "scope_revised")
             stale = submit_review(fixture, run, later["evaluation_id"], valid["review"], attested=False)
             self.assertEqual(stale["disposition"], "stale")
@@ -844,11 +812,11 @@ exit "$failed"
                 ))
 
             def control(hold, action, *args, request_id=None):
-                return fixture.confirm((
+                return fixture.apply((
                     "checkpoint", "--store", fixture.store, "--run", run,
                     "--hold", hold, "--revision", inspect()["revision"],
                     "--request-id", request_id or str(uuid.uuid4()), action, *args,
-                ), "confirm")
+                ))
 
             def reserve():
                 selection = submit(
@@ -1066,35 +1034,35 @@ exit "$failed"
             hold = submit("arm_checkpoint", verifier="export")["checkpoint_id"]
 
             def control(action, *args):
-                return fixture.confirm((
+                return fixture.apply((
                     "checkpoint", "--store", fixture.store, "--run", run, "--hold", hold,
                     "--revision", revision(), "--request-id", str(uuid.uuid4()), action, *args,
-                ), "confirm")
+                ))
 
             outputs["checkpoint continue"] = control("continue")
             outputs["checkpoint step"] = control("step", "--attempt", attempt)
             outputs["checkpoint withdraw"] = control("withdraw")
-            outputs["revise-scope"] = fixture.confirm(fixture.scope_revision_argv(
+            outputs["revise-scope"] = fixture.apply(fixture.scope_revision_argv(
                 run, revision(), ["src", "docs"], "Cover the documented export",
-            ), "revise")
+            ))
             submit("reserve", verifier="export", subject=candidate)
-            outputs["revise-task"] = fixture.confirm((
+            outputs["revise-task"] = fixture.apply((
                 "revise-task", "--store", fixture.store, "--run", run, "--revision", revision(),
                 "--request-id", str(uuid.uuid4()), "--outcome", "Export totals first",
                 "--criterion", "Totals lead the export", "--reason", "The request changed",
-            ), "revise")
+            ))
             decision = outputs["revise-task"]["decision"]
-            outputs["decide"] = fixture.confirm((
+            outputs["decide"] = fixture.apply((
                 "decide", "--store", fixture.store, "--run", run, "--decision", decision["id"],
                 "--digest", decision["digest"], "--option", "1", "--request-id", str(uuid.uuid4()),
-            ), "decide")
-            outputs["revise-policy"] = fixture.confirm((
+            ))
+            outputs["revise-policy"] = fixture.apply((
                 "revise-policy", "--store", fixture.store, "--run", run, "--revision", revision(),
                 "--request-id", str(uuid.uuid4()), "--reason", "Adopt a policy file",
                 "--policy-ref", fixture.tree({".haydn.toml": "schema_version = 1\n"}),
-            ), "revise")
-            outputs["evaluate prepare"] = fixture.confirm(
-                (*review_args(fixture, "prepare", run), "--subject", candidate), "review",
+            ))
+            outputs["evaluate prepare"] = fixture.apply(
+                (*review_args(fixture, "prepare", run), "--subject", candidate),
             )
             outputs["evaluate record"] = submit_review(
                 fixture, run, outputs["evaluate prepare"]["evaluation_id"], draft, attested=False,
@@ -1107,15 +1075,15 @@ exit "$failed"
                         "--criterion", "CONTRIBUTING.md", "--revision", revision(),
                         "--request-id", str(uuid.uuid4()), *action)
 
-            outputs["dispose-finding defer"] = fixture.confirm(dispose(
+            outputs["dispose-finding defer"] = fixture.apply(dispose(
                 "defer", "--reason", "Tracked separately", "--scope", "export", "--revisit", "next release",
-            ), "defer")
-            clean = fixture.confirm((*review_args(fixture, "prepare", run), "--subject", candidate), "review")
+            ))
+            clean = fixture.apply((*review_args(fixture, "prepare", run), "--subject", candidate))
             submit_review(fixture, run, clean["evaluation_id"], {"findings": [], "coverage_gaps": []},
                           attested=False)
-            outputs["dispose-finding refute"] = fixture.confirm(dispose(
+            outputs["dispose-finding refute"] = fixture.apply(dispose(
                 "refute", "--reason", "A clean review", "--evaluation", clean["evaluation_id"],
-            ), "refute")
+            ))
             body = Path(directory) / "comment.md"
             body.write_text("Totals now lead the export.\n", encoding="utf-8")
             external = ("--store", fixture.store, "--run", run)
@@ -1129,10 +1097,10 @@ exit "$failed"
 
             outputs["external draft"] = drafted()
             written = outputs["external draft"]["draft"]
-            outputs["external approve"] = fixture.confirm((
+            outputs["external approve"] = fixture.apply((
                 "external", "approve", *external, "--draft", written["draft_id"],
                 "--digest", written["body_digest"], "--request-id", str(uuid.uuid4()),
-            ), "approve")
+            ))
             outputs["external record-published"] = report(
                 "external", "record-published", *external, "--draft", written["draft_id"],
                 "--request-id", str(uuid.uuid4()), "--body-file", body,
@@ -1196,12 +1164,12 @@ exit "$failed"
             other = Path(directory) / "other" / "runs.sqlite3"
             outputs["transfer identity"] = report("transfer", "identity", "--store", other)
             bundle = Path(directory) / "run.bundle"
-            outputs["transfer export"] = fixture.confirm((
+            outputs["transfer export"] = fixture.apply((
                 "transfer", "export", "--store", fixture.store, "--run", moved,
                 "--to-store", outputs["transfer identity"]["store_id"], "--to", bundle,
-            ), "transfer")
-            outputs["transfer import"] = fixture.confirm(
-                ("transfer", "import", "--store", other, "--from", bundle), "transfer",
+            ))
+            outputs["transfer import"] = fixture.apply(
+                ("transfer", "import", "--store", other, "--from", bundle),
             )
             published = json.loads(fixture.cli("version", "--json").stdout)["outputs"]
             self.assertLessEqual(set(outputs), {entry["command"] for entry in published})
@@ -1263,10 +1231,10 @@ exit "$failed"
             source = report("transfer", "identity", "--store", fixture.store)["store_id"]
             self.assertNotEqual(source, destination)
             bundle = Path(directory) / "run.bundle"
-            exported = fixture.confirm((
+            exported = fixture.apply((
                 "transfer", "export", "--store", fixture.store, "--run", run,
                 "--to-store", destination, "--to", bundle,
-            ), "transfer")
+            ))
             self.assertTrue(exported["recorded"])
             self.assertEqual(bundle.stat().st_mode & 0o777, 0o600)
             transferred = report("runs", "list", "--store", fixture.store, "--status", "transferred")
@@ -1277,8 +1245,8 @@ exit "$failed"
             self.assertNotEqual(refused.returncode, 0)
             self.assertIn("transferred", refused.stderr)
 
-            imported = fixture.confirm(
-                ("transfer", "import", "--store", other, "--from", bundle), "transfer",
+            imported = fixture.apply(
+                ("transfer", "import", "--store", other, "--from", bundle),
             )
             self.assertEqual((imported["run_id"], imported["source_store"]), (run, source))
             inspect = request("inspect", run_id=run)
@@ -1289,8 +1257,8 @@ exit "$failed"
             self.assertTrue(history["consistent"])
             self.assertEqual(history["ownership"], {"owner": "local"})
             self.assertEqual([item["direction"] for item in history["transfers"]], ["in"])
-            with self.assertRaisesRegex(RuntimeError, "confirmation failed"):
-                fixture.confirm(("transfer", "import", "--store", other, "--from", bundle), "transfer")
+            with self.assertRaisesRegex(RuntimeError, "already recorded handoff 1"):
+                fixture.apply(("transfer", "import", "--store", other, "--from", bundle))
             shown = report("request", "show", "--store", other, "--request-id", opened_request["request_id"])
             self.assertEqual(shown["run_id"], run)
 

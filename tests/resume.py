@@ -354,22 +354,17 @@ class RulingTests(ResumeCase):
         self.hook("user-prompt-submit", {"prompt": "no run here"}, cwd=wt)
         self.assertEqual(self.kinds("user_turn"), [])
 
-    def test_a_turn_that_answers_a_request_of_haydn_is_kept_as_a_ruling(self):
-        # An attempt waits for the operator's approval.
-        self.config.write_text('[automation]\napproval = "manual"\ndelivery = "manual"\n')
-        self.cli("check", "--store", self.store, "probe", check=False)
-        status = self.json_in(self.fixture.repo, "status", "--store", self.store)
-        self.assertEqual(status["next_action"]["action"], "await_approval")
+    def test_a_turn_is_a_ruling_only_when_the_agent_quotes_it_and_an_answered_question_is_none(self):
+        # Nothing waits on the user's approval, so a reply to a question is not kept by itself.
         self.hook("user-prompt-submit", {"prompt": "Yes, approve it once."})
         self.hook("post-tool-use", {
             "tool_name": "AskUserQuestion", "tool_input": {"questions": []},
             "tool_response": {"answers": {"Run the probe?": "Yes, in a container"}}})
-        texts = [ruling["text"] for ruling in self.resume()["resume"]["rulings"]]
-        self.assertEqual(texts, ["Yes, approve it once.", "Yes, in a container"])
-        asked = [ruling.get("asked") for ruling in self.resume()["resume"]["rulings"]]
-        self.assertEqual(asked, [None, "Run the probe?"])
-        self.assertEqual([ruling["source"] for ruling in self.resume()["resume"]["rulings"]],
-                         ["approval", "approval"])
+        self.assertEqual(self.resume()["resume"]["rulings"], [])
+        self.log("--kind", "ruling", "--quote-last-user-turn")
+        rulings = self.resume()["resume"]["rulings"]
+        self.assertEqual([ruling["text"] for ruling in rulings], ["Yes, approve it once."])
+        self.assertEqual([ruling.get("asked") for ruling in rulings], [None])
 
     def test_a_turn_that_answers_nothing_is_not_a_ruling(self):
         # The next action is the agent's: nothing is waiting on the user.

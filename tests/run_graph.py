@@ -70,8 +70,8 @@ class GraphCase(unittest.TestCase):
             "submit", run_id=self.run, expected_revision=self.fixture.request(inspect)["revision"],
             input={"kind": "reserve", "verifier": "unit", "subject": subject}))
         attempt = reserved["attempt_id"]
-        self.fixture.confirm(("approve", "--store", self.fixture.store, "--run", self.run,
-                              "--attempt", attempt), "approve", env=NO_CONTAINERS)
+        self.fixture.apply(("approve", "--store", self.fixture.store, "--run", self.run,
+                              "--attempt", attempt), env=NO_CONTAINERS)
         launched = json.loads(self.fixture.cli(
             "coordinator", "--store", self.fixture.store, "--runtime", "process",
             payload=json.dumps(request("launch", run_id=self.run, attempt_id=attempt)),

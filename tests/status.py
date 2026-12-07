@@ -72,10 +72,9 @@ class StatusTests(unittest.TestCase):
 
         self.assertEqual(command["argv"][0], "haydn")
         argv = [fill(argument) for argument in command["argv"][1:]]
-        if command["actor"] == "operator":
-            return self.fixture.confirm(argv, "confirm" if argv[0] == "checkpoint" else argv[0],
-                                        env=self.env(clock))
         self.assertEqual(command["actor"], "agent")
+        if command.get("stdin") is None:
+            return json.loads(self.at(clock, *argv).stdout)
         payload = fill(json.dumps(command["stdin"]))
         return json.loads(self.at(clock, *argv, payload=payload).stdout)
 
@@ -113,13 +112,16 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(reserved["disposition"], "reserved", reserved)
         attempt = reserved["attempt_id"]
 
-        approving = self.status(1_000, run)["next_action"]
-        self.assertEqual(approving["action"], "await_approval")
-        self.assertEqual(approving["command"]["actor"], "operator")
-        self.assertEqual(approving["command"]["argv"][:6],
-                         ["haydn", "approve", "--store", store, "--run", run])
+        # A container client responds and the candidate defines no environment: the agent writes it.
+        defining = self.status(1_000, run)["next_action"]
+        self.assertEqual(defining["action"], "define_environment")
+        self.assertEqual((defining["attempt_id"], defining["command"]["actor"]), (attempt, "agent"))
         runner = self.runner()
-        approved = self.follow(1_000, approving["command"], **runner)
+        approving = {"actor": "agent", "argv": [
+            "haydn", "approve", "--store", store, "--run", run, "--attempt", attempt,
+            "--container-client", "CONTAINER_CLIENT", "--container-socket", "CONTAINER_SOCKET",
+            "--runner-image", "RUNNER_IMAGE"]}
+        approved = self.follow(1_000, approving, **runner)
         self.assertEqual(approved["disposition"], "approved", approved)
 
         launching = self.status(1_000, run)["next_action"]
@@ -146,7 +148,7 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(held["action"], "checkpoint_held")
         self.assertEqual(held["hold_ids"], [hold])
         self.assertEqual([command["argv"][-1] for command in held["commands"]], [attempt, "continue"])
-        self.assertTrue(all(command["actor"] == "operator" for command in held["commands"]))
+        self.assertTrue(all(command["actor"] == "agent" for command in held["commands"]))
         self.assertEqual(report["holds"][0]["checkpoint_id"], hold)
         self.assertTrue(report["holds"][0]["blocks_current_attempt"])
         continued = self.follow(1_000, held["commands"][1])
@@ -161,8 +163,8 @@ class StatusTests(unittest.TestCase):
         revision = self.send(1_000, request("inspect", run_id=run))["revision"]
         attempt = self.send(1_000, request("submit", run_id=run, expected_revision=revision, input={
             "kind": "reserve", "verifier": "unit", "subject": self.tree}))["attempt_id"]
-        self.fixture.confirm(("approve", "--store", self.fixture.store, "--run", run,
-                              "--attempt", attempt, *runner), "approve", env=self.env(1_000))
+        self.fixture.apply(("approve", "--store", self.fixture.store, "--run", run,
+                              "--attempt", attempt, *runner), env=self.env(1_000))
 
         launching = self.status(1_000, run)["next_action"]
         self.assertEqual(launching["command"]["argv"][4:], [
@@ -215,18 +217,17 @@ class StatusTests(unittest.TestCase):
         run = self.send(1_000, opening(self.tree))["run_id"]
         other = self.directory / "other" / "runs.sqlite3"
         destination = json.loads(self.at(1_000, "transfer", "identity", "--store", other).stdout)["store_id"]
-        self.fixture.confirm((
+        self.fixture.apply((
             "transfer", "export", "--store", self.fixture.store, "--run", run,
             "--to-store", destination, "--to", self.directory / "run.bundle",
-        ), "transfer", env=self.env(1_000))
+        ), env=self.env(1_000))
 
         report = self.status(1_000, run)
         self.assertEqual(report["next_action"], {
             "action": "transferred", "store_id": destination, "revision": report["revision"],
         })
         self.assertEqual(report["lease"], {"state": "released"})
-        self.fixture.confirm(("transfer", "import", "--store", other, "--from", self.directory / "run.bundle"),
-                             "transfer", env=self.env(2_000))
+        self.fixture.apply(("transfer", "import", "--store", other, "--from", self.directory / "run.bundle"), env=self.env(2_000))
         imported = self.status(2_000, run, store=other)
         self.assertEqual(imported["next_action"]["action"], "select_verifier")
         self.assertEqual(imported["lease"]["state"], "current")

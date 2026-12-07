@@ -409,7 +409,7 @@ class JudgmentTests(InterrogationCase):
         self.assertIn(f"breaks \"the sum of every item in src/items.txt\" (criterion {criterion})",
                       self.report())
 
-    def test_the_operator_waives_a_break_with_dispose_finding(self):
+    def test_a_break_is_deferred_with_dispose_finding_and_nothing_is_asked(self):
         interrogation, subject = self.broken(([BREAK], []))
         (finding,) = self.finding_ids(interrogation)
         done = self.verdict(interrogation, [{
@@ -424,17 +424,12 @@ class JudgmentTests(InterrogationCase):
         criterion = done["findings"][0]["verdict"]["criterion"]
         self.assertIn(f"criterion:{criterion}", self.blockers(subject))
         revision = self.json("status", "--store", self.fixture.store)["revision"]
-        # The agent cannot waive it: `dispose-finding` takes the operator's terminal.
-        agent = self.cli("dispose-finding", "--store", self.fixture.store, "--run", self.run_id,
-                         "--finding", finding, "--criterion", ".haydn.toml", "--revision", revision,
-                         "--request-id", str(uuid.uuid4()), "defer", "--reason", "later",
-                         "--scope", "export", "--revisit", "next sprint", check=False)
-        self.assertNotEqual(agent.returncode, 0)
-        waived = self.fixture.confirm((
+        # `dispose-finding` applies when the agent runs it.
+        waived = self.fixture.apply((
             "dispose-finding", "--store", self.fixture.store, "--run", self.run_id,
             "--finding", finding, "--criterion", ".haydn.toml", "--revision", revision,
             "--request-id", str(uuid.uuid4()), "defer", "--reason", "accepted for the demo",
-            "--scope", "total.sh", "--revisit", "next sprint"), "defer", env=self.env)
+            "--scope", "total.sh", "--revisit", "next sprint"), env=self.env)
         self.assertEqual(waived["disposition"], "finding_disposed", waived)
         self.assertNotIn(f"criterion:{criterion}", self.blockers(subject))
         # A proven break is corrected by its criterion, not by a disposition.
@@ -497,7 +492,7 @@ class JudgmentTests(InterrogationCase):
 
 
 class AttestationTests(InterrogationCase):
-    def test_the_operator_attests_a_return_at_the_terminal_and_the_agent_cannot(self):
+    def test_an_attestation_applies_when_the_return_is_recorded_with_its_evidence(self):
         first = self.prepare()
         returned = self.folder / "return.json"
         returned.write_text(json.dumps({
@@ -505,9 +500,7 @@ class AttestationTests(InterrogationCase):
             "findings": []}), encoding="utf-8")
         argv = ("interrogate", "record", "--store", self.fixture.store, "--file", returned,
                 "--reviewer-session", "adversary-1", "--reviewer-evidence", "transcript.jsonl")
-        agent = self.cli(*argv, check=False)
-        self.assertNotEqual(agent.returncode, 0, "an attestation needs the operator's terminal")
-        done = self.fixture.confirm(argv, "attest", env=self.env)
+        done = self.fixture.apply(argv, env=self.env)
         self.assertEqual(done["adversaries"][0]["independence"]["status"], "operator_attested")
         self.assertEqual(done["adversaries"][1], {"slot": 2, "submitted": False})
 
@@ -549,7 +542,7 @@ class DelegationTests(InterrogationCase):
                                         "findings": []}), encoding="utf-8")
         argv = ("interrogate", "record", "--store", self.fixture.store, "--file", returned,
                 "--reviewer-session", "adversary-2", "--reviewer-evidence", "transcript.jsonl")
-        done = self.fixture.confirm(argv, "attest", env=self.env)
+        done = self.fixture.apply(argv, env=self.env)
         self.assertEqual(done["adversaries"][1]["independence"]["status"], "operator_attested")
 
     def test_a_launch_before_the_packet_existed_saw_nothing_of_it(self):

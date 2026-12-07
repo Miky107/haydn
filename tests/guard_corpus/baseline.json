@@ -1,7 +1,7 @@
 {
-  "corpus_sha256": "499357955c89b60c9962ef219b546b58dc6cefd0152b5a86810532030ad5c7cd",
+  "corpus_sha256": "0fd6aff1d6e0d06d31c2202d522323bab943c622b7d16721c11c8d6acb83a123",
   "destructive": 153,
   "harmless": 193,
   "catch_rate": 1.0,
-  "false_ask_rate": 0.0259
+  "false_deny_rate": 0.0259
 }

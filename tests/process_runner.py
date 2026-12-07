@@ -60,9 +60,8 @@ class ProcessRunner(unittest.TestCase):
             ))
             attempt = reserved["attempt_id"]
             outputs = {}
-            outputs["approve"] = fixture.confirm(
-                ("approve", "--store", fixture.store, "--run", run, "--attempt", attempt),
-                "approve", env=NO_CONTAINERS,
+            outputs["approve"] = fixture.apply(
+                ("approve", "--store", fixture.store, "--run", run, "--attempt", attempt), env=NO_CONTAINERS,
             )
             launch = request("launch", run_id=run, attempt_id=attempt)
             claimed = json.loads(fixture.cli(

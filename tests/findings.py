@@ -62,8 +62,7 @@ class FindingTests(unittest.TestCase):
         return self.report("status", "status-output")
 
     def review(self, subject, findings):
-        released = self.fixture.confirm((*review_args(self.fixture, "prepare", self.run), "--subject", subject),
-                                        "review")
+        released = self.fixture.apply((*review_args(self.fixture, "prepare", self.run), "--subject", subject))
         self.assertEqual(released["disposition"], "evaluation_claimed", released)
         recorded = submit_review(self.fixture, self.run, released["evaluation_id"],
                                  {"findings": findings, "coverage_gaps": []}, attested=False)
@@ -75,11 +74,11 @@ class FindingTests(unittest.TestCase):
                            disposition=disposition)
 
     def operator(self, finding, *action, word):
-        return self.fixture.confirm((
+        return self.fixture.apply((
             "dispose-finding", "--store", self.fixture.store, "--run", self.run, "--finding", finding,
             "--criterion", "CONTRIBUTING.md", "--revision", self.revision(), "--request-id", str(uuid.uuid4()),
             *action,
-        ), word)
+        ))
 
     def raised(self):
         """A run with one undisposed finding on an in-scope candidate."""
@@ -105,7 +104,7 @@ class FindingTests(unittest.TestCase):
         self.assertEqual(action["action"], "resolve_scope")
         self.assertEqual((action["subject"], action["paths"], action["ownership_unresolved"]),
                          (reformatted, ["docs/guide.md"], []))
-        self.assertEqual([command["actor"] for command in action["commands"]], ["agent", "operator"])
+        self.assertEqual([command["actor"] for command in action["commands"]], ["agent", "agent"])
         self.assertEqual(action["commands"][1]["argv"][1], "revise-scope")
 
         corrected = self.fixture.tree({"docs/guide.md": GUIDE})
@@ -118,8 +117,8 @@ class FindingTests(unittest.TestCase):
         reformatted = self.fixture.tree({"docs/guide.md": "# Guide\n"})
         self.submit("reconcile_scope", subject=reformatted)
         self.assertEqual(self.status()["next_action"]["action"], "resolve_scope")
-        revised = self.fixture.confirm(self.fixture.scope_revision_argv(
-            self.run, self.revision(), ["src", "docs"], "The guide documents the export"), "revise")
+        revised = self.fixture.apply(self.fixture.scope_revision_argv(
+            self.run, self.revision(), ["src", "docs"], "The guide documents the export"))
         self.assertEqual(revised["disposition"], "scope_revised")
         self.assertEqual(self.status()["next_action"]["action"], "select_verifier")
         self.assertEqual(self.reasons(reformatted), {})
@@ -166,10 +165,10 @@ class FindingTests(unittest.TestCase):
         resolutions = packet["groups"][1]["resolutions"]
         self.assertEqual([resolution["kind"] for resolution in resolutions], ["remove_change", "expand_scope"])
         self.assertEqual(resolutions[1]["scope"], ["notes/a.md", "notes/b.md", "src"])
-        self.assertEqual(resolutions[1]["command"]["actor"], "operator")
+        self.assertEqual(resolutions[1]["command"]["actor"], "agent")
         argv = [argument.replace("REQUEST_UUID", str(uuid.uuid4())).replace("REASON", "The notes explain it")
                 for argument in resolutions[1]["command"]["argv"][1:]]
-        self.assertEqual(self.fixture.confirm(argv, "revise")["disposition"], "scope_revised")
+        self.assertEqual(self.fixture.apply(argv)["disposition"], "scope_revised")
 
         overlapping = self.fixture.tree({"docs/guide.md": "# Guide\n\nUser notes, reworded.\n"})
         self.submit("reconcile_scope", subject=overlapping)
@@ -192,7 +191,7 @@ class FindingTests(unittest.TestCase):
         self.assertEqual((action["action"], action["finding_ids"]), ("dispose_findings", [finding]))
         self.assertEqual([(command["actor"], command["argv"][1]) for command in action["commands"]], [
             ("agent", "findings"), ("agent", "coordinator"),
-            ("operator", "dispose-finding"), ("operator", "dispose-finding"),
+            ("agent", "dispose-finding"), ("agent", "dispose-finding"),
         ])
         listed = self.report("findings", "findings-output")["findings"]
         self.assertEqual([(entry["finding_id"], entry["disposition"]) for entry in listed], [(finding, None)])
@@ -267,7 +266,7 @@ class FindingTests(unittest.TestCase):
                        if "refute" in command["argv"])
         argv = [argument.replace("REASON", "The total is intended").replace("EVALUATION_ID", clean)
                 for argument in command["argv"][1:]]
-        refuted = self.fixture.confirm(argv, "refute")
+        refuted = self.fixture.apply(argv)
         self.assertEqual(refuted["disposition"], "finding_disposed", refuted)
         self.assertEqual((refuted["finding"]["disposition"]["kind"], refuted["finding"]["authority"]),
                          ("refuted", "local_operator"))

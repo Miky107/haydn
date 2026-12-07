@@ -1,5 +1,5 @@
 """State reconciled with git (ADR 0103): `doctor` names Haydn state whose branch or
-worktree is gone, `runs prune` cancels idle runs after the operator confirms, and a
+worktree is gone, `runs prune` cancels idle runs when it runs, and a
 session start mentions stale runs once.
 
 The clock is pinned per invocation with HAYDN_TEST_CLOCK, so idleness is exact.
@@ -8,8 +8,6 @@ The clock is pinned per invocation with HAYDN_TEST_CLOCK, so idleness is exact.
 import json
 import os
 from pathlib import Path
-import pty
-import select
 import sqlite3
 import subprocess
 import tempfile
@@ -38,7 +36,7 @@ class StateHygieneTests(unittest.TestCase):
         self.env = {**os.environ, "XDG_CONFIG_HOME": str(self.folder / "config")}
         config = self.folder / "config" / "haydn" / "config.toml"
         config.parent.mkdir(parents=True)
-        config.write_text('[automation]\napproval = "manual"\ndelivery = "manual"\n', encoding="utf-8")
+        config.write_text("", encoding="utf-8")
         git = self.fixture.git
         git("symbolic-ref", "HEAD", "refs/heads/main")
         self.fixture.tree({".haydn.toml": POLICY, "CONTRIBUTING.md": "Run the unit check.\n", "test.sh": "true\n"})
@@ -84,26 +82,6 @@ class StateHygieneTests(unittest.TestCase):
     def prune(self, at, *argv):
         return json.loads(self.fixture.cli(
             "runs", "prune", "--store", self.fixture.store, *argv, env=self.at(at)).stdout)
-
-    def refuse(self, at):
-        """`runs prune` with the operator at the terminal typing no."""
-        master, slave = pty.openpty()
-        try:
-            with subprocess.Popen(
-                [BINARY, "runs", "prune", "--store", self.fixture.store], cwd=self.fixture.repo,
-                stdin=slave, stderr=slave, stdout=subprocess.PIPE, text=True, env=self.at(at),
-            ) as process:
-                prompt = b""
-                while b"Type prune to proceed:" not in prompt:
-                    self.assertTrue(select.select([master], [], [], 5)[0], prompt)
-                    prompt += os.read(master, 4096)
-                os.write(master, b"no\n")
-                stdout, _ = process.communicate(timeout=10)
-                self.assertEqual(process.returncode, 0, stdout)
-                return json.loads(stdout)
-        finally:
-            os.close(slave)
-            os.close(master)
 
     def test_doctor_reports_a_deleted_branch_and_a_removed_worktree(self):
         branch_run = self.start("task/a")
@@ -193,9 +171,9 @@ class StateHygieneTests(unittest.TestCase):
         # Nothing qualifies before the runs have been idle long enough.
         self.assertEqual(self.prune(self.now + 5 * DAY_MS, "--dry-run")["selected"], [])
 
-    def test_prune_cancels_only_idle_runs_after_confirmation_and_keeps_them_readable(self):
+    def test_prune_cancels_only_idle_runs_when_it_runs_and_keeps_them_readable(self):
         idle, lost, fresh, working, later = self.stale_runs()
-        report = self.fixture.confirm(("runs", "prune", "--store", self.fixture.store), "prune", env=self.at(later))
+        report = self.fixture.apply(("runs", "prune", "--store", self.fixture.store), env=self.at(later))
         self.assertTrue(report["confirmed"])
         self.assertEqual(set(report["cancelled"]), {idle, lost})
         statuses = self.runs()
@@ -212,14 +190,6 @@ class StateHygieneTests(unittest.TestCase):
         self.assertIn("cancelled", again.stderr)
         # Nothing is left to prune.
         self.assertEqual(self.prune(later, "--dry-run")["selected"], [])
-
-    def test_a_refused_confirmation_cancels_nothing(self):
-        idle, lost, fresh, working, later = self.stale_runs()
-        before = (self.runs(), self.events())
-        report = self.refuse(later)
-        self.assertEqual((report["confirmed"], report["cancelled"]), (False, []))
-        self.assertEqual({item["run_id"] for item in report["selected"]}, {idle, lost})
-        self.assertEqual((self.runs(), self.events()), before)
 
     def test_a_session_hears_about_stale_runs_once(self):
         self.stale_runs()

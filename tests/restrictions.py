@@ -65,8 +65,7 @@ class RestrictionTests(unittest.TestCase):
 
     def review(self, subject, findings, run=None):
         run = run or self.run
-        released = self.fixture.confirm((*review_args(self.fixture, "prepare", run), "--subject", subject),
-                                        "review")
+        released = self.fixture.apply((*review_args(self.fixture, "prepare", run), "--subject", subject))
         self.assertEqual(released["disposition"], "evaluation_claimed", released)
         recorded = submit_review(self.fixture, run, released["evaluation_id"],
                                  {"findings": findings, "coverage_gaps": []}, attested=False)
@@ -211,10 +210,10 @@ class RestrictionTests(unittest.TestCase):
                          [(recorded["proposal"]["proposal_id"], {"state": "advisory"})])
 
         decision = str(uuid.uuid4())
-        revised = self.fixture.confirm((
+        revised = self.fixture.apply((
             "revise-policy", "--store", self.fixture.store, "--run", self.run, "--revision", self.revision(),
             "--request-id", decision, "--policy-ref", candidate, "--reason", "Adopt the proposed guidance",
-        ), "revise")
+        ))
         self.assertEqual(revised["disposition"], "policy_revised", revised)
         self.assertEqual(self.report()["proposals"][0]["adoption"],
                          {"state": "adopted", "policy_request_id": decision})

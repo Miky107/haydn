@@ -260,8 +260,8 @@ class DriverTests(LeverCase):
         args = lambda action: (  # noqa: E731
             "evaluate", action, "--store", self.fixture.store, "--run", run,
             "--request-id", str(uuid.uuid4()))
-        released = self.fixture.confirm(
-            (*args("prepare"), "--subject", subject), "review", env=self.env)
+        released = self.fixture.apply(
+            (*args("prepare"), "--subject", subject), env=self.env)
         self.assertEqual(released["disposition"], "evaluation_claimed", released)
         review = {
             "findings": [], "coverage_gaps": [],
@@ -343,9 +343,9 @@ class DriverTests(LeverCase):
     def test_a_review_names_only_features_the_packet_holds(self):
         subject = self.driven()
         run = self.status()["run_id"]
-        released = self.fixture.confirm((
+        released = self.fixture.apply((
             "evaluate", "prepare", "--store", self.fixture.store, "--run", run,
-            "--request-id", str(uuid.uuid4()), "--subject", subject), "review", env=self.env)
+            "--request-id", str(uuid.uuid4()), "--subject", subject), env=self.env)
         review = {"findings": [], "coverage_gaps": [], "verdicts": [
             {"feature": "ghost", "verdict": "matches", "note": "invented"}]}
         submission = {

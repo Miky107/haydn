@@ -78,9 +78,9 @@ class ConciseCase(unittest.TestCase):
         """Run the failing verifier as a host process, approved at a terminal."""
         reserved = self.json("check", "--store", self.store, "probe")
         attempt = reserved["attempt"]["attempt_id"]
-        self.fixture.confirm(
+        self.fixture.apply(
             ("approve", "--store", self.store, "--run", self.run, "--attempt", attempt,
-             "--runtime", "process"), "approve", env={**os.environ, **self.env})
+             "--runtime", "process"), env={**os.environ, **self.env})
         self.cli("continue", "--store", self.store, "--run", self.run, "--runtime", "process")
         return attempt
 
@@ -222,8 +222,12 @@ class CheckTests(ConciseCase):
         reserved = self.json("check", "--store", self.store, "probe")
         self.assertIs(reserved["summary"], True)
         self.assertEqual(reserved["attempt"]["state"], "reserved")
-        self.assertEqual(reserved["next_action"]["action"], "await_approval")
-        self.assertEqual(reserved["stop"], {"reason": "needs_operator"})
+        # With a container engine answering, the agent defines the environment; without one it
+        # approves the host process runtime. Either is a command of the agent's own.
+        action = reserved["next_action"]
+        self.assertIn(action["action"], ("define_environment", "await_approval"))
+        self.assertEqual(reserved["stop"], {"reason": "needs_agent"})
+        self.assertTrue(action["command"]["argv"], action)
         whole = self.json("check", "--store", self.store, "probe", full=True)
         self.assertNotIn("summary", whole)
         self.assertIn("stdout_tail", whole["attempt"])

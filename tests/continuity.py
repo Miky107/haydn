@@ -85,9 +85,8 @@ class ContinuityCase(unittest.TestCase):
         return reply["attempt_id"]
 
     def approve(self, run, attempt, *flags):
-        return self.fixture.confirm(
-            ("approve", "--store", self.fixture.store, "--run", run, "--attempt", attempt, *flags),
-            "approve", env=self.env,
+        return self.fixture.apply(
+            ("approve", "--store", self.fixture.store, "--run", run, "--attempt", attempt, *flags), env=self.env,
         )
 
     def finish(self, run):
@@ -206,20 +205,19 @@ class SessionStartTests(ContinuityCase):
         self.assertIn("publish admit", shell("git push -u origin task/ship"))
         self.assertIn("Ask the user", shell("sudo make deploy"))
         self.assertIn("can lose work", shell("rm -rf ."))
-        # Without --ask the host cannot ask, so a command to confirm is denied.
-        self.assertIn("deny", shell("npm publish"))
-        asked = self.fixture.cli("hook", "pre-tool-use", "--ask", "--store", self.fixture.store,
-                                 payload=json.dumps({"cwd": str(self.fixture.repo), "hook_event_name": "PreToolUse",
-                                                     "tool_name": "Bash", "tool_input": {"command": "npm publish"}})).stdout
-        self.assertIn('"ask"', asked)
+        # What reaches beyond the checkout is denied, never asked about: the agent names it in its report.
+        outward = shell("npm publish")
+        self.assertIn("deny", outward)
+        self.assertNotIn('"ask"', outward)
+        self.assertIn("name the exact command in your report", outward)
         # The tree decides: nothing to lose is allowed, an untracked file is work.
         self.assertEqual(shell("git reset --hard HEAD"), "")
         self.assertEqual(shell("git clean -fd"), "")
         (self.fixture.repo / "notes.txt").write_text("work\n", encoding="utf-8")
-        self.assertIn("can lose work", shell("git clean -fd"))
+        self.assertIn("Keep the work first", shell("git clean -fd"))
         self.assertEqual(shell("git reset --hard HEAD"), "")
         self.assertNotIn("deny", shell("git commit -m 'mention git push'"))
-        self.fixture.confirm(("publish", "admit", "--store", self.fixture.store, "--run", run), "publish")
+        self.fixture.apply(("publish", "admit", "--store", self.fixture.store, "--run", run))
         self.assertNotIn("deny", shell("git push -u origin task/ship"))
         self.assertNotIn("deny", shell("gh pr create --draft --title x --body y"))
         for refused in ("git push origin main", "git push -f", "gh pr merge 1", "gh pr create -t x"):
@@ -273,7 +271,7 @@ class SessionStartTests(ContinuityCase):
             denied = shell(command)
             self.assertIn("publish admit", denied, command)
             self.assertNotIn("only a plain push", denied, command)
-        self.fixture.confirm(("publish", "admit", "--store", self.fixture.store, "--run", run), "publish")
+        self.fixture.apply(("publish", "admit", "--store", self.fixture.store, "--run", run))
         for command in ("git push origin task/ship 2>&1 | tail -5", "git push origin task/ship 2>/dev/null",
                         "git push -u origin task/ship > push.log 2>&1 | head -3"):
             self.assertEqual(shell(command), "", command)
@@ -327,7 +325,7 @@ class SessionStartTests(ContinuityCase):
 
 class RunnerConfigTests(ContinuityCase):
     def setup_runner(self, *flags):
-        return self.fixture.confirm(("setup", "runner", *flags), "save", env=self.env)
+        return self.fixture.apply(("setup", "runner", *flags), env=self.env)
 
     def test_a_toolchain_the_operator_names_is_found_by_a_host_process(self):
         tools = self.folder / "tools"
@@ -353,16 +351,18 @@ class RunnerConfigTests(ContinuityCase):
         [entry] = saved["runner"]["repository"]
         self.assertEqual(entry["root"], str(self.fixture.repo.resolve()))
 
-    def test_a_host_process_gets_no_standing_approval(self):
+    def test_a_host_process_approval_applies_and_the_standing_flag_is_ignored(self):
         self.commit()
         self.branch("task/one")
         run = self.open()
         attempt = self.reserve(run)
-        refused = self.fixture.cli(
+        done = self.fixture.cli(
             "approve", "--store", self.fixture.store, "--run", run, "--attempt", attempt,
             "--runtime", "process", "--standing", "3", check=False, env=self.env)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertEqual(self.status(run)["current_attempt"]["disposition"], "reserved")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.status(run)["current_attempt"]["disposition"], "approved")
+        # No approval stands for the next attempt.
+        self.assertNotIn("standing_approvals", self.status(run))
 
 
 class DocumentedCommandTests(ContinuityCase):
@@ -407,7 +407,7 @@ class AutomaticTests(ContinuityCase):
             report = self.step(run)
             if report["stop"]["reason"] != "repeated":
                 return report
-        self.fail(report)
+        self.fail(json.dumps(report, indent=1)[:6000])
 
     def test_a_passing_check_is_approved_and_delivered_without_the_operator(self):
         run = self.start()
@@ -459,8 +459,8 @@ class AutomaticTests(ContinuityCase):
         live = json.loads(self.fixture.cli(
             "check", "--store", self.fixture.store, "live", "--network",
             "--source", "CONTRIBUTING.md", "--", "/bin/sh", "test.sh", env=self.env).stdout)
-        self.assertEqual(live["attempt"]["state"], "reserved", live)
-        self.assertEqual(live["next_action"]["action"], "await_approval", live)
+        # The check applies when it runs: nobody waits to approve the network.
+        self.assertEqual(live["attempt"]["state"], "finished", live)
 
     def test_a_failing_check_is_not_delivered(self):
         self.commit(script="exit 1\n")
@@ -470,18 +470,17 @@ class AutomaticTests(ContinuityCase):
         report = self.drive(run)
         self.assertEqual(report["next_action"]["action"], "interpret_receipt", report)
 
-    def test_the_policy_can_keep_approval_and_delivery_manual(self):
+    def test_a_policy_that_keeps_approval_and_delivery_manual_is_ignored(self):
         run = self.start(policy(extra='[verification]\napproval = "manual"\n'))
-        self.assertEqual(self.status(run)["next_action"]["action"], "await_approval")
-        self.assertEqual(self.step(run)["stop"]["reason"], "needs_operator")
+        self.assertEqual(self.status(run)["next_action"]["action"], "approve_automatically")
+        self.assertEqual(self.drive(run)["stop"]["reason"], "delivered")
 
-    def test_a_delivery_the_policy_keeps_manual_waits_for_the_operator(self):
+    def test_a_delivery_the_policy_keeps_manual_is_recorded_all_the_same(self):
         manual = policy().replace(
             "independent_review = false\n",
             'independent_review = false\nconfirmation = "manual"\n')
         report = self.drive(self.start(manual))
-        self.assertEqual(report["next_action"]["action"], "deliver", report)
-        self.assertEqual(report["next_action"]["commands"][-1]["actor"], "operator")
+        self.assertEqual(report["stop"]["reason"], "delivered", report)
 
     def environment(self, toml='files = ["tool.sh"]\n[resources]\ntimeout_seconds = 90\n'):
         base = json.loads(RUNNER)
@@ -510,27 +509,32 @@ class AutomaticTests(ContinuityCase):
         self.assertTrue(attempt["environment"]["approved"], attempt)
         self.assertEqual(attempt["receipt"]["limits"]["timeout_seconds"], 90, attempt)
 
-    def test_an_environment_the_candidate_writes_leaves_delivery_to_the_operator(self):
+    def test_an_environment_the_candidate_writes_runs_and_the_run_names_it_as_weakened(self):
         self.configure("")
         self.commit(script="repo-tool\n")
         self.branch("task/auto")
         run = self.open()
         self.reserve(run, self.fixture.tree(self.environment()))
-        report = self.drive(run)
+        report = self.step(run)
+        # The check ran in it; the policy it changed is the agent's to take a route on.
         self.assertEqual(report["next_action"]["action"], "deliver", report)
-        self.assertEqual(report["next_action"]["commands"][-1]["actor"], "operator")
+        self.assertEqual(report["next_action"]["commands"][-1]["actor"], "agent", report)
         self.assertFalse(self.attempt(run)["environment"]["approved"])
+        [weakening] = self.status(run)["weakened"]
+        self.assertEqual((weakening["kind"], weakening["subject"]), ("changed_verifier", "unit"), weakening)
+        self.assertIn("environment its candidate wrote", weakening["reason"])
 
-    def test_a_changed_check_script_beside_the_environment_needs_the_operator(self):
+    def test_a_changed_check_script_beside_the_environment_is_named_as_weakened(self):
         self.configure("")
         files = {**self.environment(), ".haydn/check.sh": "repo-tool\n"}
         self.commit(script="sh .haydn/check.sh\n", files=files)
         self.branch("task/auto")
         run = self.open()
         self.reserve(run, self.fixture.tree({".haydn/check.sh": "true\n"}))
-        report = self.drive(run)
-        self.assertEqual(report["next_action"]["commands"][-1]["actor"], "operator", report)
+        report = self.step(run)
+        self.assertEqual(report["next_action"]["action"], "deliver", report)
         self.assertFalse(self.attempt(run)["environment"]["approved"])
+        self.assertEqual([item["kind"] for item in self.status(run)["weakened"]], ["changed_verifier"])
 
     def test_without_an_environment_or_image_continue_says_what_is_missing(self):
         self.configure("")
@@ -555,10 +559,10 @@ class AutomaticTests(ContinuityCase):
         attempt = self.attempt(run)
         self.assertEqual(attempt["receipt"]["outcome"], "deadline_exceeded", attempt)
 
-    def test_the_operator_config_can_keep_approval_manual(self):
+    def test_an_operator_config_that_keeps_approval_manual_is_accepted_and_ignored(self):
         self.configure('[automation]\napproval = "manual"\n' + self.runner)
         run = self.start()
-        self.assertEqual(self.status(run)["next_action"]["action"], "await_approval")
+        self.assertEqual(self.status(run)["next_action"]["action"], "approve_automatically")
 
     def test_a_paused_run_is_approved_by_nobody(self):
         run = self.start()
@@ -606,7 +610,7 @@ class CriteriaTests(ContinuityCase):
                 env=self.env).stdout)
             if report["stop"]["reason"] != "repeated":
                 return report
-        self.fail(report)
+        self.fail(json.dumps(report, indent=1)[:6000])
 
     def states(self):
         return {item["id"]: item["state"] for item in self.status(self.run_id)["criteria"]}
@@ -634,7 +638,7 @@ class CriteriaTests(ContinuityCase):
         self.assertEqual(report["next_action"]["action"], "attest_criteria", report)
         self.assertEqual(report["stop"]["reason"], "needs_operator")
         command = report["next_action"]["commands"][0]["argv"][1:]
-        self.fixture.confirm(tuple(command), "attest", env=self.env)
+        self.fixture.apply(tuple(command), env=self.env)
         report = json.loads(self.fixture.cli(
             "continue", "--store", self.fixture.store, "--run", self.run_id,
             "--request-id", str(uuid.uuid4()), "--max-transitions", "10", env=self.env).stdout)
@@ -652,15 +656,14 @@ class CriteriaTests(ContinuityCase):
 
 @unittest.skipUnless(RUNNER, "requires a local Docker runner")
 class ContainerContinuityTests(ContinuityCase):
-    def test_one_approval_carries_a_task_through_new_candidates(self):
+    def test_every_attempt_is_approved_when_it_runs_and_a_standing_approval_is_ignored(self):
         runner = json.loads(RUNNER)
         options = dict(zip(runner[::2], runner[1::2]))
         self.commit(script="exit 1\n")
         self.branch("task/fix")
-        self.fixture.confirm(
+        self.fixture.apply(
             ("setup", "runner", "--container-client", options["--container-client"],
-             "--container-socket", options["--container-socket"], "--image", options["--runner-image"]),
-            "save", env=self.env)
+             "--container-socket", options["--container-socket"], "--image", options["--runner-image"]), env=self.env)
         run = self.open()
         first = self.reserve(run)
         command = self.status(run)["next_action"]["command"]["argv"]
@@ -668,23 +671,21 @@ class ContainerContinuityTests(ContinuityCase):
         self.approve(run, first, "--standing", "2")
         self.assertEqual(self.finish(run)["current_attempt"]["outcome"], "command_failed")
 
-        # The agent fixes the candidate; no confirmation is asked again.
+        # The agent fixes the candidate; no approval stands, and none is asked for: `continue` approves.
         fixed = self.fixture.tree({"test.sh": "true\n"})
         self.reserve(run, fixed)
         status = self.status(run)
-        self.assertEqual(status["current_attempt"]["disposition"], "approved", status)
-        self.assertTrue(status["current_attempt"]["standing_approval"])
-        self.assertEqual(status["standing_approvals"][0]["remaining"], 1)
+        self.assertEqual(status["current_attempt"]["disposition"], "reserved", status)
+        self.assertEqual(status["next_action"]["action"], "approve_automatically")
+        self.assertNotIn("standing_approvals", status)
         done = self.finish(run)
         self.assertEqual(done["current_attempt"]["outcome"], "command_succeeded", done)
-        self.assertEqual(done["next_action"]["action"], "deliver")
-        self.assertIn("without asking", self.advice())
+        self.assertEqual(done["next_action"]["action"], "delivered")
+        self.assertNotIn("without asking", self.advice())
 
         revoked = json.loads(self.fixture.cli(
             "revoke-standing", "--store", self.fixture.store, "--run", run).stdout)
-        self.assertEqual(len(revoked["revoked"]), 1)
-        self.reserve(run, fixed)
-        self.assertEqual(self.status(run)["current_attempt"]["disposition"], "reserved")
+        self.assertEqual(revoked["revoked"], [])
 
 
 if __name__ == "__main__":

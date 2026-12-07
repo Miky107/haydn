@@ -11,10 +11,17 @@ AGENTS = (ROOT / "plugin" / "AGENTS.md").read_text(encoding="utf-8")
 
 
 class AgentAddressedTests(unittest.TestCase):
-    def test_agents_md_has_the_agent_run_operator_commands_and_ask_in_the_chat(self):
+    def test_agents_md_has_the_agent_run_every_command_and_name_what_weakens_the_checks(self):
         flat = " ".join(AGENTS.split())
         self.assertIn("is yours to run", flat)
-        self.assertIn("put it to the user in the chat", flat)
+        # Commands apply when the agent runs them (ADR 0106): no request is put to the user.
+        self.assertNotIn("put it to the user in the chat", flat)
+        self.assertIsNone(re.search(r"\bap-", flat))
+        # A change that weakens how the work is judged is named in the report.
+        self.assertIn("weaken", flat)
+        # Marking ready and merging stay the user's: the agent leaves a draft and says so.
+        self.assertIn("ready", flat)
+        self.assertIn("merg", flat)
         for handed_over in ("show the exact command", "wait for the operator", "only the operator"):
             self.assertNotIn(handed_over, flat)
 
@@ -23,9 +30,9 @@ class AgentAddressedTests(unittest.TestCase):
         self.assertIsNone(re.search(r"\b(?:the )?(?:user|operator) (?:runs|should run|can run|adopts it with)\b", flat))
         self.assertIsNone(re.search(r"at an interactive terminal", flat))
 
-    def test_the_gh_sign_in_is_asked_of_the_user_in_the_chat(self):
+    def test_the_gh_sign_in_is_named_in_the_report_and_never_asked_in_the_chat(self):
         cli = (ROOT / "plugin" / "references" / "cli.md").read_text(encoding="utf-8")
-        self.assertIn("ask the user in the chat to sign in with `gh auth login`", cli)
+        self.assertNotIn("ask the user in the chat to sign in", cli)
         self.assertNotIn("only they can install `gh`", cli)
 
 

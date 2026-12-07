@@ -94,9 +94,9 @@ class HandoffTriggerTests(unittest.TestCase):
         other = self.directory / "other" / "runs.sqlite3"
         destination = json.loads(self.fixture.cli("transfer", "identity", "--store", other).stdout)["store_id"]
         bundle = self.directory / "run.bundle"
-        self.fixture.confirm(("transfer", "export", "--store", self.fixture.store, "--run", self.run,
-                              "--to-store", destination, "--to", bundle), "transfer")
-        self.fixture.confirm(("transfer", "import", "--store", other, "--from", bundle), "transfer")
+        self.fixture.apply(("transfer", "export", "--store", self.fixture.store, "--run", self.run,
+                              "--to-store", destination, "--to", bundle))
+        self.fixture.apply(("transfer", "import", "--store", other, "--from", bundle))
 
         self.assertIsNone(self.status(other))
         advice = self.session("compact", other, at=1_020_000)
@@ -106,10 +106,9 @@ class HandoffTriggerTests(unittest.TestCase):
         # The run comes back with the compaction it gained, not counted twice.
         returned = self.directory / "back.bundle"
         source = json.loads(self.fixture.cli("transfer", "identity", "--store", self.fixture.store).stdout)
-        self.fixture.confirm(("transfer", "export", "--store", other, "--run", self.run,
-                              "--to-store", source["store_id"], "--to", returned), "transfer")
-        self.fixture.confirm(("transfer", "import", "--store", self.fixture.store, "--from", returned),
-                             "transfer")
+        self.fixture.apply(("transfer", "export", "--store", other, "--run", self.run,
+                              "--to-store", source["store_id"], "--to", returned))
+        self.fixture.apply(("transfer", "import", "--store", self.fixture.store, "--from", returned))
         self.assertEqual(self.status(), {"reason": "compactions", "count": 3, "limit": 3})
 
     def test_a_compaction_reported_twice_counts_once(self):

@@ -108,7 +108,7 @@ class DoctorTests(unittest.TestCase):
         signed_out = self.items(self.doctor(f"{GIT};gh=gh version 2.60.0;gh:login=not signed in"))
         self.assertEqual(signed_out["gh"]["state"], "missing")
         self.assertIn("not signed in", signed_out["gh"]["detail"])
-        self.assertEqual(signed_out["gh"]["fix"], "ask the user in the chat to sign in with `gh auth login` (it opens their browser), then run doctor again")
+        self.assertEqual(signed_out["gh"]["fix"], "`gh auth login` signs in through the user's browser, which only the user can do: name it in your report, then run doctor again")
 
         report = self.doctor(f"{GIT};gh=gh version 2.60.0;gh:login=ok")
         self.assertEqual(self.items(report)["gh"]["state"], "ok")

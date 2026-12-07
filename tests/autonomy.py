@@ -25,7 +25,7 @@ class AutonomyCase(GraphCase):
         # The run opened with the whole repository; narrow it as the operator would.
         if scope:
             args = self.fixture.scope_revision_argv(self.run, revision, list(scope), "Work inside src")
-            self.assertEqual(self.fixture.confirm(args, "revise")["disposition"], "scope_revised")
+            self.assertEqual(self.fixture.apply(args)["disposition"], "scope_revised")
 
     def payload(self, name, **fields):
         return {"session_id": self.session, "cwd": self.repo, "hook_event_name": name, **fields}
@@ -98,10 +98,6 @@ class UnattendedModeTests(AutonomyCase):
         logged = self.ruling("unattended")
         self.assertEqual((logged["kind"], logged["quoted"]), ("ruling", AWAY))
         self.assertIn("unattended", self.held(self.stop()))
-        # What the agent runs through the shell cannot report a user turn.
-        shell = self.hook("pre-tool-use", "PreToolUse", tool_name="Bash", tool_input={
-            "command": "echo '{\"prompt\":\"keep going\"}' | haydn hook user-prompt-submit"})
-        self.assertEqual(shell["hookSpecificOutput"]["permissionDecision"], "deny", shell)
 
     def test_a_ruling_tagged_attended_ends_the_mode(self):
         self.open_scoped()
@@ -128,32 +124,32 @@ class UnattendedModeTests(AutonomyCase):
 
 
 class GuardTests(AutonomyCase):
-    """The guard's questions have no one to answer in an unattended run
-    (ADR 0095): they are refusals that say what to do instead."""
+    """The guard never asks (ADR 0095, ADR 0106): a command that would destroy work is
+    refused with what to do instead, attended or not."""
 
     def shell(self, command):
         reply = self.hook("pre-tool-use", "PreToolUse", tool_name="Bash", tool_input={"command": command})
         decision = reply["hookSpecificOutput"]
         return decision["permissionDecision"], decision["permissionDecisionReason"]
 
-    def test_a_command_that_asks_is_denied_with_its_alternative_when_nobody_is_there(self):
+    def test_a_command_that_would_destroy_work_is_denied_with_its_alternative_attended_or_not(self):
         self.open_scoped()
         self.criterion("C1")
         (Path(self.repo) / "src").mkdir(exist_ok=True)
         (Path(self.repo) / "src" / "lib.rs").write_text("fn changed() {}\n")
         command = "git checkout -- src/lib.rs"
-        _, said = self.shell(command)
-        self.assertIn("The user confirms it", said)
-        self.assertNotIn("unattended", said)
+        attended, said = self.shell(command)
+        self.assertEqual(attended, "deny", said)
+        self.assertIn("Keep the work first", said)
+        self.assertIn("git stash push", said)
+        self.assertNotRegex(said, r"(?i)confirms|ask the user")
         self.go_away()
         unattended, refused = self.shell(command)
-        self.assertEqual(unattended, "deny", refused)
-        self.assertIn("Nothing is waiting for the user", refused)
-        self.assertIn("git stash push", refused)
-        # The user is back: it asks again.
+        self.assertEqual((unattended, refused), (attended, said))
+        # The user is back: the same denial, with the same way to keep the work.
         self.says("I am back.")
         self.ruling("attended")
-        self.assertIn("The user confirms it", self.shell(command)[1])
+        self.assertEqual(self.shell(command)[1], said)
 
 
 class StopTests(AutonomyCase):
@@ -196,28 +192,7 @@ class StopTests(AutonomyCase):
         # Another detector may hold this stop (no evaluation yet); mine does not.
         self.assertNotIn("unattended", (self.stop() or {}).get("reason", ""))
 
-    def test_a_stop_passes_and_names_a_pending_approval(self):
-        self.open_scoped()
-        self.criterion("C1")
-        self.hook("session-start", "SessionStart", source="startup")
-        self.fixture.cli("hook", "session-start", "--answers", "--store", self.fixture.store,
-                         payload=json.dumps(self.payload("SessionStart", source="startup")))
-        self.go_away()
-        admit = self.fixture.cli("publish", "admit", "--store", self.fixture.store, "--run", self.run,
-                                 check=False)
-        self.assertNotEqual(admit.returncode, 0, admit.stdout)
-        self.assertIn("Request ap-", admit.stderr)
-        stop = self.stop()
-        message = self.passed(stop)
-        self.assertIsNotNone(message, stop)
-        self.assertIn("the next step is the user's", message)
-        self.assertIn("Ask the user in the chat", message)
-        self.assertIn("an approval", message)
-        self.assertIn("ap-", message)
-        # It says so once; the stop after it passes without repeating.
-        self.assertIsNone(self.passed(self.stop()))
-
-    def test_a_stop_passes_when_a_draft_reply_waits_for_approval(self):
+    def test_a_publication_or_a_draft_reply_is_the_agents_step_and_holds_the_stop(self):
         self.open_scoped()
         self.criterion("C1")
         self.go_away()
@@ -226,18 +201,21 @@ class StopTests(AutonomyCase):
             "external", "draft", "--store", self.fixture.store, "--run", self.run, "--revision", revision,
             "--request-id", str(uuid.uuid4()), "--target", "pr_comment", "--target-ref", "o/r#3",
             payload="Thanks, fixed in the last commit.\n")
-        message = self.passed(self.stop())
-        self.assertIn("a draft reply waiting for approval", message)
+        # Nothing waits on the user: the draft is approved and published by the agent's commands.
+        reason = self.held(self.stop())
+        self.assertIn("nothing waits on the user", reason)
+        self.assertNotRegex(reason, r"(?i)ask the user|ap-[0-9a-f]{8}")
 
-    def test_a_stop_passes_at_an_operator_hold(self):
+    def test_a_stop_passes_at_a_pause_the_user_asked_for(self):
         self.open_scoped()
         self.criterion("C1")
         self.go_away()
         paused = self.fixture.cli("pause", "--store", self.fixture.store, "--run", self.run,
-                                  "--request-id", str(uuid.uuid4()), "--reason", "the operator holds it")
+                                  "--request-id", str(uuid.uuid4()), "--reason", "the user holds it")
         self.assertEqual(json.loads(paused.stdout)["disposition"], "paused", paused.stdout)
         message = self.passed(self.stop())
-        self.assertIn("an operator hold", message)
+        self.assertIn("a pause", message)
+        self.assertIn("say plainly in your reply what is waiting", message)
 
     def test_a_stop_passes_at_a_conflict_that_needs_a_rebase(self):
         self.open_scoped()
@@ -334,7 +312,7 @@ class SideFixTests(AutonomyCase):
         self.assertIn("side_fix:docs/x.md", self.blockers(subject))
         revision = self.fixture.request(request("inspect", run_id=self.run))["revision"]
         args = self.fixture.scope_revision_argv(self.run, revision, ["src", "test.sh", "docs"], "The docs are part of this change")
-        self.assertEqual(self.fixture.confirm(args, "revise")["disposition"], "scope_revised")
+        self.assertEqual(self.fixture.apply(args)["disposition"], "scope_revised")
         self.assertEqual([name for name in self.blockers(subject) if name.startswith("side_fix:")], [])
 
     def test_a_split_onto_its_own_branch_settles_it(self):
@@ -349,7 +327,7 @@ class SideFixTests(AutonomyCase):
         self.run = opened["run_id"]
         revision = self.fixture.request(request("inspect", run_id=self.run))["revision"]
         args = self.fixture.scope_revision_argv(self.run, revision, ["docs"], "The docs fix, on its own")
-        self.assertEqual(self.fixture.confirm(args, "revise")["disposition"], "scope_revised")
+        self.assertEqual(self.fixture.apply(args)["disposition"], "scope_revised")
         self.fixture.git("switch", "-q", "task/autonomy")
         self.run = own
         self.assertEqual([name for name in self.blockers(subject) if name.startswith("side_fix:")], [])

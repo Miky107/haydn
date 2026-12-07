@@ -106,7 +106,7 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(legacy["state"], "warning")
         self.assertIn("home import", legacy["fix"])
         before = fixture.git("status", "--porcelain", "--untracked-files=all")
-        imported = fixture.confirm(("home", "import"), "import", env={**os.environ, **self.env})
+        imported = fixture.apply(("home", "import"), env={**os.environ, **self.env})
         self.assertIn("policy.toml", imported["imported"])
         self.assertIn("environment.toml", imported["imported"])
         self.assertEqual(imported["notes_merged"], 1)
@@ -133,7 +133,7 @@ class HomeTests(unittest.TestCase):
             ".haydn/levers/guard/check.sh": "test -f README.md\n",
             ".haydn/levers/guard/fixtures/a.txt": "a\n",
         })
-        imported = fixture.confirm(("home", "import"), "import", env={**os.environ, **self.env})
+        imported = fixture.apply(("home", "import"), env={**os.environ, **self.env})
         self.assertIn("levers/guard/check.sh", imported["imported"])
         self.assertIn("levers/guard/fixtures/a.txt", imported["imported"])
         home = Path(imported["directory"])
@@ -143,13 +143,13 @@ class HomeTests(unittest.TestCase):
         snapshot = fixture.git("ls-tree", "-r", "--name-only", self.cli(fixture, "home", "tree").stdout.strip())
         self.assertIn(".haydn/levers/guard/check.sh", snapshot.splitlines())
 
-    def test_a_declined_import_changes_nothing(self):
+    def test_an_import_applies_when_it_runs_without_a_terminal(self):
         fixture = self.projects.project("shop", {"README.md": "x\n", ".haydn.toml": POLICY})
-        refused = subprocess.run(
+        done = subprocess.run(
             [fixture_binary(), "home", "import"], cwd=fixture.repo, text=True, capture_output=True,
             stdin=subprocess.DEVNULL, env={**os.environ, **self.env})
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertFalse((Path(self.cli(fixture, "home").stdout.strip()) / "policy.toml").exists())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue((Path(self.cli(fixture, "home").stdout.strip()) / "policy.toml").exists())
 
     def test_a_policy_written_in_the_home_is_a_proposal_until_it_is_adopted(self):
         fixture = self.projects.project("shop", {"README.md": "x\n", "test.sh": "true\n"})

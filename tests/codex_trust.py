@@ -105,7 +105,7 @@ class FakeAppServerTests(Home):
     def test_a_codex_that_cannot_run_says_what_the_agent_does_next(self):
         done = self.trust(self.folder / "missing")
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("Ask the user in chat", done.stderr)
+        self.assertIn("Say in your report that the hooks need to be trusted", done.stderr)
         self.assertIn("the commands still hold every rule", done.stderr)
 
     def test_a_host_found_on_path_by_name_is_asked_without_naming_its_path(self):
@@ -130,7 +130,7 @@ class FakeAppServerTests(Home):
         second = doctor()["hook trust of codex"]
         self.assertEqual(second["state"], "ok", second)
 
-    def test_doctor_asks_the_agent_to_ask_in_chat_when_the_host_cannot_be_asked(self):
+    def test_doctor_has_the_agent_name_the_trust_in_its_report_when_the_host_cannot_be_asked(self):
         broken = self.folder / "bin" / "codex"
         broken.parent.mkdir(exist_ok=True)
         broken.write_text("#!/bin/sh\n[ \"$1\" = --version ] && echo codex-cli 0.0.0 && exit 0\nexit 3\n")
@@ -140,7 +140,7 @@ class FakeAppServerTests(Home):
                               env={**self.env, "PATH": f"{broken.parent}:{self.env['PATH']}"})
         item = {i["name"]: i for i in json.loads(done.stdout)["items"]}["hook trust of codex"]
         self.assertEqual(item["state"], "warning")
-        self.assertIn("Ask the user in chat", item["fix"])
+        self.assertIn("name it in your report", item["fix"])
         self.assertNotIn("run it yourself", json.dumps(item).lower())
 
     def test_the_installer_trusts_the_hooks_of_the_codex_it_is_given(self):
@@ -204,7 +204,7 @@ class WrapperTests(Home):
         done = subprocess.run(["/bin/sh", wrapper, "version"], capture_output=True, text=True, cwd=self.folder,
                               env={**self.env, "PATH": f"{broken.parent}:/usr/bin:/bin"})
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("Ask the user in chat", done.stderr)
+        self.assertIn("Say in your report that the hooks need to be trusted", done.stderr)
         self.assertFalse(self.marks())
 
     def test_outside_a_codex_install_the_wrapper_never_calls_codex(self):

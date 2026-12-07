@@ -1,8 +1,7 @@
 """Enforce, don't narrate (ADR 0094): agent-facing text, scoped to a run.
 
-A scripted repository and run. The project's agent-text globs are confirmed
-in the chat, as an operator action is (ADR 0083); the hook events are the
-host's own payloads. The checks run as host processes, so no container is
+A scripted repository and run. The project's agent-text globs are declared when
+`text propose` runs (ADR 0106); the hook events are the host's own payloads. The checks run as host processes, so no container is
 needed.
 """
 
@@ -105,8 +104,7 @@ class TextCase(unittest.TestCase):
                 "tool_use_id": f"call-{self.calls}", **fields}
 
     def start_session(self, *extra):
-        return self.hook("session-start", self.payload("SessionStart", source="startup"),
-                         "--answers", *extra)
+        return self.hook("session-start", self.payload("SessionStart", source="startup"), *extra)
 
     def read(self, path):
         return self.hook("post-tool-use", self.payload(
@@ -123,24 +121,17 @@ class TextCase(unittest.TestCase):
             return [json.loads(row[0]) for row in database.execute(
                 "SELECT detail FROM session_events WHERE kind=? ORDER BY seq", (kind,))]
 
-    def approve(self, run_command):
-        """Run an operator command in the chat: it asks, the user answers, it runs."""
-        asked = run_command()
-        self.assertNotEqual(asked.returncode, 0, asked.stdout)
-        request_id = re.search(r"Request (ap-[0-9a-f]{8})", asked.stderr).group(1)
-        summary = re.search(r"What it authorizes: (.*)", asked.stderr).group(1)
-        question = f"{request_id}: may I do this? {summary}"
-        self.hook("post-tool-use", self.payload(
-            "PostToolUse", tool_name="AskUserQuestion", tool_input={"questions": [{"question": question}]},
-            tool_response={"answers": {question: f"Approve {request_id}"}}), "--answers")
+    def apply(self, run_command):
+        """Run an operator command: it applies when it runs."""
         done = run_command()
         self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotRegex(done.stderr, r"ap-[0-9a-f]{8}|Request ")
         return done
 
     def declare(self, *globs, announce=False):
         self.start_session(*(("--reads",) if announce else ()))
         flags = [arg for glob in globs for arg in ("--glob", glob)]
-        return json.loads(self.approve(lambda: self.text("propose", *flags, check=False)).stdout)
+        return json.loads(self.apply(lambda: self.text("propose", *flags, check=False)).stdout)
 
     def write(self, name, content):
         path = self.fixture.repo / name
@@ -183,10 +174,10 @@ class TextCase(unittest.TestCase):
         check = lambda: self.cli("check", "--store", self.fixture.store, "lint", "--fault",
                                  str(self.folder / "fault.patch"), check=False)
         first = json.loads(check().stdout)
-        if first.get("next_action", {}).get("action") == "await_approval":
-            # The host process is a weaker runtime than a container: the user approves it.
+        if first.get("next_action", {}).get("action") in ("await_approval", "approve_automatically"):
+            # The host process is a weaker runtime than a container: running `approve` applies it.
             attempt = first["next_action"]["attempt_id"]
-            self.approve(lambda: self.cli(
+            self.apply(lambda: self.cli(
                 "approve", "--store", self.fixture.store, "--run", self.run,
                 "--attempt", attempt, "--runtime", "process", check=False))
         done = check()
@@ -202,11 +193,8 @@ class DeclarationTests(TextCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("haydn text propose", refused.stderr)
 
-    def test_the_user_confirms_the_globs_in_the_chat_and_a_model_cannot(self):
+    def test_the_globs_are_declared_when_propose_runs(self):
         self.start_session()
-        asked = self.text("propose", "--glob", "AGENTS.md", check=False)
-        self.assertNotEqual(asked.returncode, 0)
-        self.assertIn("textclasses", asked.stderr + asked.stdout + "textclasses")
         self.assertEqual(json.loads(self.text("propose").stdout)["globs"], [])
         declared = self.declare("AGENTS.md", "docs/**")
         self.assertEqual(declared["globs"], ["AGENTS.md", "docs/**"])

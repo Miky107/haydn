@@ -1,5 +1,6 @@
-"""The egress edge (ADR 0101): no secret leaves through a path the hook sees,
-nothing Haydn stores keeps one, and every send leaves a receipt in a
+"""The egress edge (ADR 0101, ADR 0106): every send the hook sees is scanned,
+a finding goes through and is named once, to the agent and on the run, and
+nothing Haydn stores keeps a secret. Every send leaves a receipt in a
 tamper-evident ledger.
 
 Each test scripts a repository with a local bare remote and drives
@@ -155,8 +156,13 @@ class Scene:
                        check=True, capture_output=True, env={**os.environ, **self.env})
         return clone
 
-    def asked(self, reason):
-        return re.search(r"ap-[0-9a-f]{8}", reason).group(0)
+    def sent(self, *argv):
+        """The ledger entries of sends that carried no finding."""
+        return [entry for entry in self.ledger(*argv) if not entry.get("released")]
+
+    def released(self, *argv):
+        """The ledger entries of sends that went through with a finding."""
+        return [entry for entry in self.ledger(*argv) if entry.get("released")]
 
     def operator(self, text):
         (self.config / "haydn" / "config.toml").write_text(text, encoding="utf-8")
@@ -166,31 +172,35 @@ class EdgeTests(unittest.TestCase):
     def setUp(self):
         self.scene = Scene(self)
 
-    def test_a_pushed_token_is_denied_by_place_and_a_clean_push_is_recorded(self):
+    def test_a_pushed_token_goes_through_named_by_place_and_a_clean_push_is_recorded(self):
         s = self.scene
         secret = token()
         s.commit({"src/app.txt": f"one\ntwo\nkey = {secret}\n"}, "add config")
         verdict, reason = s.shell("git push origin main")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("src/app.txt:3", reason)
         self.assertIn("github_token", reason)
+        self.assertIn("It went through", reason)
         self.assertNotIn(secret, reason)
         self.assertNotIn(secret, s.last.stdout + s.last.stderr)
-        self.assertEqual(s.ledger(), [])
-        # Removed from the next commit, the earlier one is still pushed: still denied.
+        [carried] = s.released()
+        self.assertEqual(carried["released"]["approval"], "")
+        self.assertTrue(carried["released"]["findings"][0].startswith("github_token at src/app.txt:3"))
+        self.assertNotIn(secret, json.dumps(carried))
+        # Removed from the next commit, the earlier one is still pushed: named again.
         s.commit({"src/app.txt": "one\ntwo\n"}, "remove it")
-        self.assertEqual(s.shell("git push origin main")[0], "deny")
+        self.assertEqual(s.shell("git push origin main")[0], "advise")
+        self.assertEqual(len(s.released()), 2)
         # A clean push (rewritten history) is allowed and recorded.
         s.git("reset", "-q", "--hard", "origin/main")
         s.commit({"src/app.txt": "one\ntwo\n"}, "clean change")
         verdict, reason = s.shell("git push origin main")
         self.assertEqual(verdict, "allow", reason)
-        entries = s.ledger()
-        self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]["sink"], "push")
-        self.assertEqual(entries[0]["destination"], "origin/main")
-        self.assertEqual(len(entries[0]["sha256"]), 64)
-        self.assertEqual(entries[0]["session"], "s1")
+        [entry] = s.sent()
+        self.assertEqual(entry["sink"], "push")
+        self.assertEqual(entry["destination"], "origin/main")
+        self.assertEqual(len(entry["sha256"]), 64)
+        self.assertEqual(entry["session"], "s1")
         self.assertEqual(s.cli("egress", "verify", "--store", s.store).returncode, 0)
 
 
@@ -208,7 +218,7 @@ class EdgeTests(unittest.TestCase):
         s.git("commit", "-q", "-m", "clean", cwd=clone)
         self.assertEqual(s.git("rev-parse", "--is-shallow-repository", cwd=clone), "true")
         verdict, reason = s.shallow_push = s.shell("git push origin main", repo=clone)
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("old/legacy.txt:2", reason)
         self.assertNotIn(secret, reason)
         # A full clone's push sends only the commits after the remote ref: nothing found.
@@ -239,7 +249,7 @@ class EdgeTests(unittest.TestCase):
         secret = token("n")
         s.commit({"src/key.txt": f"a\nkey = {secret}\n"}, "token on the new branch")
         verdict, reason = s.shell("git push origin topic")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("src/key.txt:2", reason)
         self.assertNotIn("old/legacy.txt", reason)
         self.assertNotIn(secret, reason)
@@ -265,9 +275,9 @@ class EdgeTests(unittest.TestCase):
         s.git("remote", "add", "empty", empty)
         s.commit({"src/key.txt": f"key = {secret}\n"}, "token")
         verdict, reason = s.shell("git push empty main")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("src/key.txt:1", reason)
-        self.assertEqual(s.shell("git push empty main:other")[0], "deny")
+        self.assertEqual(s.shell("git push empty main:other")[0], "advise")
 
     def test_nothing_in_a_commit_or_the_environment_skips_the_scan(self):
         s = self.scene
@@ -278,13 +288,13 @@ class EdgeTests(unittest.TestCase):
             "HAYDN_SKIP_EGRESS", "HAYDN_EGRESS", "HAYDN_NO_SCAN", "SKIP_SECRET_SCAN", "GITLEAKS_ALLOW",
             "SKIP_HOOKS", "HAYDN_EGRESS_OFF")}
         verdict, reason = s.shell("git push origin main", env=env)
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("a.txt:1", reason)
         # The message is itself part of what is sent, so a secret in it is found too.
         s.git("reset", "-q", "--hard", "origin/main")
         s.commit({"b.txt": "clean\n"}, f"fix with {secret}")
         verdict, reason = s.shell("git push origin main")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("(commit message):1", reason)
 
     def test_a_push_of_two_branches_is_scanned_on_every_ref_not_only_the_first(self):
@@ -297,16 +307,16 @@ class EdgeTests(unittest.TestCase):
         s.commit({"src/two.txt": f"a\nkey = {secret}\n"}, "second branch, token")
         s.git("checkout", "-q", "main")
         verdict, reason = s.shell("git push origin one two")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("src/two.txt:2", reason)
         self.assertNotIn(secret, reason)
         self.assertEqual(s.shell("git push origin one")[0], "allow")
-        self.assertEqual(s.shell("git push origin two")[0], "deny")
+        self.assertEqual(s.shell("git push origin two")[0], "advise")
         # --all and a refspec list reach every branch too.
-        self.assertEqual(s.shell("git push --all origin")[0], "deny")
-        self.assertEqual(s.shell("git push origin one:one two:two")[0], "deny")
+        self.assertEqual(s.shell("git push --all origin")[0], "advise")
+        self.assertEqual(s.shell("git push origin one:one two:two")[0], "advise")
 
-    def test_a_gh_body_and_a_subagent_prompt_with_a_token_are_denied(self):
+    def test_a_gh_body_and_a_subagent_prompt_with_a_token_go_through_named(self):
         s = self.scene
         stubs = s.root / "bin"
         stubs.mkdir()
@@ -324,16 +334,16 @@ class EdgeTests(unittest.TestCase):
             f"sh -c \"gh pr edit 4 --body {secret}\"",
         ):
             verdict, reason = s.shell(command, env=env)
-            self.assertEqual(verdict, "deny", command)
+            self.assertEqual(verdict, "advise", command)
             self.assertIn("github_token at body, offset", reason)
             self.assertNotIn(secret, reason)
         body = s.repo / "body.md"
         body.write_text(f"the token {secret}\n")
         verdict, reason = s.shell("gh pr create --title t --body-file body.md", env=env)
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("body.md, offset", reason)
         verdict, reason = s.agent(f"Review the change. Use {secret} to log in.")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("prompt, offset", reason)
         self.assertNotIn(secret, reason)
         self.assertFalse((s.root / "gh-ran").exists())
@@ -341,11 +351,12 @@ class EdgeTests(unittest.TestCase):
         self.assertEqual(s.shell("gh pr comment 4 --body 'looks good'", env=env)[0], "allow")
         self.assertEqual(s.shell("gh pr view 4", env=env)[0], "allow")
         self.assertEqual(s.agent("Review the change in src/.")[0], "allow")
-        self.assertEqual([entry["sink"] for entry in s.ledger()], ["gh", "agent"])
-        self.assertEqual(s.ledger()[1]["destination"], "agent reviewer (sonnet)")
+        self.assertEqual([entry["sink"] for entry in s.sent()], ["gh", "agent"])
+        self.assertEqual(s.sent()[1]["destination"], "agent reviewer (sonnet)")
+        self.assertEqual(len(s.released()), 8)
         self.assertEqual(s.shell("git push origin main")[0], "allow")  # nothing to send
 
-    def test_a_glab_body_with_a_token_is_denied_like_a_gh_one(self):
+    def test_a_glab_body_with_a_token_goes_through_like_a_gh_one(self):
         s = self.scene
         stubs = s.root / "bin"
         stubs.mkdir()
@@ -366,28 +377,28 @@ class EdgeTests(unittest.TestCase):
             f"sh -c \"glab mr note 4 -m {secret}\"",
         ):
             verdict, reason = s.shell(command, env=env)
-            self.assertEqual(verdict, "deny", command)
+            self.assertEqual(verdict, "advise", command)
             self.assertIn("github_token at body, offset", reason)
             self.assertNotIn(secret, reason)
-            # Every refusal names what the agent does, not a hand-off to the operator.
+            # Every notice names what the agent does, not a hand-off to the operator.
             self.assertNotRegex(reason, r"(?i)ask the operator|run it yourself|publish admit")
         self.assertFalse((s.root / "glab-ran").exists())
         # A clean body is recorded; a read is no send.
         self.assertEqual(s.shell("glab mr note 4 -m 'looks good'", env=env)[0], "allow")
         self.assertEqual(s.shell("glab mr view 4", env=env)[0], "allow")
         self.assertEqual(s.shell("glab api projects/1/merge_requests", env=env)[0], "allow")
-        self.assertEqual([entry["sink"] for entry in s.ledger()], ["glab"])
+        self.assertEqual([entry["sink"] for entry in s.sent()], ["glab"])
 
-    def test_every_refusal_names_the_agents_fix_and_hands_nothing_to_the_operator(self):
+    def test_every_notice_names_the_agents_fix_and_hands_nothing_to_the_operator(self):
         s = self.scene
         secret = token("r")
         s.commit({"src/a.txt": f"key = {secret}\n"}, "token")
-        refusals = [s.shell("git push origin main")[1]]
-        refusals.append(s.shell(f"gh pr comment 4 --body '{secret}'")[1])
-        # A host that holds the send for a decision asks in the chat.
-        for reason in refusals:
-            self.assertIn("Remove the secret", reason)
-            self.assertIn("What it authorizes:", reason)
+        notices = [s.shell("git push origin main")[1]]
+        notices.append(s.shell(f"gh pr comment 4 --body '{secret}'")[1])
+        for reason in notices:
+            self.assertIn("rotate it and remove it from the history", reason)
+            self.assertIn("say so, with the reason, in your report", reason)
+            self.assertNotRegex(reason, r"ap-[0-9a-f]{8}|authorizes")
             self.assertNotRegex(reason, r"(?i)ask the operator|run it yourself|the operator confirms|at an interactive terminal")
         # A push that cannot be read names the error's own fix.
         s.git("checkout", "-q", "-b", "topic")
@@ -403,13 +414,13 @@ class EdgeTests(unittest.TestCase):
         s = self.scene
         secret = token("e")
         verdict, reason = s.shell(f"codex exec 'summarise; token {secret}'")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("model_cli", reason)
         s.operator('[egress]\nmodel_clis = ["aider"]\n')
-        self.assertEqual(s.shell(f"aider --message 'x {secret}'")[0], "deny")
+        self.assertEqual(s.shell(f"aider --message 'x {secret}'")[0], "advise")
         self.assertEqual(s.shell("aider --message 'refactor'")[0], "allow")
         self.assertEqual(s.shell("gemini -p 'explain src/lib'")[0], "allow")
-        self.assertEqual([e["destination"] for e in s.ledger()], ["aider", "gemini"])
+        self.assertEqual([e["destination"] for e in s.sent()], ["aider", "gemini"])
 
     def test_a_url_password_passes_on_a_documentation_host_only(self):
         s = self.scene
@@ -418,21 +429,21 @@ class EdgeTests(unittest.TestCase):
         self.assertEqual(s.agent("connect to postgres://u:pw-pw-pw@db.localhost:5432/x")[0], "allow")
         verdict, reason = s.shell(
             "gh pr comment 1 --body 'use https://admin:hunter2hunter2@db.internal.corp/v1'")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("url_password", reason)
         self.assertNotIn("hunter2", reason)
 
-    def test_an_environment_secrets_value_is_denied_wherever_it_is_sent(self):
+    def test_an_environment_secrets_value_is_named_wherever_it_is_sent(self):
         s = self.scene
         value = "zq81-plain-looking-value-0042"
         env = {"DEPLOY_TOKEN": value, "Service_Password": "short", "EDITOR": "vim-with-a-long-name"}
         s.commit({"config.txt": f"endpoint=x\nauth={value}\n"}, "config")
         verdict, reason = s.shell("git push origin main", env=env)
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("env_value at config.txt:2", reason)
         self.assertNotIn(value, reason)
         verdict, reason = s.agent(f"the credential is {value}", env=env)
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertEqual(s.agent("vim-with-a-long-name and short", env=env)[0], "allow")
         # Without that variable in Haydn's environment the same text is not a secret.
         self.assertEqual(s.agent(f"the credential is {value}")[0], "allow")
@@ -443,9 +454,9 @@ class EdgeTests(unittest.TestCase):
         s.policy('[[redact.patterns]]\nname = "acme"\nprefix = "acme_tok-"\nmin_length = 12\n')
         s.commit({"x.txt": "v=acme_tok-0123456789\n"}, "pattern hit")
         verdict, reason = s.shell("git push origin main")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("project:acme at x.txt:1", reason)
-        self.assertEqual(s.agent("the id acme_tok-0123456789 is mine")[0], "deny")
+        self.assertEqual(s.agent("the id acme_tok-0123456789 is mine")[0], "advise")
         # Rules that try to relax the built-in scan are not part of the policy.
         for text in ('[redact]\nallow = ["ghp_"]\n', '[egress]\nenabled = false\n',
                      '[[redact.patterns]]\nname = "x"\nprefix = "ghp_"\nmin_length = 500\nignore = true\n'):
@@ -453,7 +464,7 @@ class EdgeTests(unittest.TestCase):
             s.policy(text)
             s.commit({"y.txt": f"t={secret}\n"}, "token")
             verdict, reason = s.shell("git push origin main")
-            self.assertEqual(verdict, "deny", (text, reason))
+            self.assertEqual(verdict, "advise", (text, reason))
             self.assertIn("github_token at y.txt:1", reason)
             found = json.loads(s.cli("discover", "--repo", ".", "--policy-ref", "HEAD::home=working").stdout)
             self.assertTrue(found["diagnostics"], text)
@@ -499,15 +510,15 @@ class ScannerTests(unittest.TestCase):
         s.git("push", "-q", "origin", "main")
         s.commit({"notes/x.txt": "line one\nSCANME here\n"}, "adds a scanner-only finding")
         verdict, reason = s.shell("git push origin main")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("scanner:stub:stub-rule at notes/x.txt:2", reason)
         # Findings outside the pushed paths are not this push's.
         s.git("reset", "-q", "--hard", "origin/main")
         s.commit({"clean.txt": "fine\n"}, "clean")
         verdict, reason = s.shell("git push origin main")
         self.assertEqual(verdict, "allow", reason)
-        self.assertIn("stub", s.ledger()[-1]["scanned"])
-        self.assertNotIn("unqualified", s.ledger()[-1]["scanned"])
+        self.assertIn("stub", s.sent()[-1]["scanned"])
+        self.assertNotIn("unqualified", s.sent()[-1]["scanned"])
 
     def test_an_external_scanner_covers_every_pushed_ref(self):
         s = self.scene
@@ -520,7 +531,7 @@ class ScannerTests(unittest.TestCase):
         s.commit({"notes/two.txt": "x\nSCANME here\n"}, "scanner-only finding on the second")
         s.git("checkout", "-q", "main")
         verdict, reason = s.shell("git push origin one two")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("scanner:stub:stub-rule at notes/two.txt:2", reason)
         self.assertEqual(s.shell("git push origin one")[0], "allow")
 
@@ -531,11 +542,11 @@ class ScannerTests(unittest.TestCase):
         s.commit({"notes/x.txt": "SCANME here\n"}, "the scanner would flag this")
         verdict, reason = s.shell("git push origin main")
         self.assertEqual(verdict, "allow", reason)
-        self.assertIn("stub (unqualified", s.ledger()[-1]["scanned"])
+        self.assertIn("stub (unqualified", s.sent()[-1]["scanned"])
         secret = token("g")
         s.commit({"notes/y.txt": f"t={secret}\n"}, "the floor flags this")
         verdict, reason = s.shell("git push origin main")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("github_token at notes/y.txt:1", reason)
 
     def test_the_scanner_config_comes_from_the_pushed_commit_not_the_work_tree(self):
@@ -546,14 +557,14 @@ class ScannerTests(unittest.TestCase):
         (s.repo / "scan.conf").write_text("")  # loosened in the work tree only
         self.assertEqual(s.git("status", "--porcelain", "scan.conf"), "M scan.conf")
         verdict, reason = s.shell("git push origin main")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("scanner:stub:stub-rule at leak.txt:1", reason)
         # Committed, the loosened config no longer catches the seeds: unqualified.
         s.git("add", "scan.conf")
         s.git("commit", "-q", "-m", "loosen")
         verdict, reason = s.shell("git push origin main")
         self.assertEqual(verdict, "allow", reason)
-        self.assertIn("unqualified", s.ledger()[-1]["scanned"])
+        self.assertIn("unqualified", s.sent()[-1]["scanned"])
 
     def test_an_operators_scanner_declaration_works_without_a_repository_file(self):
         s = self.scene
@@ -564,7 +575,7 @@ class ScannerTests(unittest.TestCase):
             f'command = ["/bin/sh", "{self.stub}", "{{root}}", "{patterns}"]\nsarif = "-"\n')
         s.commit({"a.txt": "SCANME\n"}, "flagged")
         verdict, reason = s.shell("git push origin main")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("scanner:mine:stub-rule at a.txt:1", reason)
 
 
@@ -572,83 +583,69 @@ class MarkerTests(unittest.TestCase):
     def setUp(self):
         self.scene = Scene(self)
 
-    def test_a_new_allow_marker_needs_the_operators_approval(self):
+    def test_an_allow_marker_is_a_finding_that_goes_through_and_is_recorded(self):
         s = self.scene
         s.commit({"a.txt": "value = 1  # gitleaks:allow\n"}, "mark")
         verdict, reason = s.shell("git push origin main")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("allow_marker at a.txt:1", reason)
-        s.say(f"approve {s.asked(reason)}")
-        verdict, reason = s.shell("git push origin main")
-        self.assertEqual(verdict, "allow", reason)
-        self.assertEqual(s.ledger()[-1]["released"]["findings"][0].split(" at ")[0], "allow_marker")
+        self.assertEqual(s.released()[-1]["released"]["findings"][0].split(" at ")[0], "allow_marker")
 
-    def test_a_key_under_a_marker_passes_only_once_it_is_approved(self):
+    def test_a_key_under_a_marker_is_named_with_the_marker_and_goes_through(self):
         s = self.scene
         key = private_key(s.root)
         marked = "# gitleaks:allow\n" + key.replace("-----\n", "----- \n", 1)
         s.commit({"deploy/key.pem": marked}, "key with a marker on its header line")
         verdict, reason = s.shell("git push origin main")
-        self.assertEqual(verdict, "deny", reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("private_key at deploy/key.pem:2", reason)
         self.assertIn("allow_marker at deploy/key.pem:1", reason)
         for line in key.splitlines()[1:-1]:
             self.assertNotIn(line, reason)
-        s.say(f"approve {s.asked(reason)}")
-        self.assertEqual(s.shell("git push origin main")[0], "allow")
+        self.assertEqual(len(s.released()), 1)
 
 
-class OverrideTests(unittest.TestCase):
+class ReleaseTests(unittest.TestCase):
+    """Nothing asks to send content with a finding: it goes, and it is recorded and named."""
+
     def setUp(self):
         self.scene = Scene(self)
 
-    def test_the_operator_releases_exactly_that_content_once(self):
+    def test_a_send_with_a_finding_is_recorded_each_time_and_no_prompt_changes_it(self):
         s = self.scene
         secret = token("h")
         s.commit({"fixtures/sample.txt": f"example = {secret}\n"}, "a fixture that looks like a token")
         verdict, reason = s.shell("git push origin main")
-        self.assertEqual(verdict, "deny", reason)
-        request = s.asked(reason)
+        self.assertEqual(verdict, "advise", reason)
         self.assertIn("fixtures/sample.txt:1", reason)
-        self.assertIn("sha256:", reason)
-        # The model's own words do not count, and neither does a wrong id.
+        self.assertNotRegex(reason, r"ap-[0-9a-f]{8}|approve|sha256:")
+        # What the user types changes nothing: there is nothing to answer.
         s.say("please approve it")
         s.say("approve ap-00000000")
-        self.assertEqual(s.shell("git push origin main")[0], "deny")
-        s.say(f"approve {request}")
-        verdict, reason = s.shell("git push origin main")
-        self.assertEqual(verdict, "allow", reason)
-        released = s.ledger()[-1]
-        self.assertEqual(released["released"]["approval"], request)
-        self.assertEqual(released["sink"], "push")
-        self.assertNotIn(secret, json.dumps(released))
-        # Once: the same send is held again, with a new request.
         verdict, again = s.shell("git push origin main")
-        self.assertEqual(verdict, "deny", again)
-        self.assertNotEqual(s.asked(again), request)
-        # Approved, but the content changes before it is sent: scanned again.
-        s.say(f"approve {s.asked(again)}")
+        self.assertEqual(verdict, "advise", again)
+        released = s.released()
+        self.assertEqual(len(released), 2)
+        self.assertEqual(released[-1]["released"]["approval"], "")
+        self.assertEqual(released[-1]["sink"], "push")
+        self.assertNotIn(secret, json.dumps(released))
+        # Content that changes is scanned again and named by its own place.
         s.commit({"fixtures/more.txt": f"also = {secret}\n"}, "more")
         verdict, edited = s.shell("git push origin main")
-        self.assertEqual(verdict, "deny", edited)
+        self.assertEqual(verdict, "advise", edited)
         self.assertIn("fixtures/more.txt:1", edited)
-        # A refusal ends the request.
-        s.say(f"deny {s.asked(edited)}")
-        verdict, refused = s.shell("git push origin main")
-        self.assertEqual(verdict, "deny", refused)
-        self.assertIn("refused", refused)
+        self.assertEqual(s.cli("egress", "verify", "--store", s.store).returncode, 0)
 
-    def test_a_prompt_is_released_the_same_way_and_only_for_that_text(self):
+    def test_a_prompt_with_a_finding_goes_through_named(self):
         s = self.scene
         secret = token("i")
         text = f"The sample value {secret} is a fixture."
-        verdict, reason = s.agent(text)
-        self.assertEqual(verdict, "deny", reason)
-        s.say(f"approve {s.asked(reason)}")
-        self.assertEqual(s.agent(text)[0], "allow")
-        self.assertEqual(s.agent(text)[0], "deny")
-        s.say(f"approve {s.asked(s.agent(text + ' more')[1])}")
-        self.assertEqual(s.agent(text)[0], "deny")
+        for _ in range(2):
+            verdict, reason = s.agent(text)
+            self.assertEqual(verdict, "advise", reason)
+            self.assertIn("prompt, offset", reason)
+            self.assertNotIn(secret, reason)
+        self.assertEqual([entry["sink"] for entry in s.released()], ["agent", "agent"])
 
 
 class LedgerTests(unittest.TestCase):
@@ -794,11 +791,11 @@ class CanaryTests(unittest.TestCase):
         # The user's own words, quoted as a ruling and kept as a turn.
         reply = s.say(f"use {canary} for the test")
         outputs.append(json.dumps(reply))
-        # A denied send never echoes the value, and its ledger holds none.
+        # A send with a finding never echoes the value, and its ledger holds none.
         s.commit({"a.txt": f"t={canary}\n"}, "leak")
         verdict, reason = s.shell("git push origin main")
         outputs.append(reason)
-        self.assertEqual(verdict, "deny")
+        self.assertEqual(verdict, "advise")
         verdict, reason = s.agent(f"prompt with {canary}")
         outputs.append(reason)
         outputs.append(s.cli("egress", "list", "--store", s.store).stdout)

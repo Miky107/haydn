@@ -203,9 +203,9 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(self.verify(text, empty)["verdict"], "unverifiable")
 
         # Delivery: the receipt cites the attempt that verified the delivered tree.
-        delivered = self.fixture.confirm(
+        delivered = self.fixture.apply(
             ("deliver", "--store", self.fixture.store, "--run", self.run, "--subject", self.candidate,
-             "--request-id", "deliver-request"), "deliver")
+             "--request-id", "deliver-request"))
         self.assertEqual(delivered["disposition"], "local_delivery_recorded", delivered)
         key = ("--fake-signing-key", "test-key")
         signed = self.export("--delivery", *key)
@@ -243,9 +243,8 @@ class ReceiptTests(unittest.TestCase):
             input={"kind": "reserve", "verifier": "check", "subject": self.candidate},
         ))
         attempt = reserved["attempt_id"]
-        self.fixture.confirm(
-            ("approve", "--store", self.fixture.store, "--run", self.run, "--attempt", attempt),
-            "approve", env=NO_CONTAINERS)
+        self.fixture.apply(
+            ("approve", "--store", self.fixture.store, "--run", self.run, "--attempt", attempt), env=NO_CONTAINERS)
         launched = json.loads(self.fixture.cli(
             "coordinator", "--store", self.fixture.store, "--runtime", "process",
             payload=json.dumps(request("launch", run_id=self.run, attempt_id=attempt)),
@@ -409,9 +408,9 @@ class ReceiptTests(unittest.TestCase):
         self.fixture.approve(self.run, attempt, runner)
         self.fixture.request(request("launch", run_id=self.run, attempt_id=attempt), runner)
         self.assertEqual(self.inspect()["attempts"][-1]["receipt"]["outcome"], "command_succeeded")
-        delivered = self.fixture.confirm(
+        delivered = self.fixture.apply(
             ("deliver", "--store", self.fixture.store, "--run", self.run, "--subject", candidate,
-             "--request-id", "deliver-request"), "deliver")
+             "--request-id", "deliver-request"))
         self.assertEqual(delivered["disposition"], "local_delivery_recorded", delivered)
 
         text = self.export("--delivery")

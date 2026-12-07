@@ -68,7 +68,7 @@ class ScopeRevisionTests(unittest.TestCase):
 
     def revise(self, paths, *, before_confirm=None):
         args = self.fixture.scope_revision_argv(self.run, self.state()["revision"], paths, "Revise the local CSV scope")
-        return self.fixture.confirm(args, "revise", before_confirm=before_confirm)
+        return self.fixture.apply(args, before=before_confirm)
 
     def reserve(self, runner, subject):
         reserved = self.submit("reserve", verifier="client-export", subject=subject)
@@ -111,10 +111,6 @@ class ScopeRevisionTests(unittest.TestCase):
         rejected = self.submit("revise_scope", scope=["producer"], reason="Keep the producer scope")
         self.assertEqual(rejected["disposition"], "rejected")
         self.assertEqual(self.state(), initial)
-        args = self.fixture.scope_revision_argv(self.run, initial["revision"], ["producer"], "Keep the producer scope")
-        denied = self.fixture.cli(*args, check=False)
-        self.assertNotEqual(denied.returncode, 0)
-        self.assertRegex(denied.stderr, r"Request ap-[0-9a-f]{8}")
         stale = self.revise(["producer"], before_confirm=lambda: self.submit("arm_checkpoint", verifier="unrelated"))
         self.assertEqual(stale["disposition"], "stale")
         self.assertEqual(self.state()["scope"], initial["scope"])
@@ -123,7 +119,7 @@ class ScopeRevisionTests(unittest.TestCase):
         decision = str(uuid.uuid4())
         args = self.fixture.scope_revision_argv(self.run, present["revision"], ["producer", "producer/item"],
                                                 "Keep the producer scope", decision)
-        revised = self.fixture.confirm(args, "revise")
+        revised = self.fixture.apply(args)
         self.assertEqual(revised["disposition"], "scope_revised", revised)
         self.assertEqual(json.loads(self.fixture.cli(*args).stdout), revised)
         recorded = self.fixture.request(request("inspect", run_id=self.run, request_id=decision))
@@ -173,14 +169,15 @@ class ScopeRevisionTests(unittest.TestCase):
         self.assertEqual(handoff["verification"]["checks"][0]["disposition"], "configured_cases_reported_pass")
 
     @unittest.skipUnless(os.environ.get("HAYDN_TEST_RUNNER"), "requires a local Docker runner")
-    def test_operator_approval_stays_bound_to_the_presented_revision(self):
+    def test_an_attempt_a_scope_revision_retired_is_not_approved_afterwards(self):
         runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
         reserved = self.submit("reserve", verifier="client-export", subject=self.candidate)
         attempt = reserved["attempt_id"]
-        result = self.fixture.confirm(("approve", "--store", self.fixture.store,
-                                       "--run", self.run, "--attempt", attempt, *runner),
-                                      "approve", before_confirm=lambda: self.revise(["producer"]))
-        self.assertEqual(result["disposition"], "stale")
+        self.revise(["producer"])
+        result = self.fixture.cli("approve", "--store", self.fixture.store,
+                                  "--run", self.run, "--attempt", attempt, *runner, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not awaiting approval", result.stderr)
         recorded = self.state()["attempts"][-1]
         self.assertEqual(recorded["disposition"], "retired")
         self.assertIsNone(recorded["runner"])

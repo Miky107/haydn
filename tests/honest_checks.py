@@ -185,13 +185,11 @@ class FlakyTests(HonestCase):
         self.assertEqual(checked["honest"]["rerun"]["standing"], "red", checked)
         self.assertNotEqual(self.states()["J"], "met")
 
-    def test_quarantine_is_the_operators_alone(self):
+    def test_quarantine_applies_when_the_command_runs(self):
         self.open(sh("flaky", "flaky.sh", JUNIT_SELECT))
         arguments = ("quarantine", "--store", self.fixture.store, "--verifier", "flaky",
                      "--case", "wobbly", "--reason", "tracked elsewhere")
-        piped = self.cli(*arguments, check=False)
-        self.assertNotEqual(piped.returncode, 0)
-        done = self.fixture.confirm(arguments, "quarantine", env=self.env)
+        done = self.fixture.apply(arguments, env=self.env)
         self.assertEqual(done["disposition"], "report_recorded", done)
 
 
@@ -279,23 +277,20 @@ class MutantTests(HonestCase):
 
 
 class CoverageTests(HonestCase):
-    def test_lcov_under_80_blocks_and_only_the_operator_waives_it(self):
+    def test_lcov_under_80_blocks_until_it_is_waived_and_the_waiver_is_named(self):
         self.open(sh("cover", "cover.sh", '{ format = "lcov" }'))
         self.criterion("C", "cover", "boy_scout")
         self.write("code.txt", "one\ntwo\nthree\nfour\nfive\nsix\n")
         report = self.attempt("cover")["report"]
         self.assertEqual([debt["id"] for debt in report["debts"]], ["lcov:patch"], report)
         self.assertEqual(self.states()["C"], "report_debt")
-        piped = self.cli(
-            "criterion", "waive", "--store", self.fixture.store, "--verifier", "cover",
-            "--debt", "lcov:patch", "--reason", "generated", check=False)
-        self.assertNotEqual(piped.returncode, 0)
-        self.assertEqual(self.states()["C"], "report_debt")
-        self.fixture.confirm((
+        self.fixture.apply((
             "criterion", "waive", "--store", self.fixture.store, "--verifier", "cover",
             "--debt", "lcov:patch", "--reason", "the added lines are generated",
-        ), "waive", env=self.env)
+        ), env=self.env)
         self.assertNotEqual(self.states()["C"], "report_debt")
+        status = json.loads(self.cli("status", "--store", self.fixture.store).stdout)
+        self.assertEqual([item["kind"] for item in status["weakened"]], ["waiver"], status)
 
 
 class QualificationTests(HonestCase):

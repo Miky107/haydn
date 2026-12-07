@@ -9,10 +9,6 @@ as a host process the operator approves, as `process_runner` does.
 import json
 import os
 from pathlib import Path
-import pty
-import re
-import select
-import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -122,10 +118,9 @@ class BabysitCase(unittest.TestCase):
             "submit", run_id=self.run, expected_revision=self.revision(),
             input={"kind": "reserve", "verifier": "repro", "subject": subject}))
         attempt = reserved["attempt_id"]
-        self.fixture.confirm(
+        self.fixture.apply(
             ("approve", "--store", str(self.fixture.store), "--run", self.run,
-             "--attempt", attempt, "--runtime", "process"),
-            "approve", env=NO_CONTAINERS)
+             "--attempt", attempt, "--runtime", "process"), env=NO_CONTAINERS)
         launched = json.loads(self.fixture.cli(
             "coordinator", "--store", str(self.fixture.store), "--runtime", "process",
             payload=json.dumps(request("launch", run_id=self.run, attempt_id=attempt)),
@@ -154,32 +149,6 @@ class BabysitCase(unittest.TestCase):
         evidence = self.fixture.request(request(
             "inspect", run_id=self.run, delivery_subject=self.head_tree))["evidence"]
         return {item["requirement"]: item["reason"] for item in evidence["blockers"]}
-
-    def answer(self, arguments, reply):
-        """Run a command at a terminal and type REPLY at its prompt."""
-        master, slave = pty.openpty()
-        try:
-            with subprocess.Popen(
-                [BINARY, *arguments], cwd=self.fixture.repo, stdin=slave, stderr=slave,
-                stdout=subprocess.PIPE, text=True, env={**os.environ, **self.env},
-            ) as process:
-                try:
-                    prompt = b""
-                    while b"decide nothing:" not in prompt:
-                        if not select.select([master], [], [], 5)[0]:
-                            raise RuntimeError(f"no prompt: {prompt!r}")
-                        prompt += os.read(master, 8192)
-                    os.write(master, f"{reply}\n".encode())
-                    stdout, _ = process.communicate(timeout=10)
-                    self.assertEqual(process.returncode, 0, stdout)
-                    return json.loads(stdout), prompt.decode()
-                finally:
-                    if process.poll() is None:
-                        process.kill()
-        finally:
-            os.close(slave)
-            os.close(master)
-
 
 class FrontierTests(BabysitCase):
     def test_a_conflict_stops_with_the_branch_named_and_nothing_is_rebased(self):
@@ -357,14 +326,14 @@ class ReplyTests(BabysitCase):
         self.assertNotIn("injection", json.dumps(report["next"]))
         disputed = self.draft("Not a bug: src/app.txt:3.", key, "disputed", "src/app.txt:3")
         self.assertEqual(disputed["disposition"], "rejected", disputed)
-        self.assertIn("ask the user", disputed["reason"])
+        self.assertIn("name it in your report", disputed["reason"])
         for text, topic in (("this charges the customer twice", "billing"),
                             ("the token is never checked", "auth"),
                             ("this can corrupt stored rows", "data")):
             self.forge(threads=[self.thread(text)])
             self.assertEqual(self.next_in_run()["next"]["topic"], topic)
 
-    def test_nothing_is_posted_without_the_users_approval(self):
+    def test_nothing_is_posted_before_the_reply_is_approved_and_approving_applies_when_it_runs(self):
         key = self.key()
         first = self.draft(f"Fixed in {self.head[:10]}.", key, "fixed", self.head[:10])["draft"]
         second = self.draft("Not a bug: src/app.txt:3.", key, "disputed", "src/app.txt:3")["draft"]
@@ -374,176 +343,28 @@ class ReplyTests(BabysitCase):
             "--url", "https://example.test/owner/repo/pull/12#comment-1").stdout)
         early = record(first, "Fixed in x.")
         self.assertEqual(early["disposition"], "rejected", early)
-        self.assertIn("has not approved", early["reason"])
-        # No terminal, no approval: a pipe cannot approve the group.
-        piped = subprocess.run(
-            [BINARY, "external", "approve-group", *self.scope], cwd=self.fixture.repo,
-            input="approve\n", text=True, capture_output=True, env={**os.environ, **self.env})
-        self.assertNotEqual(piped.returncode, 0)
+        self.assertIn("not approved", early["reason"])
         self.assertEqual([item["state"] for item in self.pending()], ["drafted", "drafted"])
-        # One confirmation lists each reply in full; the user approves one of two.
-        result, prompt = self.answer(["external", "approve-group", *self.scope], "approve 1")
-        self.assertIn(f"Fixed in {self.head[:10]}.", prompt)
-        self.assertIn("Not a bug: src/app.txt:3.", prompt)
-        self.assertIn("[1]", prompt)
-        self.assertIn("[2]", prompt)
-        self.assertEqual(result["approved"], [first["draft_id"]], result)
-        # The reply left out is rejected, not left waiting.
-        self.assertEqual(result["rejected"], [second["draft_id"]], result)
-        self.assertEqual(result["left_pending"], [], result)
-        self.assertEqual([item["state"] for item in self.pending()], ["approved"])
-        self.reproduce(self.head_tree)
-        self.assertIn("rejected by the user", self.report())
-        again = record(second, "Not a bug: src/app.txt:3.\n")
-        self.assertEqual(again["disposition"], "conflict", again)
-        self.assertIn("rejected the draft", again["reason"])
-        # A rejected reply is edited and drafted again; typing nothing it knows decides nothing.
-        edited = self.draft("Not a bug: src/app.txt:3 holds the value, see the test.", key,
-                            "disputed", "src/app.txt:3")["draft"]
-        result, _ = self.answer(["external", "approve-group", *self.scope], "no")
-        self.assertEqual((result["approved"], result["rejected"], result["left_pending"]),
-                         ([], [], [edited["draft_id"]]))
-        result, _ = self.answer(["external", "approve-group", *self.scope], "reject")
-        self.assertEqual((result["approved"], result["rejected"]), ([], [edited["draft_id"]]))
-        self.assertEqual([item["state"] for item in self.pending()], ["approved"])
-
-
-class ChatApprovalTests(BabysitCase):
-    """The user approves each reply in the chat (ADR 0083 and 0085): one
-    multiple choice with an option for each reply, and the replies left
-    out are rejected. The answer reaches Haydn through the host's hook,
-    as in the `hooks` suite."""
-
-    def setUp(self):
-        super().setUp()
-        self.session = "session-" + uuid.uuid4().hex[:8]
-        self.repo = str(self.fixture.repo.resolve())
-        self.calls = 0
-        self.hook("session-start", self.payload("SessionStart", source="startup"), ("--answers",))
-        self.forge(threads=[self.thread()])
-        [item] = self.next_in_run()["blockers"][0]["threads"]
-        key = self.key = item["thread"]
-        self.drafts = [
-            self.draft(f"Fixed in {self.head[:10]}.", key, "fixed", self.head[:10])["draft"],
-            self.draft("Not a bug: src/app.txt:3 holds the value.", key, "disputed", "src/app.txt:3")["draft"],
-            self.draft("Not a bug: src/app.txt:4 is the same value.", key, "disputed", "src/app.txt:4")["draft"],
-        ]
-
-    def payload(self, name, **fields):
-        self.calls += 1
-        return {"session_id": self.session, "cwd": self.repo, "hook_event_name": name,
-                "tool_use_id": f"call-{self.calls}", **fields}
-
-    def hook(self, event, payload, extra=()):
-        result = self.fixture.cli("hook", event, "--store", self.fixture.store, *extra,
-                                  payload=json.dumps(payload), env=self.env)
-        return json.loads(result.stdout) if result.stdout.strip() else None
-
-    def group(self, check=False):
-        return self.cli("external", "approve-group", *self.scope, check=check)
-
-    def asked(self, result):
-        """What the refused command told the agent to ask: each request's id,
-        its option and the text it authorizes."""
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        found = re.findall(r"Request (ap-[0-9a-f]{8}), option `([^`]*)`\n  What it authorizes: (.*)",
-                           result.stderr)
-        self.assertTrue(found, result.stderr)
-        return found
-
-    def question(self, asked):
-        """The one question the agent puts: every id and every text, verbatim."""
-        return "Which replies may I post? " + " ".join(f"{id}: {text}" for id, _, text in asked)
-
-    def user_answers(self, question, answer):
-        reply = self.hook("post-tool-use", self.payload(
-            "PostToolUse", tool_name="AskUserQuestion",
-            tool_input={"questions": [{"question": question, "multiSelect": True}]},
-            tool_response={"questions": [{"question": question}], "answers": {question: answer}}),
-            ("--answers",))
-        return reply["hookSpecificOutput"]["additionalContext"] if reply else ""
-
-    def states(self):
-        with sqlite3.connect(self.fixture.store) as database:
-            return [row[0] for row in database.execute(
-                "SELECT state FROM chat_approvals ORDER BY requested_ms, id")]
-
-    def test_the_user_approves_some_replies_and_rejects_the_others(self):
-        asked = self.asked(self.group())
-        self.assertEqual(len(asked), 3)
-        # One request for each reply, each option labelled by its thread, each text in full.
-        for (id, option, text), body in zip(asked, ("Fixed in", "src/app.txt:3", "src/app.txt:4")):
-            self.assertEqual(option, f"Approve {id} for {self.key}")
-            self.assertIn(body, text)
-        self.assertEqual(len({id for id, _, _ in asked}), 3)
-        # Nothing is approved or rejected until the user answers.
-        self.assertEqual([item["state"] for item in self.pending()], ["drafted"] * 3)
-        self.assertEqual(self.asked(self.group()), asked, "the same requests, not new ones")
-        # The user selects the first and the third reply.
-        said = self.user_answers(self.question(asked), f"{asked[0][1]}, {asked[2][1]}")
-        self.assertEqual(said.count("recorded the user's approval"), 2, said)
-        self.assertEqual(said.count("recorded the user's refusal"), 1, said)
-        self.assertEqual(sorted(self.states()), ["approved", "approved", "refused"])
-        result = json.loads(self.group(check=True).stdout)
-        first, second, third = (draft["draft_id"] for draft in self.drafts)
-        self.assertEqual(result["approved"], [first, third], result)
-        self.assertEqual(result["rejected"], [second], result)
-        self.assertEqual(result["left_pending"], [], result)
-        self.assertEqual(sorted(self.states()), ["closed", "used", "used"])
-        # Only the selected replies can be posted.
-        self.assertEqual(sorted(item["draft_id"] for item in self.pending()), sorted([first, third]))
-        self.assertTrue(all(item["state"] == "approved" for item in self.pending()))
-        post = lambda draft, body: json.loads(self.cli(
-            "external", "record-published", *self.scope, "--draft", draft["draft_id"],
-            "--request-id", str(uuid.uuid4()), "--body-file", self.body(body),
-            "--url", "https://example.test/owner/repo/pull/12#comment-1").stdout)
-        refused = post(self.drafts[1], "Not a bug: src/app.txt:3 holds the value.")
-        self.assertEqual(refused["disposition"], "conflict", refused)
-        self.assertIn("rejected the draft", refused["reason"])
-        posted = post(self.drafts[0], f"Fixed in {self.head[:10]}.")
+        # One command approves every reply drafted so far; nothing is asked, no terminal is needed.
+        done = subprocess.run(
+            [BINARY, "external", "approve-group", *self.scope], cwd=self.fixture.repo,
+            stdin=subprocess.DEVNULL, text=True, capture_output=True, env={**os.environ, **self.env})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotRegex(done.stderr + done.stdout, r"ap-[0-9a-f]{8}|Request ")
+        result = json.loads(done.stdout)
+        self.assertEqual(result["approved"], [first["draft_id"], second["draft_id"]], result)
+        self.assertEqual((result["rejected"], result["left_pending"]), ([], []), result)
+        self.assertEqual([item["state"] for item in self.pending()], ["approved", "approved"])
+        # The body that goes out is the approved one, to the character.
+        wrong = record(first, "Fixed in x.")
+        self.assertEqual(wrong["disposition"], "rejected", wrong)
+        posted = record(first, f"Fixed in {self.head[:10]}.")
         self.assertEqual(posted["disposition"], "external_published", posted)
-        # The rejected reply is edited and drafted again: a new request, for that text alone.
-        edited = self.draft("Not a bug: src/app.txt:3 holds the value, see the test.", self.key,
-                            "disputed", "src/app.txt:3")["draft"]
-        [(id, option, text)] = self.asked(self.group())
-        self.assertIn("see the test", text)
-        self.assertNotIn(id, [known for known, _, _ in asked])
-        self.user_answers(self.question([(id, option, text)]), option)
-        result = json.loads(self.group(check=True).stdout)
-        self.assertEqual((result["approved"], result["rejected"]), ([edited["draft_id"]], []), result)
-
-    def test_selecting_nothing_rejects_every_reply(self):
-        asked = self.asked(self.group())
-        said = self.user_answers(self.question(asked), "Reject all")
-        self.assertEqual(said.count("recorded the user's refusal"), 3, said)
-        result = json.loads(self.group(check=True).stdout)
-        self.assertEqual((result["approved"], result["left_pending"]), ([], []), result)
-        self.assertEqual(result["rejected"], [draft["draft_id"] for draft in self.drafts], result)
-        self.assertEqual(self.pending(), [])
-
-    def test_an_answer_that_is_not_an_offered_option_decides_nothing(self):
-        asked = self.asked(self.group())
-        for answer in ("ship them all", f"{asked[0][1]}, ship the rest", f"Reject all, {asked[1][1]}"):
-            self.user_answers(self.question(asked), answer)
-            self.assertEqual(self.states(), ["pending"] * 3, answer)
-        # A question that leaves a text out does not decide that reply either.
-        short = "Which replies may I post? " + " ".join(f"{id}: {text}" for id, _, text in asked[:2])
-        self.user_answers(short + " " + asked[2][0], f"{asked[0][1]}")
-        self.assertEqual(sorted(self.states()), ["approved", "pending", "refused"])
-        self.assertEqual(self.asked(self.group())[0][0], asked[2][0])
-        self.assertEqual([item["state"] for item in self.pending()], ["drafted"] * 3)
-
-    def test_a_reply_edited_after_it_was_asked_needs_its_own_approval(self):
-        asked = self.asked(self.group())
-        self.user_answers(self.question(asked), ", ".join(option for _, option, _ in asked))
-        # A fourth reply appears before the command runs again: it is asked alone.
-        extra = self.draft("Not a bug: src/app.txt:5 is the same value.", self.key,
+        # A reply drafted after is approved by the next run of the command.
+        extra = self.draft("Not a bug: src/app.txt:5 is the same value.", key,
                            "disputed", "src/app.txt:5")["draft"]
-        [(id, _, text)] = self.asked(self.group())
-        self.assertIn("src/app.txt:5", text)
-        self.assertNotIn(id, [known for known, _, _ in asked])
-        self.assertEqual([item["state"] for item in self.pending()], ["drafted"] * 4)
-        self.assertIn(extra["draft_id"], [item["draft_id"] for item in self.pending()])
+        later = json.loads(self.cli("external", "approve-group", *self.scope).stdout)
+        self.assertEqual(later["approved"], [extra["draft_id"]], later)
 
 
 class FlakeAndRoundTests(BabysitCase):
