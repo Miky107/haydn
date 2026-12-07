@@ -420,6 +420,9 @@ pub enum Observation {
     /// not this attempt's execution: nothing it holds is Haydn's to remove,
     /// and the attempt can never be observed.
     Mismatched(String),
+    /// The runtime holds the execution created, its command not started: only a launch
+    /// still under way would start it, so once the launch is gone it never will.
+    Unstarted(String),
     /// The attempt recorded no execution and nothing can still launch one, and the
     /// runtime holds this execution for it. `then` is what observing it says: the
     /// attempt takes it as its own and goes on from there.

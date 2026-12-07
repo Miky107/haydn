@@ -525,7 +525,9 @@ struct Execution {
     /// Backend-assigned execution identifier. Older stores recorded it as `container_id`.
     #[serde(alias = "container_id")]
     execution_id: String,
-    snapshot: PathBuf,
+    /// The staged tree's directory; absent for a container adopted without one on record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot: Option<PathBuf>,
     deadline_exceeded: bool,
     /// The runner killed the process as hung, not as out of time (ADR 0092).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

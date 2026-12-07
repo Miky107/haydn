@@ -198,7 +198,7 @@ pub(super) fn launch(
         };
         let execution = Execution {
             execution_id,
-            snapshot: snapshot.path().to_owned(),
+            snapshot: Some(snapshot.path().to_owned()),
             deadline_exceeded: false,
             hung: false,
             supervisor_pid: None,
@@ -219,7 +219,7 @@ pub(super) fn launch(
                 run_id,
                 attempt_id,
                 &execution.execution_id,
-                &execution.snapshot,
+                execution.snapshot.as_deref(),
             );
             return Err(error);
         }
@@ -240,7 +240,7 @@ pub(super) fn launch(
                     run_id,
                     attempt_id,
                     &execution.execution_id,
-                    &execution.snapshot,
+                    execution.snapshot.as_deref(),
                 );
             }
             error
@@ -344,7 +344,7 @@ pub fn supervise(
             run_id,
             attempt_id,
             &execution.execution_id,
-            &execution.snapshot,
+            execution.snapshot.as_deref(),
         );
         return Ok(());
     }
@@ -533,7 +533,7 @@ fn record_execution(
         run_id,
         attempt_id,
         Some(&execution.execution_id),
-        Some(&execution.snapshot),
+        execution.snapshot.as_deref(),
     )?;
     record_run(tx.as_ref(), clock, &mut run, event)?;
     tx.commit()?;
@@ -654,6 +654,13 @@ pub(super) fn observe_execution(
             {
                 Some(LaunchError::Preparation(reason.clone()))
             }
+            // Created and never started, and its launch is gone: nothing will start it.
+            Observation::Unstarted(reason) if same_execution && gone.is_some() => {
+                Some(LaunchError::Preparation(format!(
+                    "{reason}; the launch ended before starting the container ({})",
+                    gone.unwrap_or_default()
+                )))
+            }
             _ => None,
         }) {
             let (state, outcome, error) = match error {
@@ -737,6 +744,10 @@ pub(super) fn observe_execution(
                 Observation::Pending(reason)
                 | Observation::NeverStarted(reason)
                 | Observation::Mismatched(reason) => reason,
+                Observation::Unstarted(reason) => format!(
+                    "{reason}; its launch may still start it, and is settled once the run's \
+                     lease expires or the attempt is cancelled"
+                ),
                 Observation::Exited { .. } | Observation::Adopted { .. } => {
                     "attempt changed during observation".to_owned()
                 }
@@ -761,7 +772,7 @@ pub(super) fn observe_execution(
             run_id,
             attempt_id,
             &execution.execution_id,
-            &execution.snapshot,
+            execution.snapshot.as_deref(),
         );
     }
     if unrecorded && let Some(executor) = executor {

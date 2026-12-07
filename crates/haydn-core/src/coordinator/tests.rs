@@ -575,6 +575,8 @@ struct Backend {
     running: Cell<bool>,
     /// Observation reports a container that never ran its command, with the runtime's reason.
     never_started: RefCell<Option<String>>,
+    /// Observation reports a container created and not started.
+    created: Cell<bool>,
     /// The container the runtime holds for an attempt that recorded none, and whether it started.
     held: RefCell<Option<(String, bool)>>,
     calls: RefCell<Vec<String>>,
@@ -671,6 +673,9 @@ impl ExecutionBackend for Backend {
         }
         if let Some(reason) = self.never_started.borrow().clone() {
             return Ok(Observation::NeverStarted(reason));
+        }
+        if self.created.get() {
+            return Ok(Observation::Unstarted("Docker status: created".into()));
         }
         if let Some((exit_code, stdout)) = self.exit.borrow().clone() {
             let output = |bytes: Vec<u8>| Output {
@@ -2700,6 +2705,120 @@ fn cancelling_an_attempt_with_no_recorded_container_settles_it() {
         "{}",
         shown(&next)
     );
+}
+
+#[test]
+fn a_created_container_whose_supervisor_died_before_starting_it_settles_as_never_started() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    // The launch recorded the container and handed it to a supervisor that never started it.
+    world.launch(&run, &attempt, Some(world.executor()));
+    world.backend.created.set(true);
+
+    let waiting = reconciled(&world, &run, &attempt, "waiting");
+    let reason = shown(&waiting);
+    assert!(
+        matches!(waiting.disposition, Disposition::Pending { .. }),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("lease") && reason.contains("cancelled"),
+        "{reason}"
+    );
+    assert_eq!(
+        world.state(&run).attempts[0].disposition,
+        AttemptState::Running
+    );
+
+    world.set_clock(LEASE_EXPIRED);
+    let settled = reconciled(&world, &run, &attempt, "settled");
+    assert!(
+        matches!(settled.disposition, Disposition::Observed { .. }),
+        "{}",
+        shown(&settled)
+    );
+    let receipt = world.receipt(&run);
+    assert_eq!(receipt.outcome, Outcome::LaunchUnavailable);
+    let super::receipt::Evidence::Launch { detail, .. } = receipt.evidence else {
+        panic!("a launch receipt is expected");
+    };
+    assert!(
+        detail.contains("created") && detail.contains("lease"),
+        "{detail}"
+    );
+    assert!(
+        world
+            .backend
+            .calls
+            .borrow()
+            .contains(&"remove execution-1".to_owned())
+    );
+    assert_eq!(open_cleanups(&world, &run), 0);
+    let next = world.reserve(&run, "again", "unit");
+    assert!(
+        matches!(next.disposition, Disposition::Reserved(_)),
+        "{}",
+        shown(&next)
+    );
+}
+
+#[test]
+fn a_cancelled_attempt_whose_container_was_never_started_settles_at_reconcile() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    world.launch(&run, &attempt, Some(world.executor()));
+    world.backend.created.set(true);
+
+    // The lease is current: the cancellation is what says nothing will start it.
+    cancel(&world, &run, &attempt, "cancel");
+    let settled = reconciled(&world, &run, &attempt, "settled");
+    assert!(
+        matches!(settled.disposition, Disposition::Observed { .. }),
+        "{}",
+        shown(&settled)
+    );
+    assert_eq!(world.receipt(&run).outcome, Outcome::LaunchUnavailable);
+    assert!(
+        world
+            .backend
+            .calls
+            .borrow()
+            .contains(&"remove execution-1".to_owned())
+    );
+}
+
+#[test]
+fn a_container_adopted_without_a_recorded_snapshot_records_no_snapshot() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    world.launch(&run, &attempt, Some(world.executor()));
+    lose_the_launch(&world, &run);
+    // An attempt launched before obligations learned snapshots.
+    for obligation in &mut world.store.0.borrow_mut().obligations {
+        obligation.snapshot = None;
+    }
+    *world.backend.held.borrow_mut() = Some(("execution-9".into(), true));
+    world.backend.running.set(true);
+    world.set_clock(LEASE_EXPIRED);
+
+    reconciled(&world, &run, &attempt, "adopted");
+    let adopted = serde_json::to_value(&world.state(&run).attempts[0].execution).unwrap();
+    assert_eq!(adopted["execution_id"], "execution-9");
+    assert!(
+        adopted.get("snapshot").is_none(),
+        "an unknown snapshot is absent, not an empty path: {adopted}"
+    );
+
+    world.backend.running.set(false);
+    reconciled(&world, &run, &attempt, "observed");
+    assert!(
+        world.stager.discarded.borrow().is_empty(),
+        "no unknown directory is discarded"
+    );
+    let records = world.store.read().unwrap();
+    let cleanups = records.cleanups(&run).unwrap();
+    assert_eq!(cleanups.len(), 1);
+    assert_eq!(cleanups[0].snapshot, None);
 }
 
 /// A continuation's report as JSON.

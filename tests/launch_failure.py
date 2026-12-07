@@ -13,6 +13,7 @@ running", and the run was abandoned. A fake container client reproduces both ans
 
 import json
 import os
+import signal
 from pathlib import Path
 import socket
 import stat
@@ -54,7 +55,7 @@ case "$3 $4" in
   for a in "$@"; do case "$a" in org.haydn.attempt=*) echo "${a#org.haydn.attempt=}" > "$d/attempt"; real=1;; esac; done
   [ -n "$real" ] && [ -f "$d/hang_create" ] && { touch "$d/hanging"; sleep 60; }
   echo %(id)s ;;
-"container start") [ -f "$d/start.err" ] && { cat "$d/start.err" >&2; exit 1; }; exit 0 ;;
+"container start") [ -f "$d/hang.start" ] && { touch "$d/hanging"; sleep 60; }; [ -f "$d/start.err" ] && { cat "$d/start.err" >&2; exit 1; }; exit 0 ;;
 "container wait") sleep 4 ;;
 "container inspect")
   [ -f "$d/gone" ] && { echo "Error response from daemon: No such container: x" >&2; exit 1; }
@@ -263,6 +264,37 @@ class LaunchFailure(unittest.TestCase):
         found = self.attempt(attempt)
         self.assertEqual(found["receipt"]["outcome"], "launch_unavailable", found)
         self.assertIn("cancelled", json.dumps(found["receipt"]))
+        self.assert_a_new_check_can_launch(attempt)
+
+    def test_a_created_container_whose_supervisor_died_before_starting_it_settles(self):
+        """PROD sibling: the container was recorded `created` and its supervisor never started it."""
+        self.engine_says(
+            '{"Status":"created","ExitCode":0,"StartedAt":"0001-01-01T00:00:00Z","Error":""}',
+            hang_start="")
+        attempt = self.reserve()
+        self.fixture.approve(self.run_id, attempt, self.runner)
+        launch = request("launch", run_id=self.run_id, attempt_id=attempt)
+        with self.fixture.launch_client(launch, self.runner):
+            deadline = time.monotonic() + 15
+            while not (self.engine / "hanging").exists():
+                self.assertLess(time.monotonic(), deadline, "the supervisor never reached the start")
+                time.sleep(0.05)
+            # Killed while it waits on the runtime's start, before the command ran.
+            os.kill(self.attempt(attempt)["execution"]["supervisor_pid"], signal.SIGKILL)
+        # Within the run's lease the supervisor may still start it: continue waits and says so.
+        waiting = self.proceed()
+        self.assertEqual(waiting["stop"]["reason"], "repeated", waiting)
+        reason = waiting["transitions"][-1]["response"]["reason"]
+        self.assertIn("lease", reason, waiting)
+        self.assertIn("cancelled", reason, waiting)
+        self.assertEqual(self.attempt(attempt)["disposition"], "running")
+        # Once the launch is gone, the attempt settles as an environment outcome and is removed.
+        self.proceed(self.after_the_lease())
+        found = self.attempt(attempt)
+        self.assertEqual(found["disposition"], "finished", found)
+        self.assertEqual(found["receipt"]["outcome"], "launch_unavailable", found)
+        self.assertIn("before starting the container", json.dumps(found["receipt"]))
+        self.assertIn(CONTAINER, (self.engine / "removed").read_text())
         self.assert_a_new_check_can_launch(attempt)
 
 

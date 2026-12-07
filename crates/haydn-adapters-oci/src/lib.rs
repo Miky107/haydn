@@ -603,6 +603,12 @@ impl ExecutionBackend for OciBackend {
         if let Some(reason) = container.state.never_started() {
             return Ok(Observation::NeverStarted(reason));
         }
+        if container.state.status == "created" {
+            return Ok(Observation::Unstarted(format!(
+                "Docker status: {}",
+                container.state.status
+            )));
+        }
         if container.state.status != "exited" || container.state.never_ran() {
             return Ok(Observation::Pending(format!(
                 "Docker status: {}",
@@ -1331,7 +1337,8 @@ mod tests {
         engine.inspect(
             r#"{"Status":"created","ExitCode":0,"StartedAt":"0001-01-01T00:00:00Z","Error":""}"#,
         );
-        assert!(matches!(engine.observe(), Observation::Pending(_)));
+        // Created and not started: pending while its launch can start it, unstarted for the core.
+        assert!(matches!(engine.observe(), Observation::Unstarted(_)));
         engine.inspect(
             r#"{"Status":"running","ExitCode":0,"StartedAt":"2026-12-05T10:00:00Z","Error":""}"#,
         );

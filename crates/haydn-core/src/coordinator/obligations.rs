@@ -58,7 +58,7 @@ pub(super) fn discharge(
     run_id: &str,
     attempt_id: &str,
     execution_id: &str,
-    snapshot: &Path,
+    snapshot: Option<&Path>,
 ) {
     if executor.backend.remove(execution_id).is_err() {
         return;
@@ -93,32 +93,32 @@ pub(super) fn discharge_unrecorded(
         .read()
         .and_then(|records| snapshot_of(records.as_ref(), run_id, attempt_id))
         .unwrap_or_default();
-    discard(executor, &snapshot);
+    discard(executor, snapshot.as_deref());
     record_discharge(
         store,
         clock,
         run_id,
         attempt_id,
         "",
-        &snapshot,
+        snapshot.as_deref(),
         CleanupDisposition::Absent,
     );
 }
 
-/// The snapshot directory the obligation learned; a stager is never asked to discard an unknown one.
+/// The snapshot directory the obligation learned, if it did; a stager is never asked to
+/// discard an unknown one.
 pub(super) fn snapshot_of(
     records: &dyn Records,
     run_id: &str,
     attempt_id: &str,
-) -> Result<std::path::PathBuf> {
+) -> Result<Option<std::path::PathBuf>> {
     Ok(find(records, run_id, attempt_id)?
         .and_then(|obligation| obligation.snapshot)
-        .map(std::path::PathBuf::from)
-        .unwrap_or_default())
+        .map(std::path::PathBuf::from))
 }
 
-fn discard(executor: Executor<'_>, snapshot: &Path) {
-    if !snapshot.as_os_str().is_empty() {
+fn discard(executor: Executor<'_>, snapshot: Option<&Path>) {
+    if let Some(snapshot) = snapshot {
         executor.stager.discard(snapshot);
     }
 }
@@ -129,7 +129,7 @@ fn record_discharge(
     run_id: &str,
     attempt_id: &str,
     resource: &str,
-    snapshot: &Path,
+    snapshot: Option<&Path>,
     disposition: CleanupDisposition,
 ) {
     let record = || -> Result<()> {
@@ -149,8 +149,7 @@ fn record_discharge(
             policy: CleanupPolicy::RemoveOwned,
             disposition,
             preserved: Vec::new(),
-            snapshot: (!snapshot.as_os_str().is_empty())
-                .then(|| snapshot.to_string_lossy().into_owned()),
+            snapshot: snapshot.map(|snapshot| snapshot.to_string_lossy().into_owned()),
             settled_ms: clock.now_ms(),
         })?;
         tx.commit()

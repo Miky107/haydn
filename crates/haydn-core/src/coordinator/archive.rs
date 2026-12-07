@@ -87,7 +87,8 @@ pub fn archive_run(
                 .map(|execution| execution.execution_id.clone())
                 .or_else(|| obligation.and_then(|open| open.resource.clone())),
             snapshot: execution
-                .map(|execution| execution.snapshot.to_string_lossy().into_owned())
+                .and_then(|execution| execution.snapshot.as_ref())
+                .map(|snapshot| snapshot.to_string_lossy().into_owned())
                 .or_else(|| obligation.and_then(|open| open.snapshot.clone())),
         });
     }
