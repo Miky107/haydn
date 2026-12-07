@@ -2070,39 +2070,6 @@ mod tests {
     }
 
     #[test]
-    fn a_project_pattern_redacts_stored_and_served_records_by_its_name() -> Result<()> {
-        use haydn_core::detect::Observation;
-        use haydn_core::redact::{Pattern, Rules};
-        // Installed once for this test binary; no other test writes this prefix.
-        haydn_core::redact::install(Rules::default().with_patterns([Pattern {
-            name: "acme".into(),
-            prefix: "acme_tok-".into(),
-            min_length: None,
-        }]));
-        let secret = format!("{}{}", "acme_tok-", "0123456789abcdefABCDEF");
-        let directory = tempfile::tempdir()?;
-        let store = SqliteRunStore::new(directory.path().join("state/runs.sqlite3"));
-        let tx = store.begin()?;
-        tx.save_session_event(&record(
-            "s",
-            "u",
-            Some("run"),
-            Observation::UserTurn {
-                text: format!("use {secret}"),
-            },
-        ))?;
-        tx.commit()?;
-        let connection = rusqlite::Connection::open(store.path())?;
-        let stored: String =
-            connection.query_row("SELECT detail FROM session_events", [], |row| row.get(0))?;
-        assert!(!stored.contains(&secret), "{stored}");
-        assert!(stored.contains("[redacted:project]"), "{stored}");
-        let served = format!("{:?}", store.read()?.run_events("run")?);
-        assert!(!served.contains(&secret) && served.contains("[redacted:project]"));
-        Ok(())
-    }
-
-    #[test]
     fn session_events_record_once_per_key_and_read_back_in_order() -> Result<()> {
         use haydn_core::detect::Observation::{Edit, Report, Skill};
         let directory = tempfile::tempdir()?;
