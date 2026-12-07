@@ -832,6 +832,13 @@ pub(super) fn waive(
             "{verifier} owes no debt {debt:?} on the latest candidate; list the debts with `haydn check {verifier}`"
         )));
     };
+    run.weakenings.extend(crate::weakening::weakenings(
+        &[crate::weakening::Change::Waiver(format!(
+            "{verifier} debt {}",
+            owed.id
+        ))],
+        &reason,
+    ));
     run.report_waivers
         .retain(|waiver| !(waiver.verifier == verifier && waiver.debt == owed.id));
     run.report_waivers.push(Waiver {

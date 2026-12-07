@@ -369,6 +369,10 @@ pub(super) fn settle(
             if !text(&reason, 500) {
                 return Ok(reject("a reason takes 1 to 500 characters"));
             }
+            run.weakenings.extend(crate::weakening::weakenings(
+                &[crate::weakening::Change::DroppedCriterion(id.to_owned())],
+                &reason,
+            ));
             criterion.dropped = Some(reason);
             "criterion_dropped"
         }

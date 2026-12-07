@@ -26,6 +26,11 @@ pub struct SelfAudit {
     /// What was left out, and why.
     #[serde(default)]
     pub skipped: Vec<String>,
+    /// Changes that weakened how the work is judged, each with its reason
+    /// (ADR 0106). Haydn fills it from the run; a run with any is verified
+    /// with them, never plainly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weakened: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -58,9 +63,11 @@ pub fn check(
     audit: SelfAudit,
     receipts: &BTreeMap<String, Receipt>,
     open_criteria: &[String],
+    weakened: &[String],
 ) -> SelfAudit {
     let mut checked = SelfAudit {
         verified: Vec::new(),
+        weakened: weakened.to_vec(),
         ..audit
     };
     for item in audit.verified {
@@ -129,15 +136,28 @@ mod tests {
     }
 
     #[test]
+    fn a_weakened_run_names_each_weakening_beside_its_verified_claims() {
+        let weakened = ["removed criterion `c`: why".to_owned()];
+        let checked = check(
+            audit(&[("tests pass", "ok")], &[]),
+            &receipts(),
+            &[],
+            &weakened,
+        );
+        assert_eq!(checked.verified.len(), 1);
+        assert_eq!(checked.weakened, weakened);
+    }
+
+    #[test]
     fn a_claim_with_a_passing_receipt_stays_verified() {
-        let checked = check(audit(&[("tests pass", "ok")], &[]), &receipts(), &[]);
+        let checked = check(audit(&[("tests pass", "ok")], &[]), &receipts(), &[], &[]);
         assert_eq!(checked.verified.len(), 1);
         assert!(checked.unverified.is_empty());
     }
 
     #[test]
     fn a_claim_without_a_receipt_of_the_run_moves_to_unverified_and_is_marked() {
-        let checked = check(audit(&[("it works", "ghost")], &[]), &receipts(), &[]);
+        let checked = check(audit(&[("it works", "ghost")], &[]), &receipts(), &[], &[]);
         assert!(checked.verified.is_empty());
         assert_eq!(checked.unverified[0].claim, "it works");
         assert!(
@@ -151,7 +171,7 @@ mod tests {
 
     #[test]
     fn a_claim_whose_receipt_failed_moves_too() {
-        let checked = check(audit(&[("it works", "bad")], &[]), &receipts(), &[]);
+        let checked = check(audit(&[("it works", "bad")], &[]), &receipts(), &[], &[]);
         assert!(checked.verified.is_empty());
         assert!(
             checked.unverified[0]
@@ -165,7 +185,7 @@ mod tests {
     #[test]
     fn an_open_criterion_nobody_listed_is_added_but_a_listed_one_is_not() {
         let open = ["c1".to_owned(), "c2".to_owned()];
-        let checked = check(audit(&[], &["c1 needs a browser"]), &receipts(), &open);
+        let checked = check(audit(&[], &["c1 needs a browser"]), &receipts(), &open, &[]);
         assert_eq!(checked.unverified.len(), 2);
         assert_eq!(checked.unverified[0].marked, None);
         assert!(

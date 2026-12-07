@@ -406,6 +406,10 @@ struct Run {
     /// Confirmations that also cover later attempts (ADR 0056).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     standing_approvals: Vec<StandingApproval>,
+    /// Changes that applied and weaken how the work is judged, each with its
+    /// reason (ADR 0106); status, delivery and the report name them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    weakenings: Vec<crate::weakening::Weakening>,
     /// Acceptance criteria delivery waits for (ADR 0058).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     criteria: Vec<Criterion>,
@@ -1490,6 +1494,7 @@ fn submit(
                 babysit: babysit::Babysit::default(),
                 publication: None,
                 standing_approvals: Vec::new(),
+                weakenings: Vec::new(),
                 criteria: Vec::new(),
                 checkout: repo.checkout().ok().flatten(),
                 handoff: discovery.handoff,

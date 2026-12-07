@@ -2900,6 +2900,54 @@ fn a_pass_without_a_delivery_policy_ends_as_verified() {
 }
 
 #[test]
+fn a_task_revision_that_removes_a_criterion_is_named_wherever_the_run_is_verified() {
+    let world = World::new(Backend::default());
+    let run = world.opened(Vec::new(), Vec::new());
+    revise_task(&world, &run, "first", "export totals first");
+    super::revise_task(
+        world.context(),
+        &Confirm,
+        run.clone(),
+        world.revision(&run),
+        "second".into(),
+        "export totals first".into(),
+        Vec::new(),
+        "the column order was never asked for".into(),
+    )
+    .unwrap();
+    let reserved = world.reserve(&run, "reserve", "unit");
+    let Disposition::Reserved(AttemptDecision { attempt_id, .. }) = reserved.disposition else {
+        panic!("{}", shown(&reserved));
+    };
+    approve(
+        &world.store,
+        &world.clock,
+        &Confirm,
+        ApprovalTarget {
+            run_id: &run,
+            attempt_id: &attempt_id,
+            standing: None,
+        },
+        &world.backend,
+        None,
+    )
+    .unwrap();
+
+    let report = continued(&world, &run, 8, Some(world.executor()));
+
+    let said = "removed criterion `the export keeps its column order`: the column order was never asked for";
+    assert_eq!(report["next_action"]["action"], "verified");
+    assert_eq!(report["next_action"]["weakened"][0], said);
+    let status = status_of(&world, &run);
+    assert_eq!(status["weakened"][0]["kind"], "removed_criterion");
+    assert_eq!(
+        status["weakened"][0]["reason"],
+        "the column order was never asked for"
+    );
+    assert_eq!(status["next_action"]["weakened"][0], said);
+}
+
+#[test]
 fn continue_launches_and_reconciles_then_hands_back_for_delivery() {
     let world = World::with_policy(Backend::default(), &delivering_policy());
     let (run, attempt) = world.approved_attempt();

@@ -68,6 +68,14 @@ pub(super) struct DeliveryEvidence {
     /// What each accepted verifier reported beyond its exit status.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) case_detail: BTreeMap<String, CaseDetail>,
+    /// Changes that weakened how the work is judged, with their reasons
+    /// (ADR 0106): the candidate is delivered with them, not plainly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    weakened: Vec<crate::weakening::Weakening>,
+    /// The same, as one line a report can carry: `verified with 1 weakened
+    /// check: ...`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    weakened_summary: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -144,6 +152,8 @@ impl DeliveryEvidence {
             open_survivors: Vec::new(),
             warnings: Vec::new(),
             case_detail: BTreeMap::new(),
+            weakened: run.weakenings.clone(),
+            weakened_summary: crate::weakening::summary(&run.weakenings),
         }
     }
 

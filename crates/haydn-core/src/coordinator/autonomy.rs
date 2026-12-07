@@ -38,6 +38,16 @@ pub(super) fn describe(next: &NextAction) -> String {
             format!("`haydn {}`{who}", invocation.argv.join(" "))
         })
         .collect();
+    if let NextAction::Verified { weakened, .. } | NextAction::Delivered { weakened, .. } = next
+        && !weakened.is_empty()
+    {
+        let count = weakened.len();
+        return format!(
+            "{name} with {count} weakened check{}: {}",
+            if count == 1 { "" } else { "s" },
+            weakened.join("; ")
+        );
+    }
     if commands.is_empty() {
         name
     } else {
@@ -603,7 +613,16 @@ mod tests {
     fn a_next_step_names_its_command_and_who_runs_it() {
         let next = NextAction::Verified {
             subject: "t".to_owned(),
+            weakened: Vec::new(),
         };
         assert_eq!(describe(&next), "verified");
+        let weakened = NextAction::Verified {
+            subject: "t".to_owned(),
+            weakened: vec!["removed criterion `c`: why".to_owned()],
+        };
+        assert_eq!(
+            describe(&weakened),
+            "verified with 1 weakened check: removed criterion `c`: why"
+        );
     }
 }

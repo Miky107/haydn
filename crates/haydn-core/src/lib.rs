@@ -75,6 +75,7 @@ pub mod ticket;
 pub mod transfer;
 pub mod tree_archive;
 pub mod user_config;
+pub mod weakening;
 pub mod worktree;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

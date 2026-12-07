@@ -14,6 +14,7 @@ use crate::{
     coordinator::ports::{Clock, Operator, RunContext, Transaction},
     gates::{GateClass, GateMode},
     repository::{RepositoryPolicy, RepositoryProvider, policy_on_tree},
+    weakening,
 };
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -305,6 +306,36 @@ pub(super) fn apply_policy_change(
             attempt.scope_start_revoked = true;
         }
     }
+    let mut changes: Vec<weakening::Change> = Vec::new();
+    changes.extend(
+        change
+            .added_verifiers
+            .iter()
+            .cloned()
+            .map(weakening::Change::AddedVerifier),
+    );
+    changes.extend(
+        change
+            .removed_verifiers
+            .iter()
+            .cloned()
+            .map(weakening::Change::RemovedVerifier),
+    );
+    changes.extend(
+        change
+            .changed_verifiers
+            .iter()
+            .cloned()
+            .map(weakening::Change::ChangedVerifier),
+    );
+    for (verifier, property) in
+        super::properties::removed(&run.bindings, &change.discovery.verifications)
+    {
+        changes.push(weakening::Change::RemovedProperty { verifier, property });
+    }
+    changes.extend(weakening::gate_changes(&run.gates, &change.discovery.gates));
+    run.weakenings
+        .extend(weakening::weakenings(&changes, &reason));
     let discovery = change.discovery;
     let previous_policy_tree = std::mem::replace(&mut run.policy_tree, policy_tree);
     run.bindings = discovery.verifications;

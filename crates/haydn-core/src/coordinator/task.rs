@@ -14,6 +14,7 @@ use crate::{
     Result,
     coordinator::ports::{Clock, Ids, Operator, RunContext, Transaction},
     generated::sha256_hex,
+    weakening,
 };
 
 const MAX_CRITERIA: usize = 50;
@@ -398,6 +399,21 @@ pub(super) fn apply_task_revision(
     }
     let (held, reconciling) = affected(run);
     let previous = run.task_revisions.last();
+    // A criterion the revised task no longer states is no longer judged.
+    let mut changes: Vec<weakening::Change> = previous
+        .map(|task| task.criteria.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter(|earlier| !criteria.contains(earlier))
+        .map(|earlier| weakening::Change::RemovedCriterion(earlier.clone()))
+        .collect();
+    changes.extend(
+        criteria
+            .iter()
+            .filter(|now| !previous.is_some_and(|task| task.criteria.contains(now)))
+            .map(|now| weakening::Change::AddedCriterion(now.clone())),
+    );
+    let weakened = weakening::weakenings(&changes, &reason);
     let revision = TaskRevision {
         number: current(run) + 1,
         request_id: request_id.to_owned(),
@@ -416,6 +432,7 @@ pub(super) fn apply_task_revision(
         decision_id: None,
     };
     run.task_revisions.push(revision);
+    run.weakenings.extend(weakened);
     let decision = if held.is_empty() {
         None
     } else {

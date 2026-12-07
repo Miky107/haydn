@@ -30,5 +30,14 @@ pub fn self_audit(context: RunContext<'_>, run_id: &str, audit: SelfAudit) -> Re
             ))
         })
         .collect();
-    Ok(check(audit, &receipts, &super::criteria::open_ids(&run)))
+    let weakened: Vec<String> = crate::weakening::distinct(&run.weakenings)
+        .into_iter()
+        .map(crate::weakening::Weakening::describe)
+        .collect();
+    Ok(check(
+        audit,
+        &receipts,
+        &super::criteria::open_ids(&run),
+        &weakened,
+    ))
 }

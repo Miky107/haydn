@@ -457,6 +457,10 @@ pub(super) fn waive(
             "the table has no rule {rule:?}; list them with `haydn rules list`"
         )));
     }
+    run.weakenings.extend(crate::weakening::weakenings(
+        &[crate::weakening::Change::Waiver(format!("rule {rule}"))],
+        &reason,
+    ));
     run.rule_waivers.retain(|waiver| waiver.rule != rule);
     run.rule_waivers.push(RuleWaiver {
         rule: rule.to_owned(),

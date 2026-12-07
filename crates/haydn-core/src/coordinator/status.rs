@@ -65,6 +65,10 @@ pub struct StatusReport {
     /// Confirmations that still approve later attempts (ADR 0056).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     standing_approvals: Vec<super::standing::StandingSummary>,
+    /// Changes that applied and weaken how the work is judged, each with its
+    /// reason (ADR 0106). A run with any is never plainly verified.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    weakened: Vec<crate::weakening::Weakening>,
     /// Why the run was cancelled, when it was; it takes no more work.
     #[serde(skip_serializing_if = "Option::is_none")]
     cancelled: Option<super::hygiene::Cancelled>,
@@ -328,11 +332,20 @@ pub enum NextAction {
     },
     /// The latest check passed on `subject` and the run's policy declares
     /// no delivery, so there is nothing to record; report what passed.
-    Verified { subject: String },
+    Verified {
+        subject: String,
+        /// Each weakened check, with its reason: the run is verified with
+        /// them, not plainly (ADR 0106).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        weakened: Vec<String>,
+    },
     /// A local delivery is recorded for the latest candidate; no step remains.
     Delivered {
         subject: String,
         delivery_id: String,
+        /// Each weakened check, with its reason (ADR 0106).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        weakened: Vec<String>,
     },
     /// A run pause holds new work; `checkpoint continue` releases each hold,
     /// with the user's confirmation in the chat.
@@ -491,6 +504,7 @@ pub fn status(
         handoff: handoff_advice(records.as_ref(), &run, store)?,
         criteria: super::criteria::states(&run),
         standing_approvals: super::standing::summaries(&run),
+        weakened: run.weakenings.clone(),
         cancelled: run.cancelled.clone(),
         environment_changed: environment_change(&run),
         last_continuation: super::continuation::continuations(records.as_ref(), run_id)?.pop(),
@@ -780,6 +794,7 @@ pub(super) fn next_action(
         }
         Next::Verified => NextAction::Verified {
             subject: attempt.subject.clone(),
+            weakened: weakened_lines(run),
         },
         Next::Deliver => line.deliver(
             records,
@@ -795,8 +810,17 @@ pub(super) fn next_action(
                 .find(|delivery| delivery.subject() == attempt.subject)
                 .map(|delivery| delivery.id.clone())
                 .unwrap_or_default(),
+            weakened: weakened_lines(run),
         },
     })
+}
+
+/// Each distinct weakening of the run as one line with its reason.
+fn weakened_lines(run: &Run) -> Vec<String> {
+    crate::weakening::distinct(&run.weakenings)
+        .into_iter()
+        .map(crate::weakening::Weakening::describe)
+        .collect()
 }
 
 /// A request id derived from the run, its revision and the step, so a
