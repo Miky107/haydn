@@ -18,6 +18,9 @@ use crate::artifacts::{
 };
 use crate::transfer::Ownership;
 
+/// What the event of a run Haydn archived by itself starts with, before why.
+pub(super) const ARCHIVED: &str = "archived: ";
+
 /// The ports archival writes through.
 #[derive(Clone, Copy)]
 pub struct Archival<'a> {
@@ -48,6 +51,17 @@ struct Owned<'a> {
 }
 
 pub fn archive_run(ports: Archival<'_>, run_id: &str) -> Result<ArchiveReport> {
+    archive_run_because(ports, run_id, None)
+}
+
+/// [`archive_run`], recording why Haydn closed the run by itself: the reason
+/// is part of the event that archives it, which `runs list` and `runs search`
+/// read back.
+pub(super) fn archive_run_because(
+    ports: Archival<'_>,
+    run_id: &str,
+    reason: Option<&str>,
+) -> Result<ArchiveReport> {
     let records = ports.store.read()?;
     let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
     refuse_closed(records.as_ref(), run_id)?;
@@ -176,7 +190,11 @@ pub fn archive_run(ports: Archival<'_>, run_id: &str) -> Result<ArchiveReport> {
         tx.save_cleanup(cleanup)?;
     }
     let cleanups = tx.cleanups(run_id)?;
-    record_run(tx.as_ref(), ports.clock, &mut current, "archived")?;
+    let event = reason.map_or_else(
+        || "archived".to_owned(),
+        |reason| format!("{ARCHIVED}{reason}"),
+    );
+    record_run(tx.as_ref(), ports.clock, &mut current, &event)?;
     let archived_ms = ports.clock.now_ms();
     tx.save_archive(&ArchiveRecord {
         run_id: run_id.to_owned(),

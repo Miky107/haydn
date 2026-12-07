@@ -43,6 +43,9 @@ const SNAPSHOT_LIMIT: usize = 128 * 1024 * 1024;
 
 pub struct Repository {
     root: PathBuf,
+    /// The tree of a ref, read once for the merges asked of it while this
+    /// view lives: a ref that moves meanwhile is read as it was.
+    trees: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
     /// A project's repository takes its home into every tree it names. A
     /// catalog's cached clone is only read.
     project: bool,
@@ -58,6 +61,7 @@ impl Repository {
         Ok(Self {
             root: pathfs::canonicalize(root.trim_end_matches('\n'))?,
             project: true,
+            trees: std::cell::RefCell::default(),
         })
     }
 }
@@ -722,6 +726,78 @@ impl RepositoryView for Repository {
         .is_some())
     }
 
+    fn merges_to_nothing(&self, default: &str, branch: &str) -> Result<bool> {
+        let valid = |name: &str| {
+            !name.is_empty()
+                && name.len() <= 512
+                && !name.starts_with('-')
+                && !name.chars().any(char::is_control)
+        };
+        if !valid(default) || !valid(branch) {
+            return Err("not a commit name".into());
+        }
+        // The merge is computed in memory: its tree is the default branch's
+        // own when the branch adds nothing. Exit status 1 is a conflict.
+        let Some(merged) = git_unless(
+            &self.root,
+            &[
+                "merge-tree",
+                "--write-tree",
+                "--no-messages",
+                default,
+                branch,
+            ],
+            4096,
+            Some(1),
+        )?
+        else {
+            return Ok(false);
+        };
+        let merged = String::from_utf8(merged)?;
+        let known = self.trees.borrow().get(default).cloned();
+        let tree = match known {
+            Some(tree) => tree,
+            None => {
+                let tree = git(
+                    &self.root,
+                    &["rev-parse", "--verify", &format!("{default}^{{tree}}")],
+                    4096,
+                )?;
+                let tree = String::from_utf8(tree)?.trim().to_owned();
+                self.trees
+                    .borrow_mut()
+                    .insert(default.to_owned(), tree.clone());
+                tree
+            }
+        };
+        Ok(merged.lines().next() == Some(tree.as_str()))
+    }
+
+    fn merged_into(&self, default: &str) -> Result<std::collections::BTreeSet<String>> {
+        if default.is_empty()
+            || default.len() > 512
+            || default.starts_with('-')
+            || default.chars().any(char::is_control)
+        {
+            return Err("not a commit name".into());
+        }
+        let merged = git(
+            &self.root,
+            &[
+                "for-each-ref",
+                &format!("--merged={default}"),
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+            16 * 1024 * 1024,
+        )?;
+        Ok(String::from_utf8(merged)?
+            .lines()
+            .map(str::to_owned)
+            .collect())
+    }
+
     fn worktree_of(&self, branch: &str) -> Result<Option<PathBuf>> {
         let listing = git(&self.root, &["worktree", "list", "--porcelain"], 1 << 20)?;
         let wanted = format!("branch refs/heads/{branch}");
@@ -742,20 +818,24 @@ impl RepositoryView for Repository {
             &self.root,
             &[
                 "for-each-ref",
-                "--format=%(refname)",
+                "--format=%(refname) %(objectname)",
                 "refs/heads",
                 "refs/remotes",
             ],
             16 * 1024 * 1024,
         )?;
-        for name in String::from_utf8(refs)?.lines() {
+        for line in String::from_utf8(refs)?.lines() {
+            let (name, commit) = line.split_once(' ').unwrap_or((line, ""));
             if let Some(branch) = name.strip_prefix("refs/heads/") {
                 facts.branches.insert(branch.to_owned());
             } else if let Some(remote) = name.strip_prefix("refs/remotes/")
                 && !remote.ends_with("/HEAD")
             {
                 facts.remote_branches.insert(remote.to_owned());
+            } else {
+                continue;
             }
+            facts.tips.insert(name.to_owned(), commit.to_owned());
         }
         let listing = git(&self.root, &["worktree", "list", "--porcelain"], 1 << 20)?;
         let mut path: Option<PathBuf> = None;
@@ -1607,6 +1687,74 @@ mod tests {
             }
         }
         found
+    }
+
+    /// Write `text` to `name` and commit it.
+    fn commit_file(root: &Path, name: &str, text: &str) {
+        fs::write(root.join(name), text).unwrap();
+        sh(root, &["add", "."]);
+        sh(root, &["commit", "-q", "-m", name]);
+    }
+
+    #[test]
+    fn a_squash_or_rebase_merged_branch_merges_to_nothing_and_unmerged_work_does_not() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        sh(&root, &["init", "-q", "-b", "main"]);
+        commit_file(&root, "a.txt", "1\n2\n3\n");
+        // Two commits on `squashed` and on `rebased`, and one on `wip`.
+        for branch in ["squashed", "rebased", "wip"] {
+            sh(&root, &["switch", "-q", "-c", branch, "main"]);
+            commit_file(&root, &format!("{branch}.txt"), "x\n");
+            if branch != "wip" {
+                commit_file(&root, &format!("{branch}-more.txt"), "y\n");
+            }
+        }
+        sh(&root, &["switch", "-q", "main"]);
+        sh(&root, &["merge", "--squash", "squashed"]);
+        sh(&root, &["commit", "-q", "-m", "squash squashed"]);
+        sh(&root, &["cherry-pick", "rebased~1", "rebased"]);
+        commit_file(&root, "later.txt", "main moved on\n");
+        let view = Repository::open(&root).unwrap();
+        for branch in ["squashed", "rebased"] {
+            assert!(
+                !view.is_ancestor(branch, "main").unwrap(),
+                "{branch} is not an ancestor: its commits were rewritten"
+            );
+            assert!(
+                view.merges_to_nothing("main", branch).unwrap(),
+                "{branch} is already in main"
+            );
+        }
+        assert!(!view.merges_to_nothing("main", "wip").unwrap());
+        // The default branch rewrote what the branch changed: a merge conflicts.
+        sh(&root, &["switch", "-q", "-c", "clash", "main~1"]);
+        commit_file(&root, "a.txt", "1\nbranch\n3\n");
+        sh(&root, &["switch", "-q", "main"]);
+        commit_file(&root, "a.txt", "1\nmain\n3\n");
+        // A view keeps the tree of a ref it was asked about: main moved, so look again.
+        let view = Repository::open(&root).unwrap();
+        assert!(!view.merges_to_nothing("main", "clash").unwrap());
+        // A branch main already contains adds nothing.
+        assert!(view.merges_to_nothing("main", "main~1").unwrap());
+        // One question lists every branch main already holds, and the facts carry their tips.
+        let merged = view.merged_into("refs/heads/main").unwrap();
+        assert!(merged.contains("refs/heads/main"));
+        for unmerged in ["wip", "squashed", "rebased", "clash"] {
+            assert!(
+                !merged.contains(&format!("refs/heads/{unmerged}")),
+                "{unmerged}"
+            );
+        }
+        let tips = view.facts(false).unwrap().tips;
+        assert_eq!(tips["refs/heads/wip"], view.commit("wip").unwrap());
+        assert_eq!(tips.len(), 5, "{tips:?}");
+        // A name that is no commit is never contained.
+        assert!(
+            !view
+                .merges_to_nothing("main", "no-such-branch")
+                .unwrap_or(false)
+        );
     }
 
     #[test]

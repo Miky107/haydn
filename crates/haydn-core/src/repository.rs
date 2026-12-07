@@ -227,6 +227,20 @@ pub trait RepositoryView: SnapshotReader {
         Err("this repository cannot tell ancestry".into())
     }
 
+    /// Whether merging `branch` into `default` would add nothing: `default`
+    /// already holds every change of `branch`, as it does after a squash or
+    /// a rebase merge, though none of the branch's commits is among its
+    /// ancestors. A merge that conflicts adds something.
+    fn merges_to_nothing(&self, _default: &str, _branch: &str) -> Result<bool> {
+        Err("this repository cannot tell what a merge would add".into())
+    }
+
+    /// The branches, as full ref names, whose tips are ancestors of `default`
+    /// (a full ref name): the answer to `is_ancestor` for every branch at once.
+    fn merged_into(&self, _default: &str) -> Result<BTreeSet<String>> {
+        Err("this repository cannot list the branches it holds".into())
+    }
+
     /// The checkout of this repository that has `branch` checked out.
     fn worktree_of(&self, _branch: &str) -> Result<Option<PathBuf>> {
         Ok(None)

@@ -158,6 +158,7 @@ fn observer<'a>(
         transcript: &|| None,
         reads: false,
         egress: None,
+        archival: None,
     }
 }
 

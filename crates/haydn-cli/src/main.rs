@@ -6315,7 +6315,13 @@ fn run(cli: Cli) -> Result<()> {
             let records = run_store(store.clone())?;
             let context = run_context(&records)?;
             let here = std::env::current_dir()?;
-            if let Some(retired) = coordinator::retire_ended_runs(context, &here)? {
+            let artifacts = FsArtifactStore::beside(records.path())?;
+            let stager = TempDirStager::beside(records.path())?;
+            let shelf = coordinator::Shelf {
+                artifacts: &artifacts,
+                stager: &stager,
+            };
+            if let Some(retired) = coordinator::retire_ended_runs(context, Some(shelf), &here)? {
                 eprintln!("haydn: {retired}");
             }
             let run = coordinator::latest_run(context, &here, run)?;
@@ -8677,6 +8683,14 @@ fn hook(
         Box::new(project_policy),
     );
     let working_tree = |directory: &Path| git::snapshot_working_tree(directory).ok();
+    let (artifacts, stager) = (
+        FsArtifactStore::beside(records.path()),
+        TempDirStager::beside(records.path()),
+    );
+    let shelf = match (&artifacts, &stager) {
+        (Ok(artifacts), Ok(stager)) => Some(coordinator::Shelf { artifacts, stager }),
+        _ => None,
+    };
     let observer = coordinator::Observer {
         clock: clock()?,
         session: input.session_id.as_deref(),
@@ -8691,6 +8705,7 @@ fn hook(
         transcript: &|| read_transcript(input.transcript_path.as_deref()),
         reads,
         egress: Some(&edge),
+        archival: shelf,
     };
     let verdict = coordinator::hook(
         &records,
@@ -8782,6 +8797,7 @@ fn git_pre_push(store: Option<PathBuf>, arguments: &[String], input: &str) -> Re
         transcript: &|| None,
         reads: false,
         egress: Some(&edge),
+        archival: None,
     };
     let verdict = coordinator::gate_push(
         &records,

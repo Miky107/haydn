@@ -86,6 +86,26 @@ struct RunSummary {
     attempts: u32,
     /// The last recorded event; the store keeps no clock time.
     last_activity: Option<Activity>,
+    /// Why the run was closed, when it was: cancelled or archived.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    closed: Option<String>,
+}
+
+/// Why a run was closed: the reason of its cancellation, or of the event
+/// that archived it when Haydn did.
+fn closed_reason(records: &dyn Records, run: &Run, status: RunStatus) -> Result<Option<String>> {
+    if let Some(cancelled) = &run.cancelled {
+        return Ok(Some(cancelled.reason.clone()));
+    }
+    if status != RunStatus::Archived {
+        return Ok(None);
+    }
+    Ok(records
+        .events(&run.id)?
+        .iter()
+        .rev()
+        .find_map(|(_, event, _)| event.strip_prefix(super::archive::ARCHIVED))
+        .map(str::to_owned))
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -127,13 +147,12 @@ pub fn list_runs(store: &dyn RunStore, filter: &RunFilter) -> Result<RunList> {
         {
             continue;
         }
-        let last_activity = records
-            .events(&id)?
-            .pop()
-            .map(|(revision, event, _)| Activity {
-                revision: revision.to_string(),
-                event,
-            });
+        let mut events = records.events(&id)?;
+        let closed = closed_reason(records.as_ref(), &run, status)?;
+        let last_activity = events.pop().map(|(revision, event, _)| Activity {
+            revision: revision.to_string(),
+            event,
+        });
         runs.push(RunSummary {
             subject: run
                 .attempts
@@ -149,6 +168,7 @@ pub fn list_runs(store: &dyn RunStore, filter: &RunFilter) -> Result<RunList> {
             baseline: run.baseline,
             scope: run.scope,
             last_activity,
+            closed,
         });
     }
     Ok(RunList {
@@ -390,6 +410,11 @@ pub fn search_runs(
             }
             read += 1;
             let mut lines: Vec<String> = Vec::new();
+            let ownership = Ownership::from_records(&records.transfers(&id)?);
+            let status = RunStatus::of(&run, &ownership, records.archive(&id)?.is_some());
+            if let Some(reason) = closed_reason(records.as_ref(), &run, status)? {
+                lines.push(format!("closed: {reason}"));
+            }
             for revision in &run.task_revisions {
                 lines.push(format!("task: {}", revision.outcome_text()));
             }
@@ -452,9 +477,8 @@ pub fn search_runs(
                 truncated = true;
                 cut_ids.push(id.clone());
             }
-            let ownership = Ownership::from_records(&records.transfers(&id)?);
             runs.push(RunMatch {
-                status: RunStatus::of(&run, &ownership, records.archive(&id)?.is_some()),
+                status,
                 branch: run.checkout.as_ref().and_then(|bound| bound.branch.clone()),
                 repository: run.repository,
                 run_id: id,

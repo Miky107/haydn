@@ -7,6 +7,8 @@
 //! deleted, a new branch cut from the default branch, a run opened in a
 //! sibling worktree.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::coordinator::context::resolve;
 use crate::coordinator::{HookEvent, HookVerdict, Observer, follow, hook, retire_ended_runs};
@@ -18,6 +20,8 @@ use crate::worktree::Checkout;
 const MAIN: &str = "/main";
 const SIBLING: &str = "/sibling";
 
+mod sweep;
+
 /// Commits (child to parents), refs and checkouts (path to branch).
 #[derive(Default)]
 struct Graph {
@@ -26,6 +30,11 @@ struct Graph {
     checkouts: BTreeMap<PathBuf, String>,
     /// The common directory of a checkout of another repository; the others share `/common`.
     commons: BTreeMap<PathBuf, PathBuf>,
+    /// Paths that no longer exist on disk.
+    gone: BTreeSet<PathBuf>,
+    /// Commits whose changes the default branch holds without having their
+    /// commits, as after a squash merge.
+    squashed: BTreeSet<String>,
 }
 
 impl Graph {
@@ -95,8 +104,18 @@ impl Graph {
 struct Git(Rc<RefCell<Graph>>);
 
 impl RepositoryProvider for Git {
+    fn nearest_directory(&self, path: &Path) -> Option<PathBuf> {
+        let graph = self.0.borrow();
+        path.ancestors()
+            .find(|directory| !graph.gone.contains(*directory))
+            .map(Path::to_path_buf)
+    }
+
     fn open(&self, path: &Path) -> Result<Box<dyn RepositoryView>> {
         let graph = self.0.borrow();
+        if graph.gone.contains(path) {
+            return Err("no such directory".into());
+        }
         let root = graph.checkout_at(path).ok_or("not a repository")?.path;
         Ok(Box::new(View {
             graph: self.0.clone(),
@@ -157,6 +176,25 @@ impl RepositoryView for View {
         let (ancestor, descendant) = both.ok_or("no such commit")?;
         Ok(graph.reaches(&ancestor, &descendant))
     }
+    fn merged_into(&self, default: &str) -> Result<BTreeSet<String>> {
+        let graph = self.graph.borrow();
+        let tip = graph.resolve(default).ok_or("no such commit")?;
+        Ok(graph
+            .refs
+            .iter()
+            .filter(|(name, commit)| {
+                (name.starts_with("refs/heads/") || name.starts_with("refs/remotes/"))
+                    && graph.reaches(commit, &tip)
+            })
+            .map(|(name, _)| name.clone())
+            .collect())
+    }
+    fn merges_to_nothing(&self, default: &str, branch: &str) -> Result<bool> {
+        let graph = self.graph.borrow();
+        let both = graph.resolve(default).zip(graph.resolve(branch));
+        let (default, branch) = both.ok_or("no such commit")?;
+        Ok(graph.reaches(&branch, &default) || graph.squashed.contains(&branch))
+    }
     fn facts(&self, _: bool) -> Result<GitFacts> {
         let graph = self.graph.borrow();
         let mut facts = GitFacts::default();
@@ -168,6 +206,9 @@ impl RepositoryView for View {
             }
         }
         for (path, branch) in &graph.checkouts {
+            if graph.gone.contains(path) {
+                continue;
+            }
             facts.worktrees.insert(path.clone());
             facts.checked_out.insert(branch.clone());
         }
@@ -215,6 +256,11 @@ impl Ligare {
 
     /// Record that `run` opened in `path` on `branch` at `head`.
     fn bind(&self, run: &str, path: &str, branch: &str, head: &str) {
+        self.bind_in(run, path, branch, head, "/common");
+    }
+
+    /// `bind`, in the repository whose objects live in `common`.
+    fn bind_in(&self, run: &str, path: &str, branch: &str, head: &str, common: &str) {
         let tx = self.world.store.begin().unwrap();
         let mut state = load_run(tx.as_ref(), run).unwrap().unwrap();
         state.repository = PathBuf::from(path);
@@ -222,7 +268,7 @@ impl Ligare {
             path: PathBuf::from(path),
             branch: Some(branch.to_owned()),
             default_branch: Some("main".to_owned()),
-            common_dir: PathBuf::from("/common"),
+            common_dir: PathBuf::from(common),
             head: Some(head.to_owned()),
         });
         record_run(tx.as_ref(), &self.world.clock, &mut state, "test_bound").unwrap();
@@ -355,6 +401,7 @@ fn event_at(
         transcript: &|| None,
         reads: false,
         egress: None,
+        archival: None,
     };
     hook(
         &world.store,
@@ -431,7 +478,7 @@ fn a_fresh_run_whose_head_is_its_base_has_not_landed() {
     // head is the run's base, and both are on the default branch.
     assert_eq!(ligare.resolved(MAIN).unwrap(), ligare.a);
     assert_eq!(
-        retire_ended_runs(ligare.context(), Path::new(MAIN)).unwrap(),
+        retire_ended_runs(ligare.context(), None, Path::new(MAIN)).unwrap(),
         None
     );
     assert_eq!(ligare.cancelled(&ligare.a), None);
@@ -448,7 +495,7 @@ fn a_landed_run_is_retired_once_with_a_message_and_nothing_is_deleted() {
     }
     ligare.land(true);
     ligare.cut("task/b");
-    let said = retire_ended_runs(ligare.context(), Path::new(MAIN))
+    let said = retire_ended_runs(ligare.context(), None, Path::new(MAIN))
         .unwrap()
         .expect("a landed run is told once");
     assert!(
@@ -459,7 +506,7 @@ fn a_landed_run_is_retired_once_with_a_message_and_nothing_is_deleted() {
     assert!(said.contains("Nothing was deleted"), "{said}");
     assert!(!said.contains(&open), "{said}");
     assert_eq!(
-        retire_ended_runs(ligare.context(), Path::new(MAIN)).unwrap(),
+        retire_ended_runs(ligare.context(), None, Path::new(MAIN)).unwrap(),
         None,
         "said once"
     );
@@ -476,7 +523,7 @@ fn a_run_with_work_the_default_branch_lacks_is_not_retired() {
         graph.set("refs/heads/task/a", "c1");
     }
     assert_eq!(
-        retire_ended_runs(ligare.context(), Path::new(MAIN)).unwrap(),
+        retire_ended_runs(ligare.context(), None, Path::new(MAIN)).unwrap(),
         None
     );
     assert_eq!(ligare.resolved(MAIN).unwrap(), ligare.a);

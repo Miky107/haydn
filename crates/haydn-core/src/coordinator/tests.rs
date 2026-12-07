@@ -4085,6 +4085,7 @@ mod egress_gate {
             transcript: &|| None,
             reads: false,
             egress: Some(edge),
+            archival: None,
         };
         crate::coordinator::egress_gate(store, &Nowhere, &observer, Path::new("/r"), event).unwrap()
     }
@@ -4273,6 +4274,7 @@ mod stop_holds {
             transcript: &|| None,
             reads: false,
             egress: None,
+            archival: None,
         };
         let event = HookEvent::Stop {
             active: false,

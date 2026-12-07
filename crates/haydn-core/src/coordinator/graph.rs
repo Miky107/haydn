@@ -1146,6 +1146,33 @@ fn orphans(context: RunContext<'_>, run: &Run, seen: &Seen<'_>) -> Vec<Recovery>
     found
 }
 
+/// Whether an agent holds a lease on the run that is not orphaned: a fired
+/// node or an integration slot, live or still in its grace. Only a lease
+/// past its grace is nobody's.
+pub(super) fn leased(records: &dyn Records, run: &Run, now: u64) -> Result<bool> {
+    if run.locks.is_empty()
+        && !run
+            .graph
+            .iter()
+            .any(|node| matches!(node.progress, Progress::Fired { lease: Some(_), .. }))
+    {
+        return Ok(false);
+    }
+    let seen = Seen::gather(records, run)?;
+    let held = |subject: &str, lease: &crate::lease::Lease| {
+        !lease::reclaimable(&seen.activity.read(subject, lease, now))
+    };
+    Ok(run.graph.iter().any(|node| match &node.progress {
+        Progress::Fired {
+            lease: Some(lease), ..
+        } => held(&node_subject(&node.id), lease),
+        _ => false,
+    }) || run
+        .locks
+        .iter()
+        .any(|lock| held(&slot_subject(&lock.target), &lock.lease)))
+}
+
 fn describe(recovery: &Recovery) -> String {
     let last = recovery.last_event.as_ref().map_or_else(
         || "no event since the grant".to_owned(),

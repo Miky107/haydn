@@ -1345,7 +1345,7 @@ class BindingTests(LigareCase):
         started = self.hook("session-start", hook_event_name="SessionStart", source="startup")
         said = started["hookSpecificOutput"]["additionalContext"]
         self.assertIn("cancelled 1 run whose commits are already on main", said)
-        self.assertIn(self.a, said)
+        self.assertIn(self.a[:8], said)
         self.assertNotIn("Do not pick one yourself", said)
         status = self.status(self.a)
         self.assertEqual(status["status"], "cancelled")

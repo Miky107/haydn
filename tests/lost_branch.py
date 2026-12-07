@@ -6,6 +6,7 @@ itself, deletes nothing, and tells the agent once.
 """
 
 import json
+import sqlite3
 import subprocess
 import unittest
 
@@ -35,7 +36,7 @@ class LostBranch(ContinuityCase):
         self.assertNotIn("Do not pick one yourself", advice)
         self.assertIn("cancelled 2 runs whose branch no longer exists", advice)
         for run in (first, second):
-            self.assertIn(run, advice)
+            self.assertIn(run[:8], advice)
         self.assertIn("Nothing was deleted", advice)
         self.assertNotIn("cancelled", self.advice() or "", "it is said once")
         for run in (first, second):
@@ -49,9 +50,9 @@ class LostBranch(ContinuityCase):
         gone = self.run_on("task/gone")
         self.delete("task/gone")
         advice = self.advice()
-        self.assertIn(gone, advice)
+        self.assertIn(gone[:8], advice)
         self.assertIn("cancelled 1 run whose", advice)
-        self.assertNotIn(live, advice.split("cancelled")[1].split("Nothing")[0])
+        self.assertNotIn(live[:8], advice.split("cancelled")[1].split("Nothing")[0])
         self.assertEqual(self.status(live)["status"], "select_verifier")
 
     def test_status_cancels_a_run_whose_branch_was_deleted_during_the_session(self):
@@ -63,6 +64,30 @@ class LostBranch(ContinuityCase):
             cwd=self.fixture.repo, capture_output=True, text=True, env=self.env, check=True)
         self.assertIn("cancelled 1 run", result.stderr)
         self.assertEqual(json.loads(result.stdout)["status"], "cancelled")
+
+    def test_a_verified_run_whose_branch_is_gone_is_archived_keeping_its_outputs(self):
+        self.commit(toml=(
+            'schema_version = 1\n[[verifications]]\nid = "unit"\nstage = "verify"\n'
+            'argv = ["/bin/sh", "test.sh"]\ncriterion = "CONTRIBUTING.md"\n'))
+        self.branch("task/done")
+        run = self.open()
+        self.approve(run, self.reserve(run), "--runtime", "process")
+        self.assertEqual(self.finish(run)["current_attempt"]["outcome"], "command_succeeded")
+        self.assertEqual(self.status(run)["status"], "verified")
+        self.delete("task/done")
+        advice = self.advice()
+        self.assertIn("archived 1 run whose branch no longer exists", advice)
+        self.assertIn(run[:8], advice)
+        self.assertEqual(self.status(run)["status"], "archived")
+        listed = json.loads(self.fixture.cli(
+            "runs", "list", "--store", self.fixture.store, env=self.env).stdout)["runs"]
+        closed = next(item for item in listed if item["run_id"] == run)["closed"]
+        self.assertIn("task/done no longer exists", closed)
+        with sqlite3.connect(self.fixture.store) as database:
+            kept = database.execute(
+                "SELECT count(*) FROM artifact_references WHERE run_id=?", (run,)).fetchone()[0]
+        self.assertGreater(kept, 0, "the archive keeps the run's outputs")
+        self.assertNotIn("archived", self.advice() or "", "it is said once")
 
 
 if __name__ == "__main__":

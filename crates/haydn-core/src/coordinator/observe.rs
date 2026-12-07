@@ -57,6 +57,9 @@ pub struct Observer<'a> {
     pub reads: bool,
     /// What the edge reads and writes: Git, scanners and the ledger.
     pub egress: Option<&'a dyn crate::egress::Edge>,
+    /// What archiving a settled run writes through; without it a session
+    /// start closes no settled run.
+    pub archival: Option<super::hygiene::Shelf<'a>>,
 }
 
 /// A hook event that is recorded rather than enforced.

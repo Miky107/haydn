@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use super::observe::{self, Observed, Observer};
-use super::ports::{Clock, RunnerOptions};
+use super::ports::RunnerOptions;
 use super::shell::{commits_or_pushes, destructive};
 use super::status::{Actor, handoff_advice, next_action};
 use super::*;
@@ -274,7 +274,7 @@ fn enforce(
             store,
             repositories,
             runner,
-            clock,
+            observer,
             store_path,
             cwd,
             (*compacted, *brief_cap),
@@ -737,7 +737,7 @@ fn session_start(
     store: &dyn RunStore,
     repositories: &dyn RepositoryProvider,
     runner: &dyn RunnerOptions,
-    clock: &dyn Clock,
+    observer: &Observer<'_>,
     store_path: Option<&Path>,
     cwd: &Path,
     (compacted, brief_cap): (bool, usize),
@@ -757,13 +757,14 @@ fn session_start(
         messages.extend(super::hygiene::retire_ended(
             store,
             repositories,
-            clock,
+            observer.clock,
+            observer.archival,
             cwd,
         )?);
         let active =
             active_run(store.read()?.as_ref(), repositories, cwd)?.filter(|run| run.hooks.enabled);
         if let Some(run) = active.as_ref().filter(|_| compacted) {
-            let now = clock.now_ms();
+            let now = observer.clock.now_ms();
             let tx = store.begin()?;
             let repeated = tx
                 .last_compaction_ms(&run.id)?

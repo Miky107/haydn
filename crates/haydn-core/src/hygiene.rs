@@ -1,9 +1,10 @@
 //! State reconciled with git (ADR 0103): which pieces of a repository's
-//! Haydn state have lost their git counterpart, and which runs are stale.
-//! Both are decided over values: the footprints runs leave in git and the
-//! facts git reports, so each rule is checked without a repository.
+//! Haydn state have lost their git counterpart, which runs are stale, and
+//! which runs are over. All are decided over values: the footprints runs
+//! leave in git and the facts git reports, so each rule is checked without a
+//! repository.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use schemars::JsonSchema;
@@ -12,7 +13,21 @@ use serde::Serialize;
 /// Days a run must be idle before `runs prune` may cancel it.
 pub const DEFAULT_IDLE_DAYS: u64 = 14;
 
+/// Days a run may sit untouched, whatever its state, before Haydn closes it
+/// by itself at a session start. One constant: no setting sets it.
+pub const ABANDONED_DAYS: u64 = 7;
+
+/// How long a look at a run in another repository stands: a session start
+/// looks at it again only after this.
+pub const RECHECK_MS: u64 = 60 * 60 * 1000;
+
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Whole days since `last_ms`; none when nothing was recorded (which is not
+/// evidence of idleness) or the clock reads before it.
+pub fn idle_days(last_ms: Option<u64>, now_ms: u64) -> Option<u64> {
+    Some(now_ms.checked_sub(last_ms?)? / DAY_MS)
+}
 
 /// What git holds, read with plumbing.
 #[derive(Debug, Default, Clone)]
@@ -28,6 +43,9 @@ pub struct GitFacts {
     /// The tree of every commit reachable from a ref; `None` when it was
     /// not read.
     pub trees: Option<BTreeSet<String>>,
+    /// The commit each local and remote-tracking branch names, by full ref
+    /// name, read with the refs; empty when it was not read.
+    pub tips: BTreeMap<String, String>,
 }
 
 impl GitFacts {
@@ -205,7 +223,7 @@ pub fn stale(footprints: &[Footprint], git: &GitFacts, now_ms: u64, days: u64) -
     footprints
         .iter()
         .filter_map(|run| {
-            let idle = now_ms.checked_sub(run.last_activity_ms?)? / DAY_MS;
+            let idle = idle_days(run.last_activity_ms, now_ms)?;
             if idle < days {
                 return None;
             }
@@ -227,6 +245,83 @@ pub fn stale(footprints: &[Footprint], git: &GitFacts, now_ms: u64, days: u64) -
             })
         })
         .collect()
+}
+
+/// Where a run's work went on the default branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Landing {
+    /// Its commits are ancestors of the default branch.
+    Commits(String),
+    /// Merging its branch adds nothing to the default branch: its changes
+    /// are there already, as after a squash or a rebase merge.
+    Changes(String),
+}
+
+/// What a run's repository, checkout, branch and clock say about it, read
+/// once and decided over values by [`ending`].
+#[derive(Debug, Clone, Default)]
+pub struct Standing {
+    /// The repository the run opened in no longer exists.
+    pub repository_gone: bool,
+    /// The checkout the run opened in no longer exists.
+    pub checkout_gone: Option<String>,
+    /// The run's branch, which no ref names and no worktree is on.
+    pub branch_gone: Option<String>,
+    pub landed: Option<Landing>,
+    /// Whole days since the run's last event or session event.
+    pub idle_days: Option<u64>,
+}
+
+/// Why Haydn closes a run by itself, strongest reason first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ending {
+    RepositoryGone,
+    BranchGone(String),
+    Landed(Landing),
+    CheckoutGone { path: String, idle_days: u64 },
+    Idle(u64),
+}
+
+impl Ending {
+    /// The reason a closed run keeps.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::RepositoryGone => "its repository no longer exists".to_owned(),
+            Self::BranchGone(branch) => format!("its branch {branch} no longer exists"),
+            Self::Landed(Landing::Commits(onto)) => format!("its commits are on {onto}"),
+            Self::Landed(Landing::Changes(onto)) => {
+                format!("its changes are already on {onto} (merged, squashed or rebased)")
+            }
+            Self::CheckoutGone { path, idle_days } => {
+                format!("its checkout {path} is gone and it has been idle {idle_days} days")
+            }
+            Self::Idle(days) => format!("it has been idle {days} days"),
+        }
+    }
+}
+
+/// The ending that applies, if one does: the repository is gone; the work is
+/// over (its branch is gone everywhere, or the default branch holds it); the
+/// checkout is gone and the run idle for `days`; or the run idle for `days`
+/// in any state.
+pub fn ending(standing: &Standing, days: u64) -> Option<Ending> {
+    if standing.repository_gone {
+        return Some(Ending::RepositoryGone);
+    }
+    if let Some(branch) = &standing.branch_gone {
+        return Some(Ending::BranchGone(branch.clone()));
+    }
+    if let Some(landing) = &standing.landed {
+        return Some(Ending::Landed(landing.clone()));
+    }
+    let idle = standing.idle_days.filter(|idle| *idle >= days)?;
+    Some(match &standing.checkout_gone {
+        Some(path) => Ending::CheckoutGone {
+            path: path.clone(),
+            idle_days: idle,
+        },
+        None => Ending::Idle(idle),
+    })
 }
 
 #[cfg(test)]
@@ -254,6 +349,7 @@ mod tests {
             worktrees: worktrees.iter().map(PathBuf::from).collect(),
             checked_out: BTreeSet::new(),
             trees: None,
+            tips: BTreeMap::new(),
         }
     }
 
@@ -381,6 +477,68 @@ mod tests {
                 ("idle-lost", Cause::BranchLost),
                 ("boundary", Cause::Early)
             ]
+        );
+    }
+
+    #[test]
+    fn a_run_ends_for_the_first_reason_that_holds_and_idleness_needs_the_whole_period() {
+        let standing = |idle| Standing {
+            idle_days: idle,
+            ..Standing::default()
+        };
+        assert_eq!(ending(&standing(Some(6)), ABANDONED_DAYS), None);
+        assert_eq!(
+            ending(&standing(Some(7)), ABANDONED_DAYS),
+            Some(Ending::Idle(7))
+        );
+        assert_eq!(ending(&standing(None), ABANDONED_DAYS), None, "unrecorded");
+        let gone = |idle| Standing {
+            checkout_gone: Some("/w".into()),
+            idle_days: idle,
+            ..Standing::default()
+        };
+        assert_eq!(ending(&gone(Some(6)), ABANDONED_DAYS), None);
+        assert_eq!(
+            ending(&gone(Some(9)), ABANDONED_DAYS),
+            Some(Ending::CheckoutGone {
+                path: "/w".into(),
+                idle_days: 9
+            })
+        );
+        let all = Standing {
+            repository_gone: true,
+            checkout_gone: Some("/w".into()),
+            branch_gone: Some("b".into()),
+            landed: Some(Landing::Commits("main".into())),
+            idle_days: Some(30),
+        };
+        assert_eq!(ending(&all, ABANDONED_DAYS), Some(Ending::RepositoryGone));
+        let all = Standing {
+            repository_gone: false,
+            ..all
+        };
+        assert_eq!(
+            ending(&all, ABANDONED_DAYS),
+            Some(Ending::BranchGone("b".into()))
+        );
+        let all = Standing {
+            branch_gone: None,
+            ..all
+        };
+        assert_eq!(
+            ending(&all, ABANDONED_DAYS),
+            Some(Ending::Landed(Landing::Commits("main".into())))
+        );
+    }
+
+    #[test]
+    fn idleness_is_whole_days_and_unrecorded_activity_is_not_idleness() {
+        assert_eq!(idle_days(Some(0), 3 * DAY_MS + 5), Some(3));
+        assert_eq!(idle_days(None, 3 * DAY_MS), None);
+        assert_eq!(
+            idle_days(Some(DAY_MS), 0),
+            None,
+            "a clock behind the record"
         );
     }
 }

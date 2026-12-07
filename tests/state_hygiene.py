@@ -8,6 +8,7 @@ The clock is pinned per invocation with HAYDN_TEST_CLOCK, so idleness is exact.
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -191,33 +192,127 @@ class StateHygieneTests(unittest.TestCase):
         # Nothing is left to prune.
         self.assertEqual(self.prune(later, "--dry-run")["selected"], [])
 
-    def test_a_session_hears_about_stale_runs_once(self):
-        self.stale_runs()
-        later = self.now + 20 * DAY_MS
+    def brief(self, at, session, cwd=None, source="startup"):
+        output = self.fixture.cli(
+            "hook", "session-start", "--store", self.fixture.store, env=self.at(at),
+            payload=json.dumps({"session_id": session, "cwd": str(cwd or self.fixture.repo), "source": source}),
+        ).stdout
+        return json.loads(output)["hookSpecificOutput"]["additionalContext"] if output.strip() else ""
 
-        def brief(session, source="startup"):
-            output = self.fixture.cli(
-                "hook", "session-start", "--store", self.fixture.store, env=self.at(later),
-                payload=json.dumps({"session_id": session, "cwd": str(self.fixture.repo), "source": source}),
-            ).stdout
-            return json.loads(output)["hookSpecificOutput"]["additionalContext"] if output.strip() else ""
-
-        # The run whose branch is gone is cancelled by Haydn at the first start and said once;
-        # the idle one is the stale run the agent is told how to list.
-        line = "1 stale run: `haydn runs prune --dry-run"
-        first = brief("s1")
-        self.assertIn(line, first)
-        self.assertIn("Haydn cancelled 1 run whose branch no longer exists", first)
-        self.assertNotIn("stale run", brief("s1", "resume"))
-        self.assertNotIn("stale run", brief("s2", "compact"))
-        third = brief("s3")
-        self.assertIn(line, third)
-        self.assertNotIn("cancelled 1 run", third)
+    def test_a_session_start_closes_the_runs_that_idled_a_week_and_says_so_once(self):
+        idle, lost, fresh, working, later = self.stale_runs()
+        # Everything the session can name is closed by Haydn at the first start and said once:
+        # the run whose branch is gone, and the runs idle for 20 days in any state.
+        first = self.brief(later, "s1")
+        closed = "\n".join(line for line in first.splitlines() if line.startswith("Haydn cancelled"))
+        self.assertIn("Haydn cancelled 1 run whose branch no longer exists", closed)
+        self.assertIn("that sat idle for 7 days or more", closed)
+        for run in (idle, lost, working):
+            self.assertIn(run[:8], closed)
+        self.assertNotIn(fresh[:8], closed)
+        self.assertNotIn("stale run", first)
+        self.assertEqual({run for run, status in self.runs().items() if status == "cancelled"},
+                         {idle, lost, working})
+        self.assertNotIn("Haydn cancelled", self.brief(later, "s1", source="resume"))
+        self.assertNotIn("Haydn cancelled", self.brief(later, "s2", source="compact"))
+        self.assertNotIn("Haydn cancelled", self.brief(later, "s3"))
         # A repository whose runs are all recent has nothing to say.
-        self.assertNotIn("stale run", self.fixture.cli(
-            "hook", "session-start", "--store", self.fixture.store, env=self.at(self.now),
-            payload=json.dumps({"session_id": "s4", "cwd": str(self.fixture.repo), "source": "startup"}),
-        ).stdout)
+        self.assertNotIn("Haydn cancelled", self.brief(self.now, "s4"))
+
+
+    def git(self, repo, *argv):
+        identity = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+        return subprocess.check_output(
+            ["/usr/bin/git", "-C", repo, *argv], text=True, env={**os.environ, **identity}).strip()
+
+    def repository(self, name):
+        """Another repository, with Haydn's home and the run store shared with the first."""
+        (self.folder / name).mkdir()
+        other = Fixture(str(self.folder / name))
+        # A fixture points the process at a home of its own; both repositories share the first.
+        os.environ["XDG_DATA_HOME"] = str(self.fixture.data)
+        os.environ["XDG_STATE_HOME"] = str(self.folder / "state-home")
+        other.data, other.store = self.fixture.data, self.fixture.store
+        other.git("symbolic-ref", "HEAD", "refs/heads/main")
+        other.tree({".haydn.toml": POLICY, "CONTRIBUTING.md": "Run the unit check.\n", "test.sh": "true\n"})
+        commit = other.git("commit-tree", other.git("write-tree"), "-m", "baseline")
+        other.git("update-ref", "HEAD", commit)
+        other.git("update-ref", TARGET, commit)
+        return other
+
+    def run_on(self, other, branch):
+        other.git("switch", "-q", "-c", branch)
+        done = subprocess.run(
+            [BINARY, "start", "--store", other.store], cwd=other.repo, capture_output=True, text=True,
+            check=True, env=self.at(self.now))
+        return json.loads(done.stdout)["run_id"]
+
+    def commit_file(self, other, name, text):
+        (other.repo / name).write_text(text, encoding="utf-8")
+        self.git(other.repo, "add", "--", name)
+        self.commit_index(other, name)
+
+    def commit_index(self, other, message):
+        """Commit the index on the checked-out branch, as the fixtures do."""
+        tree = self.git(other.repo, "write-tree")
+        commit = self.git(other.repo, "commit-tree", tree, "-p", "HEAD", "-m", message)
+        self.git(other.repo, "update-ref", "HEAD", commit)
+
+    def listed(self):
+        return {run["run_id"]: run for run in json.loads(self.fixture.cli(
+            "runs", "list", "--store", self.fixture.store, env=self.env).stdout)["runs"]}
+
+    def test_a_session_in_one_repository_closes_a_squash_merged_run_and_an_abandoned_one_elsewhere(self):
+        merged = self.repository("merged")
+        squashed = self.run_on(merged, "task/squashed")
+        self.commit_file(merged, "one.txt", "1\n")
+        self.commit_file(merged, "two.txt", "2\n")
+        merged.git("switch", "-q", "main")
+        self.git(merged.repo, "merge", "--squash", "task/squashed")
+        self.commit_index(merged, "squash task/squashed")
+        # Its commits are not on main, but its changes are; the branch is still there.
+        self.assertNotEqual(self.git(merged.repo, "merge-base", "task/squashed", "main"),
+                            self.git(merged.repo, "rev-parse", "task/squashed"))
+        unmerged = self.run_on(merged, "task/unmerged")
+        self.commit_file(merged, "three.txt", "3\n")
+        merged.git("switch", "-q", "main")
+
+        vanished = self.repository("vanished")
+        abandoned = self.run_on(vanished, "task/gone")
+        shutil.rmtree(vanished.repo)
+
+        later = self.now + 2 * DAY_MS
+        first = self.brief(later, "s1")
+        self.assertIn(f"{squashed[:8]} (repo, task/squashed)", first)
+        self.assertIn("whose changes are already on main", first)
+        self.assertIn(f"{abandoned[:8]} (repo, task/gone)", first)
+        self.assertIn("whose repository no longer exists", first)
+        self.assertNotIn(unmerged[:8], first)
+        statuses = self.runs()
+        self.assertEqual((statuses[squashed], statuses[abandoned]), ("cancelled", "cancelled"))
+        self.assertNotEqual(statuses[unmerged], "cancelled", "unmerged work stays open")
+        # Said once; closed runs stay readable with their reason.
+        self.assertNotIn(squashed[:8], self.brief(later, "s2"))
+        self.assertNotIn(abandoned[:8], self.brief(later + 2 * 60 * 60 * 1000, "s3"))
+        runs = self.listed()
+        self.assertIn("already on main", runs[squashed]["closed"])
+        self.assertIn("repository no longer exists", runs[abandoned]["closed"])
+        self.assertNotIn("closed", runs[unmerged])
+        found = json.loads(self.fixture.cli(
+            "runs", "search", "--store", self.fixture.store, "--all-repos", "squashed", env=self.env).stdout)
+        self.assertIn(squashed, [run["run_id"] for run in found["runs"]])
+
+    def test_a_run_idle_a_week_is_closed_from_another_repository_and_a_fresh_one_is_not(self):
+        other = self.repository("other")
+        idle = self.run_on(other, "task/idle")
+        other.git("switch", "-q", "main")
+        self.assertNotIn("Haydn cancelled", self.brief(self.now + 6 * DAY_MS, "s1"))
+        self.assertEqual(self.runs()[idle], "select_verifier")
+        said = self.brief(self.now + 7 * DAY_MS + 2 * 60 * 60 * 1000, "s2")
+        self.assertIn(f"{idle[:8]} (repo, task/idle)", said)
+        self.assertEqual(self.runs()[idle], "cancelled")
+        self.assertIn("idle 7 days", self.listed()[idle]["closed"])
 
 
 if __name__ == "__main__":

@@ -159,14 +159,24 @@ pub use honest_gate::{
     section as honest_section,
 };
 pub use hook::{HookEvent, HookVerdict, bound_request, hook, unreadable_hooks};
-pub use hygiene::{PruneReport, footprints, prune_runs};
+pub use hygiene::{PruneReport, Shelf, footprints, prune_runs};
 pub use porcelain::BaseRehomed;
 
 /// Cancel the runs of `cwd`'s repository that are over, and say so to the
 /// agent: those whose branch no longer exists and those whose commits are all
 /// on the default branch. Nothing is deleted; `None` when there was none.
-pub fn retire_ended_runs(context: RunContext<'_>, cwd: &Path) -> Result<Option<String>> {
-    hygiene::retire_ended(context.store, context.repositories, context.clock, cwd)
+pub fn retire_ended_runs(
+    context: RunContext<'_>,
+    shelf: Option<Shelf<'_>>,
+    cwd: &Path,
+) -> Result<Option<String>> {
+    hygiene::retire_ended(
+        context.store,
+        context.repositories,
+        context.clock,
+        shelf,
+        cwd,
+    )
 }
 pub use interrogation::{
     Claim, Interrogated, Judgment, PlanItem, Replay, Stage, Submission, drop_claim,
