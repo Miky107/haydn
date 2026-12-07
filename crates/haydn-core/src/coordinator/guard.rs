@@ -130,6 +130,31 @@ fn may_be_empty(
         .then_some((word, name))
 }
 
+/// Where a command acts: `cwd` moved by each directory a line states for it,
+/// in order (`cd DIR`, `git -C DIR`). `None` when one names no place Haydn can
+/// read.
+pub(super) fn acts_in(
+    repositories: &dyn RepositoryProvider,
+    cwd: &Path,
+    moved: &[String],
+    scratch: &Scratch,
+) -> Option<PathBuf> {
+    let mut directory = cwd.to_path_buf();
+    for word in moved {
+        match resolve(
+            repositories,
+            word,
+            &directory,
+            scratch.home.as_deref(),
+            &scratch.literals,
+        ) {
+            Resolved::Path(path) => directory = path,
+            Resolved::Unresolved => return None,
+        }
+    }
+    Some(directory)
+}
+
 /// What one discarding command would destroy.
 fn lost(
     repositories: &dyn RepositoryProvider,
@@ -138,19 +163,9 @@ fn lost(
     variables: &[String],
     scratch: &Scratch,
 ) -> Option<String> {
-    let mut directory = cwd.to_path_buf();
-    for moved in &discard.directories {
-        match resolve(
-            repositories,
-            moved,
-            &directory,
-            scratch.home.as_deref(),
-            &scratch.literals,
-        ) {
-            Resolved::Path(path) => directory = path,
-            Resolved::Unresolved => return Some("a directory Haydn cannot resolve".to_owned()),
-        }
-    }
+    let Some(directory) = acts_in(repositories, cwd, &discard.directories, scratch) else {
+        return Some("a directory Haydn cannot resolve".to_owned());
+    };
     if let Intent::Remove { paths } = &discard.intent {
         return paths
             .iter()

@@ -737,36 +737,69 @@ pub(super) enum Publication {
     Decision,
 }
 
-pub(super) fn publications(line: &str) -> Vec<Publication> {
-    let mut found: Vec<Publication> = git(line)
-        .into_iter()
-        .filter(|(subcommand, _)| subcommand == "push")
-        .map(|(_, arguments)| push(&arguments))
-        .collect();
+/// A publication with the directories `cd` and `git -C` moved the command
+/// to, as the line states them: where it acts.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Placed {
+    pub directories: Vec<String>,
+    pub publication: Publication,
+}
+
+pub(super) fn publications(line: &str) -> Vec<Placed> {
+    let mut found = Vec::new();
+    let mut moved: Vec<String> = Vec::new();
     for command in commands(line) {
+        if matches!(program(&command), "cd" | "pushd") {
+            moved.push(command.get(1).cloned().unwrap_or_else(|| "~".to_owned()));
+            continue;
+        }
+        let placed = |directories: Vec<String>, publication| Placed {
+            directories: moved.iter().cloned().chain(directories).collect(),
+            publication,
+        };
+        if let Some((directories, subcommand, arguments)) = git_call(command.clone()) {
+            if subcommand == "push" {
+                found.push(placed(directories, push(&arguments)));
+            }
+            continue;
+        }
         if program(&command) != "gh" {
             continue;
         }
         let words: Vec<&str> = command.iter().skip(1).map(String::as_str).collect();
         let draft = words.iter().any(|word| matches!(*word, "--draft" | "-d"));
-        match words.as_slice() {
-            ["pr", "create", ..] if draft => found.push(Publication::Change),
-            ["pr", "create", ..] => found.push(Publication::ReadyChange),
-            ["pr", "edit", ..] => found.push(Publication::Change),
-            ["pr", "merge" | "ready" | "close" | "reopen", ..] => {
-                found.push(Publication::Decision);
-            }
-            _ => {}
-        }
+        let publication = match words.as_slice() {
+            ["pr", "create", ..] if draft => Publication::Change,
+            ["pr", "create", ..] => Publication::ReadyChange,
+            ["pr", "edit", ..] => Publication::Change,
+            ["pr", "merge" | "ready" | "close" | "reopen", ..] => Publication::Decision,
+            _ => continue,
+        };
+        found.push(placed(Vec::new(), publication));
     }
     found
 }
 
+/// A word that redirects a stream (`2>/dev/null`, `>out`, `<in`), or the
+/// bare operator whose target is the next word: neither is an argument.
+fn redirection(word: &str) -> Option<bool> {
+    let rest = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    let target = rest
+        .strip_prefix(">>")
+        .or_else(|| rest.strip_prefix(['>', '<']))?;
+    Some(target.is_empty())
+}
+
 fn push(arguments: &[String]) -> Publication {
     let mut positional = Vec::new();
-    for argument in arguments {
+    let mut words = arguments.iter();
+    while let Some(argument) = words.next() {
         match argument.as_str() {
             "-u" | "--set-upstream" => {}
+            word if redirection(word) == Some(true) => {
+                words.next();
+            }
+            word if redirection(word).is_some() => {}
             option if option.starts_with('-') => return Publication::OtherPush,
             word => positional.push(word),
         }
@@ -1089,8 +1122,32 @@ mod tests {
     }
 
     #[test]
+    fn a_publication_is_placed_where_the_line_moves_it() {
+        let placed = |command: &str| {
+            publications(command)
+                .into_iter()
+                .map(|placed| placed.directories)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(placed("git push"), [Vec::<String>::new()]);
+        assert_eq!(
+            placed("cd /a/b && git push origin HEAD:main 2>&1 | tail -5"),
+            [["/a/b"]]
+        );
+        assert_eq!(
+            placed("cd a; cd ../b && git -C c push && git push"),
+            [vec!["a", "../b", "c"], vec!["a", "../b"]]
+        );
+        assert_eq!(placed("cd x && gh pr create --draft"), [["x"]]);
+        assert_eq!(
+            placed("git push && cd x && git status"),
+            [Vec::<String>::new()]
+        );
+    }
+
+    #[test]
     fn publishing_is_told_apart() {
-        let only = |command: &str| publications(command).pop();
+        let only = |command: &str| publications(command).pop().map(|placed| placed.publication);
         assert_eq!(only("git push"), Some(Publication::Push { branch: None }));
         assert_eq!(
             only("git push -u origin task/x"),
@@ -1102,6 +1159,38 @@ mod tests {
             "git push upstream x",
             "git push origin a:main",
             "git push --tags",
+        ] {
+            assert_eq!(only(command), Some(Publication::OtherPush), "{command}");
+        }
+        // Where the output goes, and a reader at the end of a pipe, do not change what is pushed.
+        for command in [
+            "git push origin task/x 2>&1 | tail -15",
+            "git push origin task/x 2>/dev/null",
+            "git push origin task/x > out.log 2>&1",
+            "git push origin task/x >> out.log",
+            "git push origin task/x &>/dev/null",
+            "git push origin task/x 2>&1 | head -5",
+            "git push origin task/x | cat",
+            "git push origin task/x < /dev/null",
+        ] {
+            assert_eq!(
+                only(command),
+                Some(Publication::Push {
+                    branch: Some("task/x".into())
+                }),
+                "{command}"
+            );
+        }
+        assert_eq!(
+            only("git push -u origin HEAD 2>&1 | tail -5"),
+            Some(Publication::Push { branch: None })
+        );
+        // Options and refspecs still do.
+        for command in [
+            "git push --force origin task/x 2>&1 | tail -5",
+            "git push origin HEAD:main 2>&1 | tail -5",
+            "git push origin task/x --tags 2>/dev/null",
+            "git push upstream task/x > out.log",
         ] {
             assert_eq!(only(command), Some(Publication::OtherPush), "{command}");
         }

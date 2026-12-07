@@ -24,9 +24,18 @@ struct Graph {
     parents: BTreeMap<String, Vec<String>>,
     refs: BTreeMap<String, String>,
     checkouts: BTreeMap<PathBuf, String>,
+    /// The common directory of a checkout of another repository; the others share `/common`.
+    commons: BTreeMap<PathBuf, PathBuf>,
 }
 
 impl Graph {
+    /// `path` is a checkout of a repository of its own, on `branch`.
+    fn foreign(&mut self, path: &str, branch: &str) {
+        self.switch(path, branch);
+        self.commons
+            .insert(path.into(), PathBuf::from(format!("{path}/.git")));
+    }
+
     fn commit(&mut self, name: &str, parent: Option<&str>) {
         self.parents
             .insert(name.into(), parent.map(str::to_owned).into_iter().collect());
@@ -72,7 +81,11 @@ impl Graph {
             path: root.clone(),
             branch: Some(branch.clone()),
             default_branch: Some("main".into()),
-            common_dir: PathBuf::from("/common"),
+            common_dir: self
+                .commons
+                .get(root)
+                .cloned()
+                .unwrap_or_else(|| PathBuf::from("/common")),
             head: self.refs.get(&format!("refs/heads/{branch}")).cloned(),
         })
     }
@@ -307,6 +320,23 @@ pub(super) fn stop_at(
     session: &str,
     path: &Path,
 ) -> HookVerdict {
+    let event = HookEvent::Stop {
+        active: false,
+        delegated: false,
+        reply: None,
+    };
+    event_at(world, repositories, working_tree, session, path, &event)
+}
+
+/// The host's `event` in `session`, with `repositories` and the working copies `working_tree` reads.
+fn event_at(
+    world: &World,
+    repositories: &dyn RepositoryProvider,
+    working_tree: &dyn Fn(&Path) -> Option<String>,
+    session: &str,
+    path: &Path,
+    event: &HookEvent,
+) -> HookVerdict {
     let observer = Observer {
         clock: &world.clock,
         session: Some(session),
@@ -323,18 +353,13 @@ pub(super) fn stop_at(
         reads: false,
         egress: None,
     };
-    let event = HookEvent::Stop {
-        active: false,
-        delegated: false,
-        reply: None,
-    };
     hook(
         &world.store,
         repositories,
         &Options,
         None,
         path,
-        &event,
+        event,
         &observer,
     )
     .unwrap()
@@ -649,4 +674,84 @@ fn a_follow_is_kept_per_session_and_refreshed_by_the_run_named_again() {
     };
     assert_eq!(follows("s1"), [5_000]);
     assert_eq!(follows("s2"), [5_000]);
+}
+
+/// A repository's other checkout and a repository of its own, beside `/main`.
+const FOREIGN: &str = "/foreign";
+
+impl Ligare {
+    /// The host's shell `command` in `path`.
+    fn shell(&self, path: &str, command: &str) -> HookVerdict {
+        let working_tree = |dir: &Path| Some(format!("tree-{}", dir.display()));
+        event_at(
+            &self.world,
+            &self.git,
+            &working_tree,
+            "s",
+            Path::new(path),
+            &HookEvent::Shell {
+                command: command.to_owned(),
+            },
+        )
+    }
+}
+
+#[test]
+fn a_push_in_another_repository_is_not_judged_against_the_run_of_the_session() {
+    let ligare = Ligare::new();
+    ligare.git.0.borrow_mut().foreign(FOREIGN, "task/x");
+    let push = "git push origin HEAD:main";
+    assert!(held_for(ligare.shell(MAIN, push)).contains("only a plain push"));
+    for command in [
+        format!("cd {FOREIGN} && {push} 2>&1 | tail -5"),
+        format!("cd ../foreign; {push}"),
+        format!("git -C {FOREIGN} push origin HEAD:main"),
+        format!("cd {FOREIGN} && git -C . push origin HEAD:main"),
+        format!("cd {FOREIGN} && gh pr create --draft"),
+    ] {
+        assert_eq!(
+            ligare.shell(MAIN, &command),
+            HookVerdict::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_push_back_into_the_checkout_of_the_run_is_still_judged() {
+    let ligare = Ligare::new();
+    ligare.git.0.borrow_mut().foreign(FOREIGN, "task/x");
+    let push = "git push origin HEAD:main";
+    for command in [
+        format!("cd {FOREIGN} && cd {MAIN} && {push}"),
+        format!("git -C {MAIN} push origin HEAD:main"),
+        format!("cd {MAIN} && {push}"),
+    ] {
+        let reason = held_for(ligare.shell(FOREIGN, &command));
+        assert!(reason.contains(&ligare.a), "{command}: {reason}");
+    }
+    // An unresolvable directory keeps the session's own run in charge.
+    assert!(
+        held_for(ligare.shell(MAIN, "cd $WHERE && git push origin HEAD:main"))
+            .contains("only a plain push")
+    );
+}
+
+#[test]
+fn a_push_is_judged_against_the_run_bound_to_the_checkout_it_acts_in() {
+    let ligare = Ligare::new();
+    let b = with_sibling_run(&ligare, "c1");
+    // The session sits in /main (task/b, no run), and pushes from the sibling run's worktree.
+    let reason =
+        held_for(ligare.shell(MAIN, &format!("cd {SIBLING} && git push origin HEAD:main")));
+    assert!(
+        reason.contains(&b) && !reason.contains(&ligare.a),
+        "{reason}"
+    );
+    // A checkout of the repository that no run binds is not gated.
+    ligare.git.0.borrow_mut().switch("/unbound", "task/free");
+    assert_eq!(
+        ligare.shell(SIBLING, "cd /unbound && git push origin HEAD:main"),
+        HookVerdict::Allow
+    );
 }

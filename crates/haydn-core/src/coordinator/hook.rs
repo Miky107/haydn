@@ -277,6 +277,11 @@ fn enforce(
     }
     let records = store.read()?;
     let Some(run) = active_run(records.as_ref(), repositories, cwd)? else {
+        if let HookEvent::Shell { command } = event
+            && let Some(reason) = publication_block(records.as_ref(), repositories, cwd, command)
+        {
+            return Ok(HookVerdict::Block(reason));
+        }
         let sibling = bound_elsewhere(records.as_ref(), repositories, cwd)?;
         return Ok(sibling
             .and_then(|run| worktree_block(repositories, &run, cwd, event))
@@ -297,7 +302,9 @@ fn enforce(
         {
             return Ok(HookVerdict::Block(reason));
         }
-        if let Some(reason) = shell_block(repositories, &run, cwd, command) {
+        if let Some(reason) = shell_block(repositories, &run, cwd, command)
+            .or_else(|| publication_block(records.as_ref(), repositories, cwd, command))
+        {
             return Ok(HookVerdict::Block(reason));
         }
         let unattended = run_is_unattended(records.as_ref(), &run);
@@ -667,37 +674,61 @@ fn record_refusal(
     Ok(())
 }
 
-/// Deny a command that publishes what was not admitted, or that the project
-/// forbids, in the checkout and branch `run` is bound to. Elsewhere the run
-/// says nothing.
+/// Deny a command the project forbids, in the checkout and branch `run` is
+/// bound to. Elsewhere the run says nothing.
 fn shell_block(
     repositories: &dyn RepositoryProvider,
     run: &Run,
     cwd: &Path,
     command: &str,
 ) -> Option<String> {
-    if !(run.hooks.publish_admission || !run.hooks.deny_commands.is_empty()) {
+    if run.hooks.deny_commands.is_empty() {
         return None;
     }
     let here = checkout_of(repositories, cwd)?;
     if !session::binds(run, &here) {
         return None;
     }
-    if let Some(denied) = run
-        .hooks
+    run.hooks
         .deny_commands
         .iter()
         .find(|denied| super::shell::starts_with(command, &denied.command))
-    {
-        return Some(format!(
-            "haydn run {}: this repository does not let an agent run `{}`. {}",
-            run.id, denied.command, denied.reason
-        ));
+        .map(|denied| {
+            format!(
+                "haydn run {}: this repository does not let an agent run `{}`. {}",
+                run.id, denied.command, denied.reason
+            )
+        })
+}
+
+/// Deny a publication the run bound to the checkout it acts in has not
+/// admitted. Where it acts is read from the line (`cd DIR`, `git -C DIR`)
+/// and the run is the one that checkout binds, however the session's own
+/// directory is bound; a checkout or repository no run binds is not gated.
+/// A directory Haydn cannot read leaves the session's own directory in charge.
+fn publication_block(
+    records: &dyn Records,
+    repositories: &dyn RepositoryProvider,
+    cwd: &Path,
+    command: &str,
+) -> Option<String> {
+    let placed = super::shell::publications(command);
+    if placed.is_empty() {
+        return None;
     }
-    run.hooks
-        .publish_admission
-        .then(|| super::publish::denial(run, &here, command))
-        .flatten()
+    let mut scratch = super::guard::Scratch::of(repositories);
+    scratch.literals = super::shell::literal_variables(command);
+    placed.into_iter().find_map(|placed| {
+        let place = super::guard::acts_in(repositories, cwd, &placed.directories, &scratch)
+            .unwrap_or_else(|| cwd.to_path_buf());
+        let here = checkout_of(repositories, &place)?;
+        let owner = active_run(records, repositories, &place).ok()??;
+        if !(owner.hooks.enabled && owner.hooks.publish_admission) || !session::binds(&owner, &here)
+        {
+            return None;
+        }
+        super::publish::denial(&owner, &here, &placed.publication)
+    })
 }
 
 /// A session starts: record a compaction against the active run, then say
