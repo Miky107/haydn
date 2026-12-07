@@ -31,7 +31,7 @@ When you would wait for a run to move on, never sleep, sleep in a loop, poll on 
 
 ## Commands the user confirms
 
-The command reference (`cli.md#commands-the-user-confirms`) lists them. Run them yourself, never answer their prompts or pipe input into them. Where the host reports the user's answers, the first run refuses with an `ap-` request: put it, with its "What it authorizes:" summary, to the user in the chat, then run the same command again. Where it does not, the refusal says so: tell the user and stop. If `command -v haydn` is missing or `haydn --version` does not report this plugin's version, replace the leading `haydn` with the absolute path of this skill's `scripts/haydn`. Keep `--store` if the run uses one.
+The command reference (`cli.md#commands-the-user-confirms`) lists them. Run them yourself, never answer their prompts or pipe input into them. The first run refuses with an `ap-` request: put it, with its "What it authorizes:" summary, to the user in the chat, then run the same command again. Until they answer it stays pending: ask again in the chat. If `command -v haydn` is missing or `haydn --version` does not report this plugin's version, replace the leading `haydn` with the absolute path of this skill's `scripts/haydn`. Keep `--store` if the run uses one.
 
 You may still `pause` a run, `cancel` an attempt, read `history`, and report usage with `report_usage` yourself. Assign parallel work with `assign`, `integrate` its commit, and `retire_assignment` when `status` reports `assignment_held` (parallel assignments (`coordinator.md#parallel-assignments`)).
 

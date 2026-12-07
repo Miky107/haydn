@@ -37,7 +37,7 @@ These fields answer most questions; run `scripts/haydn schema NAME` only for a f
 
 Stop and do nothing further when the following happens. Tell the person in one line the state, what is missing and who acts, with at most five bullets and no internal IDs; keep the run ID and candidate tree for the next agent:
 
-- the next action needs the user's confirmation (`actor: operator`), including approve, resuming a pause, lifting a checkpoint, revising scope, task or policy, refuting or deferring a finding, and delivery. Run the command and put its request to the user in the chat (`cli.md#commands-the-user-confirms`); stop only while the answer is pending or the host cannot carry it;
+- the next action needs the user's confirmation (`actor: operator`), including approve, resuming a pause, lifting a checkpoint, revising scope, task or policy, refuting or deferring a finding, and delivery. Run the command and put its request to the user in the chat (`cli.md#commands-the-user-confirms`); stop only while the answer is pending;
 - a budget or deadline is exhausted: `budget_held`, `budget_exhausted` or `deadline_expired`. Raising it is a policy revision (`revise-policy`) the user confirms in the chat;
 - a gate blocks and you cannot act on it: `integration_held`, a refusal, or a missing runner image;
 - the runner could not run the command (`launch_unavailable`, `command_failed` with exit 127, or a tool missing in the runner). Reserve one new attempt for the same tree, report the receipt's `detail`, and approve it with a runner that works (`approve`, which the user confirms in the chat). Never open the run again in another store or edit the environment to get around the runner;

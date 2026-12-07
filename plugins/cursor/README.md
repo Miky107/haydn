@@ -26,7 +26,7 @@ Skills call Haydn through `scripts/haydn`, which also passes the coding-agent in
 
 ## Commands the user confirms
 
-`approve`, `revise-scope`, `deliver` and the others `haydn COMMAND --help` marks are run by the agent. Where the host reports the user's answers, the command refuses with a request the agent puts to the user in the chat, then runs again once they approve. Without the link above, the agent runs the wrapper `skills/haydn/scripts/haydn` by its absolute path.
+`approve`, `revise-scope`, `deliver` and the others `haydn COMMAND --help` marks are run by the agent. The command refuses with a request the agent puts to the user in the chat, then runs again once they approve. Without the link above, the agent runs the wrapper `skills/haydn/scripts/haydn` by its absolute path.
 
 ## Settings
 
