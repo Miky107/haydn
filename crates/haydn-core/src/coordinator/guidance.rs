@@ -51,9 +51,6 @@ fn observed(records: &dyn Records, run: &Run) -> Result<Vec<Condition>> {
         measure: !run.performance.is_empty(),
         scopes: &scopes,
         weakened: !run.weakenings.is_empty(),
-        corrected: events
-            .iter()
-            .any(|event| matches!(event.observation, Observation::Correction { .. })),
         interface: events.iter().any(|event| match &event.observation {
             Observation::Edit { paths, .. } => paths.iter().any(|path| {
                 generated

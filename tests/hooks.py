@@ -890,20 +890,20 @@ class DetectorTests(unittest.TestCase):
         self.log("before any check")
         first, tree = self.journal_event("before any check")
         head = self.fixture.git("rev-parse", "HEAD")
-        self.assertEqual(first["attached"], {"commit": head})
+        self.assertEqual(first["attached"], {"attempts": 0, "commit": head})
         self.assertTrue(tree)
         # A check on that very tree: the next entry points at its receipt.
         attempt = self.check(tree, 0)
         self.log("after the check")
         attached, same = self.journal_event("after the check")
         self.assertEqual((same, attached["attached"]),
-                         (tree, {"commit": head, "receipt": attempt, "result": "passed"}))
+                         (tree, {"attempts": 1, "commit": head, "receipt": attempt, "result": "passed"}))
         # The tree moves on: the old receipt says nothing about it.
         (self.fixture.repo / "src" / "lib.rs").write_text("fn moved() {}\n")
         self.log("after an edit")
         moved, other = self.journal_event("after an edit")
         self.assertNotEqual(other, tree)
-        self.assertEqual(moved["attached"], {"commit": head})
+        self.assertEqual(moved["attached"], {"attempts": 1, "commit": head})
 
     def test_stop_points_to_the_failed_verifier_before_retrying(self):
         self.commit("echo 'prerequisite: No such file or directory' >&2\nexit 127\n")
@@ -939,7 +939,8 @@ class DetectorTests(unittest.TestCase):
         # Words that look like evidence stay words.
         self.log("receipt:forged commit:forged passed", "--kind", "decision", "--because", "tree:forged")
         attached, _ = self.journal_event("receipt:forged commit:forged passed")
-        self.assertEqual(attached["attached"], {"commit": self.fixture.git("rev-parse", "HEAD")})
+        self.assertEqual(attached["attached"],
+                         {"attempts": 0, "commit": self.fixture.git("rev-parse", "HEAD")})
         [row] = [row for row in self.trail() if row["kind"] == "decision"]
         self.assertEqual(row["result"], "")
         self.assertNotIn("receipt:forged", row["evidence"])

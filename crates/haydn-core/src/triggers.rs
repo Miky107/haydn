@@ -5,8 +5,9 @@
 //!
 //! The conditions are read from facts the core already keeps: the criteria's
 //! failed attempts, the journal, the declared comparisons, the verifiers'
-//! paths, the disclosed weakenings, the corrections and the declared
-//! generated outputs. Nothing here detects anything new; this module only
+//! paths, the disclosed weakenings and the declared generated outputs.
+//! A correction has its owner already: the repeated-correction detector
+//! names `haydn:prevent` when a correction is said twice, so it has no row. Nothing here detects anything new; this module only
 //! says which guidance each of those facts calls for. Delivery is the
 //! caller's: each condition is told once for a run (see
 //! `coordinator::guidance`), so there is no nagging.
@@ -27,8 +28,6 @@ pub enum Condition {
     ParallelCriteria,
     /// A change that weakens how the work is judged was disclosed.
     Weakened,
-    /// A correction was recorded.
-    Corrected,
     /// A path the repository declares as generated output changed.
     Interface,
 }
@@ -44,7 +43,7 @@ pub struct Row {
 pub const NEW_FACT: &str = "A repeated attempt needs a new fact: write down what both attempts assumed, observe that assumption (a printed value, a debugger in batch mode, `haydn attribute`), and change the code only after it.";
 
 /// The rule of the preserve-consumers principle.
-pub const PRESERVE_CONSUMERS: &str = "Keep what consumers rely on, including those outside the repository: list the observables and run the consumer query with `haydn:impact`; a published interface counts as used whatever the query says, and breaking one needs the user's approval and a migration.";
+pub const PRESERVE_CONSUMERS: &str = "Keep what consumers rely on, including those outside the repository: list the observables and run the consumer query with `haydn:impact`; a published interface counts as used whatever the query says, and change one only with a migration, and disclose the break in the report.";
 
 pub const TABLE: &[Row] = &[
     Row {
@@ -71,11 +70,6 @@ pub const TABLE: &[Row] = &[
         condition: Condition::Weakened,
         id: "weakened",
         guidance: "A weakened check is a last resort, never a way to pass: restore the old expectation or tie the change to a requirement. The report names each weakening with its reason, and the run is not plainly verified.",
-    },
-    Row {
-        condition: Condition::Corrected,
-        id: "corrected",
-        guidance: "A correction is a mistake to prevent, not to remember: load `haydn:prevent` and add a check that fails on the old mistake.",
     },
     Row {
         condition: Condition::Interface,
@@ -110,8 +104,6 @@ pub struct Facts<'a> {
     pub scopes: &'a [Vec<String>],
     /// A weakening was disclosed.
     pub weakened: bool,
-    /// A correction was recorded for the run.
-    pub corrected: bool,
     /// A path a declared generator owns was edited.
     pub interface: bool,
 }
@@ -124,7 +116,6 @@ pub fn observed(facts: &Facts) -> Vec<Condition> {
         (Condition::MeasuredTarget, facts.target && facts.measure),
         (Condition::ParallelCriteria, independent(facts.scopes)),
         (Condition::Weakened, facts.weakened),
-        (Condition::Corrected, facts.corrected),
         (Condition::Interface, facts.interface),
     ];
     TABLE
@@ -310,23 +301,12 @@ mod tests {
     }
 
     #[test]
-    fn a_weakening_a_correction_and_an_interface_each_hold_alone() {
+    fn a_weakening_and_an_interface_each_hold_alone() {
         let weakened = Facts {
             weakened: true,
             ..Facts::default()
         };
         assert_eq!(observed(&weakened), [Condition::Weakened]);
-        let corrected = Facts {
-            corrected: true,
-            ..Facts::default()
-        };
-        assert_eq!(observed(&corrected), [Condition::Corrected]);
-        assert!(
-            Condition::Corrected
-                .row()
-                .guidance
-                .contains("haydn:prevent")
-        );
         let interface = Facts {
             interface: true,
             ..Facts::default()

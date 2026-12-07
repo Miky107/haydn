@@ -292,11 +292,10 @@ fn open_criteria_over_disjoint_paths_name_the_parallel_skill() {
 }
 
 #[test]
-fn a_correction_names_prevent() {
+fn a_single_correction_is_left_to_the_repeated_correction_detector() {
     let world = World::new(Backend::default());
     let run = world.opened(Vec::new(), Vec::new());
     bound(&world, &run);
-    assert!(guidance(&world, &run).is_empty());
     crate::coordinator::record_correction(
         world.context(),
         Path::new(ROOT),
@@ -306,8 +305,10 @@ fn a_correction_names_prevent() {
     )
     .unwrap();
 
-    let told = guidance(&world, &run);
-    assert!(told[0].contains("haydn:prevent"), "{told:?}");
+    assert!(
+        guidance(&world, &run).is_empty(),
+        "the detector that names `haydn:prevent` speaks when a correction is said twice"
+    );
 }
 
 #[test]
