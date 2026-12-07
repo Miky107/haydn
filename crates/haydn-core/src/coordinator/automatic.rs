@@ -96,7 +96,19 @@ pub fn approve_automatically(
     attempt.isolation = Some(Isolation::Container);
     attempt.disposition = AttemptState::Approved;
     attempt.automatic = true;
+    // An environment the candidate wrote is not the approved policy's: what the
+    // check runs in is not what was reviewed, so the run names it.
+    let unreviewed = environment
+        .as_ref()
+        .filter(|defined| !defined.approved)
+        .map(|_| crate::weakening::Change::ChangedVerifier(attempt.binding.id.clone()));
     attempt.environment = environment;
+    if let Some(change) = unreviewed {
+        run.weakenings.extend(crate::weakening::weakenings(
+            &[change],
+            "it ran in an environment its candidate wrote, which the approved policy does not hold",
+        ));
+    }
     record_run(
         tx.as_ref(),
         context.clock,

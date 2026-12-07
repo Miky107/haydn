@@ -174,8 +174,8 @@ fn record(home: &git::home::Home, copies: &[Legacy], message: &str) -> Option<()
 /// (a Containerfile) while the home lacks it: copy it into the home and adopt
 /// it, deleting nothing, and say so to the agent. Verifiers already run the
 /// repository's code, so the environment needs no approval. Policy files are
-/// not imported here: they set the repository's own gates, which the user
-/// approves ([`import_policy`]). Where the home has a different file, the
+/// not imported here: `check`, `continue` and `home import` import them
+/// ([`import_policy`]) and record that they set the repository's own gates. Where the home has a different file, the
 /// home wins and the message says which. Never fails the command it runs
 /// before; `None` when there is nothing to say.
 pub fn adopt_legacy(cwd: &Path) -> Option<String> {

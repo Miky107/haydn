@@ -46,6 +46,14 @@ pub trait RunnerOptions {
         let _ = repository;
         container_placeholders()
     }
+    /// Whether a container runner is configured or a container engine
+    /// responds, so a reserved attempt runs in one when `continue` approves
+    /// it. Without one the agent approves the attempt with `approve`, which
+    /// runs it once as a host process.
+    fn containers(&self, repository: &Path) -> bool {
+        let _ = repository;
+        true
+    }
     /// Why an automatic approval of an attempt on `subject` would find no
     /// environment to run in, when it would. `continue` says the same thing,
     /// so the next action never offers an approval it would refuse.

@@ -1393,7 +1393,7 @@ pub fn propose(
                 .filter(|path| next.classes_of(path).contains(&class.as_str()))
                 .count();
             format!(
-                "What it authorizes: declaring gate class {class} for {} ({matched} tracked file(s) match at HEAD).",
+                "Declares gate class {class} for {} ({matched} tracked file(s) match at HEAD).",
                 globs.join(", ")
             )
         }
@@ -1432,9 +1432,7 @@ pub fn propose(
         Proposal::Direction { name, direction } => {
             next.directions.insert(name.clone(), *direction);
             next.validate()?;
-            format!(
-                "What it authorizes: treating a change to a key named {name} as relaxing when it goes {direction:?}."
-            )
+            format!("Treats a change to a key named {name} as relaxing when it goes {direction:?}.")
         }
     };
     Ok(Adopted {

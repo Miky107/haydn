@@ -648,6 +648,7 @@ pub(super) fn next_action(
         Next::SelectVerifier => line.select_verifier(records)?,
         Next::AwaitApproval
             if super::automatic::approves(run)
+                && runner.containers(&run.repository)
                 && let Some(missing) = runner.missing_environment(
                     &run.repository,
                     &run.policy_tree,
@@ -667,7 +668,9 @@ pub(super) fn next_action(
                 },
             }
         }
-        Next::AwaitApproval if super::automatic::approves(run) => {
+        Next::AwaitApproval
+            if super::automatic::approves(run) && runner.containers(&run.repository) =>
+        {
             NextAction::ApproveAutomatically {
                 command: line.continuation(records)?,
                 attempt_id,

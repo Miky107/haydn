@@ -429,7 +429,7 @@ enum Command {
         /// What git passes to its `pre-push` hook.
         #[arg(trailing_var_arg = true)]
         git_arguments: Vec<String>,
-        /// Accepted and ignored: Haydn asks the user nothing (ADR 0106).
+        /// Accepted and ignored (ADR 0106).
         #[arg(long)]
         ask: bool,
         /// The host reports every skill load to `post-tool-use`, so a stop
@@ -2658,6 +2658,12 @@ impl coordinator::ports::RunnerOptions for LocalRunnerOptions {
         ProcessRunnerOptions
             .arguments(identity)
             .or_else(|| OciRunnerOptions.arguments(identity))
+    }
+
+    fn containers(&self, repository: &Path) -> bool {
+        config::load_default()
+            .is_ok_and(|config| config.runner.choose(repository).container.is_some())
+            || self.container()
     }
 
     fn missing_environment(
@@ -4978,8 +4984,8 @@ fn automatic_runner(
 ) -> Result<(OciBackend, Option<coordinator::AttemptEnvironment>)> {
     let settings = config::load_default()?.runner;
     let choice = settings.choose(&pending.repository);
-    // Without a container engine nothing here can run; that is the
-    // operator's to settle, not the agent's to work around.
+    // Without a container engine nothing runs in one; `status` then shows the
+    // `approve` command that runs the check once as a host process.
     if settings.docker_bin.is_none()
         && let Err(error) = haydn_adapters_oci::container_client()
     {
