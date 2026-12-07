@@ -458,7 +458,7 @@ class DetectorTests(unittest.TestCase):
             input={"kind": "reserve", "verifier": "unit", "subject": subject}))
         attempt = reserved["attempt_id"]
         self.fixture.apply(("approve", "--store", self.fixture.store, "--run", self.run,
-                              "--attempt", attempt), env=NO_CONTAINERS)
+                            "--attempt", attempt, "--runtime", "process"), env=NO_CONTAINERS)
         launched = json.loads(self.fixture.cli(
             "coordinator", "--store", self.fixture.store, "--runtime", "process",
             payload=json.dumps(request("launch", run_id=self.run, attempt_id=attempt)),
