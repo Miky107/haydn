@@ -35,9 +35,20 @@ class ContinueTests(unittest.TestCase):
             "test.sh": "sleep 2\n", "src/lib.rs": "fn a() {}\n",
         })
         self.schema = json.loads(self.fixture.cli("schema", "continue-output").stdout)
+        self.path = {}
 
     def env(self, clock):
-        return {**os.environ, "HAYDN_TEST_CLOCK": str(clock)}
+        return {**os.environ, **self.path, "HAYDN_TEST_CLOCK": str(clock)}
+
+    def responding_client(self):
+        """Put first on PATH a container client that answers `version`, so the
+        test does not depend on whether the machine has one."""
+        directory = self.directory / "client"
+        directory.mkdir()
+        client = directory / "docker"
+        client.write_text("#!/bin/sh\nexit 0\n")
+        client.chmod(0o755)
+        self.path = {"PATH": f"{directory}{os.pathsep}{os.environ.get('PATH', '')}"}
 
     def at(self, clock, *argv, payload=None, check=True):
         return subprocess.run(
@@ -87,6 +98,7 @@ class ContinueTests(unittest.TestCase):
                 "--runner-image", "sha256:" + "0" * 64]
 
     def test_it_stops_at_once_for_the_agent_and_at_a_reserved_attempt(self):
+        self.responding_client()
         run = self.send(1_000, opening(self.tree))["run_id"]
         selecting = self.proceed(1_000, run)
         self.assertEqual(selecting["transitions"], [])

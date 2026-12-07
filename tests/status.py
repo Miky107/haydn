@@ -129,7 +129,8 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(launching["attempt_id"], attempt)
         self.assertEqual(launching["command"]["argv"], [
             "haydn", "coordinator", "--store", store,
-            "--container-client", "/bin/sh", "--container-socket", os.path.realpath(runner["CONTAINER_SOCKET"]),
+            "--container-client", os.path.realpath(runner["CONTAINER_CLIENT"]),
+            "--container-socket", os.path.realpath(runner["CONTAINER_SOCKET"]),
             "--runner-image", runner["RUNNER_IMAGE"],
         ])
         self.assertEqual(launching["command"]["stdin"]["operation"], "launch")
