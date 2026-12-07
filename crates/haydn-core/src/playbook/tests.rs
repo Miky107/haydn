@@ -641,3 +641,26 @@ fn render_change_writes_the_list_item_pstack_reads() {
     assert_eq!(parsed.changes[0].anchor, "State the failure");
     assert_eq!(parsed.changes[0].text, "add one");
 }
+
+#[test]
+fn a_kinds_playbook_is_the_text_show_prints_with_the_extensions() {
+    let team = document(
+        Layer::Repository,
+        ".agents/playbooks/team.md",
+        &playbook(
+            "bugfix",
+            &["- **After** \"State the failure\" Paste the request."],
+        ),
+    );
+    let (stem, text) = for_kind(WorkKind::Bugfix, &[team.clone()], &[]).unwrap();
+    assert_eq!(stem, "bugfix");
+    let shown = compose("bugfix", Some(WorkKind::Bugfix), &[team], &[]).unwrap();
+    assert_eq!(text, shown.text());
+    assert!(text.contains("State the failure") && text.contains("Paste the request."));
+    let (_, plain) = for_kind(WorkKind::Bugfix, &[], &[]).unwrap();
+    assert!(!plain.contains("Paste the request."));
+    assert_eq!(for_kind(WorkKind::Oneliner, &[], &[]), None);
+    for kind in [WorkKind::Feature, WorkKind::Refactor, WorkKind::Perf] {
+        assert!(for_kind(kind, &[], &[]).is_some(), "{kind:?}");
+    }
+}

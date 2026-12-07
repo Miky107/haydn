@@ -136,6 +136,18 @@ pub fn kind_stem(kind: WorkKind) -> Option<&'static str> {
     }
 }
 
+/// The playbook `start --kind` carries: the stem and the text `playbook show`
+/// prints for it, with the extensions of `documents`. `None` for a kind that
+/// has no bundled playbook.
+pub fn for_kind(
+    kind: WorkKind,
+    documents: &[Document],
+    adopted: &[String],
+) -> Option<(&'static str, String)> {
+    let stem = kind_stem(kind)?;
+    compose(stem, Some(kind), documents, adopted).map(|shown| (stem, shown.text()))
+}
+
 /// The work kind whose gates a stem's playbook rests on, absent a declared one.
 pub fn stem_kind(stem: &str) -> Option<WorkKind> {
     WorkKind::ALL

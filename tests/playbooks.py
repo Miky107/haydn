@@ -348,6 +348,24 @@ class SelectionTests(PlaybookCase):
         self.assertIn(f"`.agents/playbooks/bug.md` (repository, selected) {started['playbooks'][0]['digest']}", report)
         self.assertNotIn("feat.md", report)
 
+    def test_start_with_a_kind_prints_that_kinds_playbook_with_the_extensions(self):
+        self.commit(self.FILES)
+        shown = self.show("bugfix", "--kind", "bugfix")
+        started = json.loads(self.run_cli(
+            "start", "--store", self.fixture.store, "--kind", "bugfix").stdout)
+        # The text `playbook show` prints, extensions included: nothing to fetch second.
+        self.assertEqual(started["playbook"], {"stem": "bugfix", "text": shown["text"]})
+        self.assertIn("State the failure", started["playbook"]["text"])
+        self.assertIn("[After repository .agents/playbooks/bug.md", started["playbook"]["text"])
+        # A kind with no bundled playbook and a run without a kind carry none.
+        other = self.fixture.store.with_name("other.sqlite3")
+        oneliner = json.loads(self.run_cli(
+            "start", "--store", other, "--kind", "oneliner", "fix a typo").stdout)
+        self.assertNotIn("playbook", oneliner)
+        third = self.fixture.store.with_name("third.sqlite3")
+        plain = json.loads(self.run_cli("start", "--store", third).stdout)
+        self.assertNotIn("playbook", plain)
+
     def test_the_agent_records_a_standalone_playbook_it_chose(self):
         self.commit(self.FILES)
         self.run_cli("start", "--store", self.fixture.store, "--kind", "feature")

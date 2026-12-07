@@ -6426,12 +6426,16 @@ fn run(cli: Cli) -> Result<()> {
             // A kind selects, without the agent, the playbooks that extend
             // its bundled playbook (ADR 0084).
             let kind = kind.map(Into::into);
-            let (selected, diagnostics) = match kind {
+            let (selected, diagnostics, carried) = match kind {
                 Some(kind) => match playbook::read(&repository, "HEAD") {
-                    Ok(sources) => (playbook::selected(&sources, kind), sources.diagnostics),
-                    Err(error) => (Vec::new(), vec![format!("playbooks: {error}")]),
+                    Ok(sources) => (
+                        playbook::selected(&sources, kind),
+                        sources.diagnostics.clone(),
+                        haydn_core::playbook::for_kind(kind, &sources.documents, &sources.adopted),
+                    ),
+                    Err(error) => (Vec::new(), vec![format!("playbooks: {error}")], None),
                 },
-                None => (Vec::new(), Vec::new()),
+                None => (Vec::new(), Vec::new(), None),
             };
             let started = coordinator::start_run(
                 run_context(&records)?,
@@ -6447,6 +6451,13 @@ fn run(cli: Cli) -> Result<()> {
                 && output_started(fields)
             {
                 fields.insert("playbooks".to_owned(), serde_json::to_value(&selected)?);
+                // The kind's playbook, as `playbook show` prints it: nothing to fetch second.
+                if let Some((stem, text)) = carried {
+                    fields.insert(
+                        "playbook".to_owned(),
+                        serde_json::json!({"stem": stem, "text": text}),
+                    );
+                }
                 if !diagnostics.is_empty() {
                     fields.insert(
                         "playbook_diagnostics".to_owned(),
