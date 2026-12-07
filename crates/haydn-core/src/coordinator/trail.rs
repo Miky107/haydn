@@ -88,6 +88,7 @@ pub(super) fn attach(run: Option<&Run>, commit: Option<String>, tree: Option<&st
         commit,
         receipt: check.map(|(_, attempt)| attempt.id.clone()),
         result: check.map(|(run, attempt)| check_result(run, attempt)),
+        attempts: run.map(|run| u32::try_from(run.attempts.len()).unwrap_or(u32::MAX)),
     }
 }
 
@@ -539,6 +540,7 @@ mod tests {
                         commit: Some("c0ffee".to_owned()),
                         receipt: Some("a1".to_owned()),
                         result: Some(CheckResult::Failed),
+                        attempts: None,
                     },
                     tag: None,
                     hypothesis: None,

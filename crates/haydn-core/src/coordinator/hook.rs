@@ -476,6 +476,7 @@ fn held_run(
             next: format!("{agent}:{}", held.join(",")),
             run: id,
             acts: Acts::Agent,
+            guidance: Vec::new(),
         }));
     }
     let holding = unmet::holding(&run);
@@ -561,6 +562,7 @@ fn held_run(
         reason: format!(
             "haydn run {id} has {summary}. Next action: {step}; `haydn status --run {id}` shows it in full."
         ),
+        guidance: super::guidance::due(records, &run)?,
         run: id,
         next: key,
         summary,

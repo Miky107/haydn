@@ -616,6 +616,21 @@ pub(super) fn observe(
         (_, Observed::Stopped { .. }) | (None, _) => None,
         (Some(run), _) => super::resume::framing_once(tx.as_ref(), run, now)?,
     };
+    // What the run's record calls for is told once, after an edit.
+    let told = match (&place.run, observed) {
+        (Some(run), Observed::Edited(_)) if run.hooks.enabled => {
+            super::guidance::tell(tx.as_ref(), clock, run)?
+        }
+        _ => Vec::new(),
+    };
+    let framed = match (framed, told.is_empty()) {
+        (framed, true) => framed,
+        (framed, false) => {
+            let run = place.run.as_ref().map_or("", |run| run.id.as_str());
+            let said = format!("Haydn run {run}: {}", told.join(" "));
+            Some(framed.map_or(said.clone(), |framed| format!("{framed}\n{said}")))
+        }
+    };
     if verdicts.is_empty() {
         tx.commit()?;
         return Ok(framed.map_or(HookVerdict::Allow, HookVerdict::Advise));
@@ -626,7 +641,24 @@ pub(super) fn observe(
     if place.run.is_none() && !hooks_enabled(repositories, cwd) {
         return Ok(HookVerdict::Allow);
     }
+    // A hold that blocks has said what the run was due; mark it told.
+    let blocked_by_hold = verdicts.iter().any(|verdict| {
+        verdict.detector == Detector::DeliveryHold
+            && matches!(verdict.decision, Decision::BlockOnce(_))
+    });
     let spoken = speak(&filing, verdicts, observed)?;
+    if let (
+        true,
+        Observed::Stopped {
+            hold: Some(hold), ..
+        },
+        Some(run),
+    ) = (blocked_by_hold, observed, run)
+    {
+        for condition in &hold.guidance {
+            super::guidance::mark(tx.as_ref(), clock, &run.id, *condition)?;
+        }
+    }
     tx.commit()?;
     Ok(match (spoken, framed) {
         (HookVerdict::Allow | HookVerdict::Release(_), Some(framed)) => HookVerdict::Advise(framed),

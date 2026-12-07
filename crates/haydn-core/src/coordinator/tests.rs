@@ -4,6 +4,7 @@
 mod assignments;
 mod binding;
 mod graph;
+mod guidance;
 mod hypotheses;
 mod integration;
 mod playbooks;
@@ -430,6 +431,20 @@ impl Ids for Sequence {
 struct Tree {
     materialized: RefCell<Vec<(String, PathBuf)>>,
     policy: String,
+    /// The checkout reports a task branch, so a run bound to it is the one
+    /// the hooks find; a test sets it after it opened the run.
+    bound: Cell<bool>,
+}
+
+/// The checkout a test binds a run to.
+fn task_checkout() -> crate::worktree::Checkout {
+    crate::worktree::Checkout {
+        path: ROOT.into(),
+        branch: Some("task/x".into()),
+        default_branch: Some("main".into()),
+        common_dir: "/repository/.git".into(),
+        head: None,
+    }
 }
 
 impl SnapshotReader for Tree {
@@ -524,6 +539,9 @@ impl RepositoryView for SharedTree {
     }
     fn materialize(&self, tree: &str, target: &Path) -> Result<()> {
         self.0.materialize(tree, target)
+    }
+    fn checkout(&self) -> Result<Option<crate::worktree::Checkout>> {
+        Ok(self.0.bound.get().then(task_checkout))
     }
 }
 
@@ -759,6 +777,7 @@ impl World {
             repositories: Repositories(Rc::new(Tree {
                 materialized: RefCell::default(),
                 policy: policy.into(),
+                bound: Cell::new(false),
             })),
             ids: Sequence(Cell::new(0)),
             backend,
@@ -4358,6 +4377,7 @@ mod stop_holds {
             step: String::new(),
             reason: reason.into(),
             acts: Acts::Agent,
+            guidance: Vec::new(),
         };
         let first = delivery_hold(&situation, &[], &hold("report_unqualified"));
         let told = [Event {

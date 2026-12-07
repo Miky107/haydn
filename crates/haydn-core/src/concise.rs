@@ -148,12 +148,13 @@ pub const SPECS: &[Spec] = &[
             "git_pre_push",
             "environment_changed",
             "cancelled",
+            "guidance",
             "next_action",
         ],
     },
     Spec {
         command: "continue",
-        keep: &["stop", "next_action", "resume", "thread"],
+        keep: &["stop", "guidance", "next_action", "resume", "thread"],
     },
     Spec {
         command: "handoff",

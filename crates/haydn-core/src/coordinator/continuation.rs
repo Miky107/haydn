@@ -35,6 +35,10 @@ pub struct ContinueReport {
     stop: Stop,
     /// The run's revision where the continuation stopped.
     revision: String,
+    /// What the run's record calls for and the run was not told yet; told
+    /// once for the run and never part of the recorded report (`triggers`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    guidance: Vec<String>,
     next_action: NextAction,
 }
 
@@ -174,9 +178,12 @@ pub fn continue_run(
                 transitions,
                 stop,
                 revision: revision.clone(),
+                guidance: Vec::new(),
                 next_action,
             };
-            finish(context, &payload, report)
+            let mut report = finish(context, &payload, report)?;
+            report.guidance = super::guidance::tell_run(context.store, context.clock, run_id);
+            Ok(report)
         };
         let (step, attempt_id) = match &action {
             NextAction::Launch { attempt_id, .. } => (Step::Launch, attempt_id.clone()),

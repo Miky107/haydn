@@ -53,6 +53,8 @@ pub enum Detector {
     NoRecord,
     /// A stop held, or let through, for unattended work (ADR 0089).
     UnattendedStop,
+    /// A trigger of the table told its guidance for a run (`triggers`).
+    Trigger,
     /// Rounds of checks that moved nothing (ADR 0089).
     Plateau,
     /// An edit outside the run's declared scope (ADR 0089).
@@ -182,6 +184,10 @@ pub struct Attached {
     /// That check's result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<CheckResult>,
+    /// How many attempts the run held then: its own clock, which orders the
+    /// entry against the checks (`triggers`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<u32>,
 }
 
 /// What a host hook reported, reduced to names and paths.
@@ -599,8 +605,12 @@ pub fn attack_the_premise(situation: &Situation, events: &[Event]) -> Verdict {
         return Verdict {
             detector: SELF,
             decision: Decision::Inject(format!(
-                "Haydn run {}: the check for criterion {} failed twice (attempts {} and {}) with edits between them, and you are editing again. Do not make a third fix on the same idea. List what both attempts assumed, then test that assumption with one check (`haydn attribute` shows a case's history) before editing the code.",
-                run.id, criterion.id, first.id, second.id
+                "Haydn run {}: the check for criterion {} failed twice (attempts {} and {}) with edits between them, and you are editing again. {}",
+                run.id,
+                criterion.id,
+                first.id,
+                second.id,
+                crate::triggers::NEW_FACT
             )),
             scope,
         };
@@ -1311,6 +1321,9 @@ pub struct Hold {
     /// The hold's words for an agent that can take the step.
     pub reason: String,
     pub acts: Acts,
+    /// What the run's record calls for and the run was not told yet; the
+    /// hold that blocks says it, and the caller marks it told (`triggers`).
+    pub guidance: Vec<crate::triggers::Condition>,
 }
 
 /// A stop held for a [`Hold`]. It blocks at most once for each run, tree and
@@ -1324,10 +1337,19 @@ pub fn delivery_hold(situation: &Situation, events: &[Event], hold: &Hold) -> Ve
     let released = format!("release:{held}");
     let said = match &hold.acts {
         Acts::Agent if !events.iter().any(|event| event.decided(SELF, &held)) => {
+            let told = hold
+                .guidance
+                .iter()
+                .map(|condition| condition.row().guidance);
             return Verdict {
                 detector: SELF,
                 scope: held,
-                decision: Decision::BlockOnce(hold.reason.clone()),
+                decision: Decision::BlockOnce(
+                    std::iter::once(hold.reason.as_str())
+                        .chain(told)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
             };
         }
         Acts::Agent => format!(
@@ -1740,7 +1762,39 @@ mod tests {
             step: "`haydn coordinator` with its request on stdin".to_owned(),
             reason: "haydn run run-1 has unmet delivery gates. Next action: reconcile".to_owned(),
             acts,
+            guidance: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_hold_that_blocks_says_what_the_run_is_due_and_a_release_does_not() {
+        let due = Hold {
+            guidance: vec![crate::triggers::Condition::Target],
+            ..hold(Acts::Agent)
+        };
+        let situation = Situation {
+            repo: Some(REPO.to_owned()),
+            tree: Some("t1".to_owned()),
+            binding: Binding::None,
+        };
+        let blocked = delivery_hold(&situation, &[], &due);
+        let Decision::BlockOnce(text) = &blocked.decision else {
+            panic!("{blocked:?}");
+        };
+        assert!(
+            text.starts_with(&due.reason) && text.contains("haydn:arena"),
+            "{text}"
+        );
+        let events = [decided(Detector::DeliveryHold, &blocked.scope)];
+        let released = delivery_hold(&situation, &events, &due);
+        assert!(
+            matches!(&released.decision, Decision::Release(said) if !said.contains("haydn:arena"))
+        );
+        let plain = delivery_hold(&situation, &[], &hold(Acts::Agent));
+        assert_eq!(
+            plain.decision,
+            Decision::BlockOnce(hold(Acts::Agent).reason)
+        );
     }
 
     fn say(verdict: &Verdict) -> &str {
@@ -2353,6 +2407,7 @@ mod tests {
                     commit: Some("c0".to_owned()),
                     receipt: Some("a1".to_owned()),
                     result: Some(CheckResult::Passed),
+                    attempts: None,
                 },
                 tag: None,
                 hypothesis: None,

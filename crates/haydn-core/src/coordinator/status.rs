@@ -85,6 +85,10 @@ pub struct StatusReport {
     /// Haydn's git `pre-push` hook, when it is not in place (ADR 0105).
     #[serde(skip_serializing_if = "Option::is_none")]
     git_pre_push: Option<crate::enforcement::GitHook>,
+    /// What the run's record calls for and the run was not told yet, each
+    /// told once for the run (`triggers`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    guidance: Vec<String>,
     next_action: NextAction,
 }
 
@@ -503,6 +507,7 @@ pub fn status(
         verifiers: super::latency::tiers(records.as_ref(), &run)?,
         enforcement: None,
         git_pre_push: None,
+        guidance: super::guidance::tell_run(context.store, context.clock, run_id),
         next_action: next_action(records.as_ref(), &run, &ownership, runner, store)?,
         ownership,
     })

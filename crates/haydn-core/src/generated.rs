@@ -262,7 +262,7 @@ pub fn validate(declarations: &[Declaration]) -> Result<()> {
     Ok(())
 }
 
-fn under(path: &str, prefixes: &[String]) -> bool {
+pub(crate) fn under(path: &str, prefixes: &[String]) -> bool {
     prefixes
         .iter()
         .any(|prefix| Path::new(path).starts_with(prefix))
