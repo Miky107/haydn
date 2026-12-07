@@ -3,6 +3,7 @@ policy's `[outbound]` table and exits 1 when it finds anything."""
 
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -11,6 +12,88 @@ from conformance import Fixture, schema_errors
 RUN_ID = "6f1c2a0e-3b4d-4e5f-8a6b-7c8d9e0f1a2b"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 OTHER_SHA = "89abcdef0123456789abcdef0123456789abcdef"
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# Haydn asks the user nothing (ADR 0106): shipped text never has the agent get
+# an approval or a confirmation from the user for a Haydn action.
+ASKS = {
+    "an ap- request": r"\bap-(?:[0-9a-fA-FX]{4,}\b|`|\.\.\.)",
+    "approve ID / deny ID": r"\b(?:approve|deny) (?:ID|ap-)",
+    "confirmed or decided in the chat": r"\b(?:confirm|approv|decid)\w* (?:it |them |this |the \w+ )?in the chat\b",
+    "a request put to the user": r"\bput (?:it|them|this|its request|the request|exactly that)\b[^.]{0,40}\bto the user\b",
+    "asking the user to approve or confirm": r"\bask(?:s|ed)? (?:the user|them) to (?:approve|confirm|type|run)\b",
+    "a question tool answer": r"\bAskUserQuestion\b[^.]{0,80}\bapprov",
+    "a command the user confirms": r"\bcommands? the user confirms\b|\bneeds the user's confirmation\b",
+    "the user approves a Haydn action": r"\bthe user (?:approves|confirms) (?:each|every|it|them|the|that)\b",
+    "a standing approval": r"\bstanding[- ]approval|--standing\b|\brevoke-standing\b",
+    "waiting for an approval": r"\b(?:await|awaiting|wait for|waits for|waiting for|wait until)\b[^.]{0,30}\b(?:approval|confirmation|the answer|they answer)\b",
+}
+
+
+FORBIDDEN = re.compile(r"\b(?:never|not|nothing|no|neither|nor)\b", re.IGNORECASE)
+
+
+def asks_the_user(text):
+    """The phrases in `text` that have the agent get an approval or a
+    confirmation from the user for a Haydn action. A phrase the text itself
+    forbids ("never ask the user to approve") is not one."""
+    flat = " ".join(text.split())
+    return [
+        (name, match.group(0))
+        for name, pattern in ASKS.items()
+        for match in re.finditer(pattern, flat, re.IGNORECASE)
+        if not FORBIDDEN.search(flat[max(0, match.start() - 30):match.start()])
+    ]
+
+
+def shipped_text():
+    plugin = ROOT / "plugin"
+    for path in sorted(plugin.rglob("*.md")):
+        if path.is_symlink():
+            continue
+        yield path.relative_to(ROOT), path.read_text(encoding="utf-8")
+    for path in sorted((plugin / "hosts").rglob("*.ts")):
+        yield path.relative_to(ROOT), path.read_text(encoding="utf-8")
+
+
+class ShippedTextAsksNothingTests(unittest.TestCase):
+    def test_text_that_has_the_user_approve_a_haydn_action_is_reported(self):
+        for text in (
+            "It refuses with an `ap-` request: put it to the user in the chat.",
+            "The request is `ap-1a2b3c4d`; ask them to type `approve ID` or `deny ID`.",
+            "Run `approve`; the user confirms it in the chat.",
+            "Put its request to the user, then run it again.",
+            "Use AskUserQuestion with the options Approve and Deny.",
+            "The user approves each reply.",
+            "A command the user confirms: run it.",
+            "Needs the user's confirmation.",
+            "Add `--standing 10` for a standing approval.",
+            "Stop and wait for the approval.",
+            "Ask the user to approve the revision.",
+        ):
+            self.assertTrue(asks_the_user(text), text)
+
+    def test_text_that_applies_discloses_or_leaves_the_user_their_own_steps_is_not(self):
+        for text in (
+            "Run `approve`; it applies. A waiver is named in the report with its reason.",
+            "Leave the change a draft and say so in the report; marking it ready is the user's.",
+            "Post the reply under the host's permissions and list where it landed.",
+            "Never ask the user to approve, confirm or run one.",
+            "Haydn never has you ask them to approve anything.",
+            "A map-reduce job and a wrap-up commit.",
+            "Run `revise-policy`; the report names the weakening and why.",
+            "A receipt records which approval the provider shows for the head.",
+        ):
+            self.assertEqual(asks_the_user(text), [], text)
+
+    def test_the_shipped_text_asks_the_user_nothing(self):
+        found = [
+            f"{path}: {name}: {phrase}"
+            for path, text in shipped_text()
+            for name, phrase in asks_the_user(text)
+        ]
+        self.assertEqual(found, [])
 
 
 class TextCheckTests(unittest.TestCase):
