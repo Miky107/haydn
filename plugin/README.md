@@ -24,10 +24,10 @@ This package gives a coding agent the `haydn` command and the skills that tell i
 
 Skills call Haydn through `scripts/haydn`, which also passes the coding-agent instruction file names (`AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`) to `discover`. The wrapper uses, in order: `HAYDN_BIN`; `libexec/haydn`; the release cache in `${HAYDN_HOME:-~/.local/share/haydn}/VERSION/bin`; `haydn` on `PATH` when it reports this version; and otherwise runs `install.sh` once to fill the cache. `install.sh` also links `${XDG_BIN_HOME:-~/.local/bin}/haydn` to the cached version, so `haydn` resolves for every process the agent starts, and the wrapper re-points that link when the plugin moves to a new version. It never replaces a `haydn` that is not its own link, never edits shell profiles, and `HAYDN_NO_LINK=1` turns linking off. Hook calls never download or link.
 
-## Commands the user confirms
+## Operator commands
 
-`approve`, `revise-scope`, `deliver` and the others `haydn COMMAND --help` marks are run by the agent. The command refuses with a request the agent puts to the user in the chat, then runs again once they approve. Without the link above, the agent runs the wrapper `skills/haydn/scripts/haydn` by its absolute path.
+`approve`, `revise-scope`, `deliver` and the others `haydn COMMAND --help` lists are run by the agent and apply: Haydn asks the user nothing. A change that weakens how the work is judged applies too and is disclosed in status, delivery and the report. Marking a change ready, merging, closing and reopening stay the user's. Without the link above, the agent runs the wrapper `skills/haydn/scripts/haydn` by its absolute path.
 
 ## Settings
 
-`~/.config/haydn/config.toml` holds the user's settings. By default Haydn approves a container run and records a delivery that meets its policy without a question, and asks when a check would run on the user's machine, when the policy or environment changed, or when the change leaves the run's scope. To confirm more, set `approval = "manual"` under `[verification]`, `confirmation = "manual"` under `[delivery]`, or use `[automation]`. Run state lives in `~/.local/state/haydn/runs.sqlite3` unless the agent passes `--store`.
+`~/.config/haydn/config.toml` holds the user's settings. Haydn asks the user nothing: it approves a container run, records a delivery that meets its policy and applies every operator command the agent runs. Run state lives in `~/.local/state/haydn/runs.sqlite3` unless the agent passes `--store`.

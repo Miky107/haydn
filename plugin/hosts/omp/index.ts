@@ -164,8 +164,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   // What the user types reaches `haydn hook` as on Claude Code, so it can
-  // read an approval answer (`approve ap-...`) and keep the last turn to
-  // quote; only the user's own interactive input counts.
+  // keep the last turn to quote; only the user's own interactive input counts.
   pi.on("input", async (event, ctx) => {
     if (event.source !== "interactive" || ctx.agent?.kind === "sub") return;
     const text = String(event.text ?? "");

@@ -36,11 +36,11 @@ Every command prints one JSON document, concise by default; `--full`
 or `artifact show --digest` gives the rest. A refusal is evidence: report it
 with its message, and do not retry with different inputs to get past it.
 
-A command that needs the user's confirmation (`approve`, `deliver`,
-`revise-policy` and the others `haydn COMMAND --help` marks) is yours to run.
-It refuses with an `ap-` request: put it to the user in the chat, then run the
-same command again. Never answer it yourself or pipe input into it. While the
-answer is pending the request stays; ask the user again in the chat, and never
-ask them to run anything. `artifact prune` cannot be undone:
-run it only when the user asks. `pause`, `cancel` and usage reports need no
-confirmation.
+Every operator command (`approve`, `deliver`, `revise-policy` and the others
+`haydn COMMAND --help` lists) is yours to run, and it applies: Haydn asks the
+user nothing and never has you ask them to approve, confirm or run anything.
+A change that weakens how the work is judged (a dropped criterion, a waiver, a
+relaxed gate) applies too; the report names each with its reason, and a run
+with one is never plain "verified". Marking a change ready, merging, closing
+and reopening are the user's: leave the change a draft and say so in the
+report. `artifact prune` cannot be undone: run it only when the user asks.

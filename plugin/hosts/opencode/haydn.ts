@@ -61,7 +61,7 @@ function decide(event: "stop" | "pre-tool-use" | "post-tool-use" | "user-prompt-
 type Host = {
   session(id: string): Promise<{ main: boolean; directory: string }>;
   say(id: string, text: string, reply: boolean): Promise<unknown>;
-  // This generation reports what the user types, so an approval can be asked for in the chat.
+  // This generation reports what the user types, so the last turn can be quoted.
   answers: boolean;
 };
 
@@ -116,8 +116,8 @@ function behaviour(host: Host) {
       }, host.answers), source === "startup" ? Infinity : 5000);
       if (fresh && verdict?.context) await host.say(sessionID, verdict.context, false);
     },
-    // What the user typed reaches `haydn hook` as on Claude Code: an approval
-    // answer, and the last turn to quote.
+    // What the user typed reaches `haydn hook` as on Claude Code: the last turn
+    // to quote.
     async answer(sessionID: string, text: string) {
       if (!text.trim()) return;
       const { main, directory } = await host.session(sessionID);
