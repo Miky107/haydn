@@ -1,5 +1,10 @@
 """An attempt whose container never ran settles, and cancel needs no runner flags.
 
+PROD, 0.8.3 (2026-12-06): a `check` killed while it prepared its container left the attempt
+running with no execution identity. Reconcile answered pending for ever, `continue` stopped as
+`repeated`, and `cancel` recorded the cancellation without settling the attempt. The fake client
+below holds or loses the container the killed launch was creating.
+
 PROD, 0.7.0: the container failed at create ("failed to create shim task", exit code 127)
 and stayed `created`; after `docker rm` the runtime said "No such container". Reconcile
 answered pending both times, every new check was refused as "another attempt is still
@@ -42,8 +47,12 @@ d=$(dirname "$0")
 echo "$*" >> "$d/calls.log"
 case "$3 $4" in
 "image inspect") echo null ;;
+"volume create") [ -f "$d/hang_volume" ] && { touch "$d/hanging"; sleep 60; }; exit 0 ;;
+"volume inspect") echo "Error: No such volume: x" >&2; exit 1 ;;
 "container create")
-  for a in "$@"; do case "$a" in org.haydn.attempt=*) echo "${a#org.haydn.attempt=}" > "$d/attempt";; esac; done
+  real=
+  for a in "$@"; do case "$a" in org.haydn.attempt=*) echo "${a#org.haydn.attempt=}" > "$d/attempt"; real=1;; esac; done
+  [ -n "$real" ] && [ -f "$d/hang_create" ] && { touch "$d/hanging"; sleep 60; }
   echo %(id)s ;;
 "container start") [ -f "$d/start.err" ] && { cat "$d/start.err" >&2; exit 1; }; exit 0 ;;
 "container wait") sleep 4 ;;
@@ -100,11 +109,43 @@ class LaunchFailure(unittest.TestCase):
         self.fixture.approve(self.run_id, attempt, self.runner)
         return attempt
 
-    def proceed(self):
+    def proceed(self, clock=None):
         result = self.fixture.cli(
             "continue", "--store", self.fixture.store, "--run", self.run_id,
-            "--request-id", str(uuid.uuid4()), "--max-transitions", "4")
+            "--request-id", str(uuid.uuid4()), "--max-transitions", "4",
+            env=None if clock is None else {"HAYDN_TEST_CLOCK": str(clock)})
         return json.loads(result.stdout)
+
+    def killed_launch(self, hang):
+        """An attempt whose launch was killed while the runtime was `hang` (a file the engine reads)."""
+        attempt = self.reserve()
+        self.fixture.approve(self.run_id, attempt, self.runner)
+        (self.engine / hang).write_text("")
+        launch = request("launch", run_id=self.run_id, attempt_id=attempt)
+        with self.fixture.launch_client(launch, self.runner):
+            deadline = time.monotonic() + 15
+            while not (self.engine / "hanging").exists():
+                self.assertLess(time.monotonic(), deadline, "the launch never reached the runtime")
+                time.sleep(0.1)
+        (self.engine / hang).unlink()
+        found = self.attempt(attempt)
+        self.assertEqual(found["disposition"], "running", found)
+        self.assertNotIn("execution", found, "the killed launch recorded a container")
+        return attempt
+
+    def attempt(self, attempt):
+        return next(a for a in self.inspect()["attempts"] if a["id"] == attempt)
+
+    def after_the_lease(self):
+        """A clock reading past the run's lease, which nothing renews once the launch is gone."""
+        return int(time.time() * 1000) + 31 * 60 * 1000
+
+    def assert_a_new_check_can_launch(self, settled):
+        again = self.fixture.request(request(
+            "submit", run_id=self.run_id, expected_revision=self.inspect()["revision"],
+            input={"kind": "reserve", "verifier": "unit", "subject": self.tree}))
+        self.assertEqual(again["disposition"], "reserved", again)
+        self.assertNotEqual(again["attempt_id"], settled)
 
     def settle(self, attempt):
         """Continue until the attempt is finished, or fail after a bound."""
@@ -180,6 +221,49 @@ class LaunchFailure(unittest.TestCase):
         self.assertEqual(cancelled["disposition"], "cancellation_recorded", cancelled)
         self.assertNotIn("unavailable", json.dumps(cancelled["stop"]), cancelled)
         self.assertTrue((self.engine / "killed").exists(), "the recorded runner was not asked to stop")
+
+    def test_a_launch_killed_before_it_created_a_container_settles_as_never_started(self):
+        self.engine_says(gone="")
+        attempt = self.killed_launch("hang_volume")
+        # While the launch may still be creating its container, continue waits and says so.
+        waiting = self.proceed()
+        self.assertEqual(waiting["stop"]["reason"], "repeated", waiting)
+        self.assertEqual(waiting["next_action"]["action"], "reconcile_attempt", waiting)
+        self.assertIn("lease", waiting["transitions"][-1]["response"]["reason"], waiting)
+        self.assertEqual(self.attempt(attempt)["disposition"], "running")
+        # Once nothing can launch it, the attempt settles as an environment outcome.
+        self.proceed(self.after_the_lease())
+        found = self.attempt(attempt)
+        self.assertEqual(found["disposition"], "finished", found)
+        self.assertEqual(found["receipt"]["outcome"], "launch_unavailable", found)
+        self.assertIn("recorded a container", json.dumps(found["receipt"]))
+        # What the launch may have left behind was released, and the run can check again.
+        self.assertIn("rm --force haydn-%s-tree" % attempt, (self.engine / "calls.log").read_text())
+        self.assert_a_new_check_can_launch(attempt)
+
+    def test_a_container_the_killed_launch_created_is_adopted_and_observed(self):
+        self.engine_says('{"Status":"exited","ExitCode":0,"StartedAt":"2026-12-05T10:00:00Z","Error":""}')
+        attempt = self.killed_launch("hang_create")
+        self.proceed(self.after_the_lease())
+        found = self.attempt(attempt)
+        self.assertEqual(found["disposition"], "finished", found)
+        self.assertEqual(found["receipt"]["outcome"], "command_succeeded", found)
+        self.assertEqual(found["execution"]["execution_id"], CONTAINER, found)
+        self.assertIn(CONTAINER, (self.engine / "removed").read_text())
+        self.assert_a_new_check_can_launch(attempt)
+
+    def test_cancel_settles_an_attempt_that_recorded_no_container(self):
+        self.engine_says(gone="")
+        attempt = self.killed_launch("hang_volume")
+        cancelled = json.loads(self.fixture.cli(
+            "cancel", "--store", self.fixture.store, "--run", self.run_id, "--attempt", attempt,
+            "--request-id", str(uuid.uuid4())).stdout)
+        self.assertEqual(cancelled["disposition"], "cancellation_recorded", cancelled)
+        self.assertEqual(cancelled["state"], "finished", cancelled)
+        found = self.attempt(attempt)
+        self.assertEqual(found["receipt"]["outcome"], "launch_unavailable", found)
+        self.assertIn("cancelled", json.dumps(found["receipt"]))
+        self.assert_a_new_check_can_launch(attempt)
 
 
 if __name__ == "__main__":

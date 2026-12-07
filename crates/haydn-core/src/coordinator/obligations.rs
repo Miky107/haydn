@@ -63,8 +63,76 @@ pub(super) fn discharge(
     if executor.backend.remove(execution_id).is_err() {
         return;
     }
-    executor.stager.discard(snapshot);
-    let record_discharge = || -> Result<()> {
+    discard(executor, snapshot);
+    record_discharge(
+        store,
+        clock,
+        run_id,
+        attempt_id,
+        execution_id,
+        snapshot,
+        CleanupDisposition::Removed,
+    );
+}
+
+/// Discharge an attempt whose launch recorded no execution: remove what it left in the
+/// runtime besides an execution, discard the snapshot the obligation learned, and record
+/// that no execution was there to remove. A failed removal leaves the obligation open for
+/// archive to settle.
+pub(super) fn discharge_unrecorded(
+    store: &dyn RunStore,
+    clock: &dyn Clock,
+    executor: Executor<'_>,
+    run_id: &str,
+    attempt_id: &str,
+) {
+    if executor.backend.release(attempt_id).is_err() {
+        return;
+    }
+    let snapshot = store
+        .read()
+        .and_then(|records| snapshot_of(records.as_ref(), run_id, attempt_id))
+        .unwrap_or_default();
+    discard(executor, &snapshot);
+    record_discharge(
+        store,
+        clock,
+        run_id,
+        attempt_id,
+        "",
+        &snapshot,
+        CleanupDisposition::Absent,
+    );
+}
+
+/// The snapshot directory the obligation learned; a stager is never asked to discard an unknown one.
+pub(super) fn snapshot_of(
+    records: &dyn Records,
+    run_id: &str,
+    attempt_id: &str,
+) -> Result<std::path::PathBuf> {
+    Ok(find(records, run_id, attempt_id)?
+        .and_then(|obligation| obligation.snapshot)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default())
+}
+
+fn discard(executor: Executor<'_>, snapshot: &Path) {
+    if !snapshot.as_os_str().is_empty() {
+        executor.stager.discard(snapshot);
+    }
+}
+
+fn record_discharge(
+    store: &dyn RunStore,
+    clock: &dyn Clock,
+    run_id: &str,
+    attempt_id: &str,
+    resource: &str,
+    snapshot: &Path,
+    disposition: CleanupDisposition,
+) {
+    let record = || -> Result<()> {
         let tx = store.begin()?;
         let Some(obligation) = find(tx.as_ref(), run_id, attempt_id)? else {
             return Ok(());
@@ -75,20 +143,21 @@ pub(super) fn discharge(
         tx.save_cleanup(&CleanupRecord {
             run_id: run_id.to_owned(),
             attempt_id: attempt_id.to_owned(),
-            resource: execution_id.to_owned(),
+            resource: resource.to_owned(),
             runtime: obligation.runtime,
             owner: obligation.owner,
             policy: CleanupPolicy::RemoveOwned,
-            disposition: CleanupDisposition::Removed,
+            disposition,
             preserved: Vec::new(),
-            snapshot: Some(snapshot.to_string_lossy().into_owned()),
+            snapshot: (!snapshot.as_os_str().is_empty())
+                .then(|| snapshot.to_string_lossy().into_owned()),
             settled_ms: clock.now_ms(),
         })?;
         tx.commit()
     };
     // The resources are gone either way; an unrecorded discharge stays open and archive
     // settles it as absent.
-    let _ = record_discharge();
+    let _ = record();
 }
 
 /// The run's obligations that no cleanup record has discharged.

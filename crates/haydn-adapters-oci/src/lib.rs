@@ -19,7 +19,7 @@ use serde::{Deserialize, de::IgnoredAny};
 use haydn_adapters_system::process::{Capture, capture, capture_with_bytes};
 use haydn_core::Result;
 use haydn_core::coordinator::ports::{
-    Container as Named, ContainerRuntime, ExecutionBackend, Observation, RunnerOptions,
+    Container as Named, ContainerRuntime, ExecutionBackend, Held, Observation, RunnerOptions,
 };
 use haydn_core::environment::Recipe;
 use haydn_core::honest::{HangPolicy, HangWatch};
@@ -106,10 +106,17 @@ impl ContainerState {
     }
 }
 
-/// Whether a failed `inspect` or `rm` says the container is not there.
+/// Whether a failed `inspect` or `rm` says the container or volume is not there.
 fn is_missing(stderr: &str) -> bool {
     let stderr = stderr.to_ascii_lowercase();
-    stderr.contains("no such container") || stderr.contains("no container with")
+    [
+        "no such container",
+        "no container with",
+        "no such volume",
+        "no volume with",
+    ]
+    .iter()
+    .any(|missing| stderr.contains(missing))
 }
 
 impl OciCli {
@@ -618,6 +625,63 @@ impl ExecutionBackend for OciBackend {
 
     fn remove(&self, id: &str) -> Result<()> {
         self.cli.remove(id, false)
+    }
+
+    /// The container named for the attempt, when its label says it is the attempt's.
+    fn held_for(&self, attempt: &str) -> Result<Option<Held>> {
+        let name = format!("haydn-{attempt}");
+        let output =
+            self.cli
+                .control(&["container", "inspect", "--format", "{{json .}}", &name])?;
+        if output.exit_code != Some(0) && is_missing(&output.stderr.text()) {
+            return Ok(None);
+        }
+        check(&output, "inspect")?;
+        let container: Container = serde_json::from_slice(&output.stdout.bytes)?;
+        let ours = is_digest(&container.id)
+            && container.image == self.cli.image
+            && container
+                .config
+                .labels
+                .get("org.haydn.attempt")
+                .map(String::as_str)
+                == Some(attempt);
+        // Another container under the attempt's name is not Haydn's to adopt or remove.
+        Ok(ours.then(|| Held {
+            execution_id: container.id,
+            started: !container.state.never_ran(),
+        }))
+    }
+
+    /// The volume that holds the attempt's tree and the helper container that unpacks it,
+    /// both left behind by a launch that ended while preparing them.
+    fn release(&self, attempt: &str) -> Result<()> {
+        let helper = self.cli.control(&[
+            "container",
+            "rm",
+            "--force",
+            &format!("haydn-{attempt}-tree"),
+        ])?;
+        if helper.exit_code != Some(0) && !is_missing(&helper.stderr.text()) {
+            check(&helper, "remove tree container")?;
+        }
+        let volume = format!("haydn-{attempt}");
+        let labelled = self.cli.control(&[
+            "volume",
+            "inspect",
+            "--format",
+            "{{index .Labels \"org.haydn.attempt\"}}",
+            &volume,
+        ])?;
+        if labelled.exit_code != Some(0) && is_missing(&labelled.stderr.text()) {
+            return Ok(());
+        }
+        check(&labelled, "inspect tree volume")?;
+        // A volume that does not name the attempt is not Haydn's to remove.
+        if labelled.stdout.text().trim() != attempt {
+            return Ok(());
+        }
+        self.cli.remove_volume(&volume)
     }
 }
 
@@ -1188,9 +1252,11 @@ mod tests {
             let docker = directory.path().join("docker");
             fs::write(
                 &docker,
-                "#!/bin/sh\ncd \"$(dirname \"$0\")\"\ncase \"$3 $4\" in\n\
+                "#!/bin/sh\ncd \"$(dirname \"$0\")\"\necho \"$*\" >> calls.log\ncase \"$3 $4\" in\n\
                  \"container inspect\") cat inspect.json 2>/dev/null || { echo \"$(cat inspect.err)\" >&2; exit 1; } ;;\n\
-                 \"container rm\") echo \"$(cat rm.err)\" >&2; exit 1 ;;\nesac\n",
+                 \"container rm\") echo \"$(cat rm.err)\" >&2; exit 1 ;;\n\
+                 \"volume inspect\") cat volume.label 2>/dev/null || { echo \"$(cat volume.err)\" >&2; exit 1; } ;;\n\
+                 \"volume rm\") exit 0 ;;\nesac\n",
             )
             .unwrap();
             fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1301,5 +1367,68 @@ mod tests {
         assert!(engine.backend.remove(CONTAINER).is_ok());
         engine.fail("rm", "Error response from daemon: permission denied");
         assert!(engine.backend.remove(CONTAINER).is_err());
+    }
+    #[test]
+    fn the_container_named_for_an_attempt_is_held_when_its_label_says_so() {
+        let engine = FakeEngine::new();
+        engine.inspect(
+            r#"{"Status":"created","ExitCode":0,"StartedAt":"0001-01-01T00:00:00Z","Error":""}"#,
+        );
+        let held = engine.backend.held_for("a1").unwrap().unwrap();
+        assert_eq!(held.execution_id, CONTAINER);
+        assert!(!held.started, "a created container never ran its command");
+        let calls = fs::read_to_string(engine.directory.path().join("calls.log")).unwrap();
+        assert!(
+            calls.contains("container inspect --format {{json .}} haydn-a1"),
+            "{calls}"
+        );
+        engine.inspect(
+            r#"{"Status":"exited","ExitCode":1,"StartedAt":"2026-12-05T10:00:00Z","Error":""}"#,
+        );
+        assert!(engine.backend.held_for("a1").unwrap().unwrap().started);
+        // Another attempt's label under this name is not Haydn's to adopt.
+        assert!(engine.backend.held_for("another").unwrap().is_none());
+        engine.fail(
+            "inspect",
+            "Error response from daemon: No such container: haydn-a1",
+        );
+        assert!(engine.backend.held_for("a1").unwrap().is_none());
+        // Another failure says nothing about the runtime's containers.
+        engine.fail("inspect", "Cannot connect to the Docker daemon");
+        assert!(engine.backend.held_for("a1").is_err());
+    }
+
+    #[test]
+    fn releasing_an_attempt_removes_only_the_volume_that_names_it() {
+        let engine = FakeEngine::new();
+        let calls = || fs::read_to_string(engine.directory.path().join("calls.log")).unwrap();
+        // The helper is gone and so is the volume: nothing was left.
+        engine.fail(
+            "rm",
+            "Error response from daemon: No such container: haydn-a1-tree",
+        );
+        engine.fail("volume", "Error: No such volume: haydn-a1");
+        engine.backend.release("a1").unwrap();
+        assert!(
+            calls().contains("container rm --force haydn-a1-tree"),
+            "{}",
+            calls()
+        );
+        assert!(!calls().contains("volume rm"), "{}", calls());
+        // A volume labelled for another attempt stays.
+        fs::write(engine.directory.path().join("volume.label"), "another\n").unwrap();
+        engine.backend.release("a1").unwrap();
+        assert!(!calls().contains("volume rm"), "{}", calls());
+        // The attempt's own volume is removed.
+        fs::write(engine.directory.path().join("volume.label"), "a1\n").unwrap();
+        engine.backend.release("a1").unwrap();
+        assert!(
+            calls().contains("volume rm --force haydn-a1"),
+            "{}",
+            calls()
+        );
+        // A helper that cannot be removed leaves the cleanup open.
+        engine.fail("rm", "Error response from daemon: permission denied");
+        assert!(engine.backend.release("a1").is_err());
     }
 }

@@ -186,6 +186,30 @@ pub(super) fn cancel(
     clear_unused_steps(&mut run.checkpoints, attempt_id);
     record_run(tx.as_ref(), context.clock, &mut run, event)?;
     let Stop::Requested { execution_id } = stop else {
+        if matches!(stop, Stop::BeforeStart) {
+            // The launch recorded no container, and with the cancellation recorded nothing
+            // can start one: settle the attempt now, so the run moves on.
+            tx.commit()?;
+            execution::observe_execution(
+                context.store,
+                context.clock,
+                run_id,
+                attempt_id,
+                executor,
+                None,
+                None,
+            )?;
+            let tx = context.store.begin()?;
+            if let Some(result) = replay(tx.as_ref(), request_id, payload)? {
+                return Ok(result);
+            }
+            let run =
+                load_run(tx.as_ref(), run_id)?.ok_or("run disappeared during cancellation")?;
+            let result = cancellation_recorded(&run, attempt_id, stop)?;
+            record_request(tx.as_ref(), request_id, payload, &result)?;
+            tx.commit()?;
+            return Ok(result);
+        }
         let result = cancellation_recorded(&run, attempt_id, stop)?;
         record_request(tx.as_ref(), request_id, payload, &result)?;
         tx.commit()?;

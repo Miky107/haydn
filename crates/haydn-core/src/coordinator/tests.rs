@@ -575,6 +575,8 @@ struct Backend {
     running: Cell<bool>,
     /// Observation reports a container that never ran its command, with the runtime's reason.
     never_started: RefCell<Option<String>>,
+    /// The container the runtime holds for an attempt that recorded none, and whether it started.
+    held: RefCell<Option<(String, bool)>>,
     calls: RefCell<Vec<String>>,
     /// The exit code and stdout an exited execution reports.
     exit: RefCell<Option<(i32, String)>>,
@@ -695,6 +697,21 @@ impl ExecutionBackend for Backend {
         if self.keeps {
             return Err("remove refused".into());
         }
+        Ok(())
+    }
+    fn held_for(&self, attempt: &str) -> Result<Option<super::ports::Held>> {
+        self.calls.borrow_mut().push(format!("held_for {attempt}"));
+        Ok(self
+            .held
+            .borrow()
+            .clone()
+            .map(|(execution_id, started)| super::ports::Held {
+                execution_id,
+                started,
+            }))
+    }
+    fn release(&self, attempt: &str) -> Result<()> {
+        self.calls.borrow_mut().push(format!("release {attempt}"));
         Ok(())
     }
 }
@@ -2478,6 +2495,210 @@ fn cancelling_a_launch_stops_it_and_withdraws_an_unstarted_execution() {
             .calls
             .borrow()
             .contains(&"start execution-1".to_owned())
+    );
+}
+
+/// The state a launch killed before it recorded a container leaves: the attempt is running,
+/// no execution identity is recorded, and the cleanup obligation names no resource.
+fn lose_the_launch(world: &World, run: &str) {
+    let mut state = world.state(run);
+    state.attempts[0].execution = None;
+    state.supervision_handoff = None;
+    world
+        .store
+        .0
+        .borrow_mut()
+        .runs
+        .insert(run.to_owned(), serde_json::to_string(&state).unwrap());
+    for obligation in &mut world.store.0.borrow_mut().obligations {
+        obligation.resource = None;
+    }
+}
+
+/// Thirty minutes and a millisecond after the launch: the run's lease has expired.
+const LEASE_EXPIRED: u64 = 1_000 + 30 * 60 * 1_000 + 1;
+
+fn reconciled(world: &World, run: &str, attempt: &str, request_id: &str) -> Response {
+    world.send(
+        Request::Reconcile {
+            schema_version: 1,
+            run_id: run.into(),
+            request_id: request_id.into(),
+            attempt_id: attempt.into(),
+        },
+        Some(world.executor()),
+    )
+}
+
+fn open_cleanups(world: &World, run: &str) -> usize {
+    let records = world.store.read().unwrap();
+    super::obligations::undischarged(records.as_ref(), run)
+        .unwrap()
+        .len()
+}
+
+#[test]
+fn an_attempt_whose_launch_died_before_recording_a_container_settles_as_never_started() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    world.launch(&run, &attempt, Some(world.executor()));
+    lose_the_launch(&world, &run);
+    assert_eq!(open_cleanups(&world, &run), 1);
+
+    // Within the run's lease the launch may still be creating its container.
+    let waiting = reconciled(&world, &run, &attempt, "waiting");
+    assert!(
+        matches!(waiting.disposition, Disposition::Pending { .. }),
+        "{}",
+        shown(&waiting)
+    );
+    assert_eq!(
+        world.state(&run).attempts[0].disposition,
+        AttemptState::Running
+    );
+    assert!(
+        world
+            .backend
+            .calls
+            .borrow()
+            .iter()
+            .all(|call| !call.starts_with("held_for")),
+        "the runtime is not asked while the launch can still create the container"
+    );
+
+    world.set_clock(LEASE_EXPIRED);
+    let settled = reconciled(&world, &run, &attempt, "settled");
+    assert!(
+        matches!(settled.disposition, Disposition::Observed { .. }),
+        "{}",
+        shown(&settled)
+    );
+    let receipt = world.receipt(&run);
+    assert_eq!(receipt.outcome, Outcome::LaunchUnavailable);
+    let super::receipt::Evidence::Launch { detail, .. } = receipt.evidence else {
+        panic!("a launch receipt is expected");
+    };
+    assert!(detail.contains("lease"), "{detail}");
+    // Nothing the attempt left behind stays owed, and the run can check again.
+    let calls = world.backend.calls.borrow().clone();
+    assert!(calls.contains(&format!("held_for {attempt}")), "{calls:?}");
+    assert!(calls.contains(&format!("release {attempt}")), "{calls:?}");
+    assert_eq!(open_cleanups(&world, &run), 0);
+    assert_eq!(
+        world.stager.discarded.borrow().as_slice(),
+        [PathBuf::from("/snapshot")]
+    );
+    let next = world.reserve(&run, "again", "unit");
+    assert!(
+        matches!(next.disposition, Disposition::Reserved(_)),
+        "{}",
+        shown(&next)
+    );
+}
+
+#[test]
+fn a_container_the_runtime_holds_for_an_attempt_that_recorded_none_is_adopted_and_observed() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    world.launch(&run, &attempt, Some(world.executor()));
+    lose_the_launch(&world, &run);
+    *world.backend.held.borrow_mut() = Some(("execution-9".into(), true));
+    world.backend.running.set(true);
+    world.set_clock(LEASE_EXPIRED);
+
+    let adopted = reconciled(&world, &run, &attempt, "adopted");
+    assert!(
+        matches!(adopted.disposition, Disposition::Pending { .. }),
+        "{}",
+        shown(&adopted)
+    );
+    let recorded = world.state(&run).attempts[0].execution.clone();
+    assert_eq!(recorded.unwrap().execution_id, "execution-9");
+    assert!(
+        world
+            .backend
+            .calls
+            .borrow()
+            .contains(&format!("observe execution-9 {attempt}"))
+    );
+    // From then on it is observed as any recorded container is.
+    world.backend.running.set(false);
+    let observed = reconciled(&world, &run, &attempt, "observed");
+    assert!(
+        matches!(observed.disposition, Disposition::Observed { .. }),
+        "{}",
+        shown(&observed)
+    );
+    assert_eq!(world.receipt(&run).outcome, Outcome::CommandSucceeded);
+    assert!(
+        world
+            .backend
+            .calls
+            .borrow()
+            .contains(&"remove execution-9".to_owned())
+    );
+    assert_eq!(open_cleanups(&world, &run), 0);
+}
+
+#[test]
+fn a_container_the_launch_created_but_never_started_settles_and_is_removed() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    world.launch(&run, &attempt, Some(world.executor()));
+    lose_the_launch(&world, &run);
+    *world.backend.held.borrow_mut() = Some(("execution-9".into(), false));
+    world.set_clock(LEASE_EXPIRED);
+
+    let settled = reconciled(&world, &run, &attempt, "settled");
+    assert!(
+        matches!(settled.disposition, Disposition::Observed { .. }),
+        "{}",
+        shown(&settled)
+    );
+    assert_eq!(world.receipt(&run).outcome, Outcome::LaunchUnavailable);
+    assert!(
+        world
+            .backend
+            .calls
+            .borrow()
+            .contains(&"remove execution-9".to_owned())
+    );
+    assert_eq!(open_cleanups(&world, &run), 0);
+}
+
+#[test]
+fn cancelling_an_attempt_with_no_recorded_container_settles_it() {
+    let world = World::new(Backend::default());
+    let (run, attempt) = world.approved_attempt();
+    world.launch(&run, &attempt, Some(world.executor()));
+    lose_the_launch(&world, &run);
+
+    // The lease is current: the cancellation is what says nothing will launch it.
+    let cancelled = cancel(&world, &run, &attempt, "cancel");
+    assert!(
+        matches!(
+            cancelled.disposition,
+            Disposition::CancellationRecorded {
+                state: AttemptState::Finished,
+                stop: super::control::Stop::BeforeStart,
+                ..
+            }
+        ),
+        "{}",
+        shown(&cancelled)
+    );
+    let receipt = world.receipt(&run);
+    assert_eq!(receipt.outcome, Outcome::LaunchUnavailable);
+    let super::receipt::Evidence::Launch { detail, .. } = receipt.evidence else {
+        panic!("a launch receipt is expected");
+    };
+    assert!(detail.contains("cancel"), "{detail}");
+    assert_eq!(open_cleanups(&world, &run), 0);
+    let next = world.reserve(&run, "again", "unit");
+    assert!(
+        matches!(next.disposition, Disposition::Reserved(_)),
+        "{}",
+        shown(&next)
     );
 }
 

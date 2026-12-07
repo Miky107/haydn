@@ -549,23 +549,29 @@ pub(super) fn observe_execution(
     request: Option<(&str, &str)>,
     launch_error: Option<LaunchError>,
 ) -> Result<Response> {
-    let before = if store.exists() {
+    let (before, gone) = if store.exists() {
         let records = store.read()?;
         if let Some((id, payload)) = request
             && let Some(result) = replay(records.as_ref(), id, payload)?
         {
             return Ok(result);
         }
-        load_run(records.as_ref(), run_id)?.and_then(|run| {
-            run.attempts
-                .into_iter()
-                .find(|attempt| attempt.id == attempt_id)
-        })
+        match load_run(records.as_ref(), run_id)? {
+            Some(run) => {
+                let gone = launch_gone(&run, attempt_id, clock);
+                let attempt = run
+                    .attempts
+                    .into_iter()
+                    .find(|attempt| attempt.id == attempt_id);
+                (attempt, gone)
+            }
+            None => (None, None),
+        }
     } else {
-        None
+        (None, None)
     };
     let observation = match before.as_ref() {
-        Some(attempt) => probe_attempt(attempt, executor),
+        Some(attempt) => probe_attempt(attempt, executor, gone),
         None => Observation::Pending("attempt does not exist".to_owned()),
     };
     let tx = store.begin()?;
@@ -576,6 +582,7 @@ pub(super) fn observe_execution(
     }
 
     let mut cleanup = None;
+    let mut unrecorded = false;
     let mut stop = None;
     let result = if let Some(mut run) = load_run(tx.as_ref(), run_id)?
         && let Some(attempt) = run
@@ -593,6 +600,28 @@ pub(super) fn observe_execution(
                     .as_ref()
                     .map(|execution| &execution.execution_id)
         });
+        // The runtime holds a container the launch never recorded: the attempt takes it as its
+        // own, and what observing it said goes on as for any recorded execution.
+        let mut adopted = false;
+        let observation = match observation {
+            Observation::Adopted { execution_id, then } => {
+                if attempt.execution.is_none() && !attempt.disposition.settled() {
+                    attempt.execution = Some(Execution {
+                        execution_id: execution_id.clone(),
+                        snapshot: obligations::snapshot_of(tx.as_ref(), run_id, attempt_id)?,
+                        deadline_exceeded: false,
+                        hung: false,
+                        supervisor_pid: None,
+                    });
+                    obligations::learn(tx.as_ref(), run_id, attempt_id, Some(&execution_id), None)?;
+                    adopted = true;
+                    *then
+                } else {
+                    Observation::Pending("attempt changed during observation".to_owned())
+                }
+            }
+            other => other,
+        };
         let changed = if attempt.disposition.settled() {
             false
         } else if let (
@@ -640,6 +669,12 @@ pub(super) fn observe_execution(
                 state == AttemptState::Finished
                     && !matches!(observation, Observation::Mismatched(_))
             });
+            // The runtime was asked and holds no container for the attempt: nothing but its
+            // volume and snapshot remain to remove. A failed preparation may have left a
+            // container the launch never learned, which archive finds by its label.
+            unrecorded = attempt.execution.is_none()
+                && state == AttemptState::Finished
+                && matches!(observation, Observation::NeverStarted(_));
             attempt.disposition = state;
             run.supervision_handoff = None;
             attempt.receipt = Some(Receipt {
@@ -680,6 +715,7 @@ pub(super) fn observe_execution(
         } else {
             false
         };
+        let changed = changed || adopted;
         let finished = attempt.disposition == AttemptState::Finished;
         let receipt = attempt.receipt.clone();
         if changed {
@@ -701,7 +737,9 @@ pub(super) fn observe_execution(
                 Observation::Pending(reason)
                 | Observation::NeverStarted(reason)
                 | Observation::Mismatched(reason) => reason,
-                Observation::Exited { .. } => "attempt changed during observation".to_owned(),
+                Observation::Exited { .. } | Observation::Adopted { .. } => {
+                    "attempt changed during observation".to_owned()
+                }
             };
             refuse(Disposition::Pending, &reason)
         }
@@ -726,10 +764,34 @@ pub(super) fn observe_execution(
             &execution.snapshot,
         );
     }
+    if unrecorded && let Some(executor) = executor {
+        obligations::discharge_unrecorded(store, clock, executor, run_id, attempt_id);
+    }
     Ok(result)
 }
 
-fn probe_attempt(attempt: &Attempt, executor: Option<Executor<'_>>) -> Observation {
+/// Why nothing can still launch the attempt, when that is so: it was cancelled, or its run
+/// recorded no change for a whole lease, which a launch still under way would have renewed
+/// by recording its container.
+fn launch_gone(run: &super::Run, attempt_id: &str, clock: &dyn Clock) -> Option<&'static str> {
+    let attempt = run
+        .attempts
+        .iter()
+        .find(|attempt| attempt.id == attempt_id)?;
+    if attempt.cancellation.is_some() {
+        Some("the attempt was cancelled")
+    } else if run.lease.is_some_and(|lease| lease.expired(clock)) {
+        Some("the run's lease expired with no change recorded")
+    } else {
+        None
+    }
+}
+
+fn probe_attempt(
+    attempt: &Attempt,
+    executor: Option<Executor<'_>>,
+    gone: Option<&str>,
+) -> Observation {
     if !matches!(
         attempt.disposition,
         AttemptState::Running | AttemptState::OutcomeUnknown
@@ -742,12 +804,47 @@ fn probe_attempt(attempt: &Attempt, executor: Option<Executor<'_>>) -> Observati
         return Observation::Pending("the approved local runner is unavailable".to_owned());
     };
     let Some(execution) = &attempt.execution else {
-        return Observation::Pending("no provider execution identity was recorded".to_owned());
+        return unlaunched(attempt, executor, gone);
     };
     executor
         .backend
         .observe(&execution.execution_id, &attempt.id)
         .unwrap_or_else(|error| Observation::Pending(error.to_string()))
+}
+
+/// An attempt that recorded no execution identity: its launch may still be creating one, or
+/// it ended first. Once nothing can launch it, a container the runtime holds for it is the
+/// attempt's, and without one it never started.
+fn unlaunched(attempt: &Attempt, executor: Executor<'_>, gone: Option<&str>) -> Observation {
+    let Some(gone) = gone else {
+        return Observation::Pending(
+            "no provider execution identity was recorded; its launch may still be creating one, \
+             and is settled once the run's lease expires or the attempt is cancelled"
+                .to_owned(),
+        );
+    };
+    match executor.backend.held_for(&attempt.id) {
+        Err(error) => Observation::Pending(error.to_string()),
+        Ok(None) => Observation::NeverStarted(format!(
+            "the launch ended before it recorded a container ({gone}) and the runtime holds none for the attempt"
+        )),
+        Ok(Some(held)) => {
+            let then = if held.started {
+                executor
+                    .backend
+                    .observe(&held.execution_id, &attempt.id)
+                    .unwrap_or_else(|error| Observation::Pending(error.to_string()))
+            } else {
+                Observation::NeverStarted(format!(
+                    "the launch ended after creating the container and before starting it ({gone})"
+                ))
+            };
+            Observation::Adopted {
+                execution_id: held.execution_id,
+                then: Box::new(then),
+            }
+        }
+    }
 }
 
 fn exit_receipt(

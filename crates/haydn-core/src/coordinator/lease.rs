@@ -32,6 +32,12 @@ impl Lease {
         }
     }
 
+    /// Whether no change was recorded for a whole lease duration. A clock reading behind the
+    /// last renewal is not expiry.
+    pub(super) fn expired(self, clock: &dyn Clock) -> bool {
+        clock.now_ms() > self.expires_at_ms()
+    }
+
     fn expires_at_ms(self) -> u64 {
         self.renewed_at_ms.saturating_add(self.duration_ms)
     }

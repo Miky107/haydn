@@ -345,6 +345,26 @@ pub trait ExecutionBackend {
     }
     fn observe(&self, execution_id: &str, attempt: &str) -> Result<Observation>;
     fn remove(&self, execution_id: &str) -> Result<()>;
+    /// The execution the runtime holds for an attempt whose launch ended before recording
+    /// one, found by the name and label this backend gives an attempt's execution. `None`
+    /// when it holds nothing that is the attempt's. An error says nothing about the
+    /// runtime, so the attempt stays unsettled.
+    fn held_for(&self, _attempt: &str) -> Result<Option<Held>> {
+        Ok(None)
+    }
+    /// Remove what a launch that never recorded an execution may have left in the runtime
+    /// for this attempt, apart from an execution (`held_for` finds that). Nothing left is
+    /// success.
+    fn release(&self, _attempt: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// An execution the runtime holds for an attempt that recorded none.
+pub struct Held {
+    pub execution_id: String,
+    /// Whether its command ever ran. One that did not, will not, once its launch is gone.
+    pub started: bool,
 }
 
 /// Allocates and discards the directories that hold a materialized subject tree.
@@ -400,6 +420,13 @@ pub enum Observation {
     /// not this attempt's execution: nothing it holds is Haydn's to remove,
     /// and the attempt can never be observed.
     Mismatched(String),
+    /// The attempt recorded no execution and nothing can still launch one, and the
+    /// runtime holds this execution for it. `then` is what observing it says: the
+    /// attempt takes it as its own and goes on from there.
+    Adopted {
+        execution_id: String,
+        then: Box<Observation>,
+    },
     Exited {
         source: &'static str,
         exit_code: i32,
