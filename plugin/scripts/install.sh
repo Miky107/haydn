@@ -39,7 +39,7 @@ set -eu
 
 HAYDN_VERSION="0.8.7"
 
-repo="${HAYDN_REPO:-miguelcsx/haydn}"
+repo="${HAYDN_REPO:-miky107/haydn}"
 base="${HAYDN_RELEASE_BASE:-https://github.com/$repo/releases/download}"
 here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 version="$HAYDN_VERSION"

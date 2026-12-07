@@ -38,7 +38,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "plugin"
 BINARIES = ("haydn",)
 ENTRY_SKILL = "haydn"
-REPOSITORY = "miguelcsx/haydn"
+REPOSITORY = "miky107/haydn"
 OWNER = {"name": "Miguel Cárdenas", "url": "https://github.com/miguelcsx"}
 CATEGORY = {"claude": "development", "cursor": "development", "codex": "Developer Tools"}
 

@@ -12,7 +12,7 @@
       "category": "development",
       "source": {
         "source": "git-subdir",
-        "url": "miguelcsx/haydn",
+        "url": "miky107/haydn",
         "path": "plugins/claude",
         "ref": "marketplace"
       }

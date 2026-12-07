@@ -37,14 +37,14 @@ Haydn is installed from a marketplace and compiles nothing: the first time a ski
 **Claude Code**
 
 ```sh
-claude plugin marketplace add miguelcsx/haydn
+claude plugin marketplace add miky107/haydn
 claude plugin install haydn@haydn
 ```
 
 **Codex** (start a new chat after installing or updating so the skill paths match the installed version)
 
 ```sh
-codex plugin marketplace add miguelcsx/haydn --ref marketplace
+codex plugin marketplace add miky107/haydn --ref marketplace
 codex plugin add haydn@haydn
 ```
 
@@ -56,33 +56,33 @@ Haydn requests hook trust through Codex's own interface. For named subagents, co
 **Oh My Pi**
 
 ```sh
-omp plugin marketplace add miguelcsx/haydn
+omp plugin marketplace add miky107/haydn
 omp plugin install haydn@haydn
 ```
 
-**Cursor**: add `https://github.com/miguelcsx/haydn` (branch `marketplace`) as a plugin marketplace, or:
+**Cursor**: add `https://github.com/miky107/haydn` (branch `marketplace`) as a plugin marketplace, or:
 
 ```sh
-git clone --depth 1 --branch marketplace https://github.com/miguelcsx/haydn.git /tmp/haydn
+git clone --depth 1 --branch marketplace https://github.com/miky107/haydn.git /tmp/haydn
 cp -R /tmp/haydn/plugins/cursor ~/.cursor/plugins/local/haydn
 ```
 
 **OpenCode** (skills, agents and the hook plugin go to `~/.config/opencode`)
 
 ```sh
-gh api -H 'Accept: application/vnd.github.raw' repos/miguelcsx/haydn/contents/plugin/scripts/install.sh | sh -s -- --opencode
+gh api -H 'Accept: application/vnd.github.raw' repos/miky107/haydn/contents/plugin/scripts/install.sh | sh -s -- --opencode
 ```
 
 **Any agent with Agent Skills** (skills go to `~/.agents/skills`)
 
 ```sh
-gh api -H 'Accept: application/vnd.github.raw' repos/miguelcsx/haydn/contents/plugin/scripts/install.sh | sh -s -- --agents
+gh api -H 'Accept: application/vnd.github.raw' repos/miky107/haydn/contents/plugin/scripts/install.sh | sh -s -- --agents
 ```
 
 **An agent that reads `AGENTS.md` but loads no skills**: install the executables with the script above (no option), then add Haydn's section to the repository's `AGENTS.md`:
 
 ```sh
-gh api -H 'Accept: application/vnd.github.raw' repos/miguelcsx/haydn/contents/plugin/AGENTS.md >> AGENTS.md
+gh api -H 'Accept: application/vnd.github.raw' repos/miky107/haydn/contents/plugin/AGENTS.md >> AGENTS.md
 ```
 
 </details>

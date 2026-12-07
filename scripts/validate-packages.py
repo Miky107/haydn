@@ -773,8 +773,8 @@ def check_marketplace(tree, version, roles):
     check_hooks("omp", omp, omp / "index.ts")
     require(load(omp / "package.json")["version"] == version, "plugins/claude/package.json version differs")
 
-    for catalog, url in ((".claude-plugin/marketplace.json", "miguelcsx/haydn"),
-                         (".agents/plugins/marketplace.json", "https://github.com/miguelcsx/haydn.git")):
+    for catalog, url in ((".claude-plugin/marketplace.json", "miky107/haydn"),
+                         (".agents/plugins/marketplace.json", "https://github.com/miky107/haydn.git")):
         (entry,) = load(ROOT / catalog)["plugins"]
         source = entry["source"]
         require(source.get("source") == "git-subdir" and source.get("url") == url
