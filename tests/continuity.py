@@ -48,7 +48,11 @@ class ContinuityCase(unittest.TestCase):
             "test.sh": script,
             **(files or {}),
         })
-        commit = git("commit-tree", git("write-tree"), "-m", "baseline")
+        # A second root would change the project key (its smallest root commit)
+        # and with it the home that holds the policy, so a later commit extends HEAD.
+        parent = subprocess.run(["git", "-C", self.fixture.repo, "rev-parse", "-q", "--verify", "HEAD"],
+                                capture_output=True, text=True).stdout.strip()
+        commit = git("commit-tree", git("write-tree"), *(("-p", parent) if parent else ()), "-m", "baseline")
         git("update-ref", "HEAD", commit)
         git("update-ref", TARGET, commit)
         return git("rev-parse", "HEAD^{tree}")
