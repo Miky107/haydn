@@ -138,27 +138,27 @@ jobs:
           echo "ran $ran of $expected tests"
           test "$ran" -eq "$expected"
 
-  # When main passes and declares a version with no tag yet, tag it and release it.
+  # When main passes and declares a version with no tag yet, release it. The
+  # release names this commit and its publication creates the tag: the
+  # workflow token may not push a ref to a commit that changes workflows.
   tag:
     needs: [rust, suites]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     permissions:
-      contents: write
+      contents: read
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - id: tag
-        name: Tag the declared version
+        name: Find an unreleased declared version
         run: |
           tag="v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
             echo "$tag exists: nothing to release"
             exit 0
           fi
-          git tag "$tag" "$GITHUB_SHA"
-          git push origin "refs/tags/$tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   release:

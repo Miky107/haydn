@@ -1,6 +1,6 @@
 name: Release
 
-# On a vX.Y.Z tag, pushed or created by CI when main declares a new version: build the executables for every platform, publish them as a
+# On a pushed vX.Y.Z tag, or called by CI when main declares a new version: build the executables for every platform, publish them as a
 # GitHub release with SHA256SUMS, prove the skill wrapper downloads and runs
 # them, then publish the `marketplace` branch that the root catalogs point at.
 # The archives travel between jobs on a draft release, so a release does not
@@ -39,8 +39,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # A pushed tag names its commit; from CI the tag does not exist yet,
+          # and publishing the draft creates it on this commit.
           gh release view "$TAG" >/dev/null 2>&1 ||
-            gh release create "$TAG" --draft --verify-tag --title "Haydn $TAG" \
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Haydn $TAG" \
               --notes "Executables for the Haydn plugin. The skill wrapper downloads the archive for its platform on first use and checks it against SHA256SUMS."
 
   build:
@@ -116,7 +118,7 @@ jobs:
       - name: Publish the GitHub release
         run: |
           gh release upload "$TAG" --clobber release/SHA256SUMS release/*.tar.gz
-          gh release edit "$TAG" --draft=false
+          gh release edit "$TAG" --draft=false --latest
       - name: Prove the published plugin downloads, checks and runs the release
         run: |
           export HAYDN_HOME="$RUNNER_TEMP/haydn-home"
