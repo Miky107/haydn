@@ -67,6 +67,11 @@ esac
 """ % {"id": CONTAINER, "image": IMAGE}
 
 
+# How long a test waits for a background launch to reach the fake engine.
+# With the suites run two per core, 15 s was not always enough on the CI
+# runner; the wait ends as soon as it is reached.
+START_WAIT = 60
+
 class LaunchFailure(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-launch-")
@@ -124,7 +129,7 @@ class LaunchFailure(unittest.TestCase):
         (self.engine / hang).write_text("")
         launch = request("launch", run_id=self.run_id, attempt_id=attempt)
         with self.fixture.launch_client(launch, self.runner):
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + START_WAIT
             while not (self.engine / "hanging").exists():
                 self.assertLess(time.monotonic(), deadline, "the launch never reached the runtime")
                 time.sleep(0.1)
@@ -177,7 +182,7 @@ class LaunchFailure(unittest.TestCase):
     def test_a_container_the_runtime_no_longer_holds_settles(self):
         self.engine_says(RUNNING)
         attempt = self.launch()
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + START_WAIT
         while not (self.engine / "calls.log").exists() or "container start" not in (
                 self.engine / "calls.log").read_text():
             self.assertLess(time.monotonic(), deadline, "the container never started")
@@ -192,7 +197,7 @@ class LaunchFailure(unittest.TestCase):
         """The runtime answers for the recorded identity with another attempt's container."""
         self.engine_says(RUNNING)
         attempt = self.launch()
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + START_WAIT
         while not (self.engine / "calls.log").exists() or "container start" not in (
                 self.engine / "calls.log").read_text():
             self.assertLess(time.monotonic(), deadline, "the container never started")
@@ -210,7 +215,7 @@ class LaunchFailure(unittest.TestCase):
     def test_cancel_uses_the_runner_the_attempt_recorded(self):
         self.engine_says(RUNNING)
         attempt = self.launch()
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + START_WAIT
         while not (self.engine / "calls.log").exists() or "container start" not in (
                 self.engine / "calls.log").read_text():
             self.assertLess(time.monotonic(), deadline, "the container never started")
@@ -275,7 +280,7 @@ class LaunchFailure(unittest.TestCase):
         self.fixture.approve(self.run_id, attempt, self.runner)
         launch = request("launch", run_id=self.run_id, attempt_id=attempt)
         with self.fixture.launch_client(launch, self.runner):
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + START_WAIT
             while not (self.engine / "hanging").exists():
                 self.assertLess(time.monotonic(), deadline, "the supervisor never reached the start")
                 time.sleep(0.05)
