@@ -90,7 +90,7 @@ jobs:
             guard_corpus playbooks leases performance launch_failure effect_evals egress home
             quality_extended worktree pause experiments restrictions conformance handoff_trigger
             policy_revisions work_kinds generated continuation task_revisions doctor environment_owner
-            status lost_branch levers operator_chat preview budgets facts receipts report_gates
+            status lost_branch levers past_fixes operator_chat preview budgets facts receipts report_gates
             process_runner discovery artifacts text_check attribution codex_trust scope_revisions git_count
             package_hooks trajectories install host_shims runner_stream agent_addressed cli_hints fs_errors
             honest_checks host_handoff skill_packages triggers usage_report
