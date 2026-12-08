@@ -194,7 +194,7 @@ class StalenessTests(LeverCase):
         qualified, code = self.qualify("guard", "src/app.txt", "bad\n")
         self.assertEqual(code, 0, qualified)
         self.assertEqual(qualified["qualification"]["status"], "qualified", qualified)
-        self.assertEqual(qualified["qualification"]["detected_by"], "failed")
+        self.assertEqual(qualified["qualification"]["detected_by"], "exit_status")
         self.assertEqual(self.states()["C1"], "met")
         # A covered path changes: the qualification was made on other bytes.
         self.write("src/extra.txt", "a new covered file\n")
@@ -377,7 +377,7 @@ class FormalTests(LeverCase):
         # The fault adds a transition into `dead`: the model must say so.
         qualified, code = self.qualify("retry", "spec/retry.txt", SPEC + "retrying dead\n")
         self.assertEqual(code, 0, qualified)
-        self.assertEqual(qualified["qualification"]["detected_by"], "failed")
+        self.assertEqual(qualified["qualification"]["detected_by"], "exit_status")
         self.assertEqual(self.states()["C1"], "met")
         # A change to the specification is a change to what the model covers.
         self.write("spec/retry.txt", SPEC + "done done\n")

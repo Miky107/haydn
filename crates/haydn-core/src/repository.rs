@@ -200,8 +200,15 @@ pub trait RepositoryView: SnapshotReader {
     }
 
     /// The patch a commit introduced, or with `inverse` the patch that undoes
-    /// it. A merge commit and a commit that changes nothing have none.
-    fn commit_patch(&self, _commit: &str, _inverse: bool) -> Result<Vec<u8>> {
+    /// it, limited to the files `pathspecs` select in Git's own syntax (all
+    /// of them when none are given). A merge commit and a commit that
+    /// changes no selected file have none.
+    fn commit_patch(
+        &self,
+        _commit: &str,
+        _inverse: bool,
+        _pathspecs: &[String],
+    ) -> Result<Vec<u8>> {
         Err("this repository offers no commit patches".into())
     }
 

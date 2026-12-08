@@ -583,11 +583,21 @@ pub(super) struct Qualification {
     pub subject: String,
     pub faulted: String,
     pub attempt_id: String,
-    /// How the instrument noticed: `failed` (the command failed) or
-    /// `regressed` (its report was worse than the base's). Absent when it
-    /// noticed nothing, which qualifies nothing.
+    /// How the instrument noticed: `failed` (a case failed that passed on
+    /// the candidate; older records: the command failed), `exit_status` (the
+    /// command failed and printed no case-level result, so which case is
+    /// unknown) or `regressed` (its report was worse than the base's). Absent
+    /// when it noticed nothing, which qualifies nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detected_by: Option<String>,
+    /// The cases that failed on the faulted tree and passed on the candidate:
+    /// what caught the fault.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub caught_by_cases: Vec<String>,
+    /// The command failed although no case did that passed on the candidate:
+    /// the faulted tree may not build, and nothing shows a test noticed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed_without_case: bool,
     /// Which case this was: a fault, or one of the optional cases (ADR 0092).
     #[serde(default)]
     pub case: crate::honest::QualCase,
@@ -606,6 +616,49 @@ pub struct FaultOrigin {
     /// The patch is the inverse of the commit, a fix.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub revert: bool,
+    /// The pathspecs, in Git's own syntax, that limited the patch to some of
+    /// the commit's files; all of them when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+}
+
+/// A past fix that could not be turned into a seeded fault (a merge commit,
+/// a pathspec that selects nothing, a patch that does not apply), recorded so
+/// that a sweep over many fixes keeps going and the report lists it.
+#[derive(Deserialize, Serialize)]
+pub(super) struct FaultUnchecked {
+    pub commit: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revert: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    pub reason: String,
+    pub at_ms: u64,
+}
+
+/// A sweep checks many fixes: their records get room of their own.
+const QUALIFICATIONS_KEPT: usize = 32;
+const PAST_FIXES_KEPT: usize = 256;
+
+/// Keep the newest qualifications, the real past fixes apart from the rest.
+fn trim_qualifications(list: &mut Vec<Qualification>) {
+    let (mut other, mut past) = (0, 0);
+    let mut keep: Vec<bool> = list
+        .iter()
+        .rev()
+        .map(|found| {
+            let (count, limit) = if found.fault_from.is_some() {
+                (&mut past, PAST_FIXES_KEPT)
+            } else {
+                (&mut other, QUALIFICATIONS_KEPT)
+            };
+            *count += 1;
+            *count <= limit
+        })
+        .collect();
+    keep.reverse();
+    let mut keep = keep.into_iter();
+    list.retain(|_| keep.next().unwrap_or(true));
 }
 
 /// A qualification another run of the repository recorded for the same
@@ -643,9 +696,12 @@ pub(super) fn inherited(
 }
 
 /// Record what the verifier did on a tree with a seeded fault.
-fn refusal(case: crate::honest::QualCase) -> String {
+fn refusal(case: crate::honest::QualCase, failed_without_case: bool) -> String {
     use crate::honest::QualCase::*;
     match case {
+        Fault if failed_without_case => {
+            "the check failed without a failing case that passed on the candidate, so the faulted tree may not build and no test is shown to have caught the fault"
+        }
         Fault => "the instrument did not detect the seeded fault",
         Control => "the instrument failed or regressed on a change with no violation",
         ToolError => "the instrument passed although its own command or input was broken",
@@ -729,6 +785,31 @@ pub(super) fn qualify(
         && command_passed
         && (matches!(&compared, Some(GateResult::Incomparable { .. }))
             || super::honest_gate::evidence_of(run, attempt).blocks());
+    // With a case-level result, a fault is caught by the cases that failed on
+    // the faulted tree and not on the candidate; a command that failed with
+    // none of them shows only that the tree may not build.
+    let caught_by_cases: Option<Vec<String>> = (case == crate::honest::QualCase::Fault)
+        .then(|| {
+            let faulted_cases = super::honest_gate::results_of(attempt)?;
+            let reference = run
+                .attempts
+                .iter()
+                .rev()
+                .find(|other| {
+                    other.binding == attempt.binding
+                        && other.subject == subject
+                        && other.disposition == AttemptState::Finished
+                        && other.input.is_none()
+                        && other.receipt.is_some()
+                })
+                .or_else(|| base_of(run, &attempt.binding))
+                .and_then(super::honest_gate::results_of);
+            Some(crate::honest::caught_cases(
+                &faulted_cases,
+                reference.as_ref(),
+            ))
+        })
+        .flatten();
     let behaved = crate::honest::judge(
         case,
         &crate::honest::Observed {
@@ -736,14 +817,23 @@ pub(super) fn qualify(
             regressed,
             no_evidence,
             owes,
+            caught: caught_by_cases.as_ref().map(|caught| !caught.is_empty()),
         },
     );
-    let detected_by =
-        (case == crate::honest::QualCase::Fault && behaved).then_some(if command_passed {
+    let caught_by_cases = caught_by_cases.unwrap_or_default();
+    let failed_without_case = case == crate::honest::QualCase::Fault
+        && !behaved
+        && !command_passed
+        && attempt_has_cases(attempt);
+    let detected_by = (case == crate::honest::QualCase::Fault && behaved).then_some(
+        if !caught_by_cases.is_empty() {
+            "failed"
+        } else if command_passed {
             "regressed"
         } else {
-            "failed"
-        });
+            "exit_status"
+        },
+    );
     let coverage = match run
         .bindings
         .iter()
@@ -772,26 +862,183 @@ pub(super) fn qualify(
         faulted,
         attempt_id: attempt.id.clone(),
         detected_by: detected_by.map(str::to_owned),
+        caught_by_cases: caught_by_cases.clone(),
+        failed_without_case,
         case,
         behaved: Some(behaved),
         at_ms: context.clock.now_ms(),
     };
     run.qualifications.push(record);
-    let excess = run.qualifications.len().saturating_sub(32);
-    run.qualifications.drain(..excess);
+    trim_qualifications(&mut run.qualifications);
     record_run(tx, context.clock, run, "instrument_qualified")?;
     Ok(Disposition::QualificationRecorded {
         run_id: run.id.clone(),
         verifier: verifier.to_owned(),
         detected_by: detected_by.map(str::to_owned),
+        caught_by_cases,
         patch_digest: patch_digest.to_owned(),
-        refused: (!behaved).then(|| refusal(case)),
+        refused: (!behaved).then(|| refusal(case, failed_without_case)),
         case,
         behaved,
         cases_ran: cases_ran(run, verifier),
         decided_revision: run.revision.to_string(),
     }
     .into())
+}
+
+/// Whether the attempt printed a case-level result.
+fn attempt_has_cases(attempt: &Attempt) -> bool {
+    super::honest_gate::results_of(attempt).is_some()
+}
+
+/// Record a past fix that could not be turned into a seeded fault.
+pub(super) fn record_unchecked(
+    context: RunContext<'_>,
+    tx: &dyn Transaction,
+    run: &mut Run,
+    origin: FaultOrigin,
+    reason: String,
+) -> Result<Response> {
+    if reason.trim().is_empty() || reason.chars().count() > 1000 {
+        return Ok(reject(
+            "a reason of 1 to 1000 characters says why the fix could not be checked",
+        ));
+    }
+    run.fault_unchecked.push(FaultUnchecked {
+        commit: origin.commit.clone(),
+        revert: origin.revert,
+        paths: origin.paths,
+        reason: reason.clone(),
+        at_ms: context.clock.now_ms(),
+    });
+    let excess = run.fault_unchecked.len().saturating_sub(PAST_FIXES_KEPT);
+    run.fault_unchecked.drain(..excess);
+    record_run(tx, context.clock, run, "fault_unchecked")?;
+    Ok(Disposition::FaultUnchecked {
+        run_id: run.id.clone(),
+        commit: origin.commit,
+        reason,
+        decided_revision: run.revision.to_string(),
+    }
+    .into())
+}
+
+/// How one past fix stands, the latest result of each variant and verifier.
+enum Fix {
+    Caught(Vec<String>),
+    NotCaught { build: bool },
+    CaseUnknown,
+    Unchecked(String),
+}
+
+/// One checked variant of a past fix: the commit, whether it was reverted and
+/// the pathspecs that limited it.
+type Variant = (String, bool, Vec<String>);
+
+/// The `Past fixes` section of `haydn report`: each fix the run checked as a
+/// seeded fault, by what the checks showed. `target` is the run's recorded
+/// target, quoted beside the counts. Empty when no fix was checked.
+pub(super) fn past_fixes_text(run: &Run, target: Option<&str>) -> String {
+    use std::fmt::Write as _;
+    let mut records: Vec<(u64, Variant, Option<&str>, Fix)> = Vec::new();
+    for found in &run.qualifications {
+        let Some(origin) = &found.fault_from else {
+            continue;
+        };
+        if found.case != crate::honest::QualCase::Fault {
+            continue;
+        }
+        let fix = if found.behaved == Some(false) || found.detected_by.is_none() {
+            Fix::NotCaught {
+                build: found.failed_without_case,
+            }
+        } else if !found.caught_by_cases.is_empty() {
+            Fix::Caught(found.caught_by_cases.clone())
+        } else if found.detected_by.as_deref() == Some("regressed") {
+            Fix::Caught(Vec::new())
+        } else {
+            Fix::CaseUnknown
+        };
+        let variant = (origin.commit.clone(), origin.revert, origin.paths.clone());
+        records.push((found.at_ms, variant, Some(found.verifier.as_str()), fix));
+    }
+    for found in &run.fault_unchecked {
+        let variant = (found.commit.clone(), found.revert, found.paths.clone());
+        records.push((
+            found.at_ms,
+            variant,
+            None,
+            Fix::Unchecked(found.reason.clone()),
+        ));
+    }
+    // The newest word on a variant stands: a later check of it, by the same
+    // verifier, replaces an earlier one, and one that could not be made
+    // replaces what an earlier check showed.
+    records.sort_by_key(|(at, ..)| *at);
+    let mut fixes: Vec<(Variant, Option<&str>, Fix)> = Vec::new();
+    for (_, variant, verifier, fix) in records {
+        fixes.retain(|(seen, by, _)| {
+            !(*seen == variant && (verifier.is_none() || by.is_none() || *by == verifier))
+        });
+        fixes.push((variant, verifier, fix));
+    }
+    if fixes.is_empty() {
+        return String::new();
+    }
+    let count = |wanted: fn(&Fix) -> bool| fixes.iter().filter(|(.., fix)| wanted(fix)).count();
+    let mut out = String::from("## Past fixes\n\n");
+    let _ = writeln!(
+        out,
+        "{} caught, {} not caught, {} case unknown, {} not checkable.",
+        count(|fix| matches!(fix, Fix::Caught(_))),
+        count(|fix| matches!(fix, Fix::NotCaught { .. })),
+        count(|fix| matches!(fix, Fix::CaseUnknown)),
+        count(|fix| matches!(fix, Fix::Unchecked(_))),
+    );
+    if let Some(target) = target {
+        let _ = writeln!(out, "Target: {target}");
+    }
+    let name = |(commit, revert, paths): &Variant, verifier: &Option<&str>| {
+        let mut text = format!("`{}`", commit.chars().take(12).collect::<String>());
+        if let Some(verifier) = verifier {
+            let _ = write!(text, " (`{verifier}`)");
+        }
+        if *revert {
+            text.push_str(" reverted");
+        }
+        if !paths.is_empty() {
+            let _ = write!(text, " only `{}`", paths.join("` `"));
+        }
+        text
+    };
+    for (heading, wanted) in [
+        ("Caught", 0),
+        ("Not caught", 1),
+        ("Case unknown", 2),
+        ("Not checkable", 3),
+    ] {
+        let mut lines = String::new();
+        for (variant, verifier, fix) in &fixes {
+            let detail = match (wanted, fix) {
+                (0, Fix::Caught(cases)) if cases.is_empty() => "report regressed".to_owned(),
+                (0, Fix::Caught(cases)) => format!("by {}", cases.join(", ")),
+                (1, Fix::NotCaught { build: false }) => "no test failed".to_owned(),
+                (1, Fix::NotCaught { build: true }) => {
+                    "the check failed without a failing case; the faulted tree may not build"
+                        .to_owned()
+                }
+                (2, Fix::CaseUnknown) => "the check failed and printed no cases".to_owned(),
+                (3, Fix::Unchecked(reason)) => reason.clone(),
+                _ => continue,
+            };
+            let _ = writeln!(lines, "- {}: {detail}", name(variant, verifier));
+        }
+        if !lines.is_empty() {
+            let _ = write!(out, "\n### {heading}\n\n{lines}");
+        }
+    }
+    out.push('\n');
+    out
 }
 
 /// Record the operator's waiver of one debt on the latest candidate.
@@ -1307,6 +1554,23 @@ pub(super) fn ratchet(
         }
     }
     Ok(held)
+}
+
+/// Record a past fix that could not be turned into a seeded fault.
+pub fn record_fault_unchecked(
+    context: RunContext<'_>,
+    run_id: &str,
+    origin: FaultOrigin,
+    reason: &str,
+) -> Result<Response> {
+    submit_now_report(
+        context,
+        run_id,
+        Input::FaultUnchecked {
+            origin,
+            reason: reason.to_owned(),
+        },
+    )
 }
 
 /// Record what `verifier` did on `faulted`, the candidate `subject` with the

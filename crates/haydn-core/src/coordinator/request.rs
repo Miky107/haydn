@@ -344,6 +344,12 @@ pub(super) enum Input {
         #[serde(default)]
         case: crate::honest::QualCase,
     },
+    /// A past fix that could not be turned into a seeded fault: a merge
+    /// commit, a pathspec that selects nothing, a patch that does not apply.
+    FaultUnchecked {
+        origin: super::report_gate::FaultOrigin,
+        reason: String,
+    },
     /// A case known to flake is quarantined: it still runs, up to three
     /// attempts, and never counts as a pass. The agent runs `quarantine_case`
     /// and it applies when it does (ADR 0092).

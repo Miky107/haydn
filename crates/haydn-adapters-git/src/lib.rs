@@ -342,8 +342,14 @@ impl RepositoryView for Repository {
         Ok(commit)
     }
 
-    fn commit_patch(&self, commit: &str, inverse: bool) -> Result<Vec<u8>> {
+    fn commit_patch(&self, commit: &str, inverse: bool, pathspecs: &[String]) -> Result<Vec<u8>> {
         validate_object(commit)?;
+        if let Some(bad) = pathspecs
+            .iter()
+            .find(|spec| spec.is_empty() || spec.chars().any(char::is_control))
+        {
+            return Err(format!("{bad:?} is not a pathspec").into());
+        }
         let parents = git(
             &self.root,
             &["rev-list", "--parents", "-n", "1", commit],
@@ -367,9 +373,21 @@ impl RepositoryView for Repository {
             arguments.push("-R");
         }
         arguments.push(commit);
+        if !pathspecs.is_empty() {
+            arguments.push("--");
+            arguments.extend(pathspecs.iter().map(String::as_str));
+        }
         let patch = git(&self.root, &arguments, FILE_LIMIT)?;
         if patch.is_empty() {
-            return Err(format!("{commit} changes no files").into());
+            return Err(if pathspecs.is_empty() {
+                format!("{commit} changes no files")
+            } else {
+                format!(
+                    "the pathspec selected nothing: {commit} changes no file it names ({})",
+                    pathspecs.join(" ")
+                )
+            }
+            .into());
         }
         Ok(patch)
     }
@@ -1653,6 +1671,47 @@ mod tests {
         }
         git(&["update-index", "--add", "--index-info"], &listing);
         git(&["write-tree"], b"")
+    }
+
+    #[test]
+    fn a_commit_patch_is_limited_by_git_pathspecs_and_says_when_they_select_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        sh(&root, &["init", "-q", "-b", "main"]);
+        fs::create_dir(root.join("checks")).unwrap();
+        fs::write(root.join("a.txt"), "one\n").unwrap();
+        sh(&root, &["add", "."]);
+        sh(&root, &["commit", "-q", "-m", "base"]);
+        fs::write(root.join("a.txt"), "two\n").unwrap();
+        fs::write(root.join("checks/t.txt"), "new\n").unwrap();
+        sh(&root, &["add", "."]);
+        sh(&root, &["commit", "-q", "-m", "fix"]);
+        let repository = Repository::open(&root).unwrap();
+        let fix = repository.commit("HEAD").unwrap();
+        let text = |pathspecs: &[&str], inverse| {
+            let specs: Vec<String> = pathspecs.iter().map(|spec| (*spec).to_owned()).collect();
+            repository
+                .commit_patch(&fix, inverse, &specs)
+                .map(|bytes| String::from_utf8(bytes).unwrap())
+        };
+        let whole = text(&[], true).unwrap();
+        assert!(whole.contains("a/a.txt") && whole.contains("checks/t.txt"));
+        let code = text(&[":(exclude)checks/"], true).unwrap();
+        assert!(
+            code.contains("a/a.txt") && !code.contains("checks/t.txt"),
+            "{code}"
+        );
+        let only = text(&["checks"], false).unwrap();
+        assert!(
+            only.contains("checks/t.txt") && !only.contains("a.txt"),
+            "{only}"
+        );
+        let nothing = text(&["missing/"], true).unwrap_err().to_string();
+        assert!(
+            nothing.contains("the pathspec selected nothing"),
+            "{nothing}"
+        );
+        assert!(text(&[""], true).is_err());
     }
 
     #[test]

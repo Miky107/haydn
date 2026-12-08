@@ -3084,6 +3084,14 @@ struct CheckArguments {
     /// which brings the mistake back.
     #[arg(long, requires = "fault_from")]
     revert: bool,
+    /// With `--fault-from`: limit the patch to the files this pathspec
+    /// selects, in Git's own syntax (repeatable), such as
+    /// `':(exclude)tests/'` to bring a fix's code back and keep the tests it
+    /// added. A fix that cannot be turned into a fault (a merge commit, a
+    /// pathspec that selects nothing, a patch that does not apply) is
+    /// recorded as not checkable.
+    #[arg(long = "only", value_name = "PATHSPEC", requires = "fault_from")]
+    only: Vec<String>,
     /// Qualify with a control: a patch with no violation, or `clean` for the
     /// candidate as it is. The check must pass.
     #[arg(long, value_name = "PATCH|clean", conflicts_with_all = ["probe_file", "source", "network", "select"])]
@@ -3163,6 +3171,7 @@ fn claim(
                 fault: None,
                 fault_from: None,
                 revert: false,
+                only: Vec::new(),
                 control: None,
                 tool_error: false,
                 below_threshold: None,
@@ -3271,6 +3280,13 @@ struct Qualification {
     /// The patch is the inverse of that commit.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     revert: bool,
+    /// The pathspecs that limited the commit's patch.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    only: Vec<String>,
+    /// The cases that failed on the faulted tree and passed on the
+    /// candidate: what caught the fault.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    caught_by_cases: Vec<String>,
     /// Each case this run asked for, with what it expected.
     cases: Vec<QualificationCase>,
     /// Every case the instrument's qualification has run so far, with whether
@@ -3595,14 +3611,17 @@ fn run_check(check: CheckArguments) -> Result<CheckReport> {
                 let commit = repository.commit(commit).map_err(|_| {
                     format!("the commit {commit} does not exist in this repository")
                 })?;
-                let bytes = repository.commit_patch(&commit, check.revert)?;
-                Some((
-                    coordinator::FaultOrigin {
-                        commit,
-                        revert: check.revert,
-                    },
-                    bytes,
-                ))
+                let origin = coordinator::FaultOrigin {
+                    commit,
+                    revert: check.revert,
+                    paths: check.only.clone(),
+                };
+                match repository.commit_patch(&origin.commit, check.revert, &check.only) {
+                    Ok(bytes) => Some((origin, bytes)),
+                    Err(error) => {
+                        return unchecked(context, &run, origin, &error.to_string());
+                    }
+                }
             }
             None => None,
         };
@@ -3887,6 +3906,8 @@ struct QualificationCase {
     tree: String,
     #[serde(skip)]
     detected_by: Option<String>,
+    #[serde(skip)]
+    caught_by_cases: Vec<String>,
 }
 
 /// `check --fault`, `--control`, `--tool-error` and `--below-threshold`: run
@@ -3911,12 +3932,11 @@ fn qualify(
     // Each case: what it is, the tree it runs on and what its digest covers.
     let mut plan: Vec<(QualCase, String, Vec<u8>)> = Vec::new();
     let origin = wanted.from.as_ref().map(|(origin, _)| origin.clone());
-    if let Some((_, bytes)) = &wanted.from {
-        plan.push((
-            QualCase::Fault,
-            git::patched_tree(&checkout, subject, bytes)?,
-            bytes.clone(),
-        ));
+    if let Some((origin, bytes)) = &wanted.from {
+        match git::patched_tree(&checkout, subject, bytes) {
+            Ok(tree) => plan.push((QualCase::Fault, tree, bytes.clone())),
+            Err(error) => return unchecked(context, run, origin.clone(), &error.to_string()),
+        }
     }
     if let Some(patch) = &wanted.fault {
         let bytes = reads(patch)?;
@@ -4051,6 +4071,10 @@ fn qualify(
                 .get("detected_by")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            caught_by_cases: recorded
+                .get("caught_by_cases")
+                .and_then(|listed| serde_json::from_value(listed.clone()).ok())
+                .unwrap_or_default(),
         });
         last = Some(checked);
     }
@@ -4067,6 +4091,15 @@ fn qualify(
             .iter()
             .find(|found| found.case == QualCase::Fault)
             .and_then(|found| found.detected_by.clone()),
+        caught_by_cases: cases
+            .iter()
+            .find(|found| found.case == QualCase::Fault)
+            .map(|found| found.caught_by_cases.clone())
+            .unwrap_or_default(),
+        only: origin
+            .as_ref()
+            .map(|origin| origin.paths.clone())
+            .unwrap_or_default(),
         reason: refused.and_then(|found| found.reason.clone()),
         patch_digest: first.patch_digest.clone(),
         faulted_tree: first.tree.clone(),
@@ -4078,6 +4111,49 @@ fn qualify(
     checked.lever = lever_value(context, run, verifier, subject)?;
     resume_after_gate(records, store, run, &mut checked)?;
     Ok(checked)
+}
+
+/// A past fix that cannot be turned into a seeded fault is a result, not a
+/// failure: record it on the run so a sweep goes on and `report` lists it.
+fn unchecked(
+    context: RunContext<'_>,
+    run: &str,
+    origin: coordinator::FaultOrigin,
+    error: &str,
+) -> Result<CheckReport> {
+    let reason: String = error
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(400)
+        .collect();
+    coordinator::record_fault_unchecked(context, run, origin.clone(), &reason)?;
+    Ok(CheckReport {
+        schema_version: 1,
+        run_id: run.to_owned(),
+        refused: None,
+        attempt: serde_json::Value::Null,
+        no_runner: None,
+        stop: None,
+        next_action: None,
+        report: None,
+        lever: None,
+        qualification: Some(Qualification {
+            status: "unchecked",
+            detected_by: None,
+            reason: Some(reason),
+            patch_digest: String::new(),
+            faulted_tree: String::new(),
+            fault_from: Some(origin.commit),
+            revert: origin.revert,
+            only: origin.paths,
+            caught_by_cases: Vec::new(),
+            cases: Vec::new(),
+            cases_ran: Vec::new(),
+        }),
+        honest: None,
+    })
 }
 
 fn check_choice(

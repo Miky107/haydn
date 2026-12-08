@@ -564,12 +564,32 @@ pub struct Observed {
     pub no_evidence: bool,
     /// Touched units owe something against the bars.
     pub owes: bool,
+    /// With a case-level result: whether a case failed that did not fail on
+    /// the candidate. `None` when the verifier printed no case-level result,
+    /// where only its exit status says anything.
+    pub caught: Option<bool>,
+}
+
+/// The cases that failed on a seeded-fault tree and did not on the tree it
+/// was seeded into (or, lacking that, the run's base): what a fault was
+/// caught by. A failing command with none of them shows no test noticed.
+pub fn caught_cases(faulted: &Results, reference: Option<&Results>) -> Vec<String> {
+    faulted
+        .failing()
+        .into_iter()
+        .filter(|name| {
+            !reference.is_some_and(|before| before.outcome(name).is_some_and(Outcome::failing))
+        })
+        .collect()
 }
 
 /// Whether the check behaved as the case demands.
 pub fn judge(case: QualCase, seen: &Observed) -> bool {
     match case {
-        QualCase::Fault => !seen.command_passed || seen.regressed,
+        QualCase::Fault => match seen.caught {
+            Some(caught) => caught || seen.regressed,
+            None => !seen.command_passed || seen.regressed,
+        },
         QualCase::ToolError => !seen.command_passed || seen.no_evidence,
         QualCase::Control => seen.command_passed && !seen.regressed && !seen.no_evidence,
         QualCase::BelowThreshold => {
@@ -908,6 +928,30 @@ mod tests {
         assert_eq!(tally.non_compiling + tally.timed_out + tally.uncovered, 3);
         assert_eq!(MutantTally::default().score(), None);
         assert!(MutantTally::default().uncovered_clear());
+    }
+
+    #[test]
+    fn a_fault_with_case_results_is_caught_only_by_a_case_that_did_not_fail_before() {
+        let candidate = results(&[("a", Outcome::Pass), ("old", Outcome::Fail)]);
+        let faulted = results(&[
+            ("a", Outcome::Fail),
+            ("old", Outcome::Fail),
+            ("b", Outcome::Pass),
+        ]);
+        assert_eq!(caught_cases(&faulted, Some(&candidate)), ["a"]);
+        assert_eq!(caught_cases(&faulted, None), ["a", "old"]);
+        // The command failed, but no case did: nothing noticed the fault.
+        let silent = Observed {
+            caught: Some(false),
+            ..Observed::default()
+        };
+        assert!(!judge(QualCase::Fault, &silent));
+        let noticed = Observed {
+            caught: Some(true),
+            command_passed: true,
+            ..Observed::default()
+        };
+        assert!(judge(QualCase::Fault, &noticed));
     }
 
     #[test]

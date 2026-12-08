@@ -4430,3 +4430,73 @@ mod stop_holds {
         ));
     }
 }
+
+mod past_fixes {
+    use super::*;
+    use crate::coordinator::report_gate::{FaultOrigin, Qualification, past_fixes_text};
+
+    fn origin(commit: &str, paths: &[&str]) -> FaultOrigin {
+        FaultOrigin {
+            commit: commit.into(),
+            revert: true,
+            paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_fix_that_cannot_be_checked_is_recorded_listed_and_never_green() {
+        let world = World::new(Backend::default());
+        let run = world.opened(Vec::new(), Vec::new());
+        let answered = crate::coordinator::record_fault_unchecked(
+            world.context(),
+            &run,
+            origin("abcdef0123456789", &["src/"]),
+            "the patch does not apply to the candidate tree",
+        )
+        .unwrap();
+        assert!(
+            matches!(answered.disposition, Disposition::FaultUnchecked { .. }),
+            "{:?}",
+            serde_json::to_string(&answered)
+        );
+        let records = world.store.read().unwrap();
+        let state = super::super::load_run(records.as_ref(), &run)
+            .unwrap()
+            .unwrap();
+        assert!(state.qualifications.is_empty());
+        let text = past_fixes_text(&state, Some("every past fix"));
+        assert!(text.contains("0 caught, 0 not caught, 0 case unknown, 1 not checkable."));
+        assert!(text.contains("Target: every past fix"), "{text}");
+        assert!(text.contains("`abcdef012345` reverted only `src/`: the patch does not apply"));
+        // A later word on the same variant replaces the earlier one.
+        crate::coordinator::record_fault_unchecked(
+            world.context(),
+            &run,
+            origin("abcdef0123456789", &["src/"]),
+            "a merge commit has no single patch",
+        )
+        .unwrap();
+        let records = world.store.read().unwrap();
+        let state = super::super::load_run(records.as_ref(), &run)
+            .unwrap()
+            .unwrap();
+        let text = past_fixes_text(&state, None);
+        assert!(text.contains("1 not checkable") && !text.contains("does not apply"));
+        assert!(!text.contains("Target:"));
+    }
+
+    #[test]
+    fn records_an_older_haydn_wrote_still_load() {
+        let origin: FaultOrigin =
+            serde_json::from_str(r#"{"commit":"abc1234","revert":true}"#).unwrap();
+        assert!(origin.paths.is_empty());
+        let wrote = serde_json::to_value(&origin).unwrap();
+        assert!(wrote.get("paths").is_none());
+        let old: Qualification = serde_json::from_str(
+            r#"{"verifier":"v","verifier_identity":"i","environment_identity":"e","patch_digest":"d","subject":"s","faulted":"f","attempt_id":"a","detected_by":"failed","at_ms":1}"#,
+        )
+        .unwrap();
+        assert_eq!(old.detected_by.as_deref(), Some("failed"));
+        assert!(old.caught_by_cases.is_empty() && !old.failed_without_case);
+    }
+}

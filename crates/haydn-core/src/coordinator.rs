@@ -219,8 +219,8 @@ use receipt::Receipt;
 pub use reflect::reflect_facts;
 pub use report_gate::{
     DebtLine, FaultOrigin, Section as ReportSection, SectionOutcome, WaivedLine, base_needed,
-    compare_report, declares_report, qualify_instrument, section as report_section, verifier_files,
-    waive_debt,
+    compare_report, declares_report, qualify_instrument, record_fault_unchecked,
+    section as report_section, verifier_files, waive_debt,
 };
 pub use request::schema as request_schema;
 use request::{Input, Request};
@@ -381,6 +381,9 @@ struct Run {
     /// Seeded faults the report verifiers did or did not catch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     qualifications: Vec<report_gate::Qualification>,
+    /// Past fixes that could not be turned into seeded faults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fault_unchecked: Vec<report_gate::FaultUnchecked>,
     /// Seeded defects a reviewer role was or was not shown to find (ADR 0098).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reviewer_qualifications: Vec<crate::protocol::Qualification>,
@@ -1383,6 +1386,7 @@ fn submit(
                 report_waivers: Vec::new(),
                 quarantine: Vec::new(),
                 qualifications: Vec::new(),
+                fault_unchecked: Vec::new(),
                 reviewer_qualifications: Vec::new(),
                 verification: discovery.verification,
                 gates: discovery.gates,
@@ -1641,6 +1645,13 @@ fn submit(
                         &patch_digest,
                         fault_from,
                         case,
+                    )?,
+                    Input::FaultUnchecked { origin, reason } => report_gate::record_unchecked(
+                        context,
+                        tx.as_ref(),
+                        &mut run,
+                        origin,
+                        reason,
                     )?,
                     Input::Quarantine {
                         verifier,

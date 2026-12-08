@@ -656,6 +656,26 @@ pub fn latest_observation(context: RunContext<'_>, run_id: &str) -> Result<serde
 }
 
 /// A report section after a blank line, when it has any text.
+/// The target the run records (`haydn log --tag target`), the newest entry.
+fn recorded_target(records: &dyn Records, run: &str) -> Option<String> {
+    use crate::detect::{EntryKind, Observation};
+    records
+        .run_events(run)
+        .ok()?
+        .into_iter()
+        .filter(|record| record.run_id.as_deref() == Some(run))
+        .filter_map(|record| match record.event.observation {
+            Observation::Journal {
+                entry,
+                text,
+                tag: Some(tag),
+                ..
+            } if entry != EntryKind::Ruling && tag == "target" => Some(text),
+            _ => None,
+        })
+        .next_back()
+}
+
 fn push_section(out: &mut String, section: &str) {
     if !section.is_empty() {
         out.push('\n');
@@ -787,6 +807,13 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
     let Some(subject) = super::unmet::latest_subject(&run).map(str::to_owned) else {
         // Interrogation reruns are probes: they leave no candidate, but they have a story.
         out.push_str("Nothing was checked in this run yet.\n");
+        push_section(
+            &mut out,
+            &super::report_gate::past_fixes_text(
+                &run,
+                recorded_target(records.as_ref(), &run.id).as_deref(),
+            ),
+        );
         criteria_section(&mut out, records.as_ref(), &run)?;
         if let Some(text) = super::evaluation::independence_text(&run, None) {
             writeln!(out, "\n## Independent review\n\n{text}")?;
@@ -837,6 +864,13 @@ pub fn report(context: RunContext<'_>, run_id: &str) -> Result<String> {
             &subject,
         ));
     }
+    push_section(
+        &mut out,
+        &super::report_gate::past_fixes_text(
+            &run,
+            recorded_target(records.as_ref(), &run.id).as_deref(),
+        ),
+    );
     writeln!(out, "## Verification\n")?;
     writeln!(out, "Candidate tree `{}`.\n", short(&subject))?;
     // The latest result of each check on this tree.

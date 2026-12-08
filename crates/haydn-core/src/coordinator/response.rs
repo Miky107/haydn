@@ -148,6 +148,10 @@ pub(super) enum Disposition {
         verifier: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detected_by: Option<String>,
+        /// The cases that failed on the faulted tree and passed on the
+        /// candidate; a fault with case-level results is caught by these.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        caught_by_cases: Vec<String>,
         patch_digest: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<String>,
@@ -159,6 +163,14 @@ pub(super) enum Disposition {
         /// Every case the qualification has run for this instrument, so far.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cases_ran: Vec<QualRan>,
+        decided_revision: String,
+    },
+    /// A past fix could not be turned into a seeded fault; it stays on the
+    /// run as not checkable, never as a pass.
+    FaultUnchecked {
+        run_id: String,
+        commit: String,
+        reason: String,
         decided_revision: String,
     },
     FindingDisposed {
@@ -599,6 +611,7 @@ impl Response {
             | RuleRecorded { run_id, .. }
             | PlaybookRecorded { run_id, .. }
             | QualificationRecorded { run_id, .. }
+            | FaultUnchecked { run_id, .. }
             | ExternalDrafted { run_id, .. }
             | ExternalApproved { run_id, .. }
             | ExternalRejected { run_id, .. }
