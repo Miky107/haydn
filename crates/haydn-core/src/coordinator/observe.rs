@@ -1197,7 +1197,6 @@ pub(super) fn journal(
 pub(super) struct Researched {
     pub text: String,
     pub source: String,
-    pub at_ms: u64,
 }
 
 /// The findings with a source that belong to the run: those logged under it
@@ -1217,11 +1216,7 @@ pub(super) fn researched(records: &dyn Records, run: &Run) -> Result<Vec<Researc
             ..
         } = record.event.observation
         {
-            found.push(Researched {
-                text,
-                source,
-                at_ms: record.event.at_ms,
-            });
+            found.push(Researched { text, source });
         }
     }
     Ok(found)
