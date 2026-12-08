@@ -63,6 +63,9 @@ pub enum Detector {
     /// A stop held for the next action of a run's unmet gates, or of what a
     /// delegated agent holds (ADR 0089).
     DeliveryHold,
+    /// A stop was held in the user's current turn; the turn is its scope, so
+    /// the turn holds no second stop (see [`held_this_turn`]).
+    StopHeld,
 }
 
 /// A detector's decision and what it was about. A decision is not repeated
@@ -1340,11 +1343,22 @@ pub struct Hold {
 /// nothing after it: an agent is never held, or
 /// told, again for what it cannot move.
 pub fn delivery_hold(situation: &Situation, events: &[Event], hold: &Hold) -> Verdict {
+    hold_or_release(situation, events, hold, true)
+}
+
+/// [`delivery_hold`], which blocks only when `may_block`: a stop the turn has
+/// already held passes with the message of the person's, and blocks no more.
+fn hold_or_release(
+    situation: &Situation,
+    events: &[Event],
+    hold: &Hold,
+    may_block: bool,
+) -> Verdict {
     const SELF: Detector = Detector::DeliveryHold;
     let held = format!("{}:{}:{}", hold.run, situation.tree_scope(), hold.next);
     let released = format!("release:{held}");
     let said = match &hold.acts {
-        Acts::Agent if !events.iter().any(|event| event.decided(SELF, &held)) => {
+        Acts::Agent if may_block && !events.iter().any(|event| event.decided(SELF, &held)) => {
             let told = hold
                 .guidance
                 .iter()
@@ -1392,10 +1406,17 @@ pub fn at_stop(
     hold: Option<&Hold>,
 ) -> Vec<Verdict> {
     let reply = reply.unwrap_or_default();
-    [
+    // A turn holds one stop: what is due now is said together in that one
+    // hold, and a later stop of the same turn is not held for it again.
+    let may_block = held_this_turn(events).is_none_or(|turn| {
+        !events
+            .iter()
+            .any(|event| event.decided(Detector::StopHeld, &turn))
+    });
+    let verdicts = [
         hold.map_or_else(
             || Verdict::allow(Detector::DeliveryHold),
-            |hold| delivery_hold(situation, events, hold),
+            |hold| hold_or_release(situation, events, hold, may_block),
         ),
         missing_evaluation(situation, events),
         stale_report(situation, events),
@@ -1403,10 +1424,18 @@ pub fn at_stop(
         unrecorded_choice(situation, events, reply),
         no_record(events, reply),
         crate::autonomy::unattended_stop(situation, events),
-    ]
-    .into_iter()
-    .filter(|verdict| !verdict.allows())
-    .collect()
+    ];
+    verdicts
+        .into_iter()
+        .filter(|verdict| !verdict.allows())
+        .filter(|verdict| may_block || !matches!(verdict.decision, Decision::BlockOnce(_)))
+        .collect()
+}
+
+/// The scope that stands for the user's current turn, when the host reports
+/// the user's turns: a stop held in it is the turn's one hold.
+pub fn held_this_turn(events: &[Event]) -> Option<String> {
+    crate::autonomy::turn(events).map(|turn| format!("turn:{turn}"))
 }
 
 /// A text the host shows the person holds nothing of Haydn's: no command,

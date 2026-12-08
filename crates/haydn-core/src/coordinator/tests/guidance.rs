@@ -439,6 +439,60 @@ fn a_blocked_stop_names_what_is_unmet_and_scripts_no_reasoning() {
     assert!(NEW_FACT.len() < 140, "one short sentence: {NEW_FACT}");
 }
 
+/// `hooked`, with the working tree `tree` stands for.
+fn hooked_on(world: &World, event: &HookEvent, tree: &str) -> HookVerdict {
+    let at = |_: &Path| Some(tree.to_owned());
+    hook(
+        &world.store,
+        &world.repositories,
+        &Options,
+        None,
+        Path::new(ROOT),
+        event,
+        &observer(world, &at),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_user_turn_is_held_at_most_once_however_many_detectors_are_due() {
+    let world = World::with_policy(Backend::default(), &delivering_policy());
+    let run = world.opened(Vec::new(), Vec::new());
+    bound(&world, &run);
+    criterion(&world, &run, "C", "unit");
+    let stop = HookEvent::Stop {
+        active: false,
+        delegated: false,
+        reply: None,
+    };
+    world.set_clock(1_000);
+    hooked_on(&world, &HookEvent::UserTurn("fix it".into()), "t1");
+    world.set_clock(2_000);
+    // The delivery gates and the missing report are both due: one hold says both.
+    let HookVerdict::Block(first) = hooked_on(&world, &stop, "t1") else {
+        panic!("the unmet gates hold the stop");
+    };
+    assert!(
+        first.contains("unmet delivery gates") && first.contains("no `haydn report`"),
+        "{first}"
+    );
+    // New work and a new stop in the same turn: nothing holds it again,
+    // and the person is told what is pending.
+    world.set_clock(3_000);
+    let second = hooked_on(&world, &stop, "t2");
+    assert!(matches!(second, HookVerdict::Release(_)), "{second:?}");
+    world.set_clock(4_000);
+    assert_eq!(hooked_on(&world, &stop, "t2"), HookVerdict::Allow);
+    // The user's next turn is a new turn: held again.
+    world.set_clock(5_000);
+    hooked_on(&world, &HookEvent::UserTurn("and more".into()), "t3");
+    world.set_clock(6_000);
+    assert!(matches!(
+        hooked_on(&world, &stop, "t4"),
+        HookVerdict::Block(_)
+    ));
+}
+
 #[test]
 fn a_released_stop_does_not_spend_what_is_due() {
     let world = World::with_policy(Backend::default(), &delivering_policy());

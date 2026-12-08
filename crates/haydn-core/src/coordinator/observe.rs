@@ -650,6 +650,18 @@ pub(super) fn observe(
             && matches!(verdict.decision, Decision::BlockOnce(_))
     });
     let spoken = speak(&filing, verdicts, observed)?;
+    // The turn has its hold: its later stops are not held again.
+    if let (HookVerdict::Block(_), Observed::Stopped { .. }, Some(turn)) =
+        (&spoken, observed, detect::held_this_turn(&events))
+    {
+        filing.file(
+            format!("decision:stop_held:{turn}"),
+            Observation::Decision {
+                detector: Detector::StopHeld,
+                scope: turn,
+            },
+        )?;
+    }
     if let (
         true,
         Observed::Stopped {
