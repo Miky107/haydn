@@ -504,6 +504,7 @@ mod tests {
         let log = dir.path().join("calls");
         let script = format!(
             r#"#!/bin/sh
+[ "$1" = ready ] && exit 0
 echo "$*" >> '{log}'
 case "$*" in
 */merge_requests/7/approvals) echo '{{"approved_by":[]}}' ;;
@@ -518,6 +519,16 @@ esac
         let program = dir.path().join("glab");
         std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A test thread that forks while the script is still open for
+        // writing makes the first exec fail as busy; wait that out.
+        for _ in 0..200 {
+            match Command::new(&program).arg("ready").output() {
+                Err(error) if error.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                _ => break,
+            }
+        }
         let review = GitLab::new(
             Some("!7".into()),
             Box::new(Origin("git@gitlab.com:g/sub/app.git")),

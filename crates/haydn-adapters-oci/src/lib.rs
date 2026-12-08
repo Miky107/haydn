@@ -1258,7 +1258,7 @@ mod tests {
             let docker = directory.path().join("docker");
             fs::write(
                 &docker,
-                "#!/bin/sh\ncd \"$(dirname \"$0\")\"\necho \"$*\" >> calls.log\ncase \"$3 $4\" in\n\
+                "#!/bin/sh\n[ \"$1\" = ready ] && exit 0\ncd \"$(dirname \"$0\")\"\necho \"$*\" >> calls.log\ncase \"$3 $4\" in\n\
                  \"container inspect\") cat inspect.json 2>/dev/null || { echo \"$(cat inspect.err)\" >&2; exit 1; } ;;\n\
                  \"container rm\") echo \"$(cat rm.err)\" >&2; exit 1 ;;\n\
                  \"volume inspect\") cat volume.label 2>/dev/null || { echo \"$(cat volume.err)\" >&2; exit 1; } ;;\n\
@@ -1266,6 +1266,16 @@ mod tests {
             )
             .unwrap();
             fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+            // A test thread that forks while the script is still open for
+            // writing makes the first exec fail as busy; wait that out.
+            for _ in 0..200 {
+                match Command::new(&docker).arg("ready").output() {
+                    Err(error) if error.raw_os_error() == Some(26) => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    _ => break,
+                }
+            }
             let image = format!("sha256:{}", "a".repeat(64));
             let cli = OciCli::local(&docker, &directory.path().join("s"), image).unwrap();
             Self {
