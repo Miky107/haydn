@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "haydn",
-  "version": "0.8.6",
+  "version": "0.8.7",
   "description": "Deterministic engineering facts for coding agents: discover a repository's own rules and verifiers, pin exact Git trees, and record verification, review, and delivery evidence."
 }

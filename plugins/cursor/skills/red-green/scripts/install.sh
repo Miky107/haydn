@@ -37,9 +37,9 @@
 # choose another source, for mirrors and tests.
 set -eu
 
-HAYDN_VERSION="0.8.6"
+HAYDN_VERSION="0.8.7"
 
-repo="${HAYDN_REPO:-miguelcsx/haydn}"
+repo="${HAYDN_REPO:-miky107/haydn}"
 base="${HAYDN_RELEASE_BASE:-https://github.com/$repo/releases/download}"
 here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 version="$HAYDN_VERSION"
@@ -198,6 +198,13 @@ install_tree() {
     for kind in skills agents plugins; do
         [ -d "$work/unpacked/$1/$kind" ] || continue
         mkdir -p "$2/$kind"
+        # A Haydn entry (named haydn or haydn-*) this release no longer
+        # ships goes; what other tools installed stays.
+        for entry in "$2/$kind"/haydn "$2/$kind"/haydn-* "$2/$kind"/haydn.*; do
+            [ -e "$entry" ] || continue
+            name="$(basename "$entry")"
+            [ -e "$work/unpacked/$1/$kind/$name" ] || rm -rf "$entry"
+        done
         for entry in "$work/unpacked/$1/$kind"/*; do
             name="$(basename "$entry")"
             rm -rf "$2/$kind/$name"
