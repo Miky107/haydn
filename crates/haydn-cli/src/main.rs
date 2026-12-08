@@ -8797,7 +8797,7 @@ fn hook(
             coordinator::unreadable_hooks(&records, &git::GitRepositories, &resolved(&cwd))?
     {
         eprintln!(
-            "haydn: the project's [hooks] policy does not parse ({error}); its denials are unknown, so every shell command asks"
+            "haydn: the project's [hooks] policy does not parse ({error}); its denials are unknown, so every shell command is denied until it is fixed"
         );
     }
     let verdict = home::with_operator_lessons(event, verdict, &resolved(&cwd));

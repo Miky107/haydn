@@ -415,6 +415,23 @@ impl RunLimits {
         }
     }
 
+    /// The run's clock as the agent is shown it: seconds since the run
+    /// opened, and seconds from then to its earliest `new_launches` deadline.
+    /// `None` when the run declares no such deadline.
+    pub(super) fn clock(&self, now_ms: u64) -> Option<(u64, u64)> {
+        let opened = self.opened_at_ms?;
+        let expires = self
+            .deadlines
+            .iter()
+            .filter(|deadline| deadline.governs == Governs::NewLaunches)
+            .filter_map(|deadline| self.expires_at(deadline, None))
+            .min()?;
+        Some((
+            now_ms.saturating_sub(opened) / 1000,
+            expires.saturating_sub(opened) / 1000,
+        ))
+    }
+
     fn started(&self, event: Start, subject: &str) -> bool {
         self.starts
             .iter()

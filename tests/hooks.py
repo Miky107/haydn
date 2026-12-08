@@ -360,6 +360,10 @@ class GuardTests(unittest.TestCase):
                                    payload=json.dumps(payload))
         self.assertIn("does not parse", started.stderr)
         self.assertEqual(started.stdout.count("does not parse"), 1)
+        # What it says matches what the guard does: it denies, it does not ask.
+        self.assertNotIn("command asks", started.stderr + started.stdout)
+        self.assertIn("is denied", started.stderr)
+        self.assertIn("denies every shell command", started.stdout)
         # A readable table restores the usual behaviour.
         other = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-hooks-")
         self.addCleanup(other.cleanup)

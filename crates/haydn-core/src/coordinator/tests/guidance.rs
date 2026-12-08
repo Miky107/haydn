@@ -494,6 +494,52 @@ fn a_user_turn_is_held_at_most_once_however_many_detectors_are_due() {
 }
 
 #[test]
+fn a_hold_shows_the_clock_of_a_run_that_declares_a_launch_deadline() {
+    let stop = HookEvent::Stop {
+        active: false,
+        delegated: false,
+        reply: None,
+    };
+    // A run without a deadline shows no clock.
+    let world = World::with_policy(Backend::default(), &delivering_policy());
+    let run = world.opened(Vec::new(), Vec::new());
+    bound(&world, &run);
+    let HookVerdict::Block(plain) = hooked(&world, &stop) else {
+        panic!("the unmet gates hold the stop");
+    };
+    assert!(!plain.contains("Time:"), "{plain}");
+    // One with a launch deadline shows the real time against it.
+    let world = World::with_policy(Backend::default(), &delivering_policy());
+    let window = crate::limits::Limit::Elapsed {
+        duration_ms: 600_000,
+    };
+    let run = world.opened(
+        Vec::new(),
+        vec![deadline(
+            "window",
+            crate::limits::Governs::NewLaunches,
+            window,
+        )],
+    );
+    bound(&world, &run);
+    let opened = world.clock.now_ms();
+    world.set_clock(opened + 125_000);
+    let HookVerdict::Block(timed) = hooked(&world, &stop) else {
+        panic!("the unmet gates hold the stop");
+    };
+    assert!(
+        timed.contains("Time: elapsed 125s / 600s before new checks stop launching"),
+        "{timed}"
+    );
+    world.set_clock(opened + 700_000);
+    let late = hooked_on(&world, &stop, "t2");
+    assert!(
+        format!("{late:?}").contains("new checks no longer launch"),
+        "{late:?}"
+    );
+}
+
+#[test]
 fn a_released_stop_does_not_spend_what_is_due() {
     let world = World::with_policy(Backend::default(), &delivering_policy());
     world.backend.running.set(true);

@@ -571,9 +571,23 @@ fn held_run(
     } else {
         Acts::Agent
     };
+    // A run that declares a launch deadline shows the agent its clock: the
+    // real elapsed time against the limit, which still enforces itself.
+    let clock =
+        run.limits
+            .clock(observer.clock.now_ms())
+            .map_or_else(String::new, |(elapsed, limit)| {
+                if elapsed >= limit {
+                    format!(" Time: elapsed {elapsed}s of {limit}s; new checks no longer launch.")
+                } else {
+                    format!(
+                        " Time: elapsed {elapsed}s / {limit}s before new checks stop launching."
+                    )
+                }
+            });
     Ok(Some(Hold {
         reason: format!(
-            "haydn run {id} has {summary}. Next action: {step}; `haydn status --run {id}` shows it in full."
+            "haydn run {id} has {summary}. Next action: {step}; `haydn status --run {id}` shows it in full.{clock}"
         ),
         guidance: super::guidance::due_at_stop(records, &run)?,
         run: id,
@@ -846,7 +860,7 @@ fn session_start(
             .and_then(|run| run.hooks.unreadable.as_ref())
         {
             messages.push(format!(
-                "The project's `[hooks]` policy does not parse ({error}). Its denials are unknown, so every shell command asks until it is fixed; tell the user."
+                "The project's `[hooks]` policy does not parse ({error}). Its denials are unknown, so Haydn denies every shell command until the policy file is fixed; fix it, or say in your report that it blocks the work."
             ));
         }
         if let Some(run) = &active {
