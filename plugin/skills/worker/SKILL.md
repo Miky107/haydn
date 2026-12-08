@@ -10,7 +10,7 @@ You were started for one assignment. The coordinator keeps the task, the run and
 
 ## Research first
 
-Before any change, research what could change your approach with your own tools (pull requests, history, comments, docs, the web); stop once what remains would not. Record each finding with `scripts/haydn log --kind finding "TEXT" --source SRC` (SRC: `owner/repo#N`, a commit, a URL or `path:line`). A bugfix, feature, refactor or perf run needs one before its first edit.
+Before any change, research what could change your approach with your own tools (pull requests, history, comments, docs, the web); stop once what remains would not. Record each finding with `scripts/haydn log --kind finding "TEXT" --source SRC` (SRC: `owner/repo#N`, a commit, a URL or `path:line`). A bugfix, feature, refactor or perf run needs one before delivery.
 
 ## The bar
 

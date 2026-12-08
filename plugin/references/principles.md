@@ -165,7 +165,7 @@ Before acting, and especially before changing code, find everything that can cha
 **How:**
 - Load `haydn:recall` for earlier runs and notes, then `haydn:research` for primary sources.
 - Record each finding: `haydn log --kind finding "TEXT" --source SRC`. SRC is a pull request (`owner/repo#N`), a commit, a URL or `path:line`; a commit and a line must exist in the repository, and a finding without a source is refused.
-- A bugfix, feature, refactor or perf run holds delivery until a finding with a source was recorded before its first edit. A oneliner is exempt. The first edit without one is reminded.
+- A bugfix, feature, refactor or perf run holds delivery until a finding with a source is recorded, whenever it was. A oneliner is exempt. The first edit without one is reminded.
 - `haydn report` lists what was researched, with sources, before what improved.
 - Stop once the remaining unknowns would not change the choice.
 
