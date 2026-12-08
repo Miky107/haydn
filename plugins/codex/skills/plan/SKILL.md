@@ -19,7 +19,7 @@ Produce an answer, a design or tickets that rest on what the repository and its 
 - A costly or disputed design → `haydn:interrogate`.
 - Each acceptance criterion needs the check that would fail without it → `haydn:red-green`.
 - A request with several asks: route each ask to its skill and carry out each; planning one part is not a reason to end the turn while the next step is yours.
-- A subagent is a `haydn-*` role that loads `haydn:worker`, never a general-purpose one.
+- Delegate only for its own context, permissions or independence: a `haydn-*` role, which differs in permissions and in what it must not see.
 
 ## Playbooks
 

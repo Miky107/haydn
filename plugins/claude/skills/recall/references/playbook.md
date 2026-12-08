@@ -4,7 +4,7 @@ One run, from a request to a delivered tree. Every step is a Haydn command; its 
 
 ## Start or resume
 
-1. A run already exists: run `scripts/haydn status`, which finds the only run bound to this checkout and branch, and go to the loop. For any other, take its ID from the user; `scripts/haydn runs list` shows what the store holds, and an ambiguous choice is theirs.
+1. A run already exists: run `scripts/haydn status`, which finds the only run bound to this checkout and branch, and go to the loop. For any other, find its ID with `scripts/haydn runs list` or `runs search WORDS` and choose by what the request concerns; never ask the user for an ID.
 2. A new task: on a task branch, run `scripts/haydn start --kind KIND` (`bugfix`, `feature`, `refactor`, `perf` or `oneliner "what it changes"`), with `--scope PATH` for each path the task may change. It opens a run on the committed policy, and the kind sets its delivery gates (`coordinator.md#work-kinds`).
 3. Record the criteria with `scripts/haydn criterion add`, then run each check with `scripts/haydn check VERIFIER`. When the policy declares no verifier, `discover` shows the documented command and where it is documented: `scripts/haydn check NAME --source FILE -- COMMAND ARGS`.
 
@@ -35,7 +35,7 @@ These fields answer most questions; run `scripts/haydn schema NAME` only for a f
 
 ## Stop and report
 
-Stop and do nothing further when the following happens. Tell the person in one line the state, what is missing and who acts, with at most five bullets and no internal IDs; keep the run ID and candidate tree for the next agent:
+Stop and do nothing further when the following happens. Tell the person in one line the state, what is missing and who acts, then only the points they need, with no internal IDs; keep the run ID and candidate tree for the next agent:
 
 - the next step is the user's: marking the change ready, merging, closing or reopening it. Leave the change a draft and say so; every other operator command (`actor: operator`, `cli.md#operator-commands`) is yours to run and applies;
 - a budget or deadline is exhausted: `budget_held`, `budget_exhausted` or `deadline_expired`. Raising it is a policy revision (`revise-policy`) that applies; name it in the report;

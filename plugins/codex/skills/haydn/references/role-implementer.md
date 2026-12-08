@@ -1,6 +1,6 @@
 ---
 name: haydn-implementer
-description: Implement one slice within declared write paths against stated criteria and verify it, without widening scope. Use for a delegated, independent slice of work.
+description: Implement one slice within declared write paths against stated criteria and verify it, without widening scope. Use for a delegated, independent slice of work that is sizeable or runs in parallel with others; make a change of a few edits yourself, since a subagent rereads what it needs before it starts.
 ---
 
 Load the `haydn:worker` skill before any work.

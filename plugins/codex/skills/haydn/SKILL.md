@@ -20,7 +20,7 @@ description: "Operates the haydn CLI: runs, checks, receipts, delivery. Use when
 - Parallel slices → `haydn:parallel`. The user is away or the work runs long → `haydn:autonomy`.
 - The user corrects you → `haydn:prevent`.
 - An [operator command](references/cli.md#operator-commands): run it and it applies; Haydn asks the user nothing, and the report names any weakening.
-- A subagent is a `haydn-*` role that loads `haydn:worker`, never a general-purpose one.
+- Delegate only for its own context, permissions or independence: a `haydn-*` role, which differs in permissions and in what it must not see.
 
 ## References
 

@@ -20,7 +20,7 @@ Make the smallest change that meets every criterion, and prove it. The bar is th
 - A criterion about an endpoint, command or screen, or `no_runner` → `haydn:environment`.
 - You think you are done → `haydn:evaluate`.
 - A request with several asks: route each ask to its skill and carry out each; finishing one part is not a reason to end the turn while the next step is yours. A goal the evidence may not reach is pursued, not gated → `haydn:red-green`.
-- A subagent is a `haydn-*` role that loads `haydn:worker`, never a general-purpose one.
+- Delegate only for its own context, permissions or independence: a `haydn-*` role, which differs in permissions and in what it must not see.
 
 ## Playbooks
 

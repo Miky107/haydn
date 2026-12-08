@@ -28,7 +28,7 @@
 # concern, so the plugin names them here.
 set -eu
 
-HAYDN_VERSION="0.8.9"
+HAYDN_VERSION="0.8.10"
 INSTRUCTION_FILES="AGENTS.md CLAUDE.md CLAUDE.local.md GEMINI.md"
 HOSTS="claude codex cursor-agent opencode omp"
 

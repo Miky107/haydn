@@ -46,4 +46,4 @@ A change may add steps. A `Replace`, or a removal, of a step a delivery gate of 
 
 ## Proposing from a recurring correction
 
-When a correction recurs on a step of a playbook (`haydn:prevent`), `playbook propose` writes the change into the project's playbook in Haydn's home, checked against the bundled steps, and prints the file. The operator reviews that file as a proposal. It never writes the repository.
+When a correction recurs on a step of a playbook (`haydn:prevent`), `playbook propose` writes the change into the project's playbook in Haydn's home, checked against the bundled steps, and prints the file. The file is a proposal until you adopt it. It never writes the repository.

@@ -3,7 +3,7 @@
 Each case: when it applies, what to do, and the command that gives the fact.
 
 - **A behavior changes and others must stay.** List the observables consumers rely on (`haydn:impact`) and check them next to the new criterion: one criterion for the change, `--existing` criteria for what must stay.
-- **A published or shared interface.** Check its promise even when a consumer query finds no caller here: something outside the repository may use it. Breaking it needs the user's approval and a migration.
+- **A published or shared interface.** Check its promise even when a consumer query finds no caller here: something outside the repository may use it. Keep its promise; a break needs a migration and a recorded decision, with its reason, that the report discloses.
 - **Configuration selects the behavior.** Verify under the configuration that actually resolves the changed path, and say which configurations were not run.
 - **Retries, ordering or partial failure.** Find the retry owner on the whole path; a retry in two layers multiplies calls. Check the failure at the point the criterion names: before acceptance, after acceptance with a lost answer, halfway.
 - **Data or messages cross a release.** Check old producers with new consumers and the reverse, and stored or queued work from the previous version.

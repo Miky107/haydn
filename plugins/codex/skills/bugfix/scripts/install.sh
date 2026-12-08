@@ -37,7 +37,7 @@
 # choose another source, for mirrors and tests.
 set -eu
 
-HAYDN_VERSION="0.8.9"
+HAYDN_VERSION="0.8.10"
 
 repo="${HAYDN_REPO:-miky107/haydn}"
 base="${HAYDN_RELEASE_BASE:-https://github.com/$repo/releases/download}"
