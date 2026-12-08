@@ -591,9 +591,10 @@ fn a_followed_hold_speaks_once_like_a_bound_one() {
         other => panic!("{other:?}"),
     };
     assert!(
-        released.contains("unchanged since the last hold"),
+        released.contains("not ready to deliver") && !released.contains(&b),
         "{released}"
     );
+    crate::detect::assert_plain(&released);
     assert_eq!(ligare.stop("s", MAIN), HookVerdict::Allow);
 }
 

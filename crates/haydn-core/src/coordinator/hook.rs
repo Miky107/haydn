@@ -174,7 +174,7 @@ fn decide(
                 cwd,
                 &Observed::Stopped {
                     reply: reply.clone(),
-                    hold: held.as_ref().map(|(hold, _)| hold.clone()),
+                    hold: held.as_ref().map(|(hold, _)| Box::new(hold.clone())),
                     followed: held.and_then(|(_, followed)| followed),
                     delegated: *delegated,
                 },
@@ -466,6 +466,8 @@ fn held_run(
             })
             .collect();
         return Ok(Some(Hold {
+            told: "A helper agent stopped before finishing the part of the work it took on."
+                .to_owned(),
             summary: format!("{} held by {agent}", held.join(", ")),
             step: steps.join("; "),
             reason: format!(
@@ -507,6 +509,7 @@ fn held_run(
         issues.push(format!("{} more", holding.len() - issues.len()));
     }
     let summary = format!("unmet delivery gates: {}", issues.join("; "));
+    let told = told(holding.iter().map(|unmet| unmet.reason.as_str()));
     let key = hold_key(
         &super::autonomy::describe(&next),
         holding
@@ -567,8 +570,53 @@ fn held_run(
         next: key,
         summary,
         step,
+        told,
         acts,
     }))
+}
+
+/// What holds delivery, in the person's words: how many checks have not
+/// passed, and why, with no identifier, command or internal name.
+fn told<'a>(reasons: impl Iterator<Item = &'a str>) -> String {
+    let (mut unpassed, mut environment, mut bugfix, mut other) = (0, 0, false, 0);
+    for reason in reasons {
+        match reason {
+            "receipt_missing" | "criterion_unverified" => unpassed += 1,
+            "environment_cause" => environment += 1,
+            "bugfix_not_red_to_green" => bugfix = true,
+            _ => other += 1,
+        }
+    }
+    let count = |n: usize, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    };
+    let mut parts = Vec::new();
+    if unpassed > 0 {
+        parts.push(format!(
+            "{} not passed on the latest version",
+            count(unpassed, "check has", "checks have")
+        ));
+    }
+    if environment > 0 {
+        parts.push(format!(
+            "{} not run because the test environment failed",
+            count(environment, "check could", "checks could")
+        ));
+    }
+    if bugfix {
+        parts.push("the fix is not yet shown to fail before it and pass after it".to_owned());
+    }
+    if other > 0 {
+        parts.push(format!(
+            "{} not met",
+            count(other, "other requirement is", "other requirements are")
+        ));
+    }
+    format!("The work is not ready to deliver: {}.", parts.join("; "))
 }
 
 /// The parse error of the open run's `[hooks]` policy for `cwd`, if it has

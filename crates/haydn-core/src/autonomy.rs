@@ -35,12 +35,14 @@ pub enum WaitingKind {
     Hold,
 }
 
-impl WaitingKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Merge => "a review or merge",
-            Self::Conflict => "a conflict that needs a rebase",
-            Self::Hold => "a pause",
+impl Waiting {
+    /// What it is in the person's words: the conflicting paths are theirs to
+    /// read; a hold's ids and an approval's requirement name are not.
+    fn told(&self) -> String {
+        match self.kind {
+            WaitingKind::Merge => "a review or merge".to_owned(),
+            WaitingKind::Conflict => format!("a conflict that needs a rebase ({})", self.what),
+            WaitingKind::Hold => "a pause you asked for".to_owned(),
         }
     }
 }
@@ -180,12 +182,14 @@ pub fn unattended_stop(situation: &Situation, events: &[Event]) -> Verdict {
         return Verdict {
             detector: SELF,
             scope,
+            // The host shows a passing stop to the person: in their words.
             decision: Decision::Release(format!(
-                "Haydn run {}: the run is unattended and criteria {} are not met, and the next step is the user's: {} ({}). The stop passes; say plainly in your reply what is waiting.",
-                run.id,
-                open.join(", "),
-                waiting.kind.as_str(),
-                waiting.what,
+                "Haydn: the work is not finished ({} still to pass), and it is waiting on you: {}.",
+                match open.len() {
+                    1 => "1 check".to_owned(),
+                    n => format!("{n} checks"),
+                },
+                waiting.told(),
             )),
         };
     }
@@ -537,15 +541,16 @@ mod tests {
     }
 
     #[test]
-    fn each_pending_user_action_lets_the_stop_through_and_names_it() {
-        for (kind, what, said) in [
+    fn each_pending_user_action_lets_the_stop_through_and_names_it_plainly() {
+        for (kind, what, said, shown) in [
             (
                 WaitingKind::Merge,
                 "external_approvals",
                 "a review or merge",
+                false,
             ),
-            (WaitingKind::Conflict, "src/a, src/b", "a conflict"),
-            (WaitingKind::Hold, "pause hold-1", "a pause"),
+            (WaitingKind::Conflict, "src/a, src/b", "a conflict", true),
+            (WaitingKind::Hold, "pause hold-1", "a pause", false),
         ] {
             let autonomy = Autonomy {
                 next: Some("run something".to_owned()),
@@ -564,8 +569,14 @@ mod tests {
                     verdict.decision
                 );
             };
-            assert!(text.contains(said) && text.contains(what), "{text}");
-            assert!(!text.contains("run something"), "{text}");
+            assert!(text.contains(said), "{text}");
+            // Paths are the user's to read; ids and requirement names are not.
+            assert_eq!(text.contains(what), shown, "{text}");
+            assert!(
+                !text.contains("run something") && !text.contains("C1"),
+                "{text}"
+            );
+            crate::detect::assert_plain(text);
             let mut spoken = events.clone();
             spoken.push(decided(Detector::UnattendedStop, &verdict.scope));
             assert!(unattended_stop(&here, &spoken).allows());

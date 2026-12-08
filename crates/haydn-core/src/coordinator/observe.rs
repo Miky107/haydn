@@ -86,7 +86,7 @@ pub enum Observed {
     /// as the session's own stop.
     Stopped {
         reply: Option<String>,
-        hold: Option<detect::Hold>,
+        hold: Option<Box<detect::Hold>>,
         /// The checkout of the run the session follows, when `hold` is for a
         /// run no checkout of this directory binds: its tree is what the
         /// hold is judged on, so edits there hold the next stop again.
@@ -603,7 +603,7 @@ pub(super) fn observe(
                 &events,
                 reply.as_deref(),
                 shipped.as_deref(),
-                hold.as_ref(),
+                hold.as_deref(),
             )
         }
         Observed::Skill(_) | Observed::Read(_) => Vec::new(),

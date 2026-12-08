@@ -28,9 +28,9 @@ inferring the answer. `haydn` must be on `PATH`; see the Haydn README.
   adopt it with `revise-policy`.
 
 Report a status to a person as one line (state, what is missing, who
-acts) and at most five bullets, without run, attempt or evidence IDs.
-Never call a change green or passing without naming the tree and the
-command that ran on it, or its receipt.
+acts) and at most five bullets, in plain words: no IDs, commands, receipts
+or Haydn's internal names unless they ask. Never call a change green or
+passing unless a receipt records the check passing on that exact tree.
 
 Every command prints one JSON document, concise by default; `--full`
 or `artifact show --digest` gives the rest. A refusal is evidence: report it

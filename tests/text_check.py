@@ -96,6 +96,56 @@ class ShippedTextAsksNothingTests(unittest.TestCase):
         self.assertEqual(found, [])
 
 
+# The user never learns Haydn's internals: shipped text never has the agent
+# put ids, receipts, requirement names, or skill and principle names in what it
+# tells the user. Another agent gets them in a handoff.
+TELLS = {
+    "skills or principles named in the report": r"\bname each (?:skill|principle|technique)\b",
+    "facts cited by receipt in the report": r"\bevery fact cites\b[^.]{0,40}\breceipts?\b",
+    "requirements reported by their names": r"\bexactly as Haydn names (?:it|them)\b",
+    "ids and receipts reported": r"\breport the (?:delivered tree|verifier attempts|run id|attempt ids?)\b",
+}
+
+
+def tells_the_user_internals(text):
+    """The phrases in `text` that have the agent report Haydn's internals to
+    the user."""
+    flat = " ".join(text.split())
+    return [
+        (name, match.group(0))
+        for name, pattern in TELLS.items()
+        for match in re.finditer(pattern, flat, re.IGNORECASE)
+    ]
+
+
+class ShippedTextTellsNoInternalsTests(unittest.TestCase):
+    def test_text_that_reports_internals_to_the_user_is_reported(self):
+        for text in (
+            "Name each principle or technique that changed a decision.",
+            "Name each skill that changed a decision.",
+            "Every fact cites its command output or receipt.",
+            "Report each outstanding requirement exactly as Haydn names it.",
+            "Report the delivered tree, the verifier attempts, and the review assignment.",
+        ):
+            self.assertTrue(tells_the_user_internals(text), text)
+
+    def test_plain_reports_and_handoffs_to_agents_are_not(self):
+        for text in (
+            "Write for the user in plain words: what changed, what is verified and what is pending.",
+            "Give the identifiers only to another agent, or when the person asks for them.",
+            "Each principle or technique that changed a decision, and what it changed.",
+        ):
+            self.assertEqual(tells_the_user_internals(text), [], text)
+
+    def test_the_shipped_text_tells_the_user_no_internals(self):
+        found = [
+            f"{path}: {name}: {phrase}"
+            for path, text in shipped_text()
+            for name, phrase in tells_the_user_internals(text)
+        ]
+        self.assertEqual(found, [])
+
+
 class TextCheckTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

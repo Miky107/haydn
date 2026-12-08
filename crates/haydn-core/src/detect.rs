@@ -1320,6 +1320,9 @@ pub struct Hold {
     pub step: String,
     /// The hold's words for an agent that can take the step.
     pub reason: String,
+    /// What is pending, in plain words for the person the host shows a
+    /// passing stop to: no identifier, command or internal name.
+    pub told: String,
     pub acts: Acts,
     /// What the run's record calls for and the run was not told yet; the
     /// hold that blocks says it, and the caller marks it told (`triggers`).
@@ -1352,13 +1355,15 @@ pub fn delivery_hold(situation: &Situation, events: &[Event], hold: &Hold) -> Ve
                 ),
             };
         }
+        // The host shows a passing stop to the person, not the agent: it is
+        // said in their words, with nothing of Haydn's inside.
         Acts::Agent => format!(
-            "Haydn run {}: {}. The next step is yours and unchanged since the last hold: {}. The stop passes; take it, or say plainly in your reply why it waits.",
-            hold.run, hold.summary, hold.step
+            "Haydn: {} The agent stopped without taking the next step.",
+            hold.told
         ),
         Acts::Waits => format!(
-            "Haydn run {}: {}. `haydn continue` reported the next step repeated: it waits on something outside this session, and nothing you run moves it. The stop passes; say plainly in your reply what is pending.",
-            hold.run, hold.summary
+            "Haydn: {} It is waiting on something outside this session.",
+            hold.told
         ),
     };
     if events.iter().any(|event| event.decided(SELF, &released)) {
@@ -1397,6 +1402,38 @@ pub fn at_stop(
     .into_iter()
     .filter(|verdict| !verdict.allows())
     .collect()
+}
+
+/// A text the host shows the person holds nothing of Haydn's: no command,
+/// no quoted name, no identifier and no internal state name.
+#[cfg(test)]
+pub(crate) fn assert_plain(text: &str) {
+    assert!(
+        !text.contains('`'),
+        "a quoted name reaches the person: {text}"
+    );
+    assert!(
+        !text.to_lowercase().contains("haydn "),
+        "a command reaches the person: {text}"
+    );
+    for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
+        assert!(
+            !word.contains('_'),
+            "an internal name reaches the person: {word} in {text}"
+        );
+        let hex = word.chars().filter(char::is_ascii_hexdigit).count();
+        assert!(
+            hex < 8
+                || word
+                    .chars()
+                    .any(|c| c.is_ascii_alphabetic() && !c.is_ascii_hexdigit()),
+            "an identifier reaches the person: {word} in {text}"
+        );
+        assert!(
+            !(word.contains('-') && word.chars().any(|c| c.is_ascii_digit())),
+            "an identifier reaches the person: {word} in {text}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1761,6 +1798,8 @@ mod tests {
             summary: "unmet delivery gates criteria L1 (criterion_unverified)".to_owned(),
             step: "`haydn coordinator` with its request on stdin".to_owned(),
             reason: "haydn run run-1 has unmet delivery gates. Next action: reconcile".to_owned(),
+            told: "The work is not ready to deliver: 1 check has not passed on the latest version."
+                .to_owned(),
             acts,
             guidance: Vec::new(),
         }
@@ -1820,11 +1859,12 @@ mod tests {
         let Decision::Release(text) = &second.decision else {
             panic!("{second:?}");
         };
+        // The host shows it to the person: what is pending, in their words.
         assert!(
-            text.contains("unchanged since the last hold") && text.contains("yours"),
+            text.contains("not ready to deliver") && text.contains("without taking the next step"),
             "{text}"
         );
-        assert!(text.contains("`haydn coordinator`"), "{text}");
+        assert_plain(text);
         events.push(decided(second.detector, &second.scope));
         assert!(delivery_hold(&situation, &events, &pending).allows());
         // A tree that moved, or another next action, is a new situation: held once more.
@@ -1853,6 +1893,14 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "reaches the person")]
+    fn the_release_a_person_was_shown_before_held_haydn_internals() {
+        assert_plain(
+            "Haydn run 0a1b2c3d-4e5f: unmet delivery gates: `L1` has no passing verification. `haydn continue` reported the next step repeated.",
+        );
+    }
+
+    #[test]
     fn a_step_that_waits_outside_the_session_never_blocks() {
         let situation = with(Binding::None, None);
         let verdict = delivery_hold(&situation, &[], &hold(Acts::Waits));
@@ -1861,9 +1909,10 @@ mod tests {
         };
         assert!(!verdict.scope.is_empty());
         assert!(
-            text.contains("repeated") && text.contains("nothing you run moves it"),
+            text.contains("not ready to deliver") && text.contains("outside this session"),
             "{text}"
         );
+        assert_plain(text);
         // Said once, then silent, held or not before.
         let told = [decided(verdict.detector, &verdict.scope)];
         assert!(delivery_hold(&situation, &told, &hold(Acts::Waits)).allows());

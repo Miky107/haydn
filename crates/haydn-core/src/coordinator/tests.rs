@@ -4317,9 +4317,14 @@ mod stop_holds {
         let report = continued(&world, &run, 8, Some(world.executor()));
         assert_eq!(report["stop"]["reason"], "repeated");
         assert_eq!(report["next_action"]["action"], "reconcile_attempt");
-        // Now it is not: nothing the agent runs moves it, and it is told so once.
+        // Now it is not: nothing the agent runs moves it, and the person is
+        // told so once, in plain words.
         let said = released(stop(&world, "after", Some("t1"), None));
-        assert!(said.contains("repeated") && said.contains(&run), "{said}");
+        assert!(
+            said.contains("outside this session") && !said.contains(&run),
+            "{said}"
+        );
+        crate::detect::assert_plain(&said);
         assert!(!said.to_lowercase().contains("operator"), "{said}");
         assert_eq!(stop(&world, "after", Some("t1"), None), HookVerdict::Allow);
     }
@@ -4333,7 +4338,8 @@ mod stop_holds {
             let first = blocked(stop(&world, "s", tree, None));
             assert!(first.contains("unmet delivery gates"), "{first}");
             let again = released(stop(&world, "s", tree, None));
-            assert!(again.contains("unchanged since the last hold"), "{again}");
+            assert!(again.contains("not ready to deliver"), "{again}");
+            crate::detect::assert_plain(&again);
             assert_eq!(stop(&world, "s", tree, None), HookVerdict::Allow);
         }
     }
@@ -4378,6 +4384,7 @@ mod stop_holds {
             summary: String::new(),
             step: String::new(),
             reason: reason.into(),
+            told: String::new(),
             acts: Acts::Agent,
             guidance: Vec::new(),
         };

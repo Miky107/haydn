@@ -52,4 +52,4 @@ Apply the principle that can change a decision; its section says how. A reposito
 
 ## Report
 
-Name each principle or technique that changed a decision, and what it changed; cite only skills loaded this session. Every fact cites its command output or receipt; mark the rest as inference or unverified.
+Write for the user in plain words: what changed, what is verified, what is still pending, and what is only inferred. Leave out ids, commands, receipts, skill and principle names and Haydn's internal names unless the user asks; an agent taking over gets them in a handoff.

@@ -134,8 +134,10 @@ class HookTests(unittest.TestCase):
         again = self.stop_reply()
         self.assertNotIn("decision", again, again)
         self.assertEqual(again["continue"], True)
-        self.assertIn("unchanged since the last hold", again["systemMessage"])
-        self.assertIn("`haydn", again["systemMessage"])
+        self.assertIn("not ready to deliver", again["systemMessage"])
+        # The person reads it: no command and no run id.
+        self.assertNotIn("haydn ", again["systemMessage"].lower())
+        self.assertNotIn("`", again["systemMessage"])
         # Said once as a release, then silent.
         self.assertEqual(self.stop_reply(), {"continue": True})
         # A tree that moved is a new situation: held once more.
@@ -1391,7 +1393,7 @@ class BindingTests(LigareCase):
         # The hold speaks once for the same next action, like a bound run's.
         released = self.stop()
         self.assertNotIn("decision", released, released)
-        self.assertIn("unchanged since the last hold", released["systemMessage"])
+        self.assertIn("not ready to deliver", released["systemMessage"])
 
     def test_claude_reports_the_output_as_an_object_and_a_run_is_followed_by_its_id(self):
         self.session = "claude-sibling"

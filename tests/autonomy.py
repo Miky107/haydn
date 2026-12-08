@@ -214,8 +214,10 @@ class StopTests(AutonomyCase):
                                   "--request-id", str(uuid.uuid4()), "--reason", "the user holds it")
         self.assertEqual(json.loads(paused.stdout)["disposition"], "paused", paused.stdout)
         message = self.passed(self.stop())
-        self.assertIn("a pause", message)
-        self.assertIn("say plainly in your reply what is waiting", message)
+        # The person reads it: what waits on them, with no hold id or criterion name.
+        self.assertIn("waiting on you: a pause", message)
+        self.assertNotIn(self.run, message)
+        self.assertNotRegex(message, r"`|hold-|C1|_")
 
     def test_a_stop_passes_at_a_conflict_that_needs_a_rebase(self):
         self.open_scoped()
