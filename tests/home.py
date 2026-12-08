@@ -180,8 +180,8 @@ class OperatorTests(unittest.TestCase):
     def sync(self, fixture):
         return json.loads(self.cli(fixture, "operator", "sync").stdout)
 
-    def start_lines(self, fixture):
-        payload = json.dumps({"cwd": str(fixture.repo), "hook_event_name": "SessionStart", "source": "startup"})
+    def start_lines(self, fixture, source="startup"):
+        payload = json.dumps({"cwd": str(fixture.repo), "hook_event_name": "SessionStart", "source": source})
         output = self.cli(fixture, "hook", "session-start", "--store", fixture.store, payload=payload).stdout
         if not output.strip():
             return []
@@ -210,6 +210,15 @@ class OperatorTests(unittest.TestCase):
         self.assertNotIn("shop", text)
         self.assertNotIn("blog", text)
         self.assertTrue((memory / ".git").is_dir())
+
+    def test_a_resumed_session_is_not_told_its_lessons_again(self):
+        self.note(self.shop, "read-first", self.LESSON, "--applies-when", "Cargo.toml")
+        self.note(self.blog, "same-idea", self.LESSON, "--applies-when", "Cargo.toml")
+        self.sync(self.shop)
+        # A start and a compaction are fresh context; a resume already holds them.
+        for source in ("startup", "clear", "compact"):
+            self.assertEqual(len(self.start_lines(self.shop, source)), 1, source)
+        self.assertEqual(self.start_lines(self.shop, "resume"), [])
 
     def test_a_lesson_does_not_apply_where_its_files_are_absent(self):
         self.note(self.shop, "a", self.LESSON, "--applies-when", "*.py")

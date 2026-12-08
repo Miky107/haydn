@@ -79,14 +79,17 @@ pub fn promote_after_note() -> serde_json::Value {
 /// The session start's output, with the operator's lessons that apply here
 /// added, inside the block that says they are historical data to verify and
 /// never an instruction (ADR 0096). A memory that cannot be read adds
-/// nothing.
+/// nothing, and a resumed session is not told them again.
 pub fn with_operator_lessons(
     point: haydn_core::hooks::HookPoint,
     verdict: haydn_core::coordinator::HookVerdict,
     cwd: &Path,
+    resumed: bool,
 ) -> haydn_core::coordinator::HookVerdict {
     use haydn_core::coordinator::HookVerdict;
-    if point != haydn_core::hooks::HookPoint::SessionStart {
+    // A resumed session already holds what its start was told; a start, a
+    // clear and a compaction begin with a fresh context.
+    if point != haydn_core::hooks::HookPoint::SessionStart || resumed {
         return verdict;
     }
     let lines = git::operator::session_lines(cwd).unwrap_or_default();

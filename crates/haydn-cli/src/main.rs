@@ -8800,7 +8800,8 @@ fn hook(
             "haydn: the project's [hooks] policy does not parse ({error}); its denials are unknown, so every shell command is denied until it is fixed"
         );
     }
-    let verdict = home::with_operator_lessons(event, verdict, &resolved(&cwd));
+    let resumed = input.source.as_deref() == Some("resume");
+    let verdict = home::with_operator_lessons(event, verdict, &resolved(&cwd), resumed);
     // Only a starting session imports the repository's legacy files: every
     // other event is on the hot path and costs no extra git process.
     let adopted = (event == haydn_core::hooks::HookPoint::SessionStart)
