@@ -502,7 +502,7 @@ struct Repositories(Rc<Tree>);
 
 impl RepositoryProvider for Repositories {
     fn open(&self, path: &Path) -> Result<Box<dyn RepositoryView>> {
-        assert_eq!(path, Path::new(ROOT));
+        assert!(path.starts_with(ROOT), "{path:?}");
         Ok(Box::new(SharedTree(self.0.clone())))
     }
 }

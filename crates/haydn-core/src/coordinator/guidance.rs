@@ -87,6 +87,16 @@ pub(super) fn due(records: &dyn Records, run: &Run) -> Result<Vec<Condition>> {
     Ok(due)
 }
 
+/// What a held stop carries: a hold says what is unmet and the next step, so
+/// the guidance that coaches how to reason waits for an output that is not a
+/// stop, and is not marked told here.
+pub(super) fn due_at_stop(records: &dyn Records, run: &Run) -> Result<Vec<Condition>> {
+    Ok(due(records, run)?
+        .into_iter()
+        .filter(|condition| *condition != Condition::NoNewFact)
+        .collect())
+}
+
 /// Mark `condition` told for the run; false when it already was.
 pub(super) fn mark(
     tx: &dyn Transaction,

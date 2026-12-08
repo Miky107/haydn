@@ -575,7 +575,7 @@ fn held_run(
         reason: format!(
             "haydn run {id} has {summary}. Next action: {step}; `haydn status --run {id}` shows it in full."
         ),
-        guidance: super::guidance::due(records, &run)?,
+        guidance: super::guidance::due_at_stop(records, &run)?,
         run: id,
         next: key,
         summary,

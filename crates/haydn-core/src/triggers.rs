@@ -39,8 +39,10 @@ pub struct Row {
     pub guidance: &'static str,
 }
 
-/// The rule of the new-fact principle, told whole wherever it is needed.
-pub const NEW_FACT: &str = "A repeated attempt needs a new fact: write down what both attempts assumed, observe that assumption (a printed value, a debugger in batch mode, `haydn attribute`), and change the code only after it.";
+/// The rule of the new-fact principle: one sentence that names the stop to
+/// avoid. How to find the fact is the agent's; the principle's text has a
+/// method to read when it wants one.
+pub const NEW_FACT: &str = "A repeated attempt needs a new fact: test what both attempts assumed before changing the code.";
 
 /// The rule of the preserve-consumers principle.
 pub const PRESERVE_CONSUMERS: &str = "Keep what consumers rely on, including those outside the repository: list the observables and run the consumer query with `haydn:impact`; a published interface counts as used whatever the query says, and change one only with a migration, and disclose the break in the report.";

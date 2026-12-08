@@ -412,6 +412,34 @@ fn a_blocked_stop_says_what_is_due_and_marks_it_told() {
 }
 
 #[test]
+fn a_blocked_stop_names_what_is_unmet_and_scripts_no_reasoning() {
+    let world = World::with_policy(Backend::default(), &delivering_policy());
+    let run = world.opened(Vec::new(), Vec::new());
+    bound(&world, &run);
+    criterion(&world, &run, "C", "unit");
+    attempt(&world, &run, "one", FAILING);
+    attempt(&world, &run, "two", FAILING);
+
+    let stop = HookEvent::Stop {
+        active: false,
+        delegated: false,
+        reply: None,
+    };
+    let HookVerdict::Block(reason) = hooked(&world, &stop) else {
+        panic!("the unmet gates hold the stop");
+    };
+    assert!(reason.contains("Next action"), "{reason}");
+    assert!(
+        !reason.contains("assumed") && !reason.contains("a new fact"),
+        "a hold does not script how to think: {reason}"
+    );
+    // The hold did not spend it: the next output still carries it, short.
+    let told = guidance(&world, &run);
+    assert_eq!(told, [NEW_FACT]);
+    assert!(NEW_FACT.len() < 140, "one short sentence: {NEW_FACT}");
+}
+
+#[test]
 fn a_released_stop_does_not_spend_what_is_due() {
     let world = World::with_policy(Backend::default(), &delivering_policy());
     world.backend.running.set(true);
