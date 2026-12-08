@@ -68,13 +68,18 @@ jobs:
           python3 scripts/package.py marketplace --output "$RUNNER_TEMP/marketplace"
           python3 scripts/validate-packages.py --dist dist --marketplace "$RUNNER_TEMP/marketplace"
           python3 evals/routing.py
+      # The suites assume no container client answers unless a test brings
+      # one; the Linux runner ships Docker and Podman, and Podman answers
+      # without a daemon, so move both off PATH.
+      - name: Hide the runner's container clients
+        run: |
+          for client in docker podman; do
+            while path=$(command -v "$client"); do sudo mv "$path" "$path.hidden"; hash -r; done
+          done
       - name: Conformance suites
         env:
           HAYDN_TEST_BINARY: ${{ github.workspace }}/dist/claude/haydn/libexec/haydn
           PYTHONPATH: tests
-          # The suites assume no container client responds unless a test sets
-          # one up; the Linux runner has a working Docker, so point it nowhere.
-          DOCKER_HOST: unix:///nonexistent/docker.sock
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
           # Slowest first, as measured on macOS: the shards take them in a snake order.
