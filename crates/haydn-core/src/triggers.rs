@@ -56,17 +56,17 @@ pub const TABLE: &[Row] = &[
     Row {
         condition: Condition::Target,
         id: "target",
-        guidance: "The recorded target is pursued, not gated: start competing attempts with `haydn:arena`, keep the best measured result and attack what limits it. Never relax a check to reach it.",
+        guidance: "The recorded target is pursued, not gated: attack what limits it and keep the best measured result. Compete attempts with `haydn:arena` only when two or more approaches are credible and only running them settles it; never relax a check to reach the target.",
     },
     Row {
         condition: Condition::MeasuredTarget,
         id: "measured_target",
-        guidance: "The recorded target is a measure: start competing attempts with `haydn:arena`, judge them with `haydn:performance` (a declared comparison; quote only what its report shows), and attack what limits the number. Never relax a check to reach it.",
+        guidance: "The recorded target is a measure: judge each attempt with `haydn:performance` (a declared comparison; quote only what its report shows) and attack what limits the number. Compete attempts with `haydn:arena` only when two or more approaches are credible and only running them settles it; never relax a check to reach it.",
     },
     Row {
         condition: Condition::ParallelCriteria,
         id: "parallel_criteria",
-        guidance: "Open criteria whose checks cover disjoint paths do not depend on each other: carry them in parallel with `haydn:parallel` (a run graph, one node per scope, landed one at a time).",
+        guidance: "Open criteria whose checks cover disjoint paths do not depend on each other. Split them with `haydn:parallel` (a run graph, one node per scope, landed one at a time) only when each slice repays a fresh agent's start-up reading and its report; carry small ones here, in turn.",
     },
     Row {
         condition: Condition::Weakened,
@@ -315,6 +315,33 @@ mod tests {
         };
         assert_eq!(observed(&interface), [Condition::Interface]);
         assert!(Condition::Interface.row().guidance.contains("haydn:impact"));
+    }
+
+    #[test]
+    fn delegation_is_named_for_when_it_pays_never_as_a_standing_order() {
+        for condition in [
+            Condition::Target,
+            Condition::MeasuredTarget,
+            Condition::ParallelCriteria,
+        ] {
+            let text = condition.row().guidance;
+            assert!(text.contains("only when"), "{text}");
+            for order in ["start competing", "carry them in parallel"] {
+                assert!(!text.contains(order), "{text}");
+            }
+        }
+        assert!(
+            Condition::Target
+                .row()
+                .guidance
+                .contains("two or more approaches are credible")
+        );
+        assert!(
+            Condition::ParallelCriteria
+                .row()
+                .guidance
+                .contains("repays")
+        );
     }
 
     #[test]
