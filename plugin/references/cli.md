@@ -8,7 +8,7 @@ Contents: [output size](#output-size) · [read-only facts](#read-only-facts) · 
 
 `check`, `report`, `status`, `continue`, `handoff`, `cases`, `findings`, `experiments`, `budget`, `history`, `runs list`, `attribute`, `preview`, `restrictions`, `scope-review`, `performance report`, `mutants` and `doctor` print a concise result: the scalars, the fields that give the verdict, the blockers and `next_action`, how many entries each omitted list holds (`counts`) and the names of other omitted fields (`omitted`). A concise result has `"summary": true`. Read it first; it is usually all you need.
 
-- `--full` (before or after the command) prints the whole document, as every command printed it before. Use it only for a field the summary left out.
+- `--full` (before or after the command) prints the whole document. Use it only for a field the summary left out.
 - A document over the policy's output budget (`[output] budget_bytes`, default 4096) is also kept by digest: the summary has `detail: {artifact: "sha256:...", bytes: N}`, and `artifact show --digest DIGEST` reads it back. A document within the budget has no `detail`; `--full` is cheap there.
 - `check` shows the last `[output] verifier_tail_lines` (default 40) lines of the verifier's stdout and stderr as `tail`, and `failures`: the SARIF results, JUnit failures or metric units over their bar its report format names. The receipt keeps all of it; `handoff --full` or `artifact show` reads it.
 - `report` is Markdown: each `## ` section keeps its first lines in the concise form. `report --full` is the text to paste into a pull request or a ticket.
@@ -119,7 +119,7 @@ The hook scans what leaves the machine through a path it sees, with or without a
 | Record the reviewers, approvals and checks the provider shows for the change request | `external approvals [--store PATH] --run RUN_UUID --request-id UUID --change OWNER/REPO#N` |
 | What would a commit, the index, the working tree or a patch need before delivery? | `preview [--store PATH] --run RUN_UUID --request-id UUID (--subject TREE_ID \| --staged \| --working-tree [--include PATH]... \| --patch FILE --base TREE_ID)` |
 
-A refusal naming `store upgrade` means the store predates this build: report it and upgrade only when the operator asks. A store under maintenance keeps state changes pending; retry after it ends. A backup passed as `--store` answers reads but never admits or launches work.
+A refusal naming `store upgrade` means the store predates this build: report it and upgrade only when the user asks. A store under maintenance keeps state changes pending; retry after it ends. A backup passed as `--store` answers reads but never admits or launches work.
 
 `start`, `criterion add`, `check`, `status` and `continue` take the only run bound to this checkout and branch when `--run` is omitted. `check` snapshots the working copy (tracked changes and untracked files Git does not ignore) without touching the index, reuses an unsettled attempt for the same command and tree, and prints the outcome, the end of each output stream, the criteria and the next action. A criterion proved by a check needs the same command to have failed on another tree, unless it is `--existing`; when the policy declares no verifier, `--check NAME` names the documented command you then run under that name.
 
@@ -240,7 +240,7 @@ At session start the hook also says what is open: the one run bound to this chec
 
 The root `[output]` table sets `budget_bytes` (512 to 1048576, default 4096: a document larger than this is also kept by digest) and `verifier_tail_lines` (1 to 1000, default 40: the lines of a verifier's output `check` shows). The root `[handoff]` table sets `after_compactions` and `after_attempts`. The session-start hook records each context compaction against the active run; one the host reports twice within five seconds counts once. Once either count reaches its limit, `status` reports `handoff` (`reason`, `count`, `limit`, and the `haydn handoff` `argv` once the run has an attempt) and the session-start hook adds the same advice to the session's context: run the handoff and continue in a fresh session from its packet.
 
-Small checks at the edges of delivery (ADR 0102):
+Small checks at the edges of delivery:
 
 - `[delivery] debug_tag` (default `[DEBUG-`): delivery refuses while a line the change adds holds the tag, an id and `]`, naming each file and line.
 - `keep-input --reduce --reduced-to FILE` runs delta debugging over the input's lines within `[reduce] max_runs` (default 64) and writes the smallest input on which the same case still fails; `budget_exhausted` and `stopped` say when it ended early.

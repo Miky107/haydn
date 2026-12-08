@@ -31,6 +31,13 @@ ASKS = {
 }
 
 
+# A gate on the user's approval is a gate even when a "never" or "no" sits
+# before it ("no new destination without approval"), so these skip that filter.
+GATES = {
+    "the user's approval or confirmation": r"\bthe user's (?:approval|confirmation|sign-?off)\b",
+    "work held for approval": r"\b(?:with|without) (?:their |explicit )?approval\b",
+}
+
 FORBIDDEN = re.compile(r"\b(?:never|not|nothing|no|neither|nor)\b", re.IGNORECASE)
 
 
@@ -39,11 +46,16 @@ def asks_the_user(text):
     confirmation from the user for a Haydn action. A phrase the text itself
     forbids ("never ask the user to approve") is not one."""
     flat = " ".join(text.split())
-    return [
+    asked = [
         (name, match.group(0))
         for name, pattern in ASKS.items()
         for match in re.finditer(pattern, flat, re.IGNORECASE)
         if not FORBIDDEN.search(flat[max(0, match.start() - 30):match.start()])
+    ]
+    return asked + [
+        (name, match.group(0))
+        for name, pattern in GATES.items()
+        for match in re.finditer(pattern, flat, re.IGNORECASE)
     ]
 
 
@@ -71,6 +83,10 @@ class ShippedTextAsksNothingTests(unittest.TestCase):
             "Add `--standing 10` for a standing approval.",
             "Stop and wait for the approval.",
             "Ask the user to approve the revision.",
+            "A hard-to-reverse choice needs the user's approval before editing.",
+            "Report them; widen scope only with approval.",
+            "No new destination for data without approval.",
+            "Breaking one needs the user's approval and a migration.",
         ):
             self.assertTrue(asks_the_user(text), text)
 
@@ -84,6 +100,8 @@ class ShippedTextAsksNothingTests(unittest.TestCase):
             "A map-reduce job and a wrap-up commit.",
             "Run `revise-policy`; the report names the weakening and why.",
             "A receipt records which approval the provider shows for the head.",
+            "Record the decision with its reason and name it in the report.",
+            "A step the user's or a reviewer's: their approval, marking ready, merge.",
         ):
             self.assertEqual(asks_the_user(text), [], text)
 
@@ -116,6 +134,21 @@ def tells_the_user_internals(text):
         for name, pattern in TELLS.items()
         for match in re.finditer(pattern, flat, re.IGNORECASE)
     ]
+
+
+# A status for the person is as long as their need, not a fixed count of
+# bullets; the plain-words rule is what shapes it.
+REPORT_CAPS = r"\bat most (?:five|5) bullets\b(?! of the capsule)"
+
+
+class ShippedReportsHaveNoBulletCapTests(unittest.TestCase):
+    def test_a_numeric_ceiling_on_a_status_report_is_reported(self):
+        for text in ("followed by at most five bullets", "and at most 5 bullets and no ids"):
+            self.assertTrue(re.search(REPORT_CAPS, text), text)
+
+    def test_the_shipped_text_caps_no_status_report(self):
+        found = [str(path) for path, text in shipped_text() if re.search(REPORT_CAPS, " ".join(text.split()))]
+        self.assertEqual(found, [])
 
 
 class ShippedTextTellsNoInternalsTests(unittest.TestCase):

@@ -21,7 +21,7 @@ Review a candidate: a finding names an exact location, the condition that trigge
 - No check covers a behavior, or the change touches concurrency or retries → `haydn:lever`, `haydn:drive` for an app, `haydn:formal` for a model.
 - The run's policy requires an independent review, or the review is done → `haydn:evaluate`.
 - Before reporting, every cited location passes `scripts/haydn validate-review`.
-- A subagent is a `haydn-*` role that loads `haydn:worker`, never a general-purpose one.
+- Delegate only for its own context, permissions or independence: a `haydn-*` role, which differs in permissions and in what it must not see.
 
 ## Playbooks
 

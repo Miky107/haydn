@@ -92,7 +92,7 @@ Keep what consumers rely on, including consumers outside the repository. No loca
 
 **Why:** a published interface, a file format, a CLI flag or a message schema has users you cannot grep.
 
-**How:** load `haydn:impact`: list the observables, run the consumer query and record it, and treat a published interface as used whatever the query says. Breaking one needs the user's approval and a migration.
+**How:** load `haydn:impact`: list the observables, run the consumer query and record it, and treat a published interface as used whatever the query says. Keep its promise; a break needs a migration and a recorded decision, with its reason, that the report discloses.
 
 ## migrate-then-delete
 
@@ -102,7 +102,7 @@ When you own both the old and the new route, move every caller and delete the ol
 
 **Why:** an old route left "for now" becomes a second owner of the rule ([one-owner](#one-owner)) and keeps attracting new callers.
 
-**How:** find the callers (`haydn:impact`), migrate them, then run the same consumer query and record zero results with `check` before deleting. For a published route, deprecate and migrate instead, with the user's approval.
+**How:** find the callers (`haydn:impact`), migrate them, then run the same consumer query and record zero results with `check` before deleting. For a published route, deprecate and migrate instead, and disclose the decision in the report.
 
 ## real-artifact
 
