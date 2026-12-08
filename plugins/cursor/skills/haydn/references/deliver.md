@@ -15,7 +15,7 @@ Run `scripts/haydn status --run RUN_UUID` and follow its `next_action` (the run 
 
 Then run `scripts/haydn handoff --repo . --run RUN_UUID --subject TREE_ID` for the exact candidate. Its `delivery` is `delivery_ready` or `delivery_pending`; the concise result lists the blockers, and `--full` (or `detail.artifact` with `artifact show`) adds the receipts.
 
-- **Pending:** report each outstanding requirement exactly as Haydn names it, for example a missing verifier or `review_independence_unverified`. Do not argue that a requirement is satisfied by other evidence. `verifier_inputs_unavailable` means the verifier's case report names no input the policy holds (case coverage (`coordinator.md#inspect-configured-case-coverage`)); report it to the user, since only a policy change clears it. A verifier without a case report counts on a clean exit; say that its `case_detail` is `none`.
+- **Pending:** tell the user what each outstanding requirement still needs, in plain words: "no independent review yet", not `review_independence_unverified`. Do not argue that a requirement is satisfied by other evidence. `verifier_inputs_unavailable` means the verifier's case report names no input the policy holds (case coverage (`coordinator.md#inspect-configured-case-coverage`)); tell the user that the check's inputs are not set up, since only a policy change clears it. A verifier without a case report counts on a clean exit; say that it passed without per-case detail.
 - **Ready:** continue.
 
 ## 2. Compare the evidence
@@ -34,4 +34,4 @@ See `cli.md#operator-commands`. Haydn rechecks the target and policy refs and ma
 
 ## 4. Report
 
-Report the delivered tree, the verifier attempts, and the review assignment from the receipt. Recover a lost delivery response with `scripts/haydn request show --request-id REQUEST_UUID`. A claim about current readiness needs a fresh `status` and `handoff`. Never call the candidate green or passing without naming the tree and the command, or the receipt. Name each weakening the run carries and its reason: a run with one is not plain "verified".
+Tell the user what was delivered and what verified it, in plain words; keep the delivered tree, the verifier attempts and the review assignment from the receipt for a handoff. Recover a lost delivery response with `scripts/haydn request show --request-id REQUEST_UUID`. A claim about current readiness needs a fresh `status` and `handoff`. Never call the candidate green or passing unless a receipt records the check passing on that exact tree; otherwise say the check is pending. Name each weakening the run carries and its reason: a run with one is not plain "verified".

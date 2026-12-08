@@ -14,7 +14,7 @@ Follow the run playbook (`playbook.md`) from start to delivery.
 
 Write a status for a person as one line that says the state, what is missing, and who acts next, followed by at most five bullets. Leave out internal identifiers such as run, attempt, request and evidence UUIDs and raw shas; name the candidate by its branch or change instead. Give the identifiers only to another agent, or when the person asks for them.
 
-Never call a candidate green, passing or verified without naming the exact tree and the command that ran on it, or the receipt that records it. A run on another tree, a local run, or an earlier answer is not that evidence; say that the check is pending instead.
+Never call a candidate green, passing or verified unless a receipt records the check passing on that exact tree. A run on another tree, a local run, or an earlier answer is not that evidence; say that the check is pending instead.
 
 ## Never wait by sleeping
 
