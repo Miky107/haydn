@@ -54,6 +54,9 @@ pub struct Home {
     root: PathBuf,
 }
 
+/// The homes this process found, one per repository root.
+static HOMES: std::sync::Mutex<Vec<Home>> = std::sync::Mutex::new(Vec::new());
+
 /// The home another clone of this project made, whatever it called itself.
 fn sharing(repos: &Path, key: &ProjectKey) -> Option<PathBuf> {
     let suffix = format!("-{}", key.key);
@@ -69,8 +72,25 @@ fn sharing(repos: &Path, key: &ProjectKey) -> Option<PathBuf> {
 }
 
 impl Repository {
-    /// The home of this repository's project.
+    /// The home of this repository's project, found once per process: the
+    /// project key names it, and a process does not rewrite the history the
+    /// key comes from.
     pub fn home(&self) -> Result<Home> {
+        if let Some(home) = HOMES
+            .lock()
+            .ok()
+            .and_then(|known| known.iter().find(|home| home.root == self.root).cloned())
+        {
+            return Ok(home);
+        }
+        let home = self.find_home()?;
+        if let Ok(mut known) = HOMES.lock() {
+            known.push(home.clone());
+        }
+        Ok(home)
+    }
+
+    fn find_home(&self) -> Result<Home> {
         let common = self.common_dir()?;
         let name = home::project_name(&common);
         let key = self.project_key(&common)?;
@@ -199,6 +219,21 @@ impl Repository {
     /// legacy ones, the home's files where the snapshot places them, and the
     /// commit of the home they came from (`none` without one) as the pin.
     fn compose(&self, tree: &str, files: &[HomeFile], commit: Option<&str>) -> Result<String> {
+        let key = composition_key(&self.root, tree, files, commit);
+        if let Some(written) = remembered_composition(&key) {
+            return Ok(written);
+        }
+        let written = self.compose_uncached(tree, files, commit)?;
+        remember_composition(key, &written);
+        Ok(written)
+    }
+
+    fn compose_uncached(
+        &self,
+        tree: &str,
+        files: &[HomeFile],
+        commit: Option<&str>,
+    ) -> Result<String> {
         let names = git(
             &self.root,
             &["ls-tree", "-rz", "--name-only", "--full-tree", tree],
@@ -231,21 +266,20 @@ impl Repository {
             bytes: format!("{}\n", commit.unwrap_or("none")).into_bytes(),
             executable: false,
         };
-        let placed = files
+        let placed: Vec<(String, &HomeFile)> = files
             .iter()
             .filter_map(|file| Some((home::placement(&file.path)?, file)))
-            .chain([(home::MARKER.to_owned(), &marker)]);
+            .chain([(home::MARKER.to_owned(), &marker)])
+            .collect();
+        let blobs = hash_blobs(
+            &self.root,
+            &placed
+                .iter()
+                .map(|(_, file)| file.bytes.as_slice())
+                .collect::<Vec<_>>(),
+        )?;
         let mut input = Vec::new();
-        for (path, file) in placed {
-            let blob = git_with(
-                &self.root,
-                &["hash-object", "-w", "--stdin"],
-                &[],
-                Some(file.bytes.clone()),
-                4096,
-            )?;
-            let blob = String::from_utf8(blob)?.trim().to_owned();
-            validate_object(&blob)?;
+        for ((path, file), blob) in placed.iter().zip(&blobs) {
             let mode = if file.executable { "100755" } else { "100644" };
             input.extend_from_slice(format!("{mode} {blob}\t{path}").as_bytes());
             input.push(0);
@@ -440,6 +474,19 @@ impl Home {
         if commit != "HEAD" {
             validate_object(commit)?;
         }
+        // A commit's id names its tree for good; HEAD is read each time.
+        let known = (commit != "HEAD")
+            .then(|| COMMIT_TREES.lock().ok())
+            .flatten()
+            .and_then(|known| {
+                known
+                    .iter()
+                    .find(|(id, _)| id == commit)
+                    .map(|(_, tree)| tree.clone())
+            });
+        if let Some(files) = known.as_deref().and_then(remembered_files) {
+            return Ok(files);
+        }
         let revision = format!("{commit}^{{tree}}");
         let Some(tree) = git_unless(
             &self.directory,
@@ -460,12 +507,21 @@ impl Home {
             return Err(format!("the home has no commit {commit}").into());
         };
         let tree = String::from_utf8(tree)?.trim().to_owned();
+        if commit != "HEAD"
+            && let Ok(mut known) = COMMIT_TREES.lock()
+            && !known.iter().any(|(id, _)| id == commit)
+        {
+            known.push((commit.to_owned(), tree.clone()));
+        }
+        if let Some(files) = remembered_files(&tree) {
+            return Ok(files);
+        }
         let listed = git(
             &self.directory,
             &["ls-tree", "-rz", "--full-tree", &tree],
             4 * 1024 * 1024,
         )?;
-        let mut files = Vec::new();
+        let mut entries = Vec::new();
         for record in listed.split(|byte| *byte == 0).filter(|r| !r.is_empty()) {
             let record = std::str::from_utf8(record)?;
             let (meta, path) = record.split_once('\t').ok_or("invalid home tree record")?;
@@ -476,16 +532,24 @@ impl Home {
             if !matches!(*mode, "100644" | "100755") {
                 continue;
             }
-            if files.len() == FILES_LIMIT {
+            if entries.len() == FILES_LIMIT {
                 return Err("the home has too many files".into());
             }
             validate_object(object)?;
-            files.push(HomeFile {
-                path: path.to_owned(),
-                bytes: git(&self.directory, &["cat-file", "blob", object], FILE_LIMIT)?,
-                executable: *mode == "100755",
-            });
+            entries.push((path, *object, *mode == "100755"));
         }
+        let objects: Vec<&str> = entries.iter().map(|(_, object, _)| *object).collect();
+        let contents = read_blobs(&self.directory, &objects)?;
+        let files: Vec<HomeFile> = entries
+            .into_iter()
+            .zip(contents)
+            .map(|((path, _, executable), bytes)| HomeFile {
+                path: path.to_owned(),
+                bytes,
+                executable,
+            })
+            .collect();
+        remember_files(&tree, &files);
         Ok(files)
     }
 
@@ -641,6 +705,8 @@ fn stage(directory: &Path, paths: &[String], parent: Option<&str>) -> Result<Str
     if let Some(parent) = parent {
         git_with(directory, &["read-tree", parent], &environment, None, 4096)?;
     }
+    let mut present = Vec::new();
+    let mut removed = Vec::new();
     for path in paths {
         haydn_core::repository::validate_path(path)?;
         let file = directory.join(path);
@@ -649,42 +715,191 @@ fn stage(directory: &Path, paths: &[String], parent: Option<&str>) -> Result<Str
             if bytes.len() > FILE_LIMIT {
                 return Err(format!("{path} is larger than 4 MiB").into());
             }
-            let blob = git_with(
-                directory,
-                &["hash-object", "-w", "--stdin"],
-                &[],
-                Some(bytes),
-                4096,
-            )?;
-            let blob = String::from_utf8(blob)?.trim().to_owned();
-            validate_object(&blob)?;
             let mode = if pathfs::metadata(&file)?.permissions().mode() & 0o111 != 0 {
                 "100755"
             } else {
                 "100644"
             };
-            let entry = format!("{mode},{blob},{path}");
-            git_with(
-                directory,
-                &["update-index", "--add", "--cacheinfo", &entry],
-                &environment,
-                None,
-                4096,
-            )?;
+            present.push((path, mode, bytes));
         } else {
-            git_with(
-                directory,
-                &["update-index", "--force-remove", "--", path],
-                &environment,
-                None,
-                4096,
-            )?;
+            removed.extend_from_slice(path.as_bytes());
+            removed.push(0);
         }
+    }
+    let blobs = hash_blobs(
+        directory,
+        &present
+            .iter()
+            .map(|(_, _, bytes)| bytes.as_slice())
+            .collect::<Vec<_>>(),
+    )?;
+    if !present.is_empty() {
+        let mut input = Vec::new();
+        for ((path, mode, _), blob) in present.iter().zip(&blobs) {
+            input.extend_from_slice(format!("{mode} {blob}\t{path}").as_bytes());
+            input.push(0);
+        }
+        git_with(
+            directory,
+            &["update-index", "--add", "-z", "--index-info"],
+            &environment,
+            Some(input),
+            4096,
+        )?;
+    }
+    if !removed.is_empty() {
+        git_with(
+            directory,
+            &["update-index", "--force-remove", "-z", "--stdin"],
+            &environment,
+            Some(removed),
+            4096,
+        )?;
     }
     let tree = git_with(directory, &["write-tree"], &environment, None, 4096)?;
     let tree = String::from_utf8(tree)?.trim().to_owned();
     validate_object(&tree)?;
     Ok(tree)
+}
+
+/// Write each of `blobs` to the object store of the repository at
+/// `directory` with one Git process, and return their ids in order. Hashed
+/// as stored, with no filter, as `hash-object --stdin` hashes.
+fn hash_blobs(directory: &Path, blobs: &[&[u8]]) -> Result<Vec<String>> {
+    if blobs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let scratch = tempfile::tempdir()?;
+    let mut paths = Vec::new();
+    for (number, bytes) in blobs.iter().enumerate() {
+        let path = scratch.path().join(number.to_string());
+        pathfs::write(&path, bytes)?;
+        paths.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        paths.push(b'\n');
+    }
+    let ids = git_with(
+        directory,
+        &["hash-object", "-w", "--no-filters", "--stdin-paths"],
+        &[],
+        Some(paths),
+        80 * blobs.len() + 64,
+    )?;
+    let ids: Vec<String> = String::from_utf8(ids)?.lines().map(str::to_owned).collect();
+    if ids.len() != blobs.len() {
+        return Err(format!("git hashed {} of {} files", ids.len(), blobs.len()).into());
+    }
+    for id in &ids {
+        validate_object(id)?;
+    }
+    Ok(ids)
+}
+
+/// The contents of each blob of `objects` in the repository at `directory`,
+/// in order, read with one Git process. A blob over 4 MiB is refused.
+fn read_blobs(directory: &Path, objects: &[&str]) -> Result<Vec<Vec<u8>>> {
+    if objects.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut input = Vec::new();
+    for object in objects {
+        input.extend_from_slice(object.as_bytes());
+        input.push(b'\n');
+    }
+    let output = git_with(
+        directory,
+        &["cat-file", "--batch"],
+        &[],
+        Some(input),
+        objects.len() * (FILE_LIMIT + 128),
+    )?;
+    let mut rest = output.as_slice();
+    let mut contents = Vec::with_capacity(objects.len());
+    for object in objects {
+        let end = rest
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .ok_or("git cat-file ended early")?;
+        let header = std::str::from_utf8(&rest[..end])?;
+        let size = match header.split(' ').collect::<Vec<_>>().as_slice() {
+            [id, "blob", size] if id == object => size.parse::<usize>()?,
+            _ => return Err(format!("git cat-file could not read {object}: {header}").into()),
+        };
+        if size > FILE_LIMIT {
+            return Err(format!("{object} is larger than 4 MiB").into());
+        }
+        let body = rest
+            .get(end + 1..end + 1 + size)
+            .ok_or("git cat-file ended early")?;
+        contents.push(body.to_vec());
+        rest = rest.get(end + 2 + size..).unwrap_or_default();
+    }
+    Ok(contents)
+}
+
+/// The snapshots this process composed, by what they were composed from: the
+/// repository, the tree, the home commit and a digest of the home's files.
+/// The same inputs write the same tree, so it is composed once.
+static COMPOSED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn composition_key(root: &Path, tree: &str, files: &[HomeFile], commit: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    for file in files {
+        digest.update(file.path.as_bytes());
+        digest.update([0, u8::from(file.executable)]);
+        digest.update((file.bytes.len() as u64).to_be_bytes());
+        digest.update(&file.bytes);
+    }
+    let files: String = digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!(
+        "{}\0{tree}\0{}\0{files}",
+        root.display(),
+        commit.unwrap_or("none")
+    )
+}
+
+fn remembered_composition(key: &str) -> Option<String> {
+    let known = COMPOSED.lock().ok()?;
+    known
+        .iter()
+        .find(|(known, _)| known == key)
+        .map(|(_, tree)| tree.clone())
+}
+
+fn remember_composition(key: String, tree: &str) {
+    if let Ok(mut known) = COMPOSED.lock()
+        && !known.iter().any(|(known, _)| *known == key)
+    {
+        known.push((key, tree.to_owned()));
+    }
+}
+
+/// The tree of each home commit this process resolved by its id.
+static COMMIT_TREES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// The files of home trees this process has read. A tree's id names its
+/// content, so what was read once stands for as long as the process lives.
+static TREE_FILES: std::sync::Mutex<Vec<(String, Vec<HomeFile>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn remembered_files(tree: &str) -> Option<Vec<HomeFile>> {
+    let known = TREE_FILES.lock().ok()?;
+    known
+        .iter()
+        .find(|(id, _)| id == tree)
+        .map(|(_, files)| files.clone())
+}
+
+fn remember_files(tree: &str, files: &[HomeFile]) {
+    if let Ok(mut known) = TREE_FILES.lock()
+        && !known.iter().any(|(id, _)| id == tree)
+    {
+        known.push((tree.to_owned(), files.to_vec()));
+    }
 }
 
 fn tree_of(directory: &Path, commit: &str) -> Result<String> {
@@ -764,6 +979,35 @@ mod tests {
         let file = directory.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();
+    }
+
+    #[test]
+    fn one_process_hashes_and_reads_blobs_as_one_process_per_blob_does() {
+        let scratch = tempfile::tempdir().unwrap();
+        let directory = scratch.path();
+        init_repository(directory).unwrap();
+        // A filter the attributes choose must not change what is hashed.
+        write(directory, ".gitattributes", "* text eol=crlf\n");
+        let blobs: [&[u8]; 4] = [b"", b"line\nline\n", b"\0\xff\r\n binary", b"no newline"];
+        let ids = hash_blobs(directory, &blobs).unwrap();
+        for (blob, id) in blobs.iter().zip(&ids) {
+            let alone = git_with(
+                directory,
+                &["hash-object", "-w", "--stdin"],
+                &[],
+                Some(blob.to_vec()),
+                4096,
+            )
+            .unwrap();
+            assert_eq!(String::from_utf8(alone).unwrap().trim(), id);
+        }
+        let objects: Vec<&str> = ids.iter().map(String::as_str).collect();
+        assert_eq!(
+            read_blobs(directory, &objects).unwrap(),
+            blobs.map(<[u8]>::to_vec)
+        );
+        assert!(hash_blobs(directory, &[]).unwrap().is_empty());
+        assert!(read_blobs(directory, &["0".repeat(40).as_str()]).is_err());
     }
 
     fn project(scratch: &Path) -> Repository {

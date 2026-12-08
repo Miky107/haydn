@@ -51,15 +51,33 @@ pub struct Repository {
     project: bool,
 }
 
+/// The working-tree root of each directory this process opened.
+static ROOTS: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+
 pub struct GitRepositories;
 
 impl Repository {
     pub fn open(path: &Path) -> Result<Self> {
         let path = pathfs::canonicalize(path)?;
-        let root = git(&path, &["rev-parse", "--show-toplevel"], 64 * 1024)?;
-        let root = String::from_utf8(root)?;
+        let known = ROOTS.lock().ok().and_then(|roots| {
+            roots
+                .iter()
+                .find(|(directory, _)| *directory == path)
+                .map(|(_, root)| root.clone())
+        });
+        let root = match known {
+            Some(root) => root,
+            None => {
+                let root = git(&path, &["rev-parse", "--show-toplevel"], 64 * 1024)?;
+                let root = pathfs::canonicalize(String::from_utf8(root)?.trim_end_matches('\n'))?;
+                if let Ok(mut roots) = ROOTS.lock() {
+                    roots.push((path, root.clone()));
+                }
+                root
+            }
+        };
         Ok(Self {
-            root: pathfs::canonicalize(root.trim_end_matches('\n'))?,
+            root,
             project: true,
             trees: std::cell::RefCell::default(),
         })

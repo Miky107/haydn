@@ -15,6 +15,7 @@ import unittest
 
 from conformance import BINARY
 from egress import IDENTITY, Scene, token
+from report_gates import ReportCase
 
 # Measured on this change; a regression guard, so a higher number fails.
 # Before it, `--help` started 4 git processes and a hook with no run 4.
@@ -25,6 +26,12 @@ HOOK_NO_RUN_MAX = 0  # a read hook with no run starts no git
 # process read the policy at start and again at the gate: 18 on a cold key.
 HOOK_GATE_MAX = 15
 HOOK_REDACT_MAX = 6  # two secrets in one command: one policy read, 3 more for the run lookup
+# A check of a run whose home holds HOME_FILES files: it composes the run's
+# snapshots from the project and the home. Before this change each composition
+# hashed and read every home file with its own process, found the home again
+# each time, and this check started over 430 git processes; it starts about 90.
+HOME_FILES = 8
+CHECK_MAX = 100
 
 
 def git_processes(trace):
@@ -86,6 +93,27 @@ class GitCount(unittest.TestCase):
                            "tool_name": "Bash",
                            "tool_input": {"command": f"echo {token('b')} {token('c')}"}})
         self.assertLessEqual(count, HOOK_REDACT_MAX, count)
+
+
+class CheckCount(ReportCase):
+    def test_a_check_reads_each_home_file_once(self):
+        toml = (
+            'schema_version = 1\n[[verifications]]\nid = "unit"\nstage = "verify"\n'
+            'argv = ["/bin/sh", "test.sh"]\ncriterion = "CONTRIBUTING.md"\n'
+        )
+        # Counted on a host process, whatever runner the machine configures.
+        self.config.write_text("", encoding="utf-8")
+        files = {f".haydn/levers/count/{number}.txt": f"{number}\n" for number in range(HOME_FILES)}
+        self.commit(toml, files={"test.sh": "true\n", **files})
+        self.start()
+        trace = self.folder / "trace"
+        done = self.fixture.cli("check", "--store", self.fixture.store, "unit", check=False,
+                                env={**self.env, "GIT_TRACE": str(trace)})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        count = git_processes(trace)
+        if os.environ.get('HAYDN_SHOW_COUNTS'):
+            print('git check', count)
+        self.assertLessEqual(count, CHECK_MAX, count)
 
 
 class Wall(unittest.TestCase):
