@@ -94,32 +94,36 @@ jobs:
             process_runner discovery artifacts text_check attribution codex_trust scope_revisions git_count
             package_hooks trajectories install host_shims runner_stream agent_addressed cli_hints fs_errors
             honest_checks host_handoff skill_packages triggers usage_report
-        # Every suite of the shard runs, two per core, each with its own log; the step lists
-        # each suite's time and prints the log of every one that failed.
+        # Every unit of the shard runs, two per core, each with its own log; the step lists
+        # each unit's time and prints the log of every one that failed.
         run: |
           git config --global user.name ci
           git config --global user.email ci@example.invalid
           logs="$RUNNER_TEMP/suites"
           mkdir -p "$logs"
           export logs
-          suite() {
+          unit() {
             started=$(date +%s)
-            if python3 "tests/$1.py" >"$logs/$1.log" 2>&1; then verdict=ok; else verdict=FAIL; fi
-            echo "$verdict $(( $(date +%s) - started ))s $1"
+            if python3 -m unittest "$1" >"$logs/$1.log" 2>&1; then verdict=ok; else verdict=FAIL; fi
+            ran=$(sed -n 's/^Ran \([0-9]*\) tests\{0,1\} in .*/\1/p' "$logs/$1.log")
+            echo "$verdict $(( $(date +%s) - started ))s $1 ${ran:-0}"
           }
-          export -f suite
-          # Shard k of n takes every suite whose snake position is k: 1..n, n..1, 1..n.
-          mine=() i=0
-          for name in $SUITES; do
+          export -f unit
+          # The units are the suites' test classes, slowest suites first. Shard k
+          # of n takes every unit whose snake position is k: 1..n, n..1, 1..n.
+          # shellcheck disable=SC2086 # SUITES splits into names
+          python3 scripts/ci/test-units.py $SUITES >"$logs/units"
+          mine=() expected=0 i=0
+          while read -r name count; do
             round=$(( i / SHARDS )) position=$(( i % SHARDS ))
             if (( round % 2 )); then position=$(( SHARDS - 1 - position )); fi
-            if (( position + 1 == SHARD )); then mine+=("$name"); fi
+            if (( position + 1 == SHARD )); then mine+=("$name"); expected=$(( expected + count )); fi
             i=$(( i + 1 ))
-          done
-          echo "${#mine[@]} of $i suites: ${mine[*]}"
+          done <"$logs/units"
+          echo "${#mine[@]} of $i units, $expected tests"
           # shellcheck disable=SC2016 # bash -c expands $1
           printf '%s\n' "${mine[@]}" |
-            xargs -P "$(( $(getconf _NPROCESSORS_ONLN) * 2 ))" -I{} bash -c 'suite "$1"' _ {} |
+            xargs -P "$(( $(getconf _NPROCESSORS_ONLN) * 2 ))" -I{} bash -c 'unit "$1"' _ {} |
             tee "$logs/summary"
           sort -k2 -rn "$logs/summary" | head -n 10
           failed=$(awk '$1 == "FAIL" { print $3 }' "$logs/summary")
@@ -129,6 +133,10 @@ jobs:
             echo "::endgroup::"
           done
           test -z "$failed"
+          # Every test the shard was given ran: none was lost by splitting.
+          ran=$(awk '{ total += $4 } END { print total + 0 }' "$logs/summary")
+          echo "ran $ran of $expected tests"
+          test "$ran" -eq "$expected"
 
   # When main passes and declares a version with no tag yet, tag it and release it.
   tag:
