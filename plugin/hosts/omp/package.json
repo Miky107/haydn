@@ -1,6 +1,6 @@
 {
   "name": "haydn-omp",
-  "version": "0.8.9",
+  "version": "0.8.10",
   "private": true,
   "omp": {
     "extensions": ["./index.ts"]

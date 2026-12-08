@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "haydn-adapters-git"
-version = "0.8.9"
+version = "0.8.10"
 dependencies = [
  "haydn-adapters-system",
  "haydn-core",
@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "haydn-adapters-oci"
-version = "0.8.9"
+version = "0.8.10"
 dependencies = [
  "haydn-adapters-system",
  "haydn-core",
@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "haydn-adapters-sqlite"
-version = "0.8.9"
+version = "0.8.10"
 dependencies = [
  "haydn-adapters-system",
  "haydn-core",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "haydn-adapters-system"
-version = "0.8.9"
+version = "0.8.10"
 dependencies = [
  "haydn-core",
  "libc",
@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "haydn-cli"
-version = "0.8.9"
+version = "0.8.10"
 dependencies = [
  "clap",
  "haydn-adapters-git",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "haydn-core"
-version = "0.8.9"
+version = "0.8.10"
 dependencies = [
  "marked-yaml",
  "pulldown-cmark",
