@@ -15,7 +15,6 @@ use crate::lessons::{self, Level, Rule};
 /// Delivery requirement and reasons of the research gate.
 pub(super) const RESEARCH: &str = "kind:research";
 pub(super) const RESEARCH_MISSING: &str = "research_missing";
-pub(super) const RESEARCH_LATE: &str = "research_after_edit";
 /// Reasons a rule a correction restated is not enforced yet.
 pub(super) const RULE_NOT_RAISED: &str = "rule_not_raised";
 pub(super) const RULE_UNQUALIFIED: &str = "rule_unqualified";
@@ -172,25 +171,17 @@ pub fn record_correction(
     })
 }
 
-/// What research first leaves unmet for a run: the finding with a source
-/// must exist, and be recorded before the run's first edit. A oneliner is
-/// exempt, and so is a run that declared no kind.
+/// What research first leaves unmet for a run: a finding with a source must be
+/// recorded before delivery. When it was recorded is not judged: the gate
+/// measures whether the research exists, never the order of the work. A
+/// oneliner is exempt, and so is a run that declared no kind.
 pub(super) fn research_shortfall(records: &dyn Records, run: &Run) -> Result<Option<&'static str>> {
     if !run.kind.is_some_and(crate::detect::researches_first) {
         return Ok(None);
     }
-    let found = researched(records, run)?;
-    let first_edit = records
-        .run_events(&run.id)?
-        .into_iter()
-        .filter(|record| matches!(record.event.observation, Observation::Edit { .. }))
-        .map(|record| record.event.at_ms)
-        .min();
-    Ok(match (found.first(), first_edit) {
-        (None, _) => Some(RESEARCH_MISSING),
-        (Some(first), Some(edit)) if first.at_ms >= edit => Some(RESEARCH_LATE),
-        _ => None,
-    })
+    Ok(researched(records, run)?
+        .is_empty()
+        .then_some(RESEARCH_MISSING))
 }
 
 /// The rules a correction restated while they were only documented, which

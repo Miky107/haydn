@@ -304,9 +304,6 @@ pub fn hint(reason: &str) -> &'static str {
         "research_missing" => {
             "This kind of work researches first: pull requests, history, comments, docs, the web. Record what you find with `haydn log --kind finding \"what\" --source SRC`, where SRC is a pull request (owner/repo#N), a commit, a URL or path:line."
         }
-        "research_after_edit" => {
-            "A finding with a source must be recorded before the run's first edit, and the first one here came after it. Research is first or it is not research: start a new run on a new branch and record the findings before editing, or relax `kind:research` in the gate modes with `haydn revise-policy`."
-        }
         "rule_not_raised" => {
             "A correction restated a rule that was only documented. Raise its level in this change: add the type, lint or test, then `haydn rules add \"text\" --level LEVEL --check VERIFIER`; or run `haydn criterion waive --rule ID --reason WHY --expires DATE`."
         }
@@ -593,6 +590,17 @@ impl HookPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn research_is_asked_for_by_what_exists_never_by_when_it_came() {
+        let said = hint("research_missing");
+        assert!(said.contains("haydn log --kind finding"), "{said}");
+        assert!(
+            !said.contains("branch") && !said.contains("new run"),
+            "{said}"
+        );
+        assert_eq!(hint("research_after_edit"), "");
+    }
 
     #[test]
     fn every_unmet_reason_explains_itself_in_one_line() {

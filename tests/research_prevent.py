@@ -200,11 +200,13 @@ class ResearchGateTests(Case):
         self.finding(clock=NOON - 5_000)
         self.assertNotIn("kind:research", self.blockers())
 
-    def test_a_finding_recorded_after_the_first_edit_does_not(self):
+    def test_a_finding_recorded_after_the_first_edit_meets_it_too(self):
+        # Delivery needs the research recorded, never its order.
         self.open(kind="refactor")
         self.edit(clock=NOON)
+        self.assertEqual(self.blockers().get("kind:research"), "research_missing")
         self.finding(clock=NOON + 5_000)
-        self.assertEqual(self.blockers().get("kind:research"), "research_after_edit")
+        self.assertNotIn("kind:research", self.blockers())
 
     def test_research_before_the_run_opened_counts(self):
         # The finding is logged at the checkout, before any run exists.
