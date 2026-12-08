@@ -320,6 +320,10 @@ pub enum Observation {
     /// The session ran a `haydn` command that names this run: it works that
     /// run, wherever its checkout is, so its stop is held for the run.
     Follows { run: String },
+    /// The session worked in the checkout the event names, by an edit or a
+    /// `haydn` command that named no run: the latest one per session. A run
+    /// followed before it, in another checkout, is no longer the work in hand.
+    Worked,
     /// The agent that owns a lease did something in the run (ADR 0097). `subject`
     /// is `node:ID` or `slot:TARGET`; `via` names the event that renewed it.
     Heartbeat {
@@ -407,6 +411,7 @@ impl Observation {
             Self::Heartbeat { .. } => "heartbeat",
             Self::Bound { .. } => "bound",
             Self::Follows { .. } => "follows",
+            Self::Worked => "worked",
             Self::Read { .. } => "read",
             Self::ReadsReported => "reads_reported",
             Self::Classified { .. } => "classified",

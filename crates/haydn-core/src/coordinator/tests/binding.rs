@@ -351,10 +351,17 @@ impl Ligare {
 
     /// The host reports that `session` ran `command`, which printed `output`.
     fn ran(&self, session: &str, command: &str, output: &str) {
+        self.ran_in(session, MAIN, command, output);
+    }
+
+    /// `ran`, with the host's session standing in `path`.
+    fn ran_in(&self, session: &str, path: &str, command: &str, output: &str) {
         follow(
             &self.world.store,
+            &self.git,
             &self.world.clock,
             session,
+            Path::new(path),
             command,
             output,
         )
@@ -612,6 +619,84 @@ fn a_followed_hold_is_judged_on_the_followed_checkout_not_the_one_the_session_is
     // Work where the session stands is not the run's.
     ligare.edit(MAIN);
     assert_eq!(ligare.stop("s", MAIN), HookVerdict::Allow);
+}
+
+impl Ligare {
+    /// The host reports that `session`, standing in `path`, edited `file`.
+    fn edited(&self, session: &str, path: &str, file: &str) -> HookVerdict {
+        let working_tree = |dir: &Path| Some(format!("tree-{}", dir.display()));
+        event_at(
+            &self.world,
+            &self.git,
+            &working_tree,
+            session,
+            Path::new(path),
+            &HookEvent::Observe(crate::coordinator::Observed::Edited(vec![PathBuf::from(
+                file,
+            )])),
+        )
+    }
+
+    /// The user's turn in `session`, standing in `path`.
+    fn said(&self, session: &str, path: &str, words: &str) {
+        let working_tree = |dir: &Path| Some(format!("tree-{}", dir.display()));
+        event_at(
+            &self.world,
+            &self.git,
+            &working_tree,
+            session,
+            Path::new(path),
+            &HookEvent::UserTurn(words.to_owned()),
+        );
+    }
+}
+
+#[test]
+fn a_follow_holds_only_while_the_session_still_works_the_run() {
+    let ligare = Ligare::new();
+    ligare.git.0.borrow_mut().foreign(FOREIGN, "task/x");
+    let b = with_sibling_run(&ligare, "c1");
+    let tick = |ms| ligare.world.set_clock(ms);
+    // The run's checkout has new work at each stop, so a stop that is not
+    // held is not held for the follow alone.
+    let stop = || {
+        ligare.edit(SIBLING);
+        ligare.stop("s", MAIN)
+    };
+    tick(1_000);
+    ligare.ran("s", &format!("haydn status --run {b}"), "{}");
+    assert!(held_for(stop()).contains(&b));
+    // Work in the run's own checkout keeps it held.
+    tick(2_000);
+    ligare.edited("s", MAIN, "/sibling/src/lib.rs");
+    assert!(held_for(stop()).contains(&b));
+    // An edit in another repository: the session works there now.
+    tick(3_000);
+    ligare.edited("s", MAIN, "/foreign/src/lib.rs");
+    assert_eq!(stop(), HookVerdict::Allow);
+    // Naming the run again makes it the work in hand.
+    tick(4_000);
+    ligare.ran("s", &format!("haydn check --run {b}"), "{}");
+    assert!(held_for(stop()).contains(&b));
+    // A `haydn` command that ran in another repository, naming no run.
+    tick(5_000);
+    ligare.ran_in("s", FOREIGN, "haydn status", "{}");
+    assert_eq!(stop(), HookVerdict::Allow);
+    // A `cd` into the run's checkout puts it back.
+    tick(6_000);
+    ligare.ran_in("s", MAIN, "cd /sibling && haydn status", "{}");
+    assert!(held_for(stop()).contains(&b));
+    // The user naming the run in a turn puts it back too.
+    tick(7_000);
+    ligare.edited("s", MAIN, "/foreign/src/lib.rs");
+    assert_eq!(stop(), HookVerdict::Allow);
+    tick(8_000);
+    ligare.said("s", MAIN, &format!("please finish run {b}"));
+    assert!(held_for(stop()).contains(&b));
+    // Another session's work elsewhere does not move this one.
+    tick(9_000);
+    ligare.edited("other", MAIN, "/foreign/src/lib.rs");
+    assert!(held_for(stop()).contains(&b));
 }
 
 #[test]

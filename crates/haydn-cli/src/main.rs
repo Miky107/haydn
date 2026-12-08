@@ -8991,8 +8991,18 @@ fn follow_shell(input: &haydn_core::hooks::HookInput, store: Option<PathBuf>) {
     };
     let output = input.response_text().unwrap_or_default();
     let store = store.or_else(|| std::env::var_os("HAYDN_RUN_STORE").map(PathBuf::from));
-    let followed = run_store(store)
-        .and_then(|records| coordinator::follow(&records, clock()?, session, &command, &output));
+    let cwd = input.cwd.clone().unwrap_or_default();
+    let followed = run_store(store).and_then(|records| {
+        coordinator::follow(
+            &records,
+            &git::GitRepositories,
+            clock()?,
+            session,
+            &resolved(&cwd),
+            &command,
+            &output,
+        )
+    });
     if let Err(error) = followed {
         eprintln!("haydn hook: could not record the run this session works: {error}");
     }

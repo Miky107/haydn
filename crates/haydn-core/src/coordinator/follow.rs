@@ -6,8 +6,14 @@
 //!
 //! Only words and records decide: the `--run` a `haydn` command carries, and
 //! the `run_id` a `haydn start` printed. Nothing is inferred.
+//!
+//! A followed run holds a stop only while the session still works it: once
+//! its edits or its `haydn` commands are in another checkout, the follow is
+//! context, not a hold, until the session names the run again.
 
-use super::ports::{Clock, RunStore, SessionRecord};
+use std::collections::BTreeSet;
+
+use super::ports::{Clock, RunStore, SessionRecord, Transaction};
 use super::shell::{commands, program};
 use super::*;
 use crate::detect::{Event, Observation};
@@ -69,11 +75,14 @@ fn printed_run(output: &str) -> Option<String> {
 }
 
 /// Record that `session` follows each run its `haydn` command names, if the
-/// store holds it. Naming a run again makes it the latest.
+/// store holds it. Naming a run again makes it the latest. A `haydn` command
+/// that names none records the checkout it ran in as where the session works.
 pub fn follow(
     store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
     clock: &dyn Clock,
     session: &str,
+    cwd: &Path,
     command: &str,
     output: &str,
 ) -> Result<()> {
@@ -81,32 +90,133 @@ pub fn follow(
         return Ok(());
     }
     let named = named_runs(command, output);
-    if named.is_empty() {
+    let at = if named.is_empty() {
+        haydn_place(repositories, cwd, command)
+    } else {
+        None
+    };
+    if named.is_empty() && at.is_none() {
         return Ok(());
     }
     let now = clock.now_ms();
     let tx = store.begin()?;
     for run in named {
-        if tx.run_state(&run)?.is_none() {
-            continue;
+        if tx.run_state(&run)?.is_some() {
+            file_follows(tx.as_ref(), session, run, now)?;
         }
-        tx.replace_session_event(&SessionRecord {
-            key: format!("follows:{run}"),
-            session: session.to_owned(),
-            run_id: Some(run.clone()),
-            event: Event {
-                observation: Observation::Follows { run },
-                repo: None,
-                tree: None,
-                at_ms: now,
-            },
-        })?;
+    }
+    if let Some(root) = at {
+        file_worked(tx.as_ref(), session, root, now)?;
     }
     tx.commit()
 }
 
-/// The run `session` followed last that is still open and has not landed:
-/// not archived, cancelled, transferred or delivered.
+/// Record that `session` edited `paths`: it works in the checkout of the
+/// first one Haydn can place.
+pub fn edited(
+    store: &dyn RunStore,
+    repositories: &dyn RepositoryProvider,
+    clock: &dyn Clock,
+    session: &str,
+    paths: &[PathBuf],
+) -> Result<()> {
+    if !store.exists() {
+        return Ok(());
+    }
+    let Some(root) = paths.iter().find_map(|path| {
+        super::guard::root_of(repositories, path.parent()?)
+            .map(|root| root.to_string_lossy().into_owned())
+    }) else {
+        return Ok(());
+    };
+    let tx = store.begin()?;
+    file_worked(tx.as_ref(), session, root, clock.now_ms())?;
+    tx.commit()
+}
+
+/// Record that the user's turn names runs the store holds: the session works
+/// them from here on.
+pub fn turn(store: &dyn RunStore, clock: &dyn Clock, session: &str, text: &str) -> Result<()> {
+    if !store.exists() {
+        return Ok(());
+    }
+    let words: BTreeSet<&str> = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .collect();
+    let named: Vec<String> = super::hook::eligible_runs(store.read()?.as_ref())?
+        .into_iter()
+        .filter(|run| words.contains(run.id.as_str()))
+        .map(|run| run.id)
+        .collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    let tx = store.begin()?;
+    for id in named {
+        file_follows(tx.as_ref(), session, id, clock.now_ms())?;
+    }
+    tx.commit()
+}
+
+fn file_follows(tx: &dyn Transaction, session: &str, run: String, at_ms: u64) -> Result<()> {
+    tx.replace_session_event(&SessionRecord {
+        key: format!("follows:{run}"),
+        session: session.to_owned(),
+        run_id: Some(run.clone()),
+        event: Event {
+            observation: Observation::Follows { run },
+            repo: None,
+            tree: None,
+            at_ms,
+        },
+    })
+}
+
+fn file_worked(tx: &dyn Transaction, session: &str, root: String, at_ms: u64) -> Result<()> {
+    tx.replace_session_event(&SessionRecord {
+        key: "worked".to_owned(),
+        session: session.to_owned(),
+        run_id: None,
+        event: Event {
+            observation: Observation::Worked,
+            repo: Some(root),
+            tree: None,
+            at_ms,
+        },
+    })
+}
+
+/// The checkout the first `haydn` command of `command` runs in: `cwd` moved by
+/// the `cd` before it.
+fn haydn_place(repositories: &dyn RepositoryProvider, cwd: &Path, command: &str) -> Option<String> {
+    let mut moved: Vec<String> = Vec::new();
+    for words in commands(command) {
+        match program(&words) {
+            "cd" | "pushd" => moved.push(words.get(1).cloned().unwrap_or_else(|| "~".to_owned())),
+            "haydn" => {
+                let mut scratch = super::guard::Scratch::of(repositories);
+                scratch.literals = super::shell::literal_variables(command);
+                let place = super::guard::acts_in(repositories, cwd, &moved, &scratch)?;
+                return super::guard::root_of(repositories, &place)
+                    .map(|root| root.to_string_lossy().into_owned());
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether work in the checkout `root` is work on `run`.
+fn works(run: &Run, root: &str) -> bool {
+    run.checkout
+        .as_ref()
+        .is_some_and(|bound| bound.path == Path::new(root))
+        || run.repository == Path::new(root)
+}
+
+/// The run `session` followed last that is still open, has not landed (not
+/// archived, cancelled, transferred or delivered) and is still the work in
+/// hand: the session has not worked in another checkout since it named it.
 pub(super) fn followed(
     records: &dyn Records,
     repositories: &dyn RepositoryProvider,
@@ -115,29 +225,44 @@ pub(super) fn followed(
     let Some(session) = session else {
         return Ok(None);
     };
-    let mut follows: Vec<(u64, usize, String)> = records
+    let mut follows: Vec<(u64, usize, String)> = Vec::new();
+    let mut worked: Option<(u64, String)> = None;
+    for (order, record) in records
         .session_events(Some(session), None, None)?
         .into_iter()
         .filter(|record| record.session == session)
         .enumerate()
-        .filter_map(|(order, record)| match record.event.observation {
-            Observation::Follows { run } => Some((record.event.at_ms, order, run)),
-            _ => None,
-        })
-        .collect();
+    {
+        match record.event.observation {
+            Observation::Follows { run } => follows.push((record.event.at_ms, order, run)),
+            Observation::Worked => {
+                if let Some(root) = record.event.repo
+                    && worked
+                        .as_ref()
+                        .is_none_or(|(at, _)| record.event.at_ms >= *at)
+                {
+                    worked = Some((record.event.at_ms, root));
+                }
+            }
+            _ => {}
+        }
+    }
     if follows.is_empty() {
         return Ok(None);
     }
     follows.sort();
     let runs = super::hook::eligible_runs(records)?;
-    let chosen = follows.into_iter().rev().find_map(|(_, _, id)| {
+    let chosen = follows.into_iter().rev().find_map(|(at, _, id)| {
         let run = runs.iter().find(|run| run.id == id)?;
         let over = unmet::delivered(run)
             || run
                 .checkout
                 .as_ref()
                 .is_some_and(|bound| super::hygiene::has_landed(repositories, bound));
-        (!over).then_some(id)
+        let left = worked
+            .as_ref()
+            .is_some_and(|(since, root)| *since > at && !works(run, root));
+        (!over && !left).then_some(id)
     });
     Ok(chosen.and_then(|id| runs.into_iter().find(|run| run.id == id)))
 }

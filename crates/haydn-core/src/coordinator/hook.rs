@@ -124,6 +124,11 @@ fn decide(
     }
     if let HookEvent::UserTurn(text) = event {
         super::rulings::capture(store, repositories, clock, cwd, text)?;
+        if let Some(session) = observer.session
+            && let Err(error) = super::follow::turn(store, clock, session, text)
+        {
+            eprintln!("haydn hook: could not record the run the user named: {error}");
+        }
         return Ok(HookVerdict::Allow);
     }
     // No secret leaves through a path the hook sees; each send is recorded.
@@ -136,6 +141,11 @@ fn decide(
         && store.exists()
     {
         observe::shell_activity(store, repositories, clock, cwd, observer, command)?;
+    }
+    if let (HookEvent::Observe(Observed::Edited(paths)), Some(session)) = (event, observer.session)
+        && let Err(error) = super::follow::edited(store, repositories, clock, session, paths)
+    {
+        eprintln!("haydn hook: could not record where the session works: {error}");
     }
     if let HookEvent::Observe(observed) = event {
         return observe::observe(store, repositories, clock, cwd, observed, observer);

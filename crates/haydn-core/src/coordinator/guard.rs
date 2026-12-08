@@ -392,7 +392,7 @@ fn slash(path: &Path) -> String {
 
 /// The root of the checkout holding `path`, from its nearest existing
 /// directory; `None` outside every checkout.
-fn root_of(repositories: &dyn RepositoryProvider, path: &Path) -> Option<PathBuf> {
+pub(super) fn root_of(repositories: &dyn RepositoryProvider, path: &Path) -> Option<PathBuf> {
     let directory = repositories.nearest_directory(path)?;
     if let Some(located) = repositories.locate(&directory) {
         return Some(repositories.real_path(&located.root));
