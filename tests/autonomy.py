@@ -172,6 +172,32 @@ class StopTests(AutonomyCase):
         self.held(self.stop())
         self.assertIsNone(self.passed(self.stop()))
 
+    def test_an_ordinary_obstacle_is_the_agents_and_a_withheld_one_is_reported(self):
+        self.open_scoped()
+        self.criterion("C1")
+        self.go_away()
+        reason = self.held(self.stop())
+        self.assertIn("Ordinary obstacles", reason)
+        self.assertIn("deliberately withheld", reason)
+        self.assertIn("haydn log --tag blocker", reason)
+
+    def test_a_reported_blocker_lets_the_stop_through_once_and_the_report_lists_it(self):
+        self.open_scoped()
+        self.criterion("C1")
+        self.go_away()
+        self.fixture.cli("report", "--store", self.fixture.store, "--run", self.run)
+        self.log("the deploy token is withheld", tag="blocker")
+        said = self.passed(self.stop())
+        self.assertIn("reported a problem", said)
+        self.assertNotIn("deploy token", said)
+        self.assertIsNone(self.passed(self.stop()))
+        report = self.fixture.cli("report", "--store", self.fixture.store, "--run", self.run).stdout
+        self.assertIn("## Blocked\n\n- the deploy token is withheld", report)
+        self.assertNotIn("- note: the deploy token", report)
+        # It asks nothing: the user's next turn is held again.
+        self.says("any news?")
+        self.held(self.stop())
+
     def test_a_stop_names_the_next_node_when_the_run_has_a_graph(self):
         self.open_scoped()
         self.criterion("C1")

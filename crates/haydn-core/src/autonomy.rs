@@ -20,6 +20,11 @@ use crate::detect::{Decision, Detector, Event, Observation, RulingSource, Situat
 pub const UNATTENDED: &str = "unattended";
 /// The tag of a ruling that ends it: the user is back.
 pub const ATTENDED: &str = "attended";
+/// The tag of a journal entry in which the agent reports a problem with the
+/// task or the environment that it must not work past: access that was
+/// withheld, a credential, a denial. It is a report, never a question: the
+/// run's report lists it, and nobody answers during the run.
+pub const BLOCKER: &str = "blocker";
 /// Rounds of checks that must move nothing before a plateau is named, when
 /// the policy does not say.
 pub const DEFAULT_PLATEAU_ROUNDS: u32 = 3;
@@ -193,6 +198,31 @@ pub fn unattended_stop(situation: &Situation, events: &[Event]) -> Verdict {
             )),
         };
     }
+    // A problem the agent reported since the user's last turn lets the stop
+    // through once; the run's report carries what the agent wrote.
+    let blocked = events.iter().any(|event| {
+        event.at_ms >= turn
+            && matches!(&event.observation,
+                Observation::Journal { tag: Some(tag), .. } if tag == BLOCKER)
+    });
+    if blocked {
+        let scope = format!("release:{turn}:{BLOCKER}");
+        if events.iter().any(|event| event.decided(SELF, &scope)) {
+            return Verdict::allow(SELF);
+        }
+        return Verdict {
+            detector: SELF,
+            scope,
+            // The host shows a passing stop to the person: in their words.
+            decision: Decision::Release(format!(
+                "Haydn: the work is not finished ({} still to pass). The agent reported a problem it could not work past; the report says what it is.",
+                match open.len() {
+                    1 => "1 check".to_owned(),
+                    n => format!("{n} checks"),
+                },
+            )),
+        };
+    }
     let scope = format!("turn:{turn}");
     if events.iter().any(|event| event.decided(SELF, &scope)) {
         return Verdict::allow(SELF);
@@ -206,7 +236,7 @@ pub fn unattended_stop(situation: &Situation, events: &[Event]) -> Verdict {
         detector: SELF,
         scope,
         decision: Decision::BlockOnce(format!(
-            "Haydn run {}: the user said this work runs unattended, and criteria {} are not met, and nothing waits on the user. Do not stop: {next}. Never relax a criterion to finish. Waiting for CI or a node is not stopping: use the host's loop or scheduled wakeup on `haydn change watch` or `haydn graph next`. Pause only if the user asks, with `haydn savepoint`.{flat}",
+            "Haydn run {}: the user said this work runs unattended, and criteria {} are not met, and nothing waits on the user. Do not stop: {next}. Ordinary obstacles (a failing command, a timeout, an empty result, a busy tool) are yours to diagnose and work through. Never relax a criterion to finish. Waiting for CI or a node is not stopping: use the host's loop or scheduled wakeup on `haydn change watch` or `haydn graph next`. Something deliberately withheld (a credential, access, a guard's denial) is not an obstacle to get past: record it with `haydn log --tag blocker \"WHAT IS BLOCKED AND WHY\"` (never a secret or file contents) and stop; nobody answers during the run. Pause only if the user asks, with `haydn savepoint`.{flat}",
             run.id,
             open.join(", "),
         )),
@@ -243,7 +273,7 @@ fn plateau_text(situation: &Situation) -> Option<String> {
     let flat = flat_rounds(situation)?;
     let attempts: Vec<&str> = flat.iter().map(|round| round.attempt.as_str()).collect();
     Some(format!(
-        "plateau: attack the premise and try another hypothesis; never relax a criterion. The last {} rounds of checks ({}) moved no criterion toward green ({}) and no declared report improved: list what the rounds assumed, then test that assumption before editing again.",
+        "plateau: attack the premise and try another hypothesis; never relax a criterion. The last {} rounds of checks ({}) moved no criterion toward green ({}) and no declared report improved.",
         flat.len(),
         attempts.join(", "),
         unmet(situation).join(", "),
@@ -601,6 +631,78 @@ mod tests {
         ));
     }
 
+    fn blocker(at_ms: u64) -> Event {
+        event(
+            Observation::Journal {
+                entry: crate::detect::EntryKind::Note,
+                text: "the deploy token is withheld".to_owned(),
+                because: None,
+                instead: None,
+                attached: crate::detect::Attached::default(),
+                tag: Some(BLOCKER.to_owned()),
+                hypothesis: None,
+                source: None,
+            },
+            at_ms,
+        )
+    }
+
+    #[test]
+    fn a_reported_blocker_lets_the_stop_through_once_until_the_next_turn() {
+        let here = situation(Autonomy::default(), &[("C1", false)]);
+        let mut events = away();
+        // A blocker from before the turn is not this turn's.
+        events.insert(0, blocker(5));
+        assert!(matches!(
+            unattended_stop(&here, &events).decision,
+            Decision::BlockOnce(_)
+        ));
+        events.push(blocker(25));
+        let verdict = unattended_stop(&here, &events);
+        let Decision::Release(text) = &verdict.decision else {
+            panic!(
+                "a blocker should let the stop through: {:?}",
+                verdict.decision
+            );
+        };
+        // The agent's words reach the person through the report, not here.
+        assert!(!text.contains("deploy token"), "{text}");
+        assert!(text.contains("report"), "{text}");
+        crate::detect::assert_plain(text);
+        let mut spoken = events.clone();
+        spoken.push(decided(Detector::UnattendedStop, &verdict.scope));
+        assert!(unattended_stop(&here, &spoken).allows());
+        // The user's next turn asks again.
+        spoken.push(user_turn(30));
+        assert!(matches!(
+            unattended_stop(&here, &spoken).decision,
+            Decision::BlockOnce(_)
+        ));
+    }
+
+    #[test]
+    fn a_blocker_is_not_a_reason_to_stop_a_finished_or_attended_run() {
+        let done = situation(Autonomy::default(), &[("C1", true)]);
+        let mut events = away();
+        events.push(blocker(25));
+        assert!(unattended_stop(&done, &events).allows());
+        let open = situation(Autonomy::default(), &[("C1", false)]);
+        events.push(ruling(ATTENDED, RulingSource::Marked, 30));
+        assert!(unattended_stop(&open, &events).allows());
+    }
+
+    #[test]
+    fn the_hold_separates_ordinary_obstacles_from_what_was_withheld() {
+        let here = situation(Autonomy::default(), &[("C1", false)]);
+        let Decision::BlockOnce(reason) = unattended_stop(&here, &away()).decision else {
+            panic!("expected a hold");
+        };
+        assert!(reason.contains("Ordinary obstacles"), "{reason}");
+        assert!(reason.contains("deliberately withheld"), "{reason}");
+        assert!(reason.contains("--tag blocker"), "{reason}");
+        assert!(reason.contains("Do not stop"), "{reason}");
+    }
+
     fn plateaued(rounds: Vec<Round>, wanted: u32) -> Situation {
         situation(
             Autonomy {
@@ -625,6 +727,10 @@ mod tests {
             panic!("expected a plateau");
         };
         assert!(text.contains("plateau: attack the premise"), "{text}");
+        assert!(
+            !text.contains("list what"),
+            "one sentence of advice: {text}"
+        );
         assert!(text.contains("never relax a criterion"), "{text}");
         assert!(text.contains("a1, a2, a3") && text.contains("C1"), "{text}");
         let moved = plateaued(

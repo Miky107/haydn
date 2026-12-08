@@ -1132,7 +1132,7 @@ pub(super) fn journal(
     repository: Option<&dyn RepositoryView>,
 ) -> Result<String> {
     use std::fmt::Write as _;
-    let (mut decided, mut others) = (String::new(), String::new());
+    let (mut decided, mut blocked, mut others) = (String::new(), String::new(), String::new());
     let events = records.session_events(None, Some(run), None)?;
     let store = confirming(&events);
     let names_a_commit = |word: &str| repository.is_some_and(|view| view.commit(word).is_ok());
@@ -1144,6 +1144,7 @@ pub(super) fn journal(
             instead,
             hypothesis,
             source,
+            tag,
             ..
         } = record.event.observation
         else {
@@ -1152,7 +1153,10 @@ pub(super) fn journal(
         if record.run_id.as_deref() != Some(run) {
             continue;
         }
-        if kind == EntryKind::Decision {
+        if kind != EntryKind::Decision && tag.as_deref() == Some(crate::autonomy::BLOCKER) {
+            // A problem the agent reported and the user reads: apart from the notes.
+            writeln!(blocked, "- {text}")?;
+        } else if kind == EntryKind::Decision {
             let because = because.unwrap_or_default();
             let instead =
                 instead.map_or_else(String::new, |other| format!(" Instead of: {other}."));
@@ -1172,6 +1176,9 @@ pub(super) fn journal(
     let mut out = String::new();
     if !decided.is_empty() {
         write!(out, "\n## Decided without asking\n\n{decided}")?;
+    }
+    if !blocked.is_empty() {
+        write!(out, "\n## Blocked\n\n{blocked}")?;
     }
     if !others.is_empty() {
         write!(out, "\n## Journal\n\n{others}")?;
