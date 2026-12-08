@@ -9,7 +9,7 @@
     {
       "name": "haydn",
       "description": "Deterministic engineering facts for coding agents: discover a repository's own rules and verifiers, pin exact Git trees, and record verification, review, and delivery evidence.",
-      "version": "0.8.7",
+      "version": "0.8.8",
       "category": "development",
       "source": "./plugins/cursor"
     }
