@@ -1,28 +1,29 @@
 ---
 name: haydn
-description: "Operates the haydn CLI: runs, checks, receipts, delivery. Use when the session start names a run or verifiers, to verify and record a receipt, or to deliver a change (continúa, retoma)."
+description: "Entry point for operating the haydn CLI (runs, checks, receipts, delivery) when no more specific Haydn skill matches."
 ---
 
 # Operate Haydn
 
-`scripts/haydn` holds delivery until evidence exists. Its JSON is concise; `--full` or `detail.artifact` has the rest. Keep going while the next action is yours; in `next_action`, `haydn` means this skill's `scripts/haydn`.
+## Route
 
-## Triggers
+Before anything else, load the skill whose row matches the request or the moment, with the Skill tool, and follow it. Continue in this skill only when no row matches.
 
-- Before any action: research → [research-first](references/principles.md#research-first).
-- The session start, a run, "continue", a stale-runs line or a `state` item in `doctor` → `haydn:recall`. Never ask for a run ID.
-- A task changes files and no run is open → `haydn:red-green`.
-- A claim that a check, test, coverage or number passed → `haydn:measure`.
-- `check` reports `no_runner` → `haydn:environment`.
-- You think you are done → `haydn:evaluate`.
-- A pull request, its CI or threads → `haydn:ship`.
-- A reversible choice → [state-assumptions](references/principles.md#state-assumptions); never ask.
-- Parallel slices → `haydn:parallel`. The user is away or the work runs long → `haydn:autonomy`.
-- The user corrects you → `haydn:prevent`.
-- An [operator command](references/cli.md#operator-commands): run it and it applies; Haydn asks the user nothing, and the report names any weakening.
-- Delegate only for its own context, permissions or independence: a `haydn-*` role, which differs in permissions and in what it must not see.
+| The request or moment | Skill |
+| --- | --- |
+| The session start, a run, "continue", a stale-runs line or a `state` item in `doctor` | `haydn:recall` |
+| A task changes files and no run is open | `haydn:red-green` |
+| A claim that a check, test, coverage or number passed | `haydn:measure` |
+| `check` reports `no_runner` | `haydn:environment` |
+| You think you are done | `haydn:evaluate` |
+| A pull request, its CI or threads | `haydn:ship` |
+| Parallel slices | `haydn:parallel` |
+| The user is away or the work runs long | `haydn:autonomy` |
+| The user corrects you | `haydn:prevent` |
 
-## References
+## No row matches
+
+`scripts/haydn` holds delivery until evidence exists. Its JSON is concise; `--full` or `detail.artifact` has the rest. Keep going while the next action is yours; in `next_action`, `haydn` means this skill's `scripts/haydn`. Never ask for a run ID. An [operator command](references/cli.md#operator-commands) is yours to run and it applies; Haydn asks the user nothing, and the report names any weakening.
 
 | The need | Reference |
 | --- | --- |

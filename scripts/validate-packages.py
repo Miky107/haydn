@@ -431,14 +431,18 @@ def description_words(description):
             if word not in STOP_WORDS and len(word) > 1}
 
 
-def description_overlaps(descriptions, threshold=OVERLAP_THRESHOLD):
+def description_overlaps(descriptions, threshold=OVERLAP_THRESHOLD, routers=frozenset()):
     """Pairs of skills, with their Jaccard overlap, whose descriptions share
-    more than `threshold` of their normalized words; the strongest first."""
+    more than `threshold` of their normalized words; the strongest first.
+    Two routers are not paired: they share one clause by design, saying each
+    is the entry point when no more specific skill matches."""
     words = {name: description_words(text) for name, text in descriptions.items()}
     pairs = []
     names = sorted(words)
     for index, left in enumerate(names):
         for right in names[index + 1:]:
+            if left in routers and right in routers:
+                continue
             union = words[left] | words[right]
             score = len(words[left] & words[right]) / len(union) if union else 0.0
             if score > threshold:
@@ -795,7 +799,9 @@ def main():
     print("\n".join(size_table(rows)))
     descriptions = {name: frontmatter(SOURCE / f"skills/{name}/SKILL.md")[0]["description"]
                     for name in skill_manifest()[1]}
-    for score, left, right in description_overlaps(descriptions):
+    manifest = skill_manifest()[1]
+    routers = {name for name, entry in manifest.items() if entry["type"] == "router"}
+    for score, left, right in description_overlaps(descriptions, routers=routers):
         warn(f"descriptions of {left} and {right} overlap {score:.2f} (above {OVERLAP_THRESHOLD}); "
              "the trigger evals decide whether they collide")
     print(f"listing {listing} of {skill_manifest()[0]['listing']} characters")

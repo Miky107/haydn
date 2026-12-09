@@ -57,7 +57,7 @@ class PackageTests(unittest.TestCase):
         # The principles are one reference, carried by every skill that links it, not skills.
         self.assertFalse(list((built / "skills").glob("*principle*")))
         principles = (ROOT / "plugin/references/principles.md").read_text()
-        for name in ("build", "plan", "review", "worker"):
+        for name in ("bugfix", "feature", "refactor", "design", "evaluate", "worker"):
             self.assertEqual((built / "skills" / name / "references/principles.md").read_text(), principles, name)
         self.assertTrue((built / "skills/worker/scripts/haydn").is_file())
         self.assertTrue((built / "skills/build/scripts/haydn").stat().st_mode & 0o111)
@@ -248,7 +248,9 @@ class WarningTests(unittest.TestCase):
         for name in SOURCE_SKILLS:
             fields, _ = validator.frontmatter(ROOT / "plugin/skills" / name / "SKILL.md")
             descriptions[name] = fields["description"]
-        self.assertEqual(validator.description_overlaps(descriptions), [])
+        routers = {"haydn", "plan", "build", "review"}
+        self.assertEqual(validator.description_overlaps(descriptions, routers=routers), [])
+        self.assertTrue(validator.description_overlaps(descriptions), "the routers read alike by design")
 
 
 if __name__ == "__main__":

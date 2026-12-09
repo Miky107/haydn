@@ -15,6 +15,6 @@ Your own report is a claim. Done means an independent pass judged each criterion
    - Resolve each cannot-verify item with a decision (verified by a check, out of scope) or `dispose-finding`; never guess it.
    - Re-reviews mark every previous finding. Three rounds, or a blocker that persists after a fix: stop and report the findings, attempts and trees. Rounds 4 and 5 need the operator's `continue` (it applies), a fresh implementer and a stronger model.
 4. **Settle findings**: `scripts/haydn findings --run RUN_UUID` lists each finding and its state. Fix it and record it `corrected` on the later candidate, or `unresolved` with the reason ([settle findings](references/coordinator.md#settle-scope-and-review-findings)). Refuting or deferring one is the operator's `dispose-finding`.
-5. **Report** from `scripts/haydn report` (add `--full` for the text you paste or quote): what was verified on which tree, what is open, and who acts.
+5. **Report** from `scripts/haydn report` (add `--full` for the text you paste or quote): what was verified on which tree, what is open, and who acts. Say it works only of the real artifact ([real-artifact](references/principles.md#real-artifact)); list what is unverified ([unknown-is-a-result](references/principles.md#unknown-is-a-result)).
 
 A host without subagents runs the pass itself and says that independence is missing.

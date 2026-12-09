@@ -1,13 +1,15 @@
 # Every skill the plugin ships, and its type (ADR 0067).
 #
-# router     a thin entry point: non-negotiable triggers, the playbook table,
-#            the principle index, the report contract and the subagent rule.
+# router     a dispatcher: one route table, read first, that sends the request
+#            to a playbook or technique through the Skill tool; its body
+#            applies only when no row matches.
 # playbook   a method a router loads for one kind of request.
 # technique  a method the model or the user loads on its own trigger.
 # internal   loaded by the roles only (`user-invocable: false`).
 #
 # Principles are not skills: each is a section of references/principles.md,
-# which the routers and `worker` link and which Haydn's triggers quote.
+# which the leaves and `worker` link where it changes a decision, and which
+# Haydn's triggers quote.
 #
 # scripts/validate-packages.py enforces the listing below, that references
 # stay one level deep, and that every skill directory, and every `haydn:NAME`
@@ -18,7 +20,7 @@
 # Writing a skill:
 # - every sentence must change what the agent does; cut the rest;
 # - one name per concept, everywhere;
-# - procedure lives in leaves; a router only routes;
+# - procedure lives in leaves; a router only routes, and never carries a rule that belongs to a leaf;
 # - detail goes in one level of references/, linked from the leaf and linking no further;
 # - the trigger evals decide: a cut that loses a trigger is wrong.
 
