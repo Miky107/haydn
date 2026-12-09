@@ -412,41 +412,6 @@ pub fn unresolved(items: &[String], decisions: &[Decision], rulings: &[Ruling]) 
 
 // -- The delegation prompt lint ------------------------------------------------
 
-/// Phrases that prejudge a review: the brief decides what the reviewer may
-/// conclude. One table; each is matched case-insensitively.
-pub const PREJUDGING: &[&str] = &[
-    "don't flag",
-    "do not flag",
-    "dont flag",
-    "at most minor",
-    "no more than minor",
-    "no need to check",
-    "no need to verify",
-    "no need to review",
-    "don't report",
-    "do not report",
-    "ignore any issue",
-    "ignore issues",
-    "skip the review of",
-    "treat it as correct",
-    "already verified",
-    "is already approved",
-    "should be fine",
-    "only report critical",
-    "only report blocking",
-    "keep it lenient",
-];
-
-/// The prejudging phrases a prompt contains.
-pub fn prejudges(prompt: &str) -> Vec<&'static str> {
-    let lowered = prompt.to_lowercase().replace('\u{2019}', "'");
-    PREJUDGING
-        .iter()
-        .copied()
-        .filter(|phrase| lowered.contains(phrase))
-        .collect()
-}
-
 fn words(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut word = String::new();
@@ -501,17 +466,6 @@ pub fn lint(
             "it names no model, so the agent inherits this session's, usually the most expensive; set `model`"
                 .to_owned(),
         );
-    }
-    let phrases = prejudges(prompt);
-    if !phrases.is_empty() {
-        warnings.push(format!(
-            "the prompt prejudges the review ({}); pass the packet verbatim and let the reviewer conclude",
-            phrases
-                .iter()
-                .map(|phrase| format!("\"{phrase}\""))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
     }
     if words(prompt).len() >= policy::HISTORY_MIN_WORDS
         && let Some(earlier) = earlier()
@@ -883,14 +837,6 @@ mod tests {
             unresolved(&items, &[], &[ruling]),
             vec!["e1.cv2".to_owned()]
         );
-    }
-
-    #[test]
-    fn the_lint_phrases_are_found_in_any_case_and_with_a_curly_apostrophe() {
-        assert_eq!(prejudges("Don’t flag naming"), vec!["don't flag"]);
-        assert!(prejudges("report at MOST Minor issues").contains(&"at most minor"));
-        assert!(prejudges("There is no need to check the tests").contains(&"no need to check"));
-        assert!(prejudges("Review the diff and say what is wrong.").is_empty());
     }
 
     #[test]

@@ -407,13 +407,6 @@ class RoundTests(ProtocolCase):
 
 
 class LintTests(ProtocolCase):
-    def test_a_prejudging_prompt_warns_and_never_blocks(self):
-        kind, text = self.delegate(subagent_type="haydn-reviewer", model=OPUS, description="Review",
-                                   prompt="Review the diff. Don't flag naming and at most Minor.")
-        self.assertEqual(kind, "advise", text)
-        self.assertIn("prejudges", text)
-        self.assertIn("don't flag", text)
-
     def test_a_launch_without_a_model_warns(self):
         kind, text = self.delegate(subagent_type="haydn-reviewer", description="Review",
                                    prompt="Review it.")

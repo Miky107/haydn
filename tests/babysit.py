@@ -217,7 +217,7 @@ class FrontierTests(BabysitCase):
 
 
 class ClaimTests(BabysitCase):
-    def test_a_reproduced_claim_becomes_a_red_criterion_and_is_never_disputed(self):
+    def test_a_reproduced_claim_becomes_a_red_criterion(self):
         self.forge(threads=[self.thread()])
         [item] = self.next_in_run()["blockers"][0]["threads"]
         key = item["thread"]
@@ -232,15 +232,11 @@ class ClaimTests(BabysitCase):
         self.assertIn(f"claim-{key}", states, status)
         blockers = self.delivery_blockers()
         self.assertIn(f"criterion:claim-{key}", blockers, blockers)
-        # The thread now says so, and a dispute of a reproduced claim is refused.
+        # The thread now says so.
         [shown] = self.next_in_run()["blockers"][0]["threads"]
         self.assertEqual(shown["claim"], "reproduced")
-        refused = self.draft(
-            "No: src/app.txt:3 is fine.", key, "disputed", "src/app.txt:3")
-        self.assertEqual(refused["disposition"], "rejected", refused)
-        self.assertIn("red criterion", refused["reason"])
 
-    def test_a_claim_that_does_not_reproduce_is_answered_with_its_receipt(self):
+    def test_a_claim_that_does_not_reproduce_leaves_the_thread_open_and_named(self):
         self.forge(threads=[self.thread()])
         [item] = self.next_in_run()["blockers"][0]["threads"]
         key = item["thread"]
@@ -248,16 +244,12 @@ class ClaimTests(BabysitCase):
         claim = self.claim(key, attempt)
         self.assertFalse(claim["reproduced"], claim)
         self.assertIsNone(claim.get("criterion"))
-        self.assertIn(f"receipt:{attempt}", claim["next"])
-        body = f"The check passes on the head: receipt:{attempt}."
-        drafted = self.draft(body, key, "disputed", f"receipt:{attempt}")
-        self.assertEqual(drafted["disposition"], "external_drafted", drafted)
-        self.assertEqual(drafted["draft"]["reply"]["kind"], "disputed")
-        # Another attempt than the one that ran this thread's reproduction is not its evidence.
-        other = self.reproduce(self.head_tree)
-        wrong = self.draft(f"See receipt:{other}.", key, "disputed", f"receipt:{other}")
-        self.assertEqual(wrong["disposition"], "rejected", wrong)
-        self.assertIn("not the reproduction", wrong["reason"])
+        self.assertIn("leave it open and name it in your report", claim["next"])
+        report = self.next_in_run()
+        self.assertEqual(report["next"]["action"], "leave_open", report)
+        self.assertEqual(report["next"]["thread"], key)
+        [shown] = report["blockers"][0]["threads"]
+        self.assertEqual(shown["claim"], "not_reproduced")
 
     def test_an_unfinished_reproduction_is_neither_reproduced_nor_disproved(self):
         self.forge(threads=[self.thread()])
@@ -295,48 +287,40 @@ class ReplyTests(BabysitCase):
         self.assertEqual(accepted["draft"]["reply"]["evidence"], self.head[:10])
         self.assertEqual(len(self.pending()), 1)
 
-    def test_a_disputed_reply_without_evidence_is_refused(self):
+    def test_a_disputed_reply_cannot_be_drafted(self):
         key = self.key()
-        for evidence, why in (
-            ("it works on my machine", "neither"),
-            ("src/app.txt:99", "10 lines"),
-            ("src/nope.txt:1", "does not exist"),
-            ("receipt:unknown", "no finished attempt"),
-        ):
-            refused = self.draft(f"Not a bug: {evidence}.", key, "disputed", evidence)
-            self.assertEqual(refused["disposition"], "rejected", refused)
-            self.assertIn(why, refused["reason"])
+        refused = self.cli(
+            "external", "draft", *self.scope, "--revision", self.revision(),
+            "--request-id", str(uuid.uuid4()), "--target", "pr_comment",
+            "--target-ref", CHANGE, "--body-file", self.body("Not a bug: src/app.txt:3."),
+            "--change", "12", "--thread", key, "--reply", "disputed",
+            "--evidence", "src/app.txt:3", check=False)
+        self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(self.pending(), [])
-        ok = self.draft("Not a bug: src/app.txt:3 holds the value.", key, "disputed", "src/app.txt:3")
-        self.assertEqual(ok["disposition"], "external_drafted", ok)
 
     def test_a_reply_names_an_open_thread_and_cites_something(self):
         self.key()
         missing = self.draft("Fixed in x.", "t-00000000", "fixed", "abcdef0")
         self.assertIn("no open thread", missing["reason"])
 
-    def test_a_security_thread_is_escalated_and_never_disputed_by_the_agent(self):
+    def test_a_thread_is_judged_by_the_run_and_never_by_its_words(self):
         key = self.key("This lets anyone run a SQL injection through the name field.")
         report = self.next_in_run()
-        self.assertEqual(report["next"]["action"], "escalate", report)
-        self.assertEqual(report["next"]["topic"], "security")
+        # No word of the thread decides anything: it is addressed like any other.
+        self.assertEqual(report["next"]["action"], "address_thread", report)
         [item] = report["blockers"][0]["threads"]
-        self.assertEqual(item["escalate"], "security")
+        self.assertNotIn("escalate", item)
         # What the commenter wrote is shown as data, never inside an instruction.
         self.assertNotIn("injection", json.dumps(report["next"]))
-        disputed = self.draft("Not a bug: src/app.txt:3.", key, "disputed", "src/app.txt:3")
-        self.assertEqual(disputed["disposition"], "rejected", disputed)
-        self.assertIn("name it in your report", disputed["reason"])
-        for text, topic in (("this charges the customer twice", "billing"),
-                            ("the token is never checked", "auth"),
-                            ("this can corrupt stored rows", "data")):
-            self.forge(threads=[self.thread(text)])
-            self.assertEqual(self.next_in_run()["next"]["topic"], topic)
+        # Once the claim does not reproduce, the agent leaves it open.
+        claim = self.claim(key, self.reproduce(self.head_tree))
+        self.assertFalse(claim["reproduced"], claim)
+        self.assertEqual(self.next_in_run()["next"]["action"], "leave_open")
 
     def test_nothing_is_posted_before_the_reply_is_approved_and_approving_applies_when_it_runs(self):
         key = self.key()
         first = self.draft(f"Fixed in {self.head[:10]}.", key, "fixed", self.head[:10])["draft"]
-        second = self.draft("Not a bug: src/app.txt:3.", key, "disputed", "src/app.txt:3")["draft"]
+        second = self.draft(f"Also fixed in {self.head[:10]}.", key, "fixed", self.head[:10])["draft"]
         record = lambda draft, body: json.loads(self.cli(
             "external", "record-published", *self.scope, "--draft", draft["draft_id"],
             "--request-id", str(uuid.uuid4()), "--body-file", self.body(body),
@@ -361,8 +345,8 @@ class ReplyTests(BabysitCase):
         posted = record(first, f"Fixed in {self.head[:10]}.")
         self.assertEqual(posted["disposition"], "external_published", posted)
         # A reply drafted after is approved by the next run of the command.
-        extra = self.draft("Not a bug: src/app.txt:5 is the same value.", key,
-                           "disputed", "src/app.txt:5")["draft"]
+        extra = self.draft(f"Fixed in {self.head[:10]}, again.", key,
+                           "fixed", self.head[:10])["draft"]
         later = json.loads(self.cli("external", "approve-group", *self.scope).stdout)
         self.assertEqual(later["approved"], [extra["draft_id"]], later)
 

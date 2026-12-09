@@ -2162,10 +2162,10 @@ enum ExternalAction {
         #[arg(long, requires_all = ["reply", "evidence", "change"])]
         thread: Option<String>,
         /// `fixed`: a commit pushed to the head that touches the thread's
-        /// path. `disputed`: a `receipt:ATTEMPT` or a `path:line` on the head.
+        /// path. A thread the agent disputes is never drafted: it stays open.
         #[arg(long, value_enum, requires = "thread")]
         reply: Option<ReplyChoice>,
-        /// The commit, `receipt:ATTEMPT` or `path:line` the reply cites.
+        /// The commit the reply cites.
         #[arg(long, requires = "thread")]
         evidence: Option<String>,
         /// The pull request the thread is on.
@@ -2231,7 +2231,6 @@ enum ExternalAction {
 #[value(rename_all = "snake_case")]
 enum ReplyChoice {
     Fixed,
-    Disputed,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -8115,7 +8114,6 @@ fn external(action: ExternalAction) -> Result<()> {
                         thread,
                         kind: match reply {
                             ReplyChoice::Fixed => coordinator::ReplyKind::Fixed,
-                            ReplyChoice::Disputed => coordinator::ReplyKind::Disputed,
                         },
                         evidence,
                     },

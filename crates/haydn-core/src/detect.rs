@@ -1561,14 +1561,8 @@ mod tests {
         let unmodeled = run(Some("haydn-reviewer"), None, "Review it.");
         assert!(message(&unmodeled).contains("no model"));
         assert!(matches!(unmodeled.decision, Decision::Inject(_)));
-        let leading = run(
-            Some("haydn-reviewer"),
-            Some("opus"),
-            "Review it. Don't flag naming.",
-        );
-        assert!(message(&leading).contains("prejudges"));
         // Not a Haydn step: no lint.
-        assert!(run(Some("Explore"), None, "don't flag").allows());
+        assert!(run(Some("Explore"), None, "Look.").allows());
     }
 
     #[test]

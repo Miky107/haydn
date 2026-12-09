@@ -2,13 +2,12 @@
 //! repository, record what was observed, and check a reply's evidence
 //! before a draft is accepted. The decisions are in `babysit`.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::approvals::ProviderReview;
 use super::babysit::{
     BabysitRecord, Claim, DEFAULT_MAX_ROUNDS, EvidenceFacts, Facts, Flake, Frontier, Mode,
-    ReplyRecord, Rerun, Target, escalation, flake, frontier, reply_gaps, thread_key,
+    ReplyRecord, Rerun, Target, flake, frontier, reply_gaps, thread_key,
 };
 use super::external::{DraftState, TargetKind};
 use super::ports::ProviderApprovals;
@@ -537,41 +536,12 @@ pub fn draft_reply(
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    let head_files: BTreeMap<String, String> = repository
-        .tree(&review.head)
-        .and_then(|tree| repository.entries(&tree))
-        .map(|entries| {
-            entries
-                .into_iter()
-                .filter(|entry| entry.is_regular())
-                .map(|entry| (entry.path, entry.object))
-                .collect()
-        })
-        .unwrap_or_default();
     let facts = EvidenceFacts {
         touching: &touching,
         known_commit: &|commit| repository.tree(commit).is_ok(),
-        lines_on_head: &|path| {
-            let object = head_files.get(path)?;
-            let bytes = repository.blob(object, 4 * 1024 * 1024).ok()?;
-            let newlines = bytes.iter().filter(|byte| **byte == b'\n').count();
-            Some((newlines + usize::from(!bytes.is_empty() && !bytes.ends_with(b"\n"))) as u64)
-        },
-        receipt_exists: &|attempt| {
-            run.attempts
-                .iter()
-                .any(|seen| seen.id == attempt && seen.receipt.is_some())
-        },
     };
-    let claim = run
-        .babysit
-        .claims
-        .iter()
-        .find(|claim| claim.change == review.change && claim.thread == reply.thread);
     let target = Target {
         path: thread.path.as_deref(),
-        escalate: escalation(&thread.opening, thread.path.as_deref()),
-        claim,
     };
     let gaps = reply_gaps(&reply, &body, &target, &facts);
     if !gaps.is_empty() {
@@ -606,9 +576,6 @@ pub struct ClaimJudgment {
     /// Why no criterion was recorded for a reproduction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub criterion_refused: Option<serde_json::Value>,
-    /// Set when the thread is the user's to decide.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub escalate: Option<super::babysit::Topic>,
     /// Why the claim could not be judged yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unjudged: Option<String>,
@@ -632,7 +599,6 @@ pub fn claim_attempt(
             review.change
         )
     })?;
-    let escalate = escalation(&found.opening, found.path.as_deref());
     let records = context.store.read()?;
     let run = load_run(records.as_ref(), run_id)?.ok_or("unknown run")?;
     drop(records);
@@ -644,7 +610,6 @@ pub fn claim_attempt(
         attempt: attempt.to_owned(),
         criterion: None,
         criterion_refused: None,
-        escalate,
         unjudged: Some(why),
         next: "neither reproduced nor disproved: get the reproduction to finish (approve it, fix what it reports), then run `change claim --attempt ID`".to_owned(),
     }
@@ -706,15 +671,12 @@ pub fn claim_attempt(
             criterion: criterion.clone(),
         },
     )?;
-    let next = match (reproduced, escalate, &criterion) {
-        (true, _, Some(_)) => format!(
+    let next = match (reproduced, &criterion) {
+        (true, Some(_)) => format!(
             "reproduced: the criterion is red. Fix it at the cause until `haydn check {verifier}` passes, push, then draft a reply that cites the pushed commit"
         ),
-        (true, _, None) => "reproduced, but no criterion could be recorded (see criterion_refused): attest it yourself with `criterion attest` or declare the verifier; do not dispute it".to_owned(),
-        (false, Some(_), _) => "not reproduced, but this thread is sensitive: the agent never disproves it alone; leave it open and name it in your report".to_owned(),
-        (false, None, _) => format!(
-            "not reproduced: a reply that disputes the thread cites `receipt:{attempt}` or a `path:line` on the head"
-        ),
+        (true, None) => "reproduced, but no criterion could be recorded (see criterion_refused): attest it yourself with `criterion attest` or declare the verifier; do not dispute it".to_owned(),
+        (false, _) => "not reproduced: the agent never disputes or resolves a reviewer's thread alone; leave it open and name it in your report".to_owned(),
     };
     Ok(ClaimJudgment {
         schema_version: 1,
@@ -723,7 +685,6 @@ pub fn claim_attempt(
         attempt: attempt.to_owned(),
         criterion,
         criterion_refused,
-        escalate,
         unjudged: None,
         next,
     })

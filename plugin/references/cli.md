@@ -98,7 +98,7 @@ The hook scans what leaves the machine through a path it sees, with or without a
 | What does a catalogued artifact hold, and is its payload intact? | `artifact show [--store PATH] --digest sha256:HEX` |
 | Which result did each attempt give each required case, and which failing inputs are kept? | `cases [--store PATH] --run RUN_UUID [--case NAME]` |
 | Did the candidate break a case under matched conditions? | `attribute [--store PATH] --run RUN_UUID --case NAME [--verifier ID] [--candidate TREE_ID]` |
-| Draft a PR comment, issue comment or ticket update | `external draft [--store PATH] --run RUN_UUID --revision REV --request-id UUID --target pr_comment\|issue_comment\|ticket_update --target-ref REF [--body-file FILE] [--change N --thread KEY --reply fixed\|disputed --evidence COMMIT\|receipt:ATTEMPT\|path:line]` |
+| Draft a PR comment, issue comment or ticket update | `external draft [--store PATH] --run RUN_UUID --revision REV --request-id UUID --target pr_comment\|issue_comment\|ticket_update --target-ref REF [--body-file FILE] [--change N --thread KEY --reply fixed --evidence COMMIT]` |
 | Keep the input that made a case fail | `keep-input [--store PATH] --run RUN_UUID --revision REV --attempt ATTEMPT_UUID --case NAME --input FILE --kind concrete\|seed\|replay_token\|reference --generator NAME [--minimized-from sha256:HEX] [--reduce --reduced-to FILE]` |
 | Record where you published a draft | `external record-published [--store PATH] --run RUN_UUID --draft DRAFT_UUID --request-id UUID --body-file FILE --url URL` |
 | What do a pull request's head, checks, base checks and open threads show? Records nothing | `change status [--repo PATH] --change OWNER/REPO#N` |
