@@ -591,7 +591,7 @@ fn a_session_that_started_a_run_elsewhere_is_held_for_it() {
 fn a_followed_hold_speaks_once_like_a_bound_one() {
     let ligare = Ligare::new();
     let b = with_sibling_run(&ligare, "c1");
-    ligare.ran("s", &format!("haydn status --run {b}"), "{}");
+    ligare.ran("s", &format!("haydn continue --run {b}"), "{}");
     assert!(held_for(ligare.stop("s", MAIN)).contains(&b));
     let released = match ligare.stop("s", MAIN) {
         HookVerdict::Release(said) => said,
@@ -609,7 +609,7 @@ fn a_followed_hold_speaks_once_like_a_bound_one() {
 fn a_followed_hold_is_judged_on_the_followed_checkout_not_the_one_the_session_is_in() {
     let ligare = Ligare::new();
     let b = with_sibling_run(&ligare, "c1");
-    ligare.ran("s", &format!("haydn status --run {b}"), "{}");
+    ligare.ran("s", &format!("haydn continue --run {b}"), "{}");
     assert!(held_for(ligare.stop("s", MAIN)).contains(&b));
     assert!(matches!(ligare.stop("s", MAIN), HookVerdict::Release(_)));
     // Work in the run's checkout is new work: held again.
@@ -664,7 +664,7 @@ fn a_follow_holds_only_while_the_session_still_works_the_run() {
         ligare.stop("s", MAIN)
     };
     tick(1_000);
-    ligare.ran("s", &format!("haydn status --run {b}"), "{}");
+    ligare.ran("s", &format!("haydn continue --run {b}"), "{}");
     assert!(held_for(stop()).contains(&b));
     // Work in the run's own checkout keeps it held.
     tick(2_000);
@@ -706,7 +706,7 @@ fn a_run_bound_to_the_checkout_wins_over_a_followed_one() {
     let bound = ligare.another("third");
     ligare.git.0.borrow_mut().set("refs/heads/task/b", "c1");
     ligare.bind(&bound, MAIN, "task/b", "c1");
-    ligare.ran("s", &format!("haydn status --run {b}"), "{}");
+    ligare.ran("s", &format!("haydn continue --run {b}"), "{}");
     let reason = held_for(ligare.stop("s", MAIN));
     assert!(reason.contains(&bound) && !reason.contains(&b), "{reason}");
 }
@@ -717,11 +717,11 @@ fn the_most_recently_followed_open_run_is_the_one_held() {
     let b = with_sibling_run(&ligare, "c1");
     let later = ligare.another("third");
     ligare.bind(&later, SIBLING, "task/sibling", "c1");
-    ligare.ran("s", &format!("haydn status --run {b}"), "{}");
+    ligare.ran("s", &format!("haydn continue --run {b}"), "{}");
     ligare.world.set_clock(2_000);
-    ligare.ran("s", &format!("haydn status --run {later}"), "{}");
+    ligare.ran("s", &format!("haydn continue --run {later}"), "{}");
     ligare.world.set_clock(3_000);
-    ligare.ran("s", &format!("haydn status --run {b}"), "{}");
+    ligare.ran("s", &format!("haydn continue --run {b}"), "{}");
     assert!(held_for(ligare.stop("s", MAIN)).contains(&b));
     // Cancelling it leaves the earlier follow as the one held.
     let tx = ligare.world.store.begin().unwrap();
@@ -748,11 +748,11 @@ fn a_followed_run_that_landed_or_is_unknown_holds_nothing() {
     let b = with_sibling_run(&ligare, "c0");
     ligare.ran(
         "s",
-        "haydn status --run 00000000-0000-4000-8000-000000000000",
+        "haydn continue --run 00000000-0000-4000-8000-000000000000",
         "{}",
     );
     assert_eq!(ligare.stop("s", MAIN), HookVerdict::Allow, "unknown run");
-    ligare.ran("s", &format!("haydn status --run {b}"), "{}");
+    ligare.ran("s", &format!("haydn continue --run {b}"), "{}");
     assert_eq!(ligare.stop("s", MAIN), HookVerdict::Allow, "landed run");
 }
 
@@ -769,7 +769,25 @@ fn a_run_is_followed_by_the_haydn_command_that_names_it_not_by_other_text() {
         [id]
     );
     // `--run` names one in the command, with a space or an equals sign.
-    assert_eq!(named_runs(&format!("haydn status --run {id}"), "{}"), [id]);
+    assert_eq!(
+        named_runs(&format!("haydn continue --run {id}"), "{}"),
+        [id]
+    );
+    // A command that only reads a run is a lookup, not work on it: it names
+    // no run to follow, so looking into another project never holds a stop.
+    for read in [
+        "status",
+        "report",
+        "history",
+        "runs list",
+        "budget",
+        "cases",
+    ] {
+        assert!(
+            named_runs(&format!("haydn {read} --run {id}"), "{}").is_empty(),
+            "{read}"
+        );
+    }
     assert_eq!(
         named_runs(&format!("haydn log --run={other} 'x'"), ""),
         [other]
@@ -787,10 +805,10 @@ fn a_run_is_followed_by_the_haydn_command_that_names_it_not_by_other_text() {
 fn a_follow_is_kept_per_session_and_refreshed_by_the_run_named_again() {
     let ligare = Ligare::new();
     let a = ligare.a.clone();
-    ligare.ran("s1", &format!("haydn status --run {a}"), "{}");
+    ligare.ran("s1", &format!("haydn continue --run {a}"), "{}");
     ligare.world.set_clock(5_000);
-    ligare.ran("s1", &format!("haydn status --run {a}"), "{}");
-    ligare.ran("s2", &format!("haydn status --run {a}"), "{}");
+    ligare.ran("s1", &format!("haydn continue --run {a}"), "{}");
+    ligare.ran("s2", &format!("haydn continue --run {a}"), "{}");
     let records = ligare.world.store.read().unwrap();
     let follows = |session: &str| -> Vec<u64> {
         records

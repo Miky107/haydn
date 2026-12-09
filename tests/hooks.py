@@ -1411,7 +1411,7 @@ class BindingTests(LigareCase):
         self.session = "claude-elsewhere"
         self.assertNotIn("decision", self.stop())
         # Naming a run with `--run` follows it too.
-        self.ran(f"haydn status --run {run}", "{}")
+        self.ran(f"haydn continue --run {run}", "{}")
         self.assertEqual(self.stop()["decision"], "block")
 
     def test_a_run_bound_to_the_checkout_is_held_before_one_the_session_followed(self):

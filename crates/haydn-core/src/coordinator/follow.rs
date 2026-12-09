@@ -18,10 +18,34 @@ use super::shell::{commands, program};
 use super::*;
 use crate::detect::{Event, Observation};
 
+/// Commands that only read a run. Looking a run up is not working it, so
+/// they name no run to follow: a session that looks into another project's
+/// run never has its stops held for that run.
+const LOOKUPS: &[&str] = &[
+    "status",
+    "report",
+    "runs",
+    "history",
+    "cases",
+    "budget",
+    "request",
+    "artifact",
+    "recall",
+    "receipt",
+    "evidence",
+    "findings",
+    "gates",
+    "schema",
+    "review-schema",
+    "version",
+    "glossary",
+    "doctor",
+];
+
 /// The runs a shell command line and the output it printed name: the
-/// `--run ID` (or `--run=ID`) of each `haydn` command in it, and, for a
-/// `haydn start`, the `run_id` it printed. The output of any other command
-/// names nothing.
+/// `--run ID` (or `--run=ID`) of each `haydn` command in it that acts on a
+/// run, and, for a `haydn start`, the `run_id` it printed. A lookup and the
+/// output of any other command name nothing.
 pub(super) fn named_runs(command: &str, output: &str) -> Vec<String> {
     let mut named: Vec<String> = Vec::new();
     for words in commands(command)
@@ -29,6 +53,9 @@ pub(super) fn named_runs(command: &str, output: &str) -> Vec<String> {
         .filter(|words| program(words) == "haydn")
     {
         let words: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
+        if subcommand(&words).is_some_and(|name| LOOKUPS.contains(&name)) {
+            continue;
+        }
         for (at, word) in words.iter().enumerate() {
             let id = match word.strip_prefix("--run=") {
                 Some(id) => Some(id),
