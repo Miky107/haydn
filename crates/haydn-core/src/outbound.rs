@@ -1,7 +1,6 @@
 //! Lint text meant for third parties, such as a pull request body or a
 //! review comment, for what should stay inside: the repository's
-//! internal terms, haydn run and attempt ids, runs of raw commit shas,
-//! and prose in a language other than the one the policy expects.
+//! internal terms, haydn run and attempt ids, and runs of raw commit shas.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -13,45 +12,9 @@ pub struct OutboundPolicy {
     /// Words that name internal systems, matched whole and case-blind.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub internal_terms: Vec<String>,
-    /// The language outbound prose is written in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub language: Option<Language>,
     /// How many raw 40-hex commit shas a text may carry; 1 by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_shas: Option<usize>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Language {
-    En,
-    Es,
-}
-
-impl Language {
-    const ALL: [Language; 2] = [Language::En, Language::Es];
-
-    fn stopwords(self) -> &'static [&'static str] {
-        match self {
-            Language::En => &[
-                "the", "and", "is", "are", "was", "this", "that", "with", "for", "of", "to", "it",
-                "not", "be", "have", "has", "we", "you", "which", "when", "from", "but", "or",
-                "an", "will", "would", "should", "can", "there", "these", "they", "on",
-            ],
-            Language::Es => &[
-                "el", "la", "los", "las", "de", "del", "que", "y", "es", "en", "un", "una", "por",
-                "para", "con", "no", "se", "lo", "al", "como", "pero", "más", "este", "esta",
-                "son", "está", "también", "cuando", "sin", "sobre", "hay", "ya",
-            ],
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Language::En => "en",
-            Language::Es => "es",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -63,8 +26,6 @@ pub enum FindingKind {
     HaydnId,
     /// A raw 40-hex commit sha past the policy's limit.
     Sha,
-    /// A paragraph that reads as another language than the policy's.
-    Language,
 }
 
 /// One thing that should not leave the repository as written.
@@ -75,7 +36,7 @@ pub struct Finding {
     pub line: usize,
     /// 1-based column, in characters.
     pub column: usize,
-    /// The matched text; for a language finding, the paragraph's first words.
+    /// The matched text.
     pub text: String,
     pub detail: String,
 }
@@ -88,9 +49,6 @@ pub struct TextReport {
     pub clean: bool,
     pub findings: Vec<Finding>,
 }
-
-/// The fewest stopwords a paragraph needs before its language is judged.
-const LANGUAGE_EVIDENCE: usize = 4;
 
 pub fn check(text: &str, policy: &OutboundPolicy) -> TextReport {
     let mut findings = Vec::new();
@@ -137,9 +95,6 @@ pub fn check(text: &str, policy: &OutboundPolicy) -> TextReport {
                 });
             }
         }
-    }
-    if let Some(expected) = policy.language {
-        findings.extend(language(text, expected));
     }
     findings.sort_by_key(|finding| (finding.line, finding.column));
     TextReport {
@@ -199,79 +154,6 @@ fn whole_matches(line: &str, term: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Paragraphs outside fenced code whose stopwords favour another language.
-fn language(text: &str, expected: Language) -> Vec<Finding> {
-    let mut findings = Vec::new();
-    let mut fenced = false;
-    let mut paragraph: Vec<(usize, &str)> = Vec::new();
-    let mut flush = |paragraph: &mut Vec<(usize, &str)>| {
-        if let Some(finding) = judge(paragraph, expected) {
-            findings.push(finding);
-        }
-        paragraph.clear();
-    };
-    for (index, line) in text.lines().enumerate() {
-        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-            fenced = !fenced;
-            flush(&mut paragraph);
-        } else if fenced {
-            continue;
-        } else if line.trim().is_empty() {
-            flush(&mut paragraph);
-        } else {
-            paragraph.push((index + 1, line));
-        }
-    }
-    flush(&mut paragraph);
-    findings
-}
-
-fn judge(paragraph: &[(usize, &str)], expected: Language) -> Option<Finding> {
-    let (line, _) = *paragraph.first()?;
-    let words: Vec<String> = paragraph
-        .iter()
-        .flat_map(|(_, text)| prose(text))
-        .map(|word| word.to_lowercase())
-        .collect();
-    let score = |language: Language| {
-        words
-            .iter()
-            .filter(|word| language.stopwords().contains(&word.as_str()))
-            .count()
-    };
-    let own = score(expected);
-    let (other, hits) = Language::ALL
-        .into_iter()
-        .filter(|language| *language != expected)
-        .map(|language| (language, score(language)))
-        .max_by_key(|(_, hits)| *hits)?;
-    if hits < LANGUAGE_EVIDENCE || hits <= own * 2 {
-        return None;
-    }
-    Some(Finding {
-        kind: FindingKind::Language,
-        line,
-        column: 1,
-        text: words.iter().take(6).cloned().collect::<Vec<_>>().join(" "),
-        detail: format!(
-            "reads as {} ({hits} stopwords against {own}); the policy expects {}",
-            other.as_str(),
-            expected.as_str()
-        ),
-    })
-}
-
-/// The words of a line outside inline code spans.
-fn prose(line: &str) -> Vec<&str> {
-    line.split('`')
-        .step_by(2)
-        .flat_map(|part| {
-            part.split(|c: char| !c.is_alphabetic())
-                .filter(|word| !word.is_empty())
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,20 +190,5 @@ mod tests {
         assert_eq!(report.findings[0].text, "haydn store");
         assert!(!report.clean);
         assert!(check("6f1c2a0e-3b4d-1e5f-8a6b-7c8d9e0f1a2b", &policy).clean);
-    }
-
-    #[test]
-    fn a_paragraph_in_another_language_is_flagged_outside_code() {
-        let policy = OutboundPolicy {
-            language: Some(Language::Es),
-            ..OutboundPolicy::default()
-        };
-        let spanish = "Este cambio corrige el error de la carga y no toca los datos.";
-        let english = "This change fixes the bug in the loader and it is not breaking.";
-        assert!(check(spanish, &policy).clean);
-        let text = format!("{spanish}\n\n{english}\n\n```\nthe and is are was this\n```\n");
-        assert_eq!(kinds(&text, &policy), [(FindingKind::Language, 3, 1)]);
-        assert!(check("Fix `the and is are was` en el código.", &policy).clean);
-        assert!(check("ok, see PR.", &policy).clean);
     }
 }

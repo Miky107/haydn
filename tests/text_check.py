@@ -218,18 +218,6 @@ class TextCheckTests(unittest.TestCase):
         self.assertEqual(len(self.check(tree, None, str(file))), 3)
         self.assertEqual(self.check(tree, "Moves the export to a new table.\n"), [])
 
-    def test_prose_in_another_language_is_reported_outside_code(self):
-        tree = self.policy('[outbound]\nlanguage = "es"\n')
-        spanish = "Este cambio mueve la exportación a una tabla nueva y no toca los datos.\n"
-        english = "This change moves the export to a new table and it is not breaking.\n"
-        self.assertEqual(self.check(tree, spanish), [])
-        self.assertEqual(
-            [finding[:2] for finding in self.check(tree, f"{spanish}\n{english}")],
-            [("language", 3)],
-        )
-        fenced = f"{spanish}\n```\n$ cargo test\nthe tests of this crate are all passing and it is fine\n```\n"
-        self.assertEqual(self.check(tree, fenced), [])
-
     def test_ids_are_reported_without_an_outbound_policy(self):
         tree = self.policy("")
         self.assertEqual([f[0] for f in self.check(tree, f"See {RUN_ID} and {SHA}.\n")], ["haydn_id"])
