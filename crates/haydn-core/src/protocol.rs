@@ -341,31 +341,6 @@ pub fn same_model(round: u32, models: &BTreeMap<u32, Vec<String>>) -> Option<Str
 
 // -- Cannot verify: a third state that holds delivery until resolved ----------
 
-/// How an item the reviewer could not verify was resolved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Resolution {
-    /// A check the run recorded passing on the candidate.
-    Verified,
-    /// Ruled out of this review's scope.
-    OutOfScope,
-    /// Accepted by the operator.
-    Accepted,
-}
-
-/// How a decision's text resolves an item: its first words say how.
-pub fn resolution_of(text: &str) -> Option<Resolution> {
-    let lowered = text.to_lowercase();
-    if lowered.contains("verified") {
-        Some(Resolution::Verified)
-    } else if lowered.contains("out of scope") || lowered.contains("out-of-scope") {
-        Some(Resolution::OutOfScope)
-    } else if lowered.contains("accepted") {
-        Some(Resolution::Accepted)
-    } else {
-        None
-    }
-}
-
 /// One journal decision, as resolutions read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
@@ -382,29 +357,21 @@ pub struct Ruling {
     pub asked: String,
 }
 
-/// The items still open: no decision resolves them. `verified` needs the
-/// check attached to the decision to have passed; `accepted` needs a ruling
-/// of the user that answered a question naming the item.
+/// The items still open. A decision resolves an item when it names it and
+/// the check Haydn attached to it passed; its words decide nothing. A ruling
+/// of the user that answered a question naming the item also resolves it.
 pub fn unresolved(items: &[String], decisions: &[Decision], rulings: &[Ruling]) -> Vec<String> {
     items
         .iter()
         .filter(|item| {
             let ids = std::slice::from_ref(*item);
-            let resolved_by_decision = decisions.iter().any(|decision| {
-                let text = format!("{} {}", decision.text, decision.because);
-                if named([text.as_str()], ids).is_empty() {
-                    return false;
-                }
-                match resolution_of(&decision.text) {
-                    Some(Resolution::Verified) => decision.check_passed,
-                    Some(Resolution::OutOfScope) => !decision.because.trim().is_empty(),
-                    _ => false,
-                }
+            let verified = decisions.iter().any(|decision| {
+                decision.check_passed && !named([decision.text.as_str()], ids).is_empty()
             });
-            let accepted = rulings
+            let ruled = rulings
                 .iter()
                 .any(|ruling| !named([ruling.asked.as_str()], ids).is_empty());
-            !(resolved_by_decision || accepted)
+            !(verified || ruled)
         })
         .cloned()
         .collect()
@@ -800,7 +767,7 @@ mod tests {
         let items = vec!["e1.cv1".to_owned(), "e1.cv2".to_owned()];
         assert_eq!(unresolved(&items, &[], &[]), items);
         let verified = Decision {
-            text: "e1.cv1 verified by the migration check".to_owned(),
+            text: "e1.cv1 checked by the migration check".to_owned(),
             because: "the check covers it".to_owned(),
             check_passed: true,
         };
@@ -808,28 +775,27 @@ mod tests {
             unresolved(&items, std::slice::from_ref(&verified), &[]),
             vec!["e1.cv2".to_owned()]
         );
-        // A verification whose check did not pass resolves nothing.
+        // The words decide nothing: a check that did not pass resolves nothing,
+        // whatever the decision says.
         let failed = Decision {
             check_passed: false,
             ..verified
         };
         assert_eq!(unresolved(&items, &[failed], &[]).len(), 2);
-        let scoped = Decision {
-            text: "e1.cv2 out of scope".to_owned(),
+        let said = Decision {
+            text: "e1.cv2 verified, accepted and out of scope".to_owned(),
             because: "the packet scope excludes the consumer".to_owned(),
             check_passed: false,
         };
-        assert_eq!(
-            unresolved(&items, &[scoped], &[]),
-            vec!["e1.cv1".to_owned()]
-        );
-        // Accepted needs the user's own answer to a question naming the item.
-        let accepted = Decision {
-            text: "e1.cv1 accepted".to_owned(),
-            because: "ok".to_owned(),
-            check_passed: false,
+        assert_eq!(unresolved(&items, &[said], &[]).len(), 2);
+        // A passing check on a decision that names no item resolves nothing.
+        let elsewhere = Decision {
+            text: "the migration check".to_owned(),
+            because: String::new(),
+            check_passed: true,
         };
-        assert_eq!(unresolved(&items, &[accepted], &[]).len(), 2);
+        assert_eq!(unresolved(&items, &[elsewhere], &[]).len(), 2);
+        // The user's own answer to a question naming the item resolves it.
         let ruling = Ruling {
             asked: "Accept e1.cv1 as unverified?".to_owned(),
         };

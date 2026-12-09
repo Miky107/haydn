@@ -598,7 +598,7 @@ pub(super) fn admit(
         Next::Done if cannot_verify.is_empty() => {
             "No blocking finding remains. Report the notes; they start no round.".to_owned()
         }
-        Next::Done => "No blocking finding remains. Resolve each cannot-verify item with `haydn log --kind decision` (verified, out of scope) before delivery.".to_owned(),
+        Next::Done => "No blocking finding remains. Resolve each cannot-verify item with a decision that names it and carries a passing check, or have the user rule on it, before delivery.".to_owned(),
         Next::Fix => format!(
             "Fix the blocking findings, then `haydn evaluate prepare` round {}; the re-review marks every previous finding resolved, persists or unverified. {}",
             round + 1,
@@ -745,7 +745,7 @@ pub(in crate::coordinator) fn hint(run: &Run, requirement: &str, reason: &str) -
             "{id} lost severity; record why with `haydn log --kind decision \"{id}: ...\" --because REASON`, or restore it"
         ),
         "cannot_verify_unresolved" => format!(
-            "resolve {id}: `haydn log --kind decision \"{id} verified by CHECK\"` after a passing check, `\"{id} out of scope\"` with a reason, or accept it yourself with `haydn dispose-finding`"
+            "resolve {id}: log a decision that names it (`haydn log --kind decision \"{id}: ...\"`) after a check that passes, or the user accepts it with `haydn dispose-finding`"
         ),
         "reviewer_unqualified" => "the reviewer missed the seeded defect, so its empty review is not approval; get findings from a qualified reviewer".to_owned(),
         "reviewer_never_qualified" => qualify_command(run),

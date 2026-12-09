@@ -267,7 +267,7 @@ class FindingTests(ProtocolCase):
         self.log(f"{found}: the plan required it", "the plan said so")
         self.assertEqual(self.reasons(subject, f"finding:{found}"), [])
 
-    def test_an_open_cannot_verify_item_holds_delivery_until_resolved(self):
+    def test_an_open_cannot_verify_item_holds_delivery_until_a_check_passes(self):
         subject = self.candidate()
         released, recorded = self.round(
             review(cannot_verify=[{"item": "the migration path", "reason": "no schema in the packet"}]),
@@ -275,30 +275,11 @@ class FindingTests(ProtocolCase):
         item = released["evaluation_id"] + ".cv1"
         self.assertEqual(recorded["protocol"]["cannot_verify"], [item])
         self.assertEqual(self.reasons(subject, f"cannot_verify:{item}"), ["cannot_verify_unresolved"])
-        # Guessing it away in a note resolves nothing.
-        self.log(f"{item} looks fine", "it seems right")
+        # The words of a note decide nothing: none of these resolves the item,
+        # with or without a reason, and the hold names what would.
+        for text in (f"{item} looks fine", f"{item} verified", f"{item} accepted", f"{item} out of scope"):
+            self.log(text, "the migration belongs to another run")
         self.assertEqual(self.reasons(subject, f"cannot_verify:{item}"), ["cannot_verify_unresolved"])
-        self.log(f"{item} out of scope", "the migration belongs to another run")
-        self.assertEqual(self.blockers(subject), [])
-
-    def test_a_cannot_verify_item_is_resolved_by_a_decision_that_names_it(self):
-        subject = self.candidate()
-        released, _ = self.round(
-            review(cannot_verify=[{"item": "the migration path", "reason": "no schema in the packet"},
-                                  {"item": "the rollback", "reason": "no runbook in the packet"}]),
-            subject)
-        first, second = (released["evaluation_id"] + f".cv{n}" for n in (1, 2))
-        self.assertEqual(len(self.reasons(subject, "cannot_verify:")), 2)
-        # A note that only says it is accepted resolves nothing.
-        self.log(f"{first} accepted", "it looks safe to me")
-        self.assertEqual(self.reasons(subject, f"cannot_verify:{first}"), ["cannot_verify_unresolved"])
-        # A decision that names the item out of scope, with its reason, resolves it; nothing is asked.
-        self.log(f"{first} out of scope", "the packet's scope excludes the migration")
-        self.assertEqual(self.reasons(subject, f"cannot_verify:{first}"), [])
-        self.assertEqual(self.reasons(subject, f"cannot_verify:{second}"), ["cannot_verify_unresolved"])
-        self.log(f"{second} out of scope", "no runbook belongs to this change")
-        self.assertEqual(self.blockers(subject), [])
-        self.assertEqual(self.deliver(subject)["disposition"], "local_delivery_recorded")
 
     def test_a_style_only_finding_does_not_block(self):
         subject = self.candidate()
