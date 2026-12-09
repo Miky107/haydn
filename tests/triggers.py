@@ -191,14 +191,16 @@ class MissRecordTests(unittest.TestCase):
 class CommandTests(unittest.TestCase):
     def test_isolated_and_real_environment_sessions(self):
         class Args:
-            package, model, real_env = Path("/pkg"), None, False
+            package, model, real_env, effort = Path("/pkg"), None, False, None
         argv = triggers.command("fix it", Args)
+        self.assertNotIn("--effort", argv)
         self.assertEqual(argv[:3], ["claude", "-p", "fix it"])
         self.assertIn("--setting-sources", argv)
         self.assertEqual(argv[argv.index("--plugin-dir") + 1], "/pkg")
         self.assertEqual(json.loads(argv[argv.index("--settings") + 1]), {"enabledPlugins": {"haydn@haydn": False}})
-        Args.real_env, Args.model = True, "sonnet"
+        Args.real_env, Args.model, Args.effort = True, "sonnet", "low"
         argv = triggers.command("fix it", Args)
+        self.assertEqual(argv[argv.index("--effort") + 1], "low")
         self.assertNotIn("--setting-sources", argv)
         self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
 

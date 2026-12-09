@@ -4,7 +4,7 @@
     python3 scripts/package.py claude
     python3 evals/triggers.py [--skill NAME]... [--runs 3] [--model MODEL]
         [--real-env] [--jobs 4] [--max-tools 6] [--json FILE]
-        [--host claude|omp] [--package DIR]
+        [--host claude|omp] [--package DIR] [--effort LEVEL]
 
 evals/triggers.json gives, for every skill except the internal ones, queries
 that should load it and near misses that should not. Each query runs `claude
@@ -217,6 +217,8 @@ def command(query, args):
         argv += ["--setting-sources", "project"]
     if args.model:
         argv += ["--model", args.model]
+    if args.effort:
+        argv += ["--effort", args.effort]
     return argv
 
 
@@ -292,6 +294,7 @@ def main():
     parser.add_argument("--skill", action="append", help="only these skills (repeatable)")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--model")
+    parser.add_argument("--effort", help="claude only: the session's effort level (low, medium, high, ...)")
     parser.add_argument("--real-env", action="store_true", help="keep the user's settings and plugins")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--max-tools", type=int, default=6)
