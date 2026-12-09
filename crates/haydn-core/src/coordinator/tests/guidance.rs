@@ -149,7 +149,7 @@ fn observer<'a>(
         session: Some("s"),
         call: None,
         working_tree,
-        shipped_skills: &|| None,
+        playbooks: &|_| Vec::new(),
         agent: None,
         model: None,
         runner: &Options,

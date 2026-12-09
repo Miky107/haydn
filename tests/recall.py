@@ -472,9 +472,6 @@ class Records(unittest.TestCase):
         self.assertIn("this project", report["scope"]["statement"])
 
 
-HOOK_SKILLS = ("build", "review", "haydn")
-
-
 class NoRecordDetector(unittest.TestCase):
     """A reply that says there is no record, in a session that never recalled."""
 
@@ -484,11 +481,6 @@ class NoRecordDetector(unittest.TestCase):
         self.h = Harness(folder.name)
         self.h.init(self.h.fixture, "one")
         self.repo = str(self.h.main)
-        plugin = Path(folder.name) / "plugin"
-        for skill in HOOK_SKILLS:
-            (plugin / "skills" / skill).mkdir(parents=True)
-            (plugin / "skills" / skill / "SKILL.md").write_text("---\nname: x\n---\n")
-        self.env = {"CLAUDE_PLUGIN_ROOT": str(plugin)}
         self.calls = 0
 
     def hook(self, session, event, payload, extra=()):
@@ -497,7 +489,7 @@ class NoRecordDetector(unittest.TestCase):
             [BINARY, "hook", event, "--store", self.h.store, *extra], cwd=self.h.main, text=True,
             input=json.dumps({"session_id": session, "cwd": self.repo, "tool_use_id": f"call-{self.calls}",
                               **payload}),
-            capture_output=True, check=True, timeout=90, env={**os.environ, **self.h.env, **self.env})
+            capture_output=True, check=True, timeout=90, env={**os.environ, **self.h.env})
         if not result.stdout.strip():
             return "silent", None
         reply = json.loads(result.stdout)
@@ -514,8 +506,7 @@ class NoRecordDetector(unittest.TestCase):
 
     def stop(self, session, reply):
         return self.hook(session, "stop", {
-            "hook_event_name": "Stop", "stop_hook_active": False, "last_assistant_message": reply},
-            ("--skills",))
+            "hook_event_name": "Stop", "stop_hook_active": False, "last_assistant_message": reply})
 
     def test_a_claim_of_no_record_without_a_recall_injects_once(self):
         session = "session-" + uuid.uuid4().hex[:8]

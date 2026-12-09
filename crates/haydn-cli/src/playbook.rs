@@ -159,6 +159,23 @@ pub fn read(repo: &Path, policy_ref: &str) -> Result<Sources> {
     })
 }
 
+/// The bundled playbooks that the playbooks visible to the repository around
+/// `directory` extend, in the bundle's order. None when it has no commit.
+pub fn changed(directory: &Path) -> Vec<String> {
+    let Ok(sources) = read(directory, "HEAD") else {
+        return Vec::new();
+    };
+    let extended: Vec<String> = playbook::list(&sources.documents, None)
+        .into_iter()
+        .flat_map(|listed| listed.extends)
+        .collect();
+    playbook::stems()
+        .into_iter()
+        .filter(|stem| extended.iter().any(|name| name == stem))
+        .map(str::to_owned)
+        .collect()
+}
+
 pub fn list(sources: &Sources, kind: Option<WorkKind>) -> ListReport {
     ListReport {
         schema_version: 1,

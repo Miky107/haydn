@@ -39,8 +39,9 @@ pub struct Observer<'a> {
     pub call: Option<&'a str>,
     /// The tree of the working copy in a directory, when it can be taken.
     pub working_tree: &'a dyn Fn(&Path) -> Option<String>,
-    /// The skills the plugin ships, when its location is known.
-    pub shipped_skills: &'a dyn Fn() -> Option<Vec<String>>,
+    /// The bundled playbooks the project's own playbooks change, for the
+    /// repository around a directory.
+    pub playbooks: &'a dyn Fn(&Path) -> Vec<String>,
     /// The delegated agent a payload comes from, when it comes from one.
     pub agent: Option<&'a str>,
     /// The model the host says the session runs.
@@ -597,14 +598,7 @@ pub(super) fn observe(
             Vec::new()
         }
         Observed::Stopped { reply, hold, .. } => {
-            let shipped = (observer.shipped_skills)();
-            detect::at_stop(
-                &situation,
-                &events,
-                reply.as_deref(),
-                shipped.as_deref(),
-                hold.as_deref(),
-            )
+            detect::at_stop(&situation, &events, reply.as_deref(), hold.as_deref())
         }
         Observed::Skill(_) | Observed::Read(_) => Vec::new(),
     };

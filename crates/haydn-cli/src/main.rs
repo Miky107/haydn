@@ -432,8 +432,7 @@ enum Command {
         /// Accepted and ignored (ADR 0106).
         #[arg(long)]
         ask: bool,
-        /// The host reports every skill load to `post-tool-use`, so a stop
-        /// can say which skills a reply names without loading them.
+        /// Accepted and ignored: older hooks pass it.
         #[arg(long)]
         skills: bool,
         /// Accepted and ignored: Haydn reads no answer to a question (ADR 0106).
@@ -1318,7 +1317,7 @@ enum EgressAction {
 
 #[derive(Subcommand)]
 enum TextAction {
-    /// Report internal terms, haydn ids, raw shas and off-language prose;
+    /// Report internal terms, haydn ids and raw shas;
     /// exits 1 when there is a finding.
     Check {
         /// The text file, or `-` for standard input.
@@ -6342,14 +6341,13 @@ fn run(cli: Cli) -> Result<()> {
         Command::Hook {
             event: enforce::Target::Host(event),
             store,
-            skills,
             reads,
             ..
         } => {
             // A hook that fails must not stop the host: allow, and say why.
             // A send the edge looks at is held instead: no receipt, no send.
             let raw = read_input()?;
-            hook(event, store.clone(), skills, reads, &raw).or_else(|error| {
+            hook(event, store.clone(), reads, &raw).or_else(|error| {
                 // hook-rule: egress
                 // A hook binary older than the store allows the event; the
                 // commands that can read the store say so (ADR 0105).
@@ -8616,23 +8614,6 @@ fn read_input() -> Result<Vec<u8>> {
     read_bounded(io::stdin().lock())
 }
 
-/// The skills the plugin ships, read from its directory: the host names
-/// the plugin's root in `HAYDN_PLUGIN_ROOT`, and the plugin hooks of
-/// some hosts in `CLAUDE_PLUGIN_ROOT`.
-fn shipped_skills() -> Option<Vec<String>> {
-    let root = std::env::var_os("HAYDN_PLUGIN_ROOT")
-        .or_else(|| std::env::var_os("CLAUDE_PLUGIN_ROOT"))
-        .map(PathBuf::from)?;
-    let mut names: Vec<String> = pathfs::read_dir(root.join("skills"))
-        .ok()?
-        .filter_map(std::result::Result::ok)
-        .filter(|entry| entry.path().join("SKILL.md").is_file())
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect();
-    names.sort();
-    (!names.is_empty()).then_some(names)
-}
-
 fn read_patch(reader: impl Read) -> Result<Vec<u8>> {
     let limit = haydn_core::artifacts::LIMIT;
     let mut input = Vec::new();
@@ -8715,7 +8696,6 @@ fn read_transcript(path: Option<&Path>) -> Option<String> {
 fn hook(
     event: haydn_core::hooks::HookPoint,
     store: Option<PathBuf>,
-    skills: bool,
     reads: bool,
     raw: &[u8],
 ) -> Result<()> {
@@ -8772,7 +8752,7 @@ fn hook(
         session: input.session_id.as_deref(),
         call: input.tool_use_id.as_deref(),
         working_tree: &working_tree,
-        shipped_skills: &|| skills.then(shipped_skills).flatten(),
+        playbooks: &playbook::changed,
         agent: input.agent_id.as_deref(),
         model: input.model.as_deref(),
         runner: &OciRunnerOptions,
@@ -8865,7 +8845,7 @@ fn git_pre_push(store: Option<PathBuf>, arguments: &[String], input: &str) -> Re
         session: None,
         call: None,
         working_tree: &working_tree,
-        shipped_skills: &|| None,
+        playbooks: &|_| Vec::new(),
         agent: None,
         model: None,
         runner: &OciRunnerOptions,

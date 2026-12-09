@@ -186,9 +186,9 @@ class OmpShimTests(unittest.TestCase):
         [call] = self.seen["session start advises"]["first"]["calls"]
         self.assertEqual(call["argv"], f"hook session-start --store {STORE}")
 
-    def test_a_stop_says_it_reports_skill_loads_and_passes_the_last_reply(self):
+    def test_a_stop_passes_the_last_reply(self):
         [call] = self.seen["a stop carries the reply"]["calls"]
-        self.assertEqual(call["argv"], f"hook stop --store {STORE} --skills")
+        self.assertEqual(call["argv"], f"hook stop --store {STORE}")
         self.assertEqual(call["payload"]["last_assistant_message"], "I used haydn:build.")
 
 

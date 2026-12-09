@@ -38,8 +38,7 @@ function once(key: string | undefined, work: () => Verdict | undefined, window =
 
 function decide(event: "stop" | "pre-tool-use" | "post-tool-use" | "user-prompt-submit" | "session-start", payload: Record<string, unknown>): Verdict | undefined {
   const store = process.env.HAYDN_RUN_STORE;
-  // `--skills`: this host reports skill loads, so a stop can say which skills a reply names unloaded.
-  const argv = ["hook", event, ...(store ? ["--store", store] : []), ...(event === "stop" ? ["--skills"] : [])];
+  const argv = ["hook", event, ...(store ? ["--store", store] : [])];
   const result = spawnSync(executable, argv, {
     input: JSON.stringify(payload), encoding: "utf8", timeout: 30000, env: { ...process.env, HAYDN_PLUGIN_ROOT: root },
   });

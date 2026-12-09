@@ -158,12 +158,6 @@ fn a_detector_firing_names_its_detector_and_routes_by_it() {
             Some("evaluate"),
         ),
         (
-            Detector::CitedWithoutLoading,
-            "cited_without_loading",
-            Destination::Trigger,
-            None,
-        ),
-        (
             Detector::AttackThePremise,
             "attack_the_premise",
             Destination::Prevent,

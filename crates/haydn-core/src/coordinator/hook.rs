@@ -870,6 +870,13 @@ fn session_start(
             );
         }
     }
+    let changed = (observer.playbooks)(cwd);
+    if !changed.is_empty() {
+        messages.push(format!(
+            "This project changes the playbooks {}. When you follow one of them, run `haydn playbook show STEM` and follow what it prints.",
+            changed.join(", ")
+        ));
+    }
     Ok(if messages.is_empty() {
         HookVerdict::Allow
     } else {

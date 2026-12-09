@@ -83,12 +83,10 @@ export default function (pi: ExtensionAPI) {
 
   // `haydn hook` reads the payload in tests/fixtures/hooks/omp.json.
   const tools: Record<string, string> = { edit: "Edit", write: "Write", bash: "Bash" };
-  // `skills`: this host reports skill loads (a `read` of `skill://NAME`), so
-  // a stop can say which skills a reply names without loading them.
   const root = dirname(dirname(dirname(dirname(executable))));
   const decide = (event: "stop" | "pre-tool-use" | "post-tool-use" | "user-prompt-submit" | "session-start", payload: Record<string, unknown>): Verdict | undefined => {
     const store = process.env.HAYDN_RUN_STORE;
-    const argv = ["hook", event, ...(store ? ["--store", store] : []), ...(event === "stop" ? ["--skills"] : [])];
+    const argv = ["hook", event, ...(store ? ["--store", store] : [])];
     const result = spawnSync(executable, argv, {
       input: JSON.stringify(payload), encoding: "utf8", timeout: 30000, env: { ...process.env, HAYDN_PLUGIN_ROOT: root },
     });

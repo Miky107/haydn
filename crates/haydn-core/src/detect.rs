@@ -39,7 +39,6 @@ pub enum Detector {
     EditWithoutRun,
     AttackThePremise,
     MissingEvaluation,
-    CitedWithoutLoading,
     StaleReport,
     GenericDelegate,
     UnrecordedChoice,
@@ -705,141 +704,10 @@ pub fn stale_report(situation: &Situation, events: &[Event]) -> Verdict {
     }
 }
 
-/// The skill names a reply mentions, as written: `haydn:NAME`,
-/// `haydn-NAME` or `principle-NAME`, standing alone as a word.
-pub fn cited_skills(reply: &str) -> Vec<String> {
-    let bytes = reply.as_bytes();
-    let name_byte = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
-    let mut cited: Vec<String> = Vec::new();
-    for (start, _) in reply.char_indices() {
-        let rest = &reply[start..];
-        let Some(prefix) = ["haydn:", "haydn-", "principle-", "skill://"]
-            .into_iter()
-            .find(|prefix| rest.starts_with(prefix))
-        else {
-            continue;
-        };
-        // A path, an identifier or a longer word is not a skill reference.
-        let alone = start == 0
-            || !(bytes[start - 1].is_ascii_alphanumeric()
-                || matches!(bytes[start - 1], b'_' | b'-' | b'/' | b'.' | b':' | b'@'));
-        if !alone {
-            continue;
-        }
-        let length = rest
-            .bytes()
-            .skip(prefix.len())
-            .take_while(|&byte| name_byte(byte))
-            .count();
-        let written = rest[..prefix.len() + length].trim_end_matches('-');
-        if written.len() > prefix.len() && !cited.iter().any(|seen| seen == written) {
-            cited.push(written.to_owned());
-        }
-    }
-    cited
-}
-
-/// A skill's name without its plugin or flat-host prefix, so that
-/// `haydn:build`, `haydn-build` and `build` are one skill.
-pub fn skill_key(name: &str) -> &str {
-    name.strip_prefix("haydn:")
-        .or_else(|| name.strip_prefix("haydn-"))
-        .or_else(|| name.strip_prefix("skill://"))
-        .unwrap_or(name)
-}
-
-/// Skills the reply explicitly says it used. Names in descriptions, proposals
-/// and instructions to the user are not claims about this session.
-fn claimed_skills(reply: &str) -> impl Iterator<Item = String> + '_ {
-    const CLAIMS: &[&str] = &[
-        "i used ",
-        "i loaded ",
-        "i followed ",
-        "i applied ",
-        "i chose to follow ",
-        "used ",
-        "loaded ",
-        "followed ",
-        "applied ",
-        "usé ",
-        "cargué ",
-        "seguí ",
-        "apliqué ",
-        "utilicé ",
-    ];
-    reply
-        .split(['.', '\n', ';', '!', '?'])
-        .filter_map(|sentence| {
-            let sentence = sentence.trim_start_matches(|c: char| {
-                c.is_whitespace() || matches!(c, '-' | '*' | '_' | '>')
-            });
-            let lower = sentence.to_lowercase();
-            CLAIMS
-                .iter()
-                .find(|claim| lower.starts_with(**claim))
-                .and_then(|claim| sentence.get(claim.len()..))
-        })
-        .flat_map(cited_skills)
-}
-
-/// Hold an explicit claim of using an unloaded shipped skill once per session.
-pub fn cited_without_loading(events: &[Event], reply: &str, shipped: Option<&[String]>) -> Verdict {
-    const SELF: Detector = Detector::CitedWithoutLoading;
-    let Some(shipped) = shipped else {
-        return Verdict::allow(SELF);
-    };
-    let loaded: BTreeSet<&str> = events
-        .iter()
-        .filter_map(|event| match &event.observation {
-            Observation::Skill { name } => Some(skill_key(name)),
-            _ => None,
-        })
-        .collect();
-    let told: BTreeSet<&str> = events
-        .iter()
-        .filter_map(|event| match &event.observation {
-            Observation::Decision { detector, scope } if *detector == SELF => Some(scope),
-            _ => None,
-        })
-        .flat_map(|scope| scope.split(','))
-        .collect();
-    let mut missing: Vec<(String, String)> = Vec::new();
-    for name in claimed_skills(reply) {
-        let key = skill_key(&name).to_owned();
-        if shipped.iter().any(|skill| skill_key(skill) == key)
-            && !loaded.contains(key.as_str())
-            && !told.contains(key.as_str())
-            && !missing.iter().any(|(seen, _)| *seen == key)
-        {
-            missing.push((key, format!("`{name}`")));
-        }
-    }
-    if missing.is_empty() {
-        return Verdict::allow(SELF);
-    }
-    missing.sort();
-    let scope = missing
-        .iter()
-        .map(|(key, _)| key.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
-    let names: Vec<&str> = missing.iter().map(|(_, name)| name.as_str()).collect();
-    Verdict {
-        detector: SELF,
-        scope,
-        decision: Decision::BlockOnce(format!(
-            "Your reply says it used {} but this session never loaded {}. Load each with the Skill tool and follow it, or remove the reference.",
-            names.join(", "),
-            if names.len() == 1 { "it" } else { "them" }
-        )),
-    }
-}
-
 /// Whether prose says its writer chose, assumed or picked something.
 pub fn says_it_chose(reply: &str) -> bool {
-    const VERBS: [&str; 14] = [
+    const VERBS: [&str; 9] = [
         "chose", "chosen", "assumed", "assuming", "picked", "decided", "opted", "went", "settled",
-        "elegí", "asumí", "decidí", "opté", "escogí",
     ];
     const SUBJECTS: [&str; 7] = ["i", "i'm", "i've", "we", "we've", "we're", "i'd"];
     let lowered = reply.to_lowercase();
@@ -852,12 +720,11 @@ pub fn says_it_chose(reply: &str) -> bool {
         if !VERBS.contains(&word.as_str()) {
             return false;
         }
-        // Spanish verbs carry their subject; English ones need a speaker
-        // just before them, so a quoted "the tool picked" does not match.
-        !word.is_ascii()
-            || words[at.saturating_sub(2)..at]
-                .iter()
-                .any(|before| SUBJECTS.contains(&before.replace('’', "'").as_str()))
+        // A speaker must stand just before the verb, so a quoted "the tool
+        // picked" does not match.
+        words[at.saturating_sub(2)..at]
+            .iter()
+            .any(|before| SUBJECTS.contains(&before.replace('’', "'").as_str()))
     })
 }
 
@@ -948,7 +815,7 @@ fn pending_of(
 /// Whether prose says that something was never recorded, or that there is
 /// no record of it.
 pub fn says_no_record(reply: &str) -> bool {
-    const PHRASES: [&str; 26] = [
+    const PHRASES: [&str; 15] = [
         "never recorded",
         "never been recorded",
         "never logged",
@@ -964,17 +831,6 @@ pub fn says_no_record(reply: &str) -> bool {
         "no records",
         "no recorded",
         "no trace of",
-        "no hay registro",
-        "no hay registros",
-        "no existe registro",
-        "no existen registros",
-        "sin registro",
-        "nunca se registró",
-        "nunca se registro",
-        "nunca fue registrado",
-        "no se registró",
-        "no quedó registrado",
-        "no está registrado",
     ];
     let lowered = reply.to_lowercase();
     let words: Vec<&str> = lowered
@@ -1402,7 +1258,6 @@ pub fn at_stop(
     situation: &Situation,
     events: &[Event],
     reply: Option<&str>,
-    shipped: Option<&[String]>,
     hold: Option<&Hold>,
 ) -> Vec<Verdict> {
     let reply = reply.unwrap_or_default();
@@ -1420,7 +1275,6 @@ pub fn at_stop(
         ),
         missing_evaluation(situation, events),
         stale_report(situation, events),
-        cited_without_loading(events, reply, shipped),
         unrecorded_choice(situation, events, reply),
         no_record(events, reply),
         crate::autonomy::unattended_stop(situation, events),
@@ -1490,12 +1344,6 @@ mod tests {
             paths: vec![path.to_owned()],
             attempts,
             agent: None,
-        })
-    }
-
-    fn skill(name: &str) -> Event {
-        event(Observation::Skill {
-            name: name.to_owned(),
         })
     }
 
@@ -1709,94 +1557,8 @@ mod tests {
     }
 
     #[test]
-    fn replies_name_skills_by_the_three_patterns_only_as_whole_words() {
-        let reply = "Used `haydn:build`, then haydn-review and (principle-simplicity). \
-            See crates/haydn-core/src, haydn_core, my-haydn-x and haydn: nothing. \
-            Again haydn:build and haydn-evaluator.";
-        assert_eq!(
-            cited_skills(reply),
-            [
-                "haydn:build",
-                "haydn-review",
-                "principle-simplicity",
-                "haydn-evaluator"
-            ]
-        );
-        assert_eq!(skill_key("haydn:build"), "build");
-        assert_eq!(skill_key("haydn-build"), "build");
-        assert_eq!(skill_key("principle-simplicity"), "principle-simplicity");
-        assert_eq!(skill_key("build"), "build");
-    }
-
-    #[test]
-    fn a_reply_citing_a_shipped_skill_never_loaded_blocks_once() {
-        let shipped: Vec<String> = ["build", "review", "principle-simplicity", "haydn"]
-            .map(str::to_owned)
-            .into();
-        let reply = "I followed haydn:build and principle-simplicity; haydn-core is a crate.";
-        let verdict = cited_without_loading(&[skill("haydn:review")], reply, Some(&shipped));
-        let Decision::BlockOnce(text) = &verdict.decision else {
-            panic!("{verdict:?}");
-        };
-        assert!(text.contains("`haydn:build`") && text.contains("`principle-simplicity`"));
-        assert!(!text.contains("haydn-core") && !text.contains("haydn:review"));
-        assert_eq!(
-            verdict,
-            cited_without_loading(&[skill("haydn:review")], reply, Some(&shipped))
-        );
-        // A load under another spelling counts, and so does a loaded set.
-        let loaded = [skill("build"), skill("principle-simplicity")];
-        assert!(cited_without_loading(&loaded, reply, Some(&shipped)).allows());
-        let told = [decided(Detector::CitedWithoutLoading, &verdict.scope)];
-        assert!(cited_without_loading(&told, reply, Some(&shipped)).allows());
-        // Without the plugin's skills nothing can be said.
-        assert!(cited_without_loading(&[], reply, None).allows());
-    }
-
-    #[test]
-    fn a_skill_is_held_once_for_the_session_whatever_the_tree_and_a_new_one_is_held_alone() {
-        let shipped: Vec<String> = ["build", "review"].map(str::to_owned).into();
-        let first = cited_without_loading(&[], "I used haydn:build.", Some(&shipped));
-        assert_eq!(
-            first.scope, "build",
-            "the scope names the skill, not a tree"
-        );
-        let told = [decided(Detector::CitedWithoutLoading, &first.scope)];
-        // The same skill passes in a later reply, described again or cited again.
-        for later in ["haydn:build again.", "haydn-build is described here."] {
-            assert!(
-                cited_without_loading(&told, later, Some(&shipped)).allows(),
-                "{later}"
-            );
-        }
-        // Another skill is its own first mention, and the held one is not named again.
-        let second = cited_without_loading(
-            &told,
-            "I followed haydn:build and haydn:review.",
-            Some(&shipped),
-        );
-        let Decision::BlockOnce(text) = &second.decision else {
-            panic!("{second:?}");
-        };
-        assert!(
-            text.contains("`haydn:review`") && !text.contains("`haydn:build`"),
-            "{text}"
-        );
-        assert_eq!(second.scope, "review");
-        // Two at once are told together and then both are done.
-        let both = cited_without_loading(&[], "I used haydn:review, haydn:build", Some(&shipped));
-        assert_eq!(both.scope, "build,review");
-        let told = [decided(Detector::CitedWithoutLoading, &both.scope)];
-        assert!(
-            cited_without_loading(&told, "I used haydn:review, haydn:build", Some(&shipped))
-                .allows()
-        );
-    }
-
-    #[test]
     fn a_decision_has_a_scope_that_holds_when_the_working_tree_cannot_be_read() {
-        let shipped: Vec<String> = ["build"].map(str::to_owned).into();
-        let reply = "I chose to follow haydn:build.";
+        let reply = "I chose to follow the plan.";
         // No tree, with or without a checkout: the bare repository of the session that found this.
         for (repo, tree) in [(Some("/bare"), None), (None, None)] {
             let situation = Situation {
@@ -1806,21 +1568,17 @@ mod tests {
             };
             let edited = [edit("a.rs", None)];
             let mut events = edited.to_vec();
-            let spoken = at_stop(&situation, &events, Some(reply), Some(&shipped), None);
+            let spoken = at_stop(&situation, &events, Some(reply), None);
             assert_eq!(
                 spoken.iter().map(|v| v.detector).collect::<Vec<_>>(),
-                [
-                    Detector::MissingEvaluation,
-                    Detector::CitedWithoutLoading,
-                    Detector::UnrecordedChoice
-                ]
+                [Detector::MissingEvaluation, Detector::UnrecordedChoice]
             );
             for verdict in &spoken {
                 assert!(!verdict.scope.is_empty(), "{verdict:?} has no scope");
                 events.push(decided(verdict.detector, &verdict.scope));
             }
             // Each spoke once: the same stop is let through.
-            let again = at_stop(&situation, &events, Some(reply), Some(&shipped), None);
+            let again = at_stop(&situation, &events, Some(reply), None);
             assert!(again.is_empty(), "{repo:?}: {again:?}");
         }
     }
@@ -2098,7 +1856,6 @@ mod tests {
             "We decided to keep the old flag.",
             "Assuming that, I went with a map.",
             "Since I picked sqlite, no migration is needed.",
-            "Elegí la opción más simple.",
             "I'm assuming the store exists.",
         ] {
             assert!(says_it_chose(yes), "{yes}");
@@ -2223,7 +1980,7 @@ mod tests {
     #[test]
     fn the_stop_and_edit_aggregates_keep_only_what_speaks() {
         let situation = bound(vec![criterion("c1", true, &[])], false, "tree-1");
-        let verdicts = at_stop(&situation, &[reported("tree-1")], Some("done"), None, None);
+        let verdicts = at_stop(&situation, &[reported("tree-1")], Some("done"), None);
         assert_eq!(
             verdicts.iter().map(|v| v.detector).collect::<Vec<_>>(),
             [Detector::MissingEvaluation]
@@ -2379,8 +2136,6 @@ mod tests {
             "Nothing was recorded about the outage.",
             "It wasn't recorded, as far as I can tell.",
             "It wasn’t recorded.",
-            "No hay registro de ese cambio.",
-            "Eso nunca se registró.",
         ] {
             assert!(says_no_record(said), "{said}");
         }
@@ -2440,7 +2195,7 @@ mod tests {
     #[test]
     fn the_stop_aggregate_includes_the_no_record_reminder() {
         let none = with(Binding::None, None);
-        let verdicts = at_stop(&none, &[], Some("There is no record of it."), None, None);
+        let verdicts = at_stop(&none, &[], Some("There is no record of it."), None);
         assert_eq!(
             verdicts.iter().map(|v| v.detector).collect::<Vec<_>>(),
             [Detector::NoRecord]

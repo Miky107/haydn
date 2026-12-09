@@ -150,6 +150,27 @@ class ComposeTests(PlaybookCase):
         self.assertEqual(self.run_cli("playbook", "show", "bugfix").stdout,
                          self.run_cli("playbook", "show", "bugfix").stdout)
 
+    def session_start(self):
+        payload = json.dumps({"session_id": "s-overlay", "cwd": str(self.fixture.repo),
+                              "hook_event_name": "SessionStart", "source": "startup"})
+        done = self.fixture.cli("hook", "session-start", "--store", self.fixture.store,
+                                payload=payload, env=self.env)
+        if not done.stdout.strip():
+            return ""
+        return json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+
+    def test_a_session_start_names_the_playbooks_the_project_changes(self):
+        self.commit({".agents/playbooks/team.md": TEAM})
+        self.put(self.project_dir(), "review.md", playbook("security, review-change", "x", after("Scope", "y")))
+        self.put(self.operator_dir(), "own.md", playbook("bugfix", "x", after("State the failure", "z")))
+        text = self.session_start()
+        self.assertIn("This project changes the playbooks bugfix, review-change, security.", text)
+        self.assertIn("playbook show STEM", text)
+
+    def test_a_session_start_says_nothing_of_playbooks_when_none_is_changed(self):
+        self.commit({})
+        self.assertNotIn("playbook", self.session_start())
+
     def test_a_stem_this_version_lacks_has_no_playbook(self):
         self.commit({})
         failed = self.run_cli("playbook", "show", "nonesuch", code=1)

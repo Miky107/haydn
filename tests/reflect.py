@@ -59,13 +59,10 @@ class Project:
         self.session = "session-" + uuid.uuid4().hex[:8]
         self.calls = 0
         self.plugin = self.folder / "plugin"
-        for skill in ("build", "review", "haydn", "prevent"):
-            (self.plugin / "skills" / skill).mkdir(parents=True)
-            (self.plugin / "skills" / skill / "SKILL.md").write_text("---\nname: x\n---\n")
+        (self.plugin / "skills").mkdir(parents=True)
         self.env = {
             "XDG_DATA_HOME": str(self.data),
             "XDG_STATE_HOME": str(self.folder / "xdg-state"),
-            "CLAUDE_PLUGIN_ROOT": str(self.plugin),
         }
         self.store = str(self.fixture.store)
         self.name = name
@@ -155,7 +152,7 @@ class Project:
 
     def stop(self, reply):
         return self.hook("stop", self.payload("Stop", stop_hook_active=False,
-                                              last_assistant_message=reply), ("--skills",))
+                                              last_assistant_message=reply))
 
     def delegate(self, **tool_input):
         return self.hook("pre-tool-use", self.payload("PreToolUse", tool_name="Agent",
@@ -210,7 +207,7 @@ class Project:
         self.edit("src/lib.rs")
         self.check(self.fixture.tree({"src/lib.rs": "fn c() {}\n"}))   # fails again
         self.delegate(subagent_type="general-purpose", description="Review the diff")
-        self.stop("I followed `haydn:prevent` here.")        # cited, never loaded
+        self.stop("Done.")                                   # held: the run has no report for this tree
         # Put the work back as it was: the decision and both changes are undone.
         self.fixture.tree({"src/lib.rs": "fn a() {}\n", "test.sh": "true\n"})
         self.log("the old way stands")
@@ -272,7 +269,7 @@ class CandidateTests(Home):
             self.assertNotIn("transcript", json.dumps(candidate["evidence"]))
             self.assertFalse(candidate.get("unverified"), candidate)
         detectors = {c["detector"] for c in found if c["kind"] == "detector_firing"}
-        self.assertTrue({"cited_without_loading", "generic_delegate"} <= detectors, detectors)
+        self.assertTrue({"generic_delegate"} <= detectors, detectors)
         failure = self.candidate("repeated_failure")
         self.assertEqual(failure["evidence"][0], "criterion:C1")
         self.assertEqual(sum(p.startswith("receipt:") for p in failure["evidence"]), 2)
@@ -290,7 +287,6 @@ class CandidateTests(Home):
             destination.setdefault(key, set()).add(candidate["destination"])
         self.assertEqual(destination, {
             "correction": {"prevent", "playbook"},
-            "cited_without_loading": {"trigger"},
             "generic_delegate": {"trigger"},
             "repeated_failure": {"prevent"},
             "missing_check": {"trigger"},

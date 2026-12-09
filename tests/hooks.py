@@ -389,11 +389,7 @@ class DetectorTests(unittest.TestCase):
         self.repo = str(self.fixture.repo.resolve())
         self.session = "session-" + uuid.uuid4().hex[:8]
         self.calls = 0
-        self.plugin = self.folder / "plugin"
-        for skill in ("build", "review", "haydn"):
-            (self.plugin / "skills" / skill).mkdir(parents=True)
-            (self.plugin / "skills" / skill / "SKILL.md").write_text("---\nname: x\n---\n")
-        self.env = {"CLAUDE_PLUGIN_ROOT": str(self.plugin)}
+        self.env = {}
 
     # A repository with one commit on `main`, a policy declaring `unit`, and
     # optionally a task branch with an open run.
@@ -445,7 +441,7 @@ class DetectorTests(unittest.TestCase):
 
     def stop(self, reply="Done.", **fields):
         return self.hook("stop", self.payload("Stop", stop_hook_active=False,
-                                              last_assistant_message=reply, **fields), ("--skills",))
+                                              last_assistant_message=reply, **fields))
 
     def delegate(self, **tool_input):
         return self.hook("pre-tool-use", self.payload("PreToolUse", tool_name="Agent", tool_input=tool_input))
@@ -534,7 +530,7 @@ class DetectorTests(unittest.TestCase):
         self.commit()
         self.edit("src/lib.rs")
         self.hook("stop", self.payload("SubagentStop", stop_hook_active=False, agent_id="a1",
-                                       last_assistant_message="Used haydn:build."), ("--skills",))
+                                       last_assistant_message="Used haydn:build."))
         self.assertEqual(self.rows("stop"), [])
 
     def test_a_report_records_the_tree_it_was_produced_for(self):
@@ -738,61 +734,6 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual(self.stop()[0], "proceed")
         (self.fixture.repo / "src" / "lib.rs").write_text("fn changed_again() {}\n")
         self.assertEqual(self.stop()[0], "hold")
-
-    def test_a_reply_citing_a_skill_never_loaded_holds_once_and_lists_it(self):
-        self.commit()
-        self.edit("src/lib.rs")
-        reply = "I followed `haydn:build` and haydn-review; see crates/haydn-core and haydn-nothing."
-        decision, reason = self.stop(reply)
-        self.assertEqual(decision, "hold", reason)
-        self.assertIn("`haydn:build`", reason)
-        self.assertIn("`haydn-review`", reason)
-        self.assertNotIn("haydn-core", reason)
-        self.assertNotIn("haydn-nothing", reason)
-        self.assertEqual(self.stop(reply)[0], "proceed")
-
-    def test_a_reply_can_discuss_a_skill_without_claiming_to_have_used_it(self):
-        self.commit()
-        self.edit("src/lib.rs")
-        self.assertEqual(self.stop("Haydn ships `haydn:build` and `haydn:review`.")[0], "proceed")
-
-    def test_a_loaded_skill_may_be_cited_under_either_spelling(self):
-        self.commit()
-        self.hook("post-tool-use", self.payload("PostToolUse", tool_name="Skill",
-                                                tool_input={"skill": "haydn:build"}))
-        self.hook("post-tool-use", self.payload("PostToolUse", tool_name="Skill",
-                                                tool_input={"skill": "review"}))
-        self.assertEqual(self.stop("I used haydn-build and haydn:review.")[0], "proceed")
-
-    def test_a_skill_named_again_is_not_held_again_whatever_the_tree(self):
-        self.commit()
-        self.edit("src/lib.rs")
-        reply = "I followed haydn:build."
-        self.assertEqual(self.stop(reply)[0], "hold")
-        (self.fixture.repo / "src" / "lib.rs").write_text("fn moved() {}\n")
-        self.assertEqual(self.stop(reply)[0], "proceed")
-        # Another skill is its own first mention, and the held one is not named again.
-        decision, reason = self.stop("I followed haydn:build and haydn:review.")
-        self.assertEqual(decision, "hold", reason)
-        self.assertIn("`haydn:review`", reason)
-        self.assertNotIn("`haydn:build`", reason)
-
-    def test_a_hold_is_once_when_the_working_tree_cannot_be_read(self):
-        bare = self.folder / "bare.git"
-        subprocess.run(["/usr/bin/git", "init", "-q", "--bare", bare], check=True)
-        # The session has done something the store knows of; the tree is what cannot be read.
-        self.hook("post-tool-use", self.payload("PostToolUse", tool_name="Skill", cwd=str(bare),
-                                                tool_input={"skill": "haydn:review"}))
-        reply = "I followed haydn:build."
-        self.assertEqual(self.stop(reply, cwd=str(bare))[0], "hold")
-        self.assertEqual(self.stop(reply, cwd=str(bare))[0], "proceed")
-
-    def test_without_the_skills_flag_nothing_is_said_about_skills(self):
-        self.commit()
-        self.edit("src/lib.rs")
-        decision, _ = self.hook("stop", self.payload("Stop", stop_hook_active=False,
-                                                     last_assistant_message="Used haydn:build."))
-        self.assertEqual(decision, "proceed")
 
     def test_a_delegation_without_a_haydn_role_under_a_run_names_the_role(self):
         self.open_run()

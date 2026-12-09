@@ -382,7 +382,7 @@ class DetectorTests(TextCase):
         self.assertEqual(self.edit_event("src/app.txt"), ("silent", None))
         # And a stop is never held for it.
         stop = self.hook("stop", self.payload("Stop", stop_hook_active=False,
-                                              last_assistant_message="Done."), "--skills")
+                                              last_assistant_message="Done."))
         self.assertNotEqual(stop[0], "hold", stop)
 
     def test_it_says_nothing_before_the_project_declared_agent_text(self):

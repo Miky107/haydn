@@ -4070,13 +4070,12 @@ mod egress_gate {
         event: &HookEvent,
     ) -> Option<HookVerdict> {
         let working_tree = |_: &Path| None;
-        let skills = || None;
         let observer = Observer {
             clock,
             session: Some("s1"),
             call: None,
             working_tree: &working_tree,
-            shipped_skills: &skills,
+            playbooks: &|_| Vec::new(),
             agent: None,
             model: None,
             runner: &Options,
@@ -4265,7 +4264,7 @@ mod stop_holds {
             session: Some(session),
             call: None,
             working_tree: &working_tree,
-            shipped_skills: &|| None,
+            playbooks: &|_| Vec::new(),
             agent,
             model: None,
             runner: &Options,
