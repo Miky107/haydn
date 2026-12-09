@@ -1,6 +1,6 @@
 ---
 name: review
-description: "Entry point for judging a change when no more specific Haydn skill matches."
+description: "Judging a change: sends a diff, security or performance review to its specific skill, and covers a review none of them fits."
 ---
 
 # Review

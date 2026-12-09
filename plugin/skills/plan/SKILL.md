@@ -1,6 +1,6 @@
 ---
 name: plan
-description: "Entry point for understanding code and deciding what to build when no more specific Haydn skill matches."
+description: "Understanding code and deciding what to build: sends an investigation, research, design, shaping or ticket request to its specific skill, and covers a question none of them fits."
 ---
 
 # Understand and plan

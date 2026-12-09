@@ -1,6 +1,6 @@
 ---
 name: build
-description: "Entry point for changing code when no more specific Haydn skill matches."
+description: "Changing code: sends a bug fix, feature, refactor or pull request to its specific skill, and covers a change none of them fits."
 ---
 
 # Build and fix

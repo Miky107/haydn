@@ -6,14 +6,13 @@
  ],
  "plan": [
   "understand this code and decide what to build",
-  "plan the work when no more specific skill matches"
+  "a planning question that no specific skill fits"
  ],
  "build": [
-  "changing code when nothing more specific matches the request",
-  "the entry point for changing code"
+  "a code change that no specific skill fits"
  ],
  "review": [
-  "judge this change when nothing more specific matches the request"
+  "judging a change that no specific review fits"
  ],
  "bugfix": [
   "fix the crash when the list is empty",

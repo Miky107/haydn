@@ -250,7 +250,6 @@ class WarningTests(unittest.TestCase):
             descriptions[name] = fields["description"]
         routers = {"haydn", "plan", "build", "review"}
         self.assertEqual(validator.description_overlaps(descriptions, routers=routers), [])
-        self.assertTrue(validator.description_overlaps(descriptions), "the routers read alike by design")
 
 
 if __name__ == "__main__":

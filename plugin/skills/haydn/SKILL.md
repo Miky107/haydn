@@ -1,6 +1,6 @@
 ---
 name: haydn
-description: "Entry point for operating the haydn CLI (runs, checks, receipts, delivery) when no more specific Haydn skill matches."
+description: "Operating Haydn runs, checks, receipts and delivery: continues an open run, verifies and records a receipt, delivers a change, and sends a request to its specific skill when one fits."
 ---
 
 # Operate Haydn
