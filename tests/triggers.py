@@ -92,6 +92,13 @@ class OmpStreamTests(unittest.TestCase):
         lines = [omp_message(call("read", path="skill://f4ult")), omp_message(call("bash", command="ls"), model="m2")]
         self.assertEqual(triggers.omp_models(lines), {"ollama-cloud/deepseek-v4.1-flash", "ollama-cloud/m2"})
 
+    def test_a_session_without_an_answer_or_with_an_error_is_failed(self):
+        self.assertTrue(triggers.omp_failed(['{"type":"session"}']))
+        self.assertFalse(triggers.omp_failed([omp_message(call("bash", command="ls"))]))
+        error = json.loads(omp_message({"type": "text", "text": ""}))
+        error["message"]["stopReason"] = "error"
+        self.assertTrue(triggers.omp_failed([json.dumps(error)]))
+
     def test_a_router_family_reads_skill_links_in_an_omp_package(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)

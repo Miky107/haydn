@@ -131,6 +131,24 @@ def omp_models(lines):
     return models
 
 
+def omp_failed(lines):
+    """Whether an omp session produced no answer to count: no assistant
+    message ended, or one ended with an error (a provider refusal or limit)."""
+    ended = False
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        message = event.get("message") if isinstance(event, dict) else None
+        if (isinstance(event, dict) and event.get("type") == "message_end" and isinstance(message, dict)
+                and message.get("role") == "assistant"):
+            ended = True
+            if message.get("stopReason") == "error" or message.get("errorMessage"):
+                return True
+    return not ended
+
+
 def skill_name(called):
     """`haydn:NAME` or `NAME` as the plugin's own skill NAME; None for a skill
     of another plugin."""
@@ -237,6 +255,8 @@ def run_once(query, args, repo, overlay=None):
         process.wait()
     if omp:
         args.models.update(omp_models(lines))
+        args.sessions[0] += 1
+        args.sessions[1] += omp_failed(lines)
     return read(lines, args.max_tools)[0]
 
 
@@ -283,6 +303,7 @@ def main():
     args = parser.parse_args()
     args.package = (args.package or PACKAGES[args.host]).resolve()
     args.models = set()
+    args.sessions = [0, 0]  # omp sessions run, and those that failed to answer
     if not (args.package / "skills").is_dir():
         sys.exit(f"package the plugin first: python3 scripts/package.py {args.host}")
     cases = json.loads(CASES.read_text(encoding="utf-8"))
@@ -306,7 +327,8 @@ def main():
     report = summarize(results)
     if args.json:
         run = {"host": args.host, "package": str(args.package), "runs": args.runs,
-               "real_env": args.real_env, "models": sorted(args.models)}
+               "real_env": args.real_env, "models": sorted(args.models),
+               "sessions": args.sessions[0], "failed_sessions": args.sessions[1]}
         args.json.write_text(json.dumps({"_run": run, **report}, indent=2, ensure_ascii=False) + "\n")
     failed = [skill for skill, entry in report.items() if not entry["pass"]]
     for skill, entry in sorted(report.items()):
@@ -318,6 +340,7 @@ def main():
                   + (f" (loaded: {instead})" if instead else ""))
     if args.models:
         print("models: " + ", ".join(sorted(args.models)))
+        print(f"sessions: {args.sessions[0]}, failed to answer: {args.sessions[1]}")
     print(f"triggers: {len(report) - len(failed)}/{len(report)} skills pass")
     sys.exit(1 if failed else 0)
 
