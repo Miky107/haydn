@@ -1,47 +1,19 @@
 {
  "haydn": [
-  "continúa",
-  "retoma el trabajo",
-  "verify this candidate and record the receipt",
-  "deliver this change",
-  "record a receipt for this check"
+  "operate the haydn CLI for this run",
+  "record a receipt for this check",
+  "deliver this change"
  ],
  "plan": [
-  "planifica la migración antes de programar",
-  "compara opciones para el caché",
-  "crea una historia para esto",
-  "define una idea para el onboarding",
-  "planifica: la petición admite dos lecturas, cuál asumo",
-  "diseña el tipo: qué estados inválidos debe excluir",
-  "diseña esto: un patrón strategy, o el caso directo",
-  "planifica antes de programar: primero el repositorio o las fuentes primarias"
+  "understand this code and decide what to build",
+  "plan the work when no more specific skill matches"
  ],
  "build": [
-  "arregla el bug del login",
-  "agrega soporte para usuarios",
-  "cambia el código de exportación",
-  "responde los comentarios del PR",
-  "corrige el cálculo del total",
-  "cambia el código: voy a agregar un módulo y una dependencia nuevos, ya existe algo",
-  "cambia el código: esta regla ya vive en otro lado, la agrego aquí también",
-  "cambia el código que mezcla decisiones con escrituras a la base de datos",
-  "cambia el código y nombra la función extraída desde su llamador",
-  "cambia el código, reformateo todo el archivo de paso",
-  "cambia el código que otros equipos usan fuera del repositorio",
-  "cambia el código: reemplaza la ruta vieja, mueve los llamadores y bórrala",
-  "agrega el cambio: compila, así que funciona",
-  "cambia el código: este test nuevo nunca falló, puedo confiar en él",
-  "corrige el código: sube el timeout y salta el test inestable para que pase el CI",
-  "corrige el código: mi segundo intento falló con la misma premisa",
-  "cambia el código: este error se repite, agrega una regla de lint"
+  "changing code when nothing more specific matches the request",
+  "the entry point for changing code"
  ],
  "review": [
-  "revisa esta rama",
-  "audita los cambios de autorización",
-  "revisa el rendimiento de este cambio",
-  "revisa la seguridad de este cambio",
-  "revisa el rendimiento: cita la medición del benchmark y qué la limita",
-  "revisa el cambio: cómo reporto lo que queda sin verificar"
+  "judge this change when nothing more specific matches the request"
  ],
  "bugfix": [
   "fix the crash when the list is empty",
@@ -52,33 +24,35 @@
   "implement the export button",
   "add a --json option to the command",
   "add a feature flag for dark mode",
-  "implementa la exportación"
+  "implement the export"
  ],
  "refactor": [
   "refactor the billing module",
   "clean up and simplify this function",
   "rename and extract this helper",
-  "refactoriza este módulo"
+  "refactor this module"
  ],
  "investigate": [
   "investigate the whole billing flow end to end",
-  "investigate how this subsystem behaves",
-  "investiga cómo funciona la facturación"
+  "investigate how this subsystem behaves"
  ],
  "research": [
   "which library should we use for retries",
   "the docs and the mock disagree, which source is right",
-  "which date parsing library should we pick"
+  "which date parsing library should we pick",
+  "which approach or technique should we choose"
  ],
  "shape": [
   "help me define this vague idea for onboarding",
   "turn this vague idea into a spec",
-  "the requirements are unclear"
+  "the requirements are unclear",
+  "define an idea for the onboarding"
  ],
  "ticket": [
   "write technical tickets for this feature",
   "split this spec into tickets",
-  "estimate the scope of this change"
+  "estimate the scope of this change",
+  "write a user story for this"
  ],
  "review-change": [
   "review my pull request",
@@ -88,7 +62,8 @@
  "security": [
   "check this change for auth problems",
   "does this change leak secrets",
-  "review how this handles untrusted input"
+  "review how this handles untrusted input",
+  "review authentication and authorization handling"
  ],
  "performance": [
   "did this change make it faster",

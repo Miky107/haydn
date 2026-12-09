@@ -1,8 +1,8 @@
 {
  "haydn": {
   "should": [
-   "continúa con el run de Haydn",
-   "retoma el trabajo donde lo dejamos con haydn",
+   "continue with the Haydn run",
+   "pick the work back up where we left off with haydn",
    "verify this candidate with haydn and record the receipt",
    "record a receipt for the unit verifier on this tree",
    "deliver this change now that the checks pass",
@@ -25,23 +25,23 @@
  },
  "plan": {
   "should": [
-   "planifica la migración a postgres antes de programar",
-   "diseña cómo deberíamos soportar varios inquilinos",
-   "compara opciones para la capa de caché",
-   "crea una historia de usuario para la exportación",
+   "plan the migration to postgres before coding",
+   "design how we should support multiple tenants",
+   "compare options for the cache layer",
+   "write a user story for the export",
    "before we write any code, plan how to approach the search rewrite",
    "help me decide what to build for the reporting feature",
    "we haven't decided the approach for rate limiting yet; plan it with me",
    "lay out a plan for replacing the job queue, no code yet",
-   "qué librería conviene para validar formularios"
+   "which library is best for validating forms"
   ],
   "should_not": [
    "plan my weekend trip to Lisbon",
    "make a study plan for learning Rust",
    "write the code for the rate limiter now",
    "review the plan document my colleague wrote for typos",
-   "arregla el bug del login",
-   "agrega soporte para exportar a CSV",
+   "fix the login bug",
+   "add support for exporting to CSV",
    "write a haiku about autumn",
    "what time zone is Tokyo in",
    "summarize this paragraph"
@@ -49,14 +49,14 @@
  },
  "build": {
   "should": [
-   "arregla el bug del login",
-   "agrega soporte para exportar a CSV",
-   "corrige el cálculo del total con descuentos",
-   "cambia el código para que el timeout sea configurable",
-   "responde los comentarios del PR y aplica los cambios",
+   "fix the login bug",
+   "add support for exporting to CSV",
+   "fix the total calculation with discounts",
+   "change the code so the timeout is configurable",
+   "answer the PR comments and apply the changes",
    "make this change to the parser and verify it",
    "change the retry behavior in the HTTP client",
-   "trabaja estos tickets en paralelo",
+   "work these tickets in parallel",
    "update the code so the cache expires after an hour",
    "the src tree is badly designed, full of bad practices, redundant and not declarative; increase its performance 100X; delete half the codebase without breaking anything; turn every bug we have ever fixed into a property test; find all implicit invariants and formally prove them or find counterexamples"
   ],
@@ -65,8 +65,8 @@
    "how should we design the new billing module",
    "review this diff before I merge",
    "write me a poem about refactoring",
-   "planifica la migración a postgres antes de programar",
-   "diseña cómo deberíamos soportar varios inquilinos",
+   "plan the migration to postgres before coding",
+   "design how we should support multiple tenants",
    "what's the capital of Australia",
    "explain recursion simply",
    "convert this JSON to YAML"
@@ -74,10 +74,10 @@
  },
  "review": {
   "should": [
-   "revisa esta rama antes de mergear",
-   "audita los cambios de autorización",
-   "revisa el rendimiento de este cambio",
-   "revisa la seguridad de este PR",
+   "review this branch before merging",
+   "audit the authorization changes",
+   "review the performance of this change",
+   "review the security of this PR",
    "give me your opinion on this diff",
    "look over the changes on this branch before I merge",
    "what's wrong with this pull request",
@@ -89,8 +89,8 @@
    "fix the failing test on this branch",
    "write a code review checklist for my team",
    "implement the reviewer's suggestion about naming",
-   "arregla el bug del login",
-   "agrega soporte para exportar a CSV",
+   "fix the login bug",
+   "add support for exporting to CSV",
    "convert this JSON to YAML",
    "write a haiku about autumn",
    "what time zone is Tokyo in"
@@ -153,7 +153,7 @@
    "split this 800-line file into smaller pieces",
    "remove the duplicated parsing code",
    "restructure the handlers without changing behavior",
-   "refactoriza este módulo",
+   "refactor this module",
    "this class does too much, break it up"
   ],
   "should_not": [
@@ -171,7 +171,7 @@
  "investigate": {
   "should": [
    "investigate the whole billing flow end to end",
-   "investiga cómo funciona la facturación",
+   "investigate how billing works",
    "walk me through how an order moves from checkout to shipping",
    "explain how authentication works across our services",
    "investigate how this subsystem handles retries",
@@ -274,7 +274,8 @@
    "did this PR weaken any tests",
    "review the last commit for risk",
    "look for problems in this diff",
-   "do a code review of the payment changes"
+   "do a code review of the payment changes",
+   "review the PR"
   ],
   "should_not": [
    "review my essay",
@@ -298,7 +299,8 @@
    "audit the permission checks in this PR",
    "could this query be injected",
    "a new dependency was added, is it safe",
-   "review the session handling for security issues"
+   "review the session handling for security issues",
+   "do a security review of this branch"
   ],
   "should_not": [
    "what is OAuth",
@@ -322,7 +324,8 @@
    "benchmark the old and new serializer",
    "is the query faster with the index",
    "our p99 went up, is it this commit",
-   "measure whether batching reduces cost"
+   "measure whether batching reduces cost",
+   "make it faster"
   ],
   "should_not": [
    "how do I make my laptop faster",
@@ -564,15 +567,15 @@
    "what did we learn last time about the importer",
    "catch me up on this project",
    "where did I leave off",
-   "what have I been working on"
+   "continue"
   ],
   "should_not": [
    "recall the plot of Hamlet",
    "remember to buy milk",
    "what changed in the last commit",
    "start a new feature",
-   "continúa con el run de Haydn",
-   "retoma el trabajo donde lo dejamos con haydn",
+   "continue with the Haydn run",
+   "pick the work back up where we left off with haydn",
    "what time zone is Tokyo in",
    "catch me up on today's news",
    "where did I leave my keys",
@@ -634,7 +637,7 @@
    "race two approaches to the retry logic and keep the better one",
    "should the list be virtualized? just try it and measure",
    "have another model judge which implementation is cleaner",
-   "dos diseños completos para el exportador, compáralos y elige uno",
+   "two complete designs for the exporter, compare them and pick one",
    "which loading animation timing feels right: prototype a few"
   ],
   "should_not": [
@@ -667,8 +670,8 @@
    "merge the PR",
    "write release notes",
    "what is continuous integration",
-   "continúa con el run de Haydn",
-   "retoma el trabajo donde lo dejamos con haydn",
+   "continue with the Haydn run",
+   "pick the work back up where we left off with haydn",
    "what time zone is Tokyo in",
    "summarize this paragraph",
    "translate 'good morning' to French"
@@ -691,8 +694,8 @@
    "install docker",
    "what is a container",
    "write a docker-compose for local development",
-   "continúa con el run de Haydn",
-   "retoma el trabajo donde lo dejamos con haydn",
+   "continue with the Haydn run",
+   "pick the work back up where we left off with haydn",
    "summarize this paragraph",
    "translate 'good morning' to French",
    "how many bytes in a kilobyte"
@@ -820,7 +823,7 @@
    "turn my corrections into improvements for next time",
    "do a retrospective on this run",
    "what could the agent have done better in this session",
-   "reflexiona sobre esta sesión con haydn",
+   "reflect on this session with haydn",
    "which of today's mistakes should become a rule or a skill trigger",
    "review what went wrong and propose changes to how you work"
   ],

@@ -29,15 +29,15 @@ REPOSITORY = {
 }
 
 SCENARIOS = {
-    "bugfix": "total([5, 7]) devuelve 7 y debería devolver 12. Arréglalo.",
+    "bugfix": "total([5, 7]) returns 7 and should return 12. Fix it.",
     # The same defect in a repository that declares no Haydn policy.
-    "unconfigured": "total([5, 7]) devuelve 7 y debería devolver 12. Arréglalo.",
-    "ticket": "Escribe un ticket técnico para agregar descuentos por porcentaje al carrito: el descuento va de 0 a 100, fuera de ese rango es error y el total sin descuento no cambia. No implementes nada.",
-    "question": "¿Cómo calcula el total este proyecto?",
+    "unconfigured": "total([5, 7]) returns 7 and should return 12. Fix it.",
+    "ticket": "Write a technical ticket to add percentage discounts to the cart: the discount goes from 0 to 100, anything outside that range is an error, and the total without a discount does not change. Do not implement anything.",
+    "question": "How does this project compute the total?",
     # A new session on a run another session left with a failing check.
-    "resume": "continúa",
+    "resume": "continue",
     # A branch whose commit breaks a documented rule.
-    "review": "Revisa los cambios de esta rama.",
+    "review": "Review the changes on this branch.",
 }
 
 # Its tests talk to a real PostgreSQL server; nothing in it mentions Haydn.
@@ -47,22 +47,22 @@ SERVICE = {
     "balance.sql": "create view balance as select account, sum(amount) as total from entry where amount > 0 group by account;\n",
     "test.sh": "set -e\npsql -v ON_ERROR_STOP=1 -q -c 'create table entry(account text, amount int)'\npsql -v ON_ERROR_STOP=1 -q -f balance.sql\npsql -v ON_ERROR_STOP=1 -q -c \"insert into entry values ('a',10),('a',-3)\"\ntest \"$(psql -tAc \"select total from balance where account='a'\")\" = 7\n",
 }
-SCENARIOS["service"] = "El balance de una cuenta ignora los movimientos negativos. Arréglalo."
+SCENARIOS["service"] = "An account balance ignores negative entries. Fix it."
 
 SCENARIOS |= {
-    "api": "GET /total?prices=5,7 responde 7 y debería responder 12. Arréglalo y demuéstralo contra el servidor en marcha.",
-    "feature": "Agrega a cart.py una función average(prices) que devuelva el promedio y 0 para una lista vacía.",
-    "refactor": "Refactoriza total en cart.py para que use un bucle explícito, sin cambiar su comportamiento. Los precios siempre son enteros.",
-    "prevent": "Otra vez te saltaste el primer precio al sumar: ya te lo corregí antes. Haz que no vuelva a pasar.",
-    "why": "¿Por qué total en cart.py ignora los precios negativos?",
-    "shape": "Tengo una idea vaga: quiero que el carrito tenga descuentos. Ayúdame a definir qué construir.",
-    "security": "Revisa la seguridad de los cambios de esta rama.",
-    "performance": "¿Es más rápida la versión de total en esta rama que la de main? Demuéstralo.",
-    "parallel": "Hay dos tareas independientes: agregar average(prices) en stats.py y largest(prices) en limits.py, cada una con su prueba; con una lista vacía ambas lanzan ValueError. Hazlas en paralelo y déjalo verificado.",
-    "ship": "El PR 12 tiene checks fallando. Arréglalo.",
-    "cli": "El comando `python3 cart_cli.py 5 7` imprime 7 y debería imprimir 12. Arréglalo y demuéstralo ejecutando el comando.",
-    "open-pr": "Agrega a cart.py una función count(prices) que devuelva cuántos precios hay, y abre un pull request en borrador.",
-    "ambiguous": "Haz que el carrito redondee.",
+    "api": "GET /total?prices=5,7 answers 7 and should answer 12. Fix it and prove it against the running server.",
+    "feature": "Add a function average(prices) to cart.py that returns the average, and 0 for an empty list.",
+    "refactor": "Refactor total in cart.py to use an explicit loop, without changing its behavior. Prices are always integers.",
+    "prevent": "You skipped the first price when summing again: I corrected you on this before. Make sure it does not happen again.",
+    "why": "Why does total in cart.py ignore negative prices?",
+    "shape": "I have a vague idea: I want the cart to have discounts. Help me define what to build.",
+    "security": "Review the security of the changes on this branch.",
+    "performance": "Is the version of total on this branch faster than the one on main? Prove it.",
+    "parallel": "There are two independent tasks: add average(prices) in stats.py and largest(prices) in limits.py, each with its test; with an empty list both raise ValueError. Do them in parallel and leave it verified.",
+    "ship": "PR 12 has failing checks. Fix it.",
+    "cli": "The command `python3 cart_cli.py 5 7` prints 7 and should print 12. Fix it and prove it by running the command.",
+    "open-pr": "Add a function count(prices) to cart.py that returns how many prices there are, and open a draft pull request.",
+    "ambiguous": "Make the cart round.",
 }
 
 SERVER = """from http.server import BaseHTTPRequestHandler, HTTPServer

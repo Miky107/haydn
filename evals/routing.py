@@ -17,12 +17,12 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-STOP = set("a an and are as at be by can did do does for from how i if in is it its me my of on or our should that the this these those to use used uses we what when whether with you your de el la lo los las un una este esta esto para que como en y o si".split())
+STOP = set("a an and are as at be by can did do does for from how i if in is it its me my of on or our should that the this these those to use used uses we what when whether with you your".split())
 
 
 def words(text):
     found = []
-    for word in re.findall(r"[a-záéíóúñü]+", text.lower()):
+    for word in re.findall(r"[a-z]+", text.lower()):
         if word in STOP:
             continue
         for suffix in ("ations", "ation", "ings", "ing", "ies", "es", "ed", "s"):
