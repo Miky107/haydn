@@ -56,6 +56,52 @@ class StreamTests(unittest.TestCase):
         self.assertFalse(triggers.triggered([], "impact"))
 
 
+def omp_message(*blocks, role="assistant", model="deepseek-v4.1-flash"):
+    return json.dumps({"type": "message_end", "message": {
+        "role": role, "content": list(blocks), "provider": "ollama-cloud", "model": model}})
+
+
+def call(name, **arguments):
+    return {"type": "toolCall", "id": "t", "name": name, "arguments": arguments}
+
+
+class OmpStreamTests(unittest.TestCase):
+    def test_a_read_of_a_skill_before_the_limit_is_a_load(self):
+        lines = [
+            '{"type":"session","version":3}',
+            "not json",
+            omp_message(call("read", path="skill://build"), call("bash", command="ls")),
+            json.dumps({"type": "tool_execution_start", "toolName": "read", "args": {"path": "skill://why"}}),
+            omp_message(call("read", path="skill://bugfix/references/x.md"), call("read", path="app.py")),
+            omp_message(call("read", path="/p/haydn/skills/how/SKILL.md")),
+        ]
+        self.assertEqual(triggers.omp_skills_called(lines, 3), (["build", "bugfix"], True))
+        self.assertEqual(triggers.omp_skills_called(lines, 10), (["build", "bugfix", "how"], False))
+        self.assertEqual(triggers.omp_skills_called(lines, 1), (["build"], True))
+
+    def test_other_events_and_malformed_calls_do_not_count(self):
+        lines = [json.dumps([1]), omp_message({"type": "text", "text": "hi"}),
+                 omp_message(call("read", path=7), call("bash", path="skill://build"), "x",
+                              {"type": "toolCall", "name": "read", "arguments": None}),
+                 omp_message(call("read", path="skill://build"), role="user")]
+        self.assertEqual(triggers.omp_skills_called(lines, 9), ([], False))
+
+    def test_an_omp_load_is_this_plugins_skill_and_the_models_are_named(self):
+        self.assertTrue(triggers.triggered(["impact"], "impact"))
+        self.assertFalse(triggers.triggered(["f4ult"], "impact"))
+        lines = [omp_message(call("read", path="skill://f4ult")), omp_message(call("bash", command="ls"), model="m2")]
+        self.assertEqual(triggers.omp_models(lines), {"ollama-cloud/deepseek-v4.1-flash", "ollama-cloud/m2"})
+
+    def test_a_router_family_reads_skill_links_in_an_omp_package(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        for name in ("build", "bugfix", "how"):
+            (root / "skills" / name).mkdir(parents=True)
+            (root / "skills" / name / "SKILL.md").write_text("x")
+        (root / "skills/build/SKILL.md").write_text("| fails | `skill://bugfix` |, `skill://ghost`")
+        self.assertEqual(triggers.family("build", root), {"build", "bugfix"})
+
+
 class SummaryTests(unittest.TestCase):
     def test_rates_thresholds_and_misses(self):
         report = triggers.summarize([
@@ -148,6 +194,37 @@ class CommandTests(unittest.TestCase):
         argv = triggers.command("fix it", Args)
         self.assertNotIn("--setting-sources", argv)
         self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
+
+
+class OmpCommandTests(unittest.TestCase):
+    def test_the_package_is_loaded_and_the_overlay_hides_the_installed_copies(self):
+        class Args:
+            package, model, real_env, max_time = Path("/pkg"), None, True, 90
+        argv = triggers.omp_command("fix it", Args, Path("/o.yml"))
+        self.assertEqual(argv[:5], ["omp", "-p", "--mode", "json", "--no-session"])
+        self.assertEqual(argv[argv.index("-e") + 1], "/pkg")
+        self.assertEqual(argv[argv.index("--config") + 1], "/o.yml")
+        self.assertEqual(argv[-1], "fix it")
+        self.assertNotIn("--no-skills", argv)
+        package = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, package)
+        (package / "skills/build").mkdir(parents=True)
+        Args.real_env, Args.model, Args.package = False, "m", package
+        argv = triggers.omp_command("fix it", Args, Path("/o.yml"))
+        self.assertIn("--no-skills", argv)
+        self.assertNotIn("-e", argv)
+        self.assertEqual(argv[argv.index("--skill") + 1], str(package / "skills/build"))
+        self.assertEqual(argv[argv.index("--model") + 1], "m")
+
+    def test_the_scratch_overlay_never_touches_the_users_configuration(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory)
+        repo = directory / "app"
+        repo.mkdir()
+        overlay = triggers.omp_overlay(directory, repo)
+        self.assertEqual(json.loads((repo / ".omp/plugin-overrides.json").read_text()), {"disabled": ["haydn-omp"]})
+        self.assertIn('"haydn-*"', overlay.read_text())
+        self.assertEqual(overlay.parent, directory)
 
 
 class CaseTests(unittest.TestCase):
