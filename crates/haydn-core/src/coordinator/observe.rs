@@ -579,14 +579,13 @@ pub(super) fn observe(
         }
         Observed::Delegate {
             subagent_type,
-            description,
             model,
             prompt,
+            ..
         } => vec![detect::generic_delegate(
             &situation,
             &events,
             subagent_type.as_deref(),
-            description,
             &detect::Launch {
                 model: model.as_deref(),
                 prompt: prompt.as_deref().unwrap_or_default(),
@@ -597,15 +596,9 @@ pub(super) fn observe(
         Observed::Stopped { .. } if place.run.as_ref().is_some_and(|run| !run.hooks.stop) => {
             Vec::new()
         }
-        Observed::Stopped { reply, hold, .. } => {
-            detect::at_stop(&situation, &events, reply.as_deref(), hold.as_deref())
-        }
+        Observed::Stopped { hold, .. } => detect::at_stop(&situation, &events, hold.as_deref()),
         Observed::Skill(_) | Observed::Read(_) => Vec::new(),
     };
-    // What a stop could not say is said at the next hook that reaches the model.
-    if !matches!(observed, Observed::Stopped { .. }) {
-        verdicts.extend(detect::pending_reminders(&events));
-    }
     verdicts.retain(|verdict| !verdict.allows() || verdict.scope.starts_with("delivered:"));
     // Long work is framed once in the chat, where the agent reads it and
     // keeps working; a stop could not say it, so it is not told there.
@@ -1304,63 +1297,6 @@ pub(super) fn fresh_advice(
     }
     tx.commit()?;
     Ok(fresh)
-}
-
-/// What a starting session still owes: reminders a stop left behind, each
-/// delivered once.
-pub(super) fn start_reminders(
-    store: &dyn RunStore,
-    repositories: &dyn RepositoryProvider,
-    clock: &dyn Clock,
-    cwd: &Path,
-    session: Option<&str>,
-) -> Result<Vec<String>> {
-    let Some(session) = session else {
-        return Ok(Vec::new());
-    };
-    let repo = repositories
-        .open(cwd)
-        .ok()
-        .map(|repository| repository.root().to_string_lossy().into_owned());
-    let pending = |records: &dyn Records| -> Result<Vec<Verdict>> {
-        Ok(detect::pending_reminders(&session_events(
-            records,
-            session,
-            None,
-            repo.as_deref(),
-        )?))
-    };
-    if pending(store.read()?.as_ref())?.is_empty() {
-        return Ok(Vec::new());
-    }
-    let tx = store.begin()?;
-    let filing = Filing {
-        tx: tx.as_ref(),
-        session,
-        run: None,
-        repo: repo.as_deref(),
-        tree: None,
-        at_ms: clock.now_ms(),
-    };
-    let mut said = Vec::new();
-    for verdict in pending(tx.as_ref())? {
-        filing.file(
-            format!(
-                "decision:{}:{}",
-                detector_name(verdict.detector),
-                verdict.scope
-            ),
-            Observation::Decision {
-                detector: verdict.detector,
-                scope: verdict.scope.clone(),
-            },
-        )?;
-        if let Decision::Inject(text) = verdict.decision {
-            said.push(text);
-        }
-    }
-    tx.commit()?;
-    Ok(said)
 }
 
 /// Record the model a session runs, which tells model families apart for

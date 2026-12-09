@@ -735,12 +735,14 @@ class DetectorTests(unittest.TestCase):
         (self.fixture.repo / "src" / "lib.rs").write_text("fn changed_again() {}\n")
         self.assertEqual(self.stop()[0], "hold")
 
-    def test_a_delegation_without_a_haydn_role_under_a_run_names_the_role(self):
+    def test_a_delegation_without_a_haydn_role_under_a_run_names_the_roles_once(self):
         self.open_run()
         decision, text = self.delegate(subagent_type="general-purpose", description="Review the diff")
         self.assertEqual(decision, "advise")
         self.assertIn("`haydn-reviewer`", text)
-        self.assertEqual(self.delegate(description="Fix the parser")[1].count("`haydn-implementer`"), 1)
+        self.assertIn("`haydn-implementer`", text)
+        # The advice is given once per run, whatever the description says.
+        self.assertEqual(self.delegate(description="Fix the parser", model="opus")[0], "silent")
         self.assertEqual(self.delegate(subagent_type="haydn-reviewer", model="opus", description="Review")[0], "silent")
         self.assertEqual(self.delegate(subagent_type="Explore", description="Find")[0], "silent")
         for role in ("haydn-reviewer", "haydn-implementer", "haydn-investigator",
@@ -751,16 +753,7 @@ class DetectorTests(unittest.TestCase):
         self.commit()
         self.assertEqual(self.delegate(description="Review the diff")[0], "silent")
 
-    def test_an_unrecorded_choice_reminds_at_the_next_hook_and_never_holds(self):
-        self.commit()
-        self.edit("src/lib.rs")
-        self.assertEqual(self.stop("I chose the smaller option.")[0], "proceed")
-        decision, text = self.edit("src/lib.rs")
-        self.assertEqual(decision, "advise")
-        self.assertIn("haydn log", text)
-        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
-
-    def test_a_logged_decision_answers_the_choice_and_the_report_lists_it(self):
+    def test_a_logged_decision_is_listed_in_the_report(self):
         self.open_run()
         self.edit("src/lib.rs")
         added = json.loads(self.fixture.cli(
@@ -768,8 +761,6 @@ class DetectorTests(unittest.TestCase):
             "--instead", "remove it", "--store", self.fixture.store).stdout)
         self.assertEqual((added["kind"], added["filed_under"], added["run_id"]),
                          ("decision", "run", self.run))
-        self.assertEqual(self.stop("I chose to keep the old flag.")[0], "proceed")
-        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
         report = self.fixture.cli("report", "--store", self.fixture.store).stdout
         self.assertIn("## Decided without asking", report)
         self.assertIn("- keep the old flag — because callers still use it. Instead of: remove it.", report)
@@ -781,18 +772,14 @@ class DetectorTests(unittest.TestCase):
             "--store", self.fixture.store).stdout)
         self.assertEqual((added["filed_under"], added["run_id"]), ("checkout", None))
         self.edit("src/lib.rs")
-        self.assertEqual(self.stop("I assumed UTC.")[0], "proceed")
-        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
 
-    def test_a_note_does_not_answer_a_choice_and_a_report_lists_every_kind(self):
+    def test_a_report_lists_every_kind_of_journal_entry(self):
         self.open_run()
         self.edit("src/lib.rs")
         self.fixture.cli("log", "a note entry", "--kind", "note", "--store", self.fixture.store)
         self.fixture.cli("log", "a finding entry", "--kind", "finding", "--source", "src/lib.rs:1",
                          "--store", self.fixture.store)
         self.fixture.cli("log", "default note", "--store", self.fixture.store)
-        self.assertEqual(self.stop("I picked sqlite.")[0], "proceed")
-        self.assertEqual(self.edit("src/lib.rs")[0], "advise")
         report = self.fixture.cli("report", "--store", self.fixture.store).stdout
         self.assertIn("## Journal", report)
         self.assertIn("- note: a note entry", report)
@@ -944,17 +931,6 @@ class DetectorTests(unittest.TestCase):
         self.trail()
         self.assertEqual(self.rows("report"), [])
         self.assertEqual(self.stop()[0], "hold")
-
-    def test_a_session_start_after_a_stop_delivers_the_reminder_once(self):
-        self.commit()
-        self.edit("src/lib.rs")
-        self.stop("We decided to keep it.")
-        start = {"session_id": self.session, "cwd": self.repo, "hook_event_name": "SessionStart", "source": "resume"}
-        decision, text = self.hook("session-start", start)
-        self.assertEqual(decision, "advise")
-        self.assertIn("haydn log", text)
-        self.assertNotIn("haydn log", self.hook("session-start", start)[1] or "")
-
 
     # Operator commands apply when the agent runs them (ADR 0106)
 

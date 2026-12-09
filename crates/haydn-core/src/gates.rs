@@ -430,7 +430,9 @@ pub fn hint(reason: &str) -> &'static str {
         "regenerated_outputs_differ" => {
             "Regenerating changes committed outputs; commit the regenerated files."
         }
-        "review_missing" => "No independent review covers this candidate; follow the review skill.",
+        "review_missing" => {
+            "No independent review covers this candidate; load `haydn:evaluate` for it."
+        }
         "review_pending" => {
             "The review is claimed but not recorded yet; wait for the reviewer to record it."
         }

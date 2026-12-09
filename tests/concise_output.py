@@ -308,6 +308,13 @@ class InjectionTests(ConciseCase):
         # Another session is told.
         self.assertEqual(self.session(session="s2"), first)
 
+    def test_the_session_start_names_no_router(self):
+        self.open()
+        first = self.session()
+        self.assertIn("most specific Haydn skill whose description matches", first)
+        for router in ("`build`", "`plan`", "`review`", "haydn:build", "haydn:plan", "haydn:review"):
+            self.assertNotIn(router, first)
+
     def test_a_compacted_session_hears_it_again(self):
         self.open()
         first = self.session()
@@ -319,9 +326,9 @@ class InjectionTests(ConciseCase):
         self.open()
         first = self.delegate()
         self.assertIn("haydn-reviewer", first)
+        # Whatever the description says, the advice is not repeated; another session hears it.
         self.assertIsNone(self.delegate(description="Audit the change"))
-        # Advice for a different role is new, and so is another session.
-        self.assertIn("haydn-implementer", self.delegate(description="Fix the parser"))
+        self.assertIsNone(self.delegate(description="Fix the parser"))
         self.assertEqual(self.delegate(session="s2"), first)
 
 

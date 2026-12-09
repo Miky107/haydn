@@ -41,7 +41,6 @@ pub enum Detector {
     MissingEvaluation,
     StaleReport,
     GenericDelegate,
-    UnrecordedChoice,
     ReadyNodes,
     ResearchFirst,
     RepeatedCorrection,
@@ -49,7 +48,6 @@ pub enum Detector {
     /// What a starting session was told, kept so it is not told again
     /// (ADR 0081).
     SessionAdvice,
-    NoRecord,
     /// A stop held, or let through, for unattended work (ADR 0089).
     UnattendedStop,
     /// A trigger of the table told its guidance for a run (`triggers`).
@@ -554,7 +552,7 @@ pub fn edit_without_run(situation: &Situation, events: &[Event]) -> Verdict {
         detector: SELF,
         scope,
         decision: Decision::Inject(format!(
-            "Haydn: this session has edited {} files ({files}) and no run is open for this checkout. Open one before more edits: on the default branch `git switch -c task/NAME` first, then `haydn start`, then record what must hold with `haydn criterion add --id ID --check VERIFIER \"behavior\"` (or `haydn criterion import TICKET.md`). Load `haydn:build` for the steps.",
+            "Haydn: this session has edited {} files ({files}) and no run is open for this checkout. Open one before more edits: on the default branch `git switch -c task/NAME` first, then `haydn start`, then record what must hold with `haydn criterion add --id ID --check VERIFIER \"behavior\"` (or `haydn criterion import TICKET.md`). Load the most specific Haydn skill whose description matches the task for the steps.",
             edited.len()
         )),
     }
@@ -704,222 +702,20 @@ pub fn stale_report(situation: &Situation, events: &[Event]) -> Verdict {
     }
 }
 
-/// Whether prose says its writer chose, assumed or picked something.
-pub fn says_it_chose(reply: &str) -> bool {
-    const VERBS: [&str; 9] = [
-        "chose", "chosen", "assumed", "assuming", "picked", "decided", "opted", "went", "settled",
-    ];
-    const SUBJECTS: [&str; 7] = ["i", "i'm", "i've", "we", "we've", "we're", "i'd"];
-    let lowered = reply.to_lowercase();
-    let words: Vec<&str> = lowered
-        .split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '’'))
-        .filter(|word| !word.is_empty())
-        .collect();
-    words.iter().enumerate().any(|(at, word)| {
-        let word = word.replace('’', "'");
-        if !VERBS.contains(&word.as_str()) {
-            return false;
-        }
-        // A speaker must stand just before the verb, so a quoted "the tool
-        // picked" does not match.
-        words[at.saturating_sub(2)..at]
-            .iter()
-            .any(|before| SUBJECTS.contains(&before.replace('’', "'").as_str()))
-    })
-}
-
-/// A stop after edits whose reply says something was chosen, with no
-/// decision logged. Matching prose is not exact, so this only reminds.
-pub fn unrecorded_choice(situation: &Situation, events: &[Event], reply: &str) -> Verdict {
-    const SELF: Detector = Detector::UnrecordedChoice;
-    let scope = situation.tree_scope();
-    let edited = events
-        .iter()
-        .any(|event| matches!(event.observation, Observation::Edit { .. }));
-    let recorded = events.iter().any(|event| is_decision(&event.observation));
-    if !edited
-        || recorded
-        || !says_it_chose(reply)
-        || events.iter().any(|event| event.decided(SELF, &scope))
-    {
-        return Verdict::allow(SELF);
-    }
-    Verdict {
-        detector: SELF,
-        scope,
-        decision: Decision::Inject(REMINDER.to_owned()),
-    }
-}
-
-const REMINDER: &str = "Haydn: your last reply says you chose or assumed something, and no decision is logged. Log each reversible choice you made without asking with `haydn log \"the choice\" --kind decision --because \"the reason\" [--instead \"the alternative not taken\"]`; `haydn report` lists them for the user.";
-
-fn is_decision(observation: &Observation) -> bool {
-    matches!(
-        observation,
-        Observation::Journal {
-            entry: EntryKind::Decision,
-            ..
-        }
-    )
-}
-
-/// Reminders a stop left for the next hook that can reach the model: those
-/// still unanswered and not yet delivered.
-pub fn pending_reminders(events: &[Event]) -> Vec<Verdict> {
-    let mut pending = pending_of(events, Detector::UnrecordedChoice, REMINDER, is_decision);
-    pending.extend(pending_of(events, Detector::NoRecord, NO_RECORD, is_recall));
-    pending
-}
-
-fn is_recall(observation: &Observation) -> bool {
-    matches!(observation, Observation::Recall)
-}
-
-fn pending_of(
-    events: &[Event],
-    detector: Detector,
-    message: &str,
-    answers: fn(&Observation) -> bool,
-) -> Vec<Verdict> {
-    let delivered = |scope: &str| {
-        events
-            .iter()
-            .any(|event| event.decided(detector, &format!("delivered:{scope}")))
-    };
-    let mut pending = Vec::new();
-    for (at, event) in events.iter().enumerate() {
-        let Observation::Decision {
-            detector: seen,
-            scope,
-        } = &event.observation
-        else {
-            continue;
-        };
-        if *seen != detector || scope.starts_with("delivered:") || delivered(scope) {
-            continue;
-        }
-        let answered = events[at..].iter().any(|later| answers(&later.observation));
-        pending.push(Verdict {
-            detector,
-            scope: format!("delivered:{scope}"),
-            decision: if answered {
-                Decision::Allow
-            } else {
-                Decision::Inject(message.to_owned())
-            },
-        });
-    }
-    pending
-}
-
-/// Whether prose says that something was never recorded, or that there is
-/// no record of it.
-pub fn says_no_record(reply: &str) -> bool {
-    const PHRASES: [&str; 15] = [
-        "never recorded",
-        "never been recorded",
-        "never logged",
-        "not recorded",
-        "not been recorded",
-        "wasn't recorded",
-        "isn't recorded",
-        "weren't recorded",
-        "nothing recorded",
-        "nothing was recorded",
-        "nothing is recorded",
-        "no record",
-        "no records",
-        "no recorded",
-        "no trace of",
-    ];
-    let lowered = reply.to_lowercase();
-    let words: Vec<&str> = lowered
-        .split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '’'))
-        .filter(|word| !word.is_empty())
-        .collect();
-    let words: Vec<String> = words.iter().map(|word| word.replace('’', "'")).collect();
-    PHRASES.iter().any(|phrase| {
-        let wanted: Vec<&str> = phrase.split(' ').collect();
-        words.windows(wanted.len()).any(|window| {
-            window
-                .iter()
-                .zip(&wanted)
-                .all(|(seen, wanted)| seen == wanted)
-        })
-    })
-}
-
-const NO_RECORD: &str = "Haydn: your last reply says something was never recorded, and no `haydn recall` ran in this session. Run `haydn recall` and sweep the shared record (PRs, issues, channels, docs, error tracking, with your own tools) before saying there is no record, and keep what you find with `haydn log --kind finding --source SRC`.";
-
-/// A reply that says nothing was recorded, in a session that did not run
-/// `haydn recall`. It only reminds, once per session.
-pub fn no_record(events: &[Event], reply: &str) -> Verdict {
-    const SELF: Detector = Detector::NoRecord;
-    const SCOPE: &str = "no-record";
-    if !says_no_record(reply)
-        || events.iter().any(|event| is_recall(&event.observation))
-        || events.iter().any(|event| event.decided(SELF, SCOPE))
-    {
-        return Verdict::allow(SELF);
-    }
-    Verdict {
-        detector: SELF,
-        scope: SCOPE.to_owned(),
-        decision: Decision::Inject(NO_RECORD.to_owned()),
-    }
-}
-
-/// The Haydn roles a delegation can name, with the words that point to each.
-const ROLES: [(&str, &[&str]); 7] = [
-    ("haydn-reviewer", &["review", "audit"]),
-    ("haydn-evaluator", &["evaluat", "judge", "grade"]),
-    (
-        "haydn-adversary",
-        &["attack", "adversar", "break ", "red team", "red-team"],
-    ),
-    ("haydn-designer", &["design", "propos", "architect"]),
-    (
-        "haydn-investigator",
-        &[
-            "investigat",
-            "research",
-            "explor",
-            "trace",
-            "find out",
-            "understand",
-            "why ",
-            "how does",
-        ],
-    ),
-    ("haydn-integrator", &["integrat", "land "]),
-    (
-        "haydn-implementer",
-        &[
-            "implement",
-            "fix",
-            "add ",
-            "build",
-            "write",
-            "refactor",
-            "change",
-            "update",
-            "create",
-        ],
-    ),
+/// The Haydn roles a delegation can name.
+const ROLES: [&str; 7] = [
+    "haydn-reviewer",
+    "haydn-evaluator",
+    "haydn-adversary",
+    "haydn-designer",
+    "haydn-investigator",
+    "haydn-integrator",
+    "haydn-implementer",
 ];
 
 /// The names of every role [`generic_delegate`] can point to.
 pub fn role_names() -> impl Iterator<Item = &'static str> {
-    ROLES.iter().map(|(name, _)| *name)
-}
-
-/// The role a delegation's description points to.
-pub fn role_for(description: &str) -> Option<&'static str> {
-    let lowered = format!("{} ", description.to_lowercase());
-    ROLES
-        .iter()
-        .find(|(_, words)| words.iter().any(|word| lowered.contains(word)))
-        .map(|(name, _)| *name)
+    ROLES.into_iter()
 }
 
 /// What a delegation's launch carried, for the prompt lint (ADR 0098).
@@ -938,7 +734,6 @@ pub fn generic_delegate(
     situation: &Situation,
     events: &[Event],
     subagent_type: Option<&str>,
-    description: &str,
     launch: &Launch,
     earlier: &mut dyn FnMut() -> Option<String>,
 ) -> Verdict {
@@ -949,19 +744,14 @@ pub fn generic_delegate(
     let Some(run) = situation.run().filter(|_| generic || haydn_role) else {
         return Verdict::allow(SELF);
     };
-    let role = role_for(description);
-    let scope = format!("{}:{}", run.id, role.unwrap_or("any"));
+    let scope = format!("{}:any", run.id);
     let mut parts = Vec::new();
     if generic && !events.iter().any(|event| event.decided(SELF, &scope)) {
-        let roles = ROLES
-            .iter()
-            .map(|(name, _)| format!("`{name}`"))
+        let roles = role_names()
+            .map(|name| format!("`{name}`"))
             .collect::<Vec<_>>()
             .join(", ");
-        let advice = match role {
-            Some(role) => format!("this work fits `{role}`; launch it with that agent type"),
-            None => format!("launch it with the Haydn role that fits: {roles}"),
-        };
+        let advice = format!("launch it with the Haydn role that fits: {roles}");
         parts.push(format!(
             "Haydn run {} is open, and this delegated agent has no Haydn role: {advice}, so it works within the run's criteria and scope.",
             run.id
@@ -1254,13 +1044,7 @@ fn hold_or_release(
 /// What to say when the agent stops. The blocks are the detectors that
 /// hold the stop, once each; the injects wait for a hook that can reach
 /// the model, because a stop that is not held ends the turn.
-pub fn at_stop(
-    situation: &Situation,
-    events: &[Event],
-    reply: Option<&str>,
-    hold: Option<&Hold>,
-) -> Vec<Verdict> {
-    let reply = reply.unwrap_or_default();
+pub fn at_stop(situation: &Situation, events: &[Event], hold: Option<&Hold>) -> Vec<Verdict> {
     // A turn holds one stop: what is due now is said together in that one
     // hold, and a later stop of the same turn is not held for it again.
     let may_block = held_this_turn(events).is_none_or(|turn| {
@@ -1275,8 +1059,6 @@ pub fn at_stop(
         ),
         missing_evaluation(situation, events),
         stale_report(situation, events),
-        unrecorded_choice(situation, events, reply),
-        no_record(events, reply),
         crate::autonomy::unattended_stop(situation, events),
     ];
     verdicts
@@ -1558,7 +1340,6 @@ mod tests {
 
     #[test]
     fn a_decision_has_a_scope_that_holds_when_the_working_tree_cannot_be_read() {
-        let reply = "I chose to follow the plan.";
         // No tree, with or without a checkout: the bare repository of the session that found this.
         for (repo, tree) in [(Some("/bare"), None), (None, None)] {
             let situation = Situation {
@@ -1568,17 +1349,17 @@ mod tests {
             };
             let edited = [edit("a.rs", None)];
             let mut events = edited.to_vec();
-            let spoken = at_stop(&situation, &events, Some(reply), None);
+            let spoken = at_stop(&situation, &events, None);
             assert_eq!(
                 spoken.iter().map(|v| v.detector).collect::<Vec<_>>(),
-                [Detector::MissingEvaluation, Detector::UnrecordedChoice]
+                [Detector::MissingEvaluation]
             );
             for verdict in &spoken {
                 assert!(!verdict.scope.is_empty(), "{verdict:?} has no scope");
                 events.push(decided(verdict.detector, &verdict.scope));
             }
             // Each spoke once: the same stop is let through.
-            let again = at_stop(&situation, &events, Some(reply), None);
+            let again = at_stop(&situation, &events, None);
             assert!(again.is_empty(), "{repo:?}: {again:?}");
         }
     }
@@ -1761,12 +1542,12 @@ mod tests {
     }
 
     /// A delegation with a model and a clean prompt, so only the role matters.
-    fn delegate(situation: &Situation, kind: Option<&str>, description: &str) -> Verdict {
+    fn delegate(situation: &Situation, kind: Option<&str>) -> Verdict {
         let launch = Launch {
             model: Some("opus"),
             prompt: "Do the task.",
         };
-        generic_delegate(situation, &[], kind, description, &launch, &mut || None)
+        generic_delegate(situation, &[], kind, &launch, &mut || None)
     }
 
     #[test]
@@ -1774,7 +1555,7 @@ mod tests {
         let situation = bound(vec![], false, "t");
         let run = |kind: Option<&str>, model, prompt: &str| {
             let launch = Launch { model, prompt };
-            generic_delegate(&situation, &[], kind, "Review", &launch, &mut || None)
+            generic_delegate(&situation, &[], kind, &launch, &mut || None)
         };
         assert!(run(Some("haydn:haydn-reviewer"), Some("opus"), "Review it.").allows());
         let unmodeled = run(Some("haydn-reviewer"), None, "Review it.");
@@ -1797,15 +1578,12 @@ mod tests {
             model: Some("opus"),
             prompt: "",
         };
-        let said = |events: &[Event], description: &str| {
-            generic_delegate(&situation, events, None, description, &launch, &mut || None)
-        };
-        let first = said(&[], "Review the diff");
+        let said =
+            |events: &[Event]| generic_delegate(&situation, events, None, &launch, &mut || None);
+        let first = said(&[]);
         assert!(!first.allows());
         let told = [decided(Detector::GenericDelegate, &first.scope)];
-        assert!(said(&told, "Audit the diff").allows());
-        // Advice for another role is new.
-        assert!(!said(&told, "Fix the parser").allows());
+        assert!(said(&told).allows());
     }
 
     #[test]
@@ -1825,20 +1603,21 @@ mod tests {
     fn a_generic_delegate_under_a_run_is_pointed_to_a_role() {
         let situation = bound(vec![], false, "t");
         for kind in [None, Some("general-purpose"), Some("")] {
-            let verdict = delegate(&situation, kind, "Review the diff for regressions");
-            assert!(message(&verdict).contains("`haydn-reviewer`"), "{kind:?}");
+            let verdict = delegate(&situation, kind);
+            let text = message(&verdict);
+            // Every role is named: the description is never read.
+            assert!(
+                role_names().all(|name| text.contains(&format!("`{name}`"))),
+                "{kind:?}"
+            );
             assert!(matches!(verdict.decision, Decision::Inject(_)));
-            // The advice is kept per run and role, so it is not repeated.
-            assert_eq!(verdict.scope, "run-1:haydn-reviewer");
+            // The advice is kept per run, so it is not repeated.
+            assert_eq!(verdict.scope, "run-1:any");
         }
-        assert!(
-            message(&delegate(&situation, None, "Fix the parser")).contains("`haydn-implementer`")
-        );
-        assert!(message(&delegate(&situation, None, "hello")).contains("`haydn-investigator`"));
-        assert!(delegate(&situation, Some("haydn-reviewer"), "review").allows());
-        assert!(delegate(&situation, Some("Explore"), "find files").allows());
-        assert!(delegate(&with(Binding::None, None), None, "review").allows());
-        assert!(delegate(&with(Binding::Ambiguous, None), None, "review").allows());
+        assert!(delegate(&situation, Some("haydn-reviewer")).allows());
+        assert!(delegate(&situation, Some("Explore")).allows());
+        assert!(delegate(&with(Binding::None, None), None).allows());
+        assert!(delegate(&with(Binding::Ambiguous, None), None).allows());
     }
 
     #[test]
@@ -1846,29 +1625,6 @@ mod tests {
         let names: BTreeSet<_> = role_names().collect();
         assert_eq!(names.len(), ROLES.len());
         assert!(names.iter().all(|name| name.starts_with("haydn-")));
-    }
-
-    #[test]
-    fn prose_that_chose_or_assumed_is_recognized() {
-        for yes in [
-            "I chose the smaller option.",
-            "I've assumed UTC here.",
-            "We decided to keep the old flag.",
-            "Assuming that, I went with a map.",
-            "Since I picked sqlite, no migration is needed.",
-            "I'm assuming the store exists.",
-        ] {
-            assert!(says_it_chose(yes), "{yes}");
-        }
-        for no in [
-            "The tool picked a default.",
-            "Done. All checks pass.",
-            "Which approach should we use?",
-            "The user decided earlier.",
-            "",
-        ] {
-            assert!(!says_it_chose(no), "{no}");
-        }
     }
 
     #[test]
@@ -1904,83 +1660,9 @@ mod tests {
     }
 
     #[test]
-    fn an_unrecorded_choice_after_edits_only_reminds_and_only_once() {
-        let situation = with(Binding::None, Some("t"));
-        let edits = [edit("a.rs", None)];
-        let reply = "I chose to keep the old flag.";
-        let verdict = unrecorded_choice(&situation, &edits, reply);
-        assert!(matches!(verdict.decision, Decision::Inject(_)));
-        assert!(message(&verdict).contains("haydn log"));
-        assert!(message(&verdict).contains("--kind decision"));
-        assert_eq!(verdict, unrecorded_choice(&situation, &edits, reply));
-        assert!(unrecorded_choice(&situation, &[], reply).allows());
-        assert!(unrecorded_choice(&situation, &edits, "All done.").allows());
-        let recorded = [
-            edits[0].clone(),
-            event(Observation::Journal {
-                entry: EntryKind::Decision,
-                text: "keep the flag".to_owned(),
-                because: Some("callers use it".to_owned()),
-                instead: None,
-                source: None,
-                attached: Attached::default(),
-                tag: None,
-                hypothesis: None,
-            }),
-        ];
-        assert!(unrecorded_choice(&situation, &recorded, reply).allows());
-        // A note or a finding is not a decision.
-        let noted = [
-            edits[0].clone(),
-            event(Observation::Journal {
-                entry: EntryKind::Note,
-                text: "keep the flag".to_owned(),
-                because: None,
-                instead: None,
-                source: None,
-                attached: Attached::default(),
-                tag: None,
-                hypothesis: None,
-            }),
-        ];
-        assert!(!unrecorded_choice(&situation, &noted, reply).allows());
-        let told = [edits[0].clone(), decided(Detector::UnrecordedChoice, "t")];
-        assert!(unrecorded_choice(&situation, &told, reply).allows());
-    }
-
-    #[test]
-    fn a_stop_reminder_waits_for_the_next_hook_and_is_delivered_once() {
-        let left = [decided(Detector::UnrecordedChoice, "t")];
-        let [reminder] = pending_reminders(&left).try_into().unwrap();
-        assert!(matches!(reminder.decision, Decision::Inject(_)));
-        assert_eq!(reminder.scope, "delivered:t");
-        let delivered = [
-            left[0].clone(),
-            decided(Detector::UnrecordedChoice, "delivered:t"),
-        ];
-        assert!(pending_reminders(&delivered).is_empty());
-        // A decision logged since the stop answers it.
-        let answered = [
-            left[0].clone(),
-            event(Observation::Journal {
-                entry: EntryKind::Decision,
-                text: "c".to_owned(),
-                because: Some("b".to_owned()),
-                instead: None,
-                source: None,
-                attached: Attached::default(),
-                tag: None,
-                hypothesis: None,
-            }),
-        ];
-        assert!(pending_reminders(&answered).iter().all(Verdict::allows));
-        assert!(pending_reminders(&[]).is_empty());
-    }
-
-    #[test]
     fn the_stop_and_edit_aggregates_keep_only_what_speaks() {
         let situation = bound(vec![criterion("c1", true, &[])], false, "tree-1");
-        let verdicts = at_stop(&situation, &[reported("tree-1")], Some("done"), None);
+        let verdicts = at_stop(&situation, &[reported("tree-1")], None);
         assert_eq!(
             verdicts.iter().map(|v| v.detector).collect::<Vec<_>>(),
             [Detector::MissingEvaluation]
@@ -2125,81 +1807,6 @@ mod tests {
             decided(Detector::DocOnlyRepeat, "abc:two"),
         ];
         assert!(doc_only_repeat(&told).allows());
-    }
-
-    #[test]
-    fn prose_that_says_nothing_was_recorded_is_recognized() {
-        for said in [
-            "That was never recorded anywhere.",
-            "There is no record of that decision.",
-            "I found no records for this.",
-            "Nothing was recorded about the outage.",
-            "It wasn't recorded, as far as I can tell.",
-            "It wasn’t recorded.",
-        ] {
-            assert!(says_no_record(said), "{said}");
-        }
-        for said in [
-            "I recorded the decision.",
-            "The recorder is on the shelf.",
-            "There is a record of it in the journal.",
-            "Records exist for each run.",
-            "Done.",
-        ] {
-            assert!(!says_no_record(said), "{said}");
-        }
-    }
-
-    #[test]
-    fn a_reply_with_no_record_and_no_recall_injects_once_per_session() {
-        let said = "There is no record of that.";
-        let verdict = no_record(&[], said);
-        assert_eq!(verdict.detector, Detector::NoRecord);
-        let Decision::Inject(text) = &verdict.decision else {
-            panic!("{verdict:?}");
-        };
-        assert!(text.contains("haydn recall"));
-        assert!(text.contains("sweep the shared record"));
-        assert!(!verdict.scope.is_empty());
-        // Said once: the decision the caller records silences the next one.
-        let told = [decided(Detector::NoRecord, &verdict.scope)];
-        assert!(no_record(&told, said).allows());
-        // A reply that claims nothing of the sort is left alone.
-        assert!(no_record(&[], "All done.").allows());
-    }
-
-    #[test]
-    fn a_recall_in_the_session_keeps_the_detector_silent() {
-        let said = "Nothing was recorded for that.";
-        let recalled = [event(Observation::Recall)];
-        assert!(no_record(&recalled, said).allows());
-        // Recall after the reply answers a reminder still waiting to be delivered.
-        let stop = [
-            decided(Detector::NoRecord, "no-record"),
-            event(Observation::Recall),
-        ];
-        let pending = pending_reminders(&stop);
-        assert_eq!(pending.len(), 1);
-        assert!(pending[0].allows());
-        // Without one, the reminder waits for the next hook and goes out once.
-        let waiting = [decided(Detector::NoRecord, "no-record")];
-        let pending = pending_reminders(&waiting);
-        assert!(matches!(pending[0].decision, Decision::Inject(_)));
-        let delivered = [
-            waiting[0].clone(),
-            decided(Detector::NoRecord, &pending[0].scope),
-        ];
-        assert!(pending_reminders(&delivered).is_empty());
-    }
-
-    #[test]
-    fn the_stop_aggregate_includes_the_no_record_reminder() {
-        let none = with(Binding::None, None);
-        let verdicts = at_stop(&none, &[], Some("There is no record of it."), None);
-        assert_eq!(
-            verdicts.iter().map(|v| v.detector).collect::<Vec<_>>(),
-            [Detector::NoRecord]
-        );
     }
 
     #[test]

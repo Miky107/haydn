@@ -164,12 +164,6 @@ fn a_detector_firing_names_its_detector_and_routes_by_it() {
             None,
         ),
         (
-            Detector::UnrecordedChoice,
-            "unrecorded_choice",
-            Destination::Trigger,
-            Some("build"),
-        ),
-        (
             Detector::StaleReport,
             "stale_report",
             Destination::Trigger,

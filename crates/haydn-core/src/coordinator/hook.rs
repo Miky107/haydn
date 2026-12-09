@@ -236,12 +236,7 @@ fn decide(
                 }
                 other => other,
             };
-            let mut reminders = if store.exists() {
-                observe::start_reminders(store, repositories, clock, cwd, observer.session)?
-            } else {
-                Vec::new()
-            };
-            reminders.extend(super::hygiene::stale_note(
+            let reminders: Vec<String> = super::hygiene::stale_note(
                 store,
                 repositories,
                 clock,
@@ -249,7 +244,9 @@ fn decide(
                 cwd,
                 observer.session,
                 *compacted,
-            )?);
+            )?
+            .into_iter()
+            .collect();
             Ok(match (verdict, reminders.is_empty()) {
                 (verdict, true) => verdict,
                 (HookVerdict::Advise(said), false) => {

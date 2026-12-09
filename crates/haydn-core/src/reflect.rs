@@ -218,7 +218,6 @@ pub fn route_detector(name: &str) -> (Destination, Option<&'static str>) {
             (Destination::Prevent, None)
         }
         "missing_evaluation" => (Destination::Trigger, Some("evaluate")),
-        "unrecorded_choice" => (Destination::Trigger, Some("build")),
         "research_first" => (Destination::Trigger, Some("build")),
         "edit_without_run" => (Destination::Trigger, Some("build")),
         "stale_report" => (Destination::Trigger, Some("haydn")),

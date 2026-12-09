@@ -73,7 +73,7 @@ pub(super) fn advice(
             _ => String::new(),
         };
         return Ok(Some(format!(
-            "Haydn run {id} is open for this checkout and branch ({branch}); it is the only one. Its next action is `{action}`.{qualify} When the user's request concerns this work, or asks to continue, continue this run without asking for its ID: load the Haydn skill that fits the request (`build` to change code, `plan` to design or write tickets, `review`, or `haydn` to operate the run), run its checks with `check{flag} VERIFIER` and see the next step with `status{flag}`. Commands for the operator stay with the operator.",
+            "Haydn run {id} is open for this checkout and branch ({branch}); it is the only one. Its next action is `{action}`.{qualify} When the user's request concerns this work, or asks to continue, continue this run without asking for its ID: load the most specific Haydn skill whose description matches the request, run its checks with `check{flag} VERIFIER` and see the next step with `status{flag}`. Commands for the operator stay with the operator.",
             id = run.id,
             branch = branch(&here),
             action = action_name(&next)?,
@@ -115,7 +115,7 @@ pub(super) fn advice(
             ),
         };
         format!(
-            "{found}. No run is open for it. Before you edit files for a task that changes the repository, load the `build` skill and record there: `start`, then `check`. Questions and read-only work need no run."
+            "{found}. No run is open for it. Before you edit files for a task that changes the repository, load the most specific Haydn skill whose description matches the task and record there: `start`, then `check`. Questions and read-only work need no run."
         )
     }))
 }
