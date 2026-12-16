@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timezone
 
 from conformance import Fixture, docker_argv, opening, request
+import places
 
 # A verifier bound to a client outside the run's first scope.
 CLIENT_POLICY = (
@@ -40,7 +41,7 @@ CLIENT_FILES = {
 
 class ScopeRevisionTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-scope-")
+        folder = places.temporary("haydn-scope-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(self.folder)

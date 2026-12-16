@@ -19,6 +19,7 @@ import unittest
 import uuid
 
 from conformance import BINARY, Fixture, opening, request
+import places
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -258,7 +259,7 @@ class Applies(unittest.TestCase):
     """A command that once asked now applies when the agent runs it."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-applies-")
+        folder = places.temporary("haydn-applies-")
         self.addCleanup(folder.cleanup)
         self.directory = Path(folder.name)
         self.fixture = Fixture(folder.name)

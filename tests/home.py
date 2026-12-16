@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from conformance import Fixture, opening
+import places
 
 POLICY = (
     'schema_version = 1\n[delivery]\ntarget_ref = "refs/heads/main"\nrequired_verifiers = ["unit"]\n'
@@ -40,7 +41,7 @@ class Projects:
     """Several repositories on one device: one Haydn data directory between them."""
 
     def __init__(self, case):
-        self.folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-home-")
+        self.folder = places.temporary("haydn-home-")
         case.addCleanup(self.folder.cleanup)
         self.data = Path(self.folder.name) / "data"
         self.state = Path(self.folder.name) / "state"

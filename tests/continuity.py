@@ -11,6 +11,7 @@ import unittest
 import uuid
 
 from conformance import BINARY, Fixture, docker_argv, opening, request
+import places
 
 TARGET = "refs/haydn-test/target"
 RUNNER = os.environ.get("HAYDN_TEST_RUNNER")
@@ -27,7 +28,7 @@ def policy(argv='["/bin/sh", "test.sh"]', extra=""):
 
 class ContinuityCase(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-continuity-")
+        folder = places.temporary("haydn-continuity-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)
@@ -157,7 +158,7 @@ class SessionStartTests(ContinuityCase):
             "assignment", "add", "--store", self.fixture.store, "--into", "task/whole",
             "--branch", "slice/queue", "--writes", "queue,queue.md").stdout)
         self.assertEqual(admitted["disposition"], "assignment_admitted", admitted)
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-slice-")
+        folder = places.temporary("haydn-slice-")
         self.addCleanup(folder.cleanup)
         worktree = Path(folder.name) / "queue"
         self.fixture.git("worktree", "add", "-q", str(worktree), "slice/queue")

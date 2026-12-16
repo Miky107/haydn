@@ -16,6 +16,7 @@ import unittest
 import uuid
 
 from conformance import Fixture, request
+import places
 
 TARGET = "refs/haydn-test/target"
 
@@ -50,7 +51,7 @@ GLOBS = ("AGENTS.md", "docs/**")
 
 class TextCase(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-text-")
+        folder = places.temporary("haydn-text-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)

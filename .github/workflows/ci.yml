@@ -93,7 +93,7 @@ jobs:
             status lost_branch levers past_fixes operator_chat preview budgets facts receipts report_gates
             process_runner discovery artifacts text_check attribution codex_trust scope_revisions git_count
             package_hooks trajectories install host_shims runner_stream agent_addressed cli_hints fs_errors
-            honest_checks host_handoff skill_packages triggers usage_report
+            honest_checks host_handoff skill_packages triggers usage_report places_policy
         # Every unit of the shard runs, two per core, each with its own log; the step lists
         # each unit's time and prints the log of every one that failed.
         run: |
@@ -137,6 +137,13 @@ jobs:
           ran=$(awk '{ total += $4 } END { print total + 0 }' "$logs/summary")
           echo "ran $ran of $expected tests"
           test "$ran" -eq "$expected"
+      # The suites make their places under target/haydn-test-places, never in $HOME.
+      - name: Nothing was left in $HOME
+        if: always()
+        run: |
+          left=$(ls -d "$HOME"/haydn-* 2>/dev/null | wc -l)
+          echo "places left in \$HOME: $left"
+          test "$left" -eq 0
 
   # When main passes and declares a version with no tag yet, release it. The
   # release names this commit and its publication creates the tag: the

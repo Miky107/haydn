@@ -20,6 +20,7 @@ from arena import ArenaBase, LOW, NO_CONTAINERS, TARGET
 from conformance import Fixture, opening, request, schema_errors
 import experiments
 from experiments import observation
+import places
 
 RUNNER = os.environ.get("HAYDN_TEST_RUNNER")
 # Built so the tag never matches this file itself.
@@ -218,7 +219,7 @@ class ReduceTests(unittest.TestCase):
             'echo "ok 1 - parse"\n')
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-reduce-")
+        folder = places.temporary("haydn-reduce-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)

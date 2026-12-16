@@ -14,6 +14,7 @@ import unittest
 import uuid
 
 from conformance import Fixture, docker_argv, opening, request, schema_errors
+import places
 
 TARGET = "refs/haydn-test/target"
 POLICY = (
@@ -26,7 +27,7 @@ POLICY = (
 
 class PauseTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-pause-")
+        folder = places.temporary("haydn-pause-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(self.folder)
@@ -41,9 +42,10 @@ class PauseTests(unittest.TestCase):
         self.run = self.fixture.request(opening(self.baseline))["run_id"]
         runner_socket = socket.socket(socket.AF_UNIX)
         self.addCleanup(runner_socket.close)
-        runner_socket.bind(str(self.folder / "runner.sock"))
+        sock = places.socket_path(self)
+        runner_socket.bind(str(sock))
         # Approval only needs a reachable runner identity; launches that reach a hold never run it.
-        self.runner = ("--container-client", "/bin/sh", "--container-socket", str(self.folder / "runner.sock"),
+        self.runner = ("--container-client", "/bin/sh", "--container-socket", str(sock),
                        "--runner-image", "sha256:" + "0" * 64)
 
     def inspect(self):

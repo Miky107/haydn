@@ -21,6 +21,7 @@ import uuid
 
 from conformance import BINARY, Fixture, opening, request
 from hooks import HOOKS, NO_CONTAINERS, TARGET, policy
+import places
 
 ROOT = Path(__file__).resolve().parent.parent
 POINTER = re.compile(r"^(event|receipt|note|criterion|requirement|tree|transcript|text):\S.*$")
@@ -174,7 +175,7 @@ class Project:
             input={"kind": "reserve", "verifier": "unit", "subject": subject}))
         attempt = reserved["attempt_id"]
         self.fixture.apply(("approve", "--store", self.store, "--run", self.run,
-                              "--attempt", attempt), env=NO_CONTAINERS)
+                              "--attempt", attempt, "--runtime", "process"), env=NO_CONTAINERS)
         launched = json.loads(self.fixture.cli(
             "coordinator", "--store", self.store, "--runtime", "process",
             payload=json.dumps(request("launch", run_id=self.run, attempt_id=attempt)),
@@ -219,7 +220,7 @@ class Home(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-reflect-")
+        folder = places.temporary("haydn-reflect-")
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name)
         cls.data = cls.folder / "data"
@@ -459,7 +460,7 @@ class ApplyTests(unittest.TestCase):
     """`reflect apply` writes every accepted proposal when the agent runs it (ADR 0106)."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-reflect-apply-")
+        folder = places.temporary("haydn-reflect-apply-")
         self.addCleanup(folder.cleanup)
         self.data = Path(folder.name) / "data"
         self.p = Project(folder.name, "chat", self.data)
@@ -483,7 +484,7 @@ class PromotionTests(unittest.TestCase):
     """A lesson two projects met is promoted into the operator's memory."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-reflect-promote-")
+        folder = places.temporary("haydn-reflect-promote-")
         self.addCleanup(folder.cleanup)
         self.data = Path(folder.name) / "data"
         self.alpha = Project(folder.name, "alpha", self.data)

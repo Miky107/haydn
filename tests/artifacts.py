@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from conformance import Fixture, docker_argv, opening, request, schema_errors
+import places
 
 
 VERIFY = {"id": "check", "stage": "verify", "argv": ["/bin/sh", "verify.sh"], "criterion": "CONTRIBUTING.md"}
@@ -18,7 +19,7 @@ FILES = {
 
 class ArtifactTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-artifacts-")
+        folder = places.temporary("haydn-artifacts-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(self.folder)
@@ -110,9 +111,10 @@ class ArtifactTests(unittest.TestCase):
 
     def test_an_unsettled_attempt_blocks_the_archive(self):
         attempt = self.propose()
+        path = places.socket_path(self)
         with socket.socket(socket.AF_UNIX) as runner_socket:
-            runner_socket.bind(str(self.folder / "runner.sock"))
-            runtime = ("--container-client", "/bin/sh", "--container-socket", str(self.folder / "runner.sock"))
+            runner_socket.bind(str(path))
+            runtime = ("--container-client", "/bin/sh", "--container-socket", str(path))
             self.fixture.approve(self.run, attempt, (*runtime, "--runner-image", "sha256:" + "0" * 64))
             with self.assertRaisesRegex(RuntimeError, "has not settled"):
                 self.fixture.apply(self.archive_argv(*runtime))

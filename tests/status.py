@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 
 from conformance import BINARY, Fixture, docker_argv, opening, request, schema_errors
+import places
 
 
 POLICY = """schema_version = 1
@@ -26,7 +27,7 @@ class StatusTests(unittest.TestCase):
 
     def setUp(self):
         # The runner mounts snapshots from the home directory.
-        folder = tempfile.TemporaryDirectory(dir=Path.home())
+        folder = places.temporary()
         self.addCleanup(folder.cleanup)
         self.directory = Path(folder.name)
         self.fixture = Fixture(folder.name)
@@ -79,7 +80,7 @@ class StatusTests(unittest.TestCase):
         return json.loads(self.at(clock, *argv, payload=payload).stdout)
 
     def runner(self):
-        path = self.directory / "runner.sock"
+        path = places.socket_path(self)
         listener = socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)
         listener.bind(str(path))

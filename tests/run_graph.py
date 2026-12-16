@@ -11,6 +11,7 @@ import unittest
 import uuid
 
 from conformance import Fixture, opening, request
+import places
 
 TARGET = "refs/haydn-test/target"
 # Hides any docker or podman client on the developer's PATH.
@@ -29,7 +30,7 @@ def policy(extra=""):
 
 class GraphCase(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-graph-")
+        folder = places.temporary("haydn-graph-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)
@@ -71,7 +72,7 @@ class GraphCase(unittest.TestCase):
             input={"kind": "reserve", "verifier": "unit", "subject": subject}))
         attempt = reserved["attempt_id"]
         self.fixture.apply(("approve", "--store", self.fixture.store, "--run", self.run,
-                              "--attempt", attempt), env=NO_CONTAINERS)
+                              "--attempt", attempt, "--runtime", "process"), env=NO_CONTAINERS)
         launched = json.loads(self.fixture.cli(
             "coordinator", "--store", self.fixture.store, "--runtime", "process",
             payload=json.dumps(request("launch", run_id=self.run, attempt_id=attempt)),

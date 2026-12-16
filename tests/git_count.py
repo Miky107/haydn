@@ -29,9 +29,12 @@ HOOK_REDACT_MAX = 6  # two secrets in one command: one policy read, 3 more for t
 # A check of a run whose home holds HOME_FILES files: it composes the run's
 # snapshots from the project and the home. Before this change each composition
 # hashed and read every home file with its own process, found the home again
-# each time, and this check started over 430 git processes; it starts about 90.
+# each time, and this check started over 430 git processes; it started about 90 while it
+# stopped at the reservation. It now runs on to the receipt (a host process, approved
+# automatically), which adds the approval, the launch and the receipt: 98 with no home
+# file and one more for each.
 HOME_FILES = 8
-CHECK_MAX = 100
+CHECK_MAX = 115
 
 
 def git_processes(trace):

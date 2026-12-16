@@ -17,6 +17,7 @@ import unittest
 import uuid
 
 from conformance import Fixture, opening, request, schema_errors
+import places
 
 TARGET = "refs/haydn-test/target"
 POLICY = (
@@ -51,7 +52,7 @@ def commit(repo, tree, *parents):
 
 class ReceiptTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-receipts-")
+        folder = places.temporary("haydn-receipts-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(self.folder)
@@ -244,7 +245,7 @@ class ReceiptTests(unittest.TestCase):
         ))
         attempt = reserved["attempt_id"]
         self.fixture.apply(
-            ("approve", "--store", self.fixture.store, "--run", self.run, "--attempt", attempt), env=NO_CONTAINERS)
+            ("approve", "--store", self.fixture.store, "--run", self.run, "--attempt", attempt, "--runtime", "process"), env=NO_CONTAINERS)
         launched = json.loads(self.fixture.cli(
             "coordinator", "--store", self.fixture.store, "--runtime", "process",
             payload=json.dumps(request("launch", run_id=self.run, attempt_id=attempt)),

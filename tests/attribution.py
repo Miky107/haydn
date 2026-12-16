@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from conformance import Fixture, opening, request, schema_errors
+import places
 
 
 VERIFIER = """set -eu
@@ -27,7 +28,7 @@ POLICY = (
 
 class AttributionTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-attribution-")
+        folder = places.temporary("haydn-attribution-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(self.folder)

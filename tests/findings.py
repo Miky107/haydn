@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 
 from conformance import Fixture, opening, request, review_args, schema_errors, submit_review
+import places
 
 
 TARGET = "refs/haydn-test/target"
@@ -22,7 +23,7 @@ FINDING = {
 
 class FindingTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home())
+        folder = places.temporary()
         self.addCleanup(folder.cleanup)
         self.fixture = Fixture(folder.name)
         self.baseline = self.fixture.tree({

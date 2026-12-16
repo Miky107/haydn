@@ -8,6 +8,7 @@ import unittest
 import uuid
 
 from conformance import Fixture, opening, request, schema_errors
+import places
 
 
 POLICY = (
@@ -39,7 +40,7 @@ def blob(text):
 
 class PreviewTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-preview-")
+        folder = places.temporary("haydn-preview-")
         self.addCleanup(folder.cleanup)
         self.fixture = Fixture(folder.name)
         self.baseline = self.fixture.tree(FILES)

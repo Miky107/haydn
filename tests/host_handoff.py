@@ -27,6 +27,7 @@ from urllib.request import Request, urlopen
 
 import conformance
 from conformance import Fixture, docker_argv, opening, request, review_endpoint
+import places
 
 
 DIST = (Path(__file__).resolve().parent.parent / "dist").resolve()
@@ -253,7 +254,7 @@ def omp_inspections(fixture, run, subjects, baseline, scratch):
 
 def main():
     runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
-    with tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-hosts-") as folder:
+    with places.temporary("haydn-hosts-") as folder:
         scratch = Path(folder)
         fixture = Fixture(folder)
         target = "refs/haydn-test/target"

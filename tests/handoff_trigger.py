@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from conformance import Fixture, opening, request, schema_errors
+import places
 
 TARGET = "refs/haydn-test/target"
 
@@ -24,7 +25,7 @@ def policy(handoff):
 
 class HandoffTriggerTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-handoff-")
+        folder = places.temporary("haydn-handoff-")
         self.addCleanup(folder.cleanup)
         self.directory = Path(folder.name)
         self.fixture = Fixture(folder.name)

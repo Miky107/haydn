@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 
 from conformance import BINARY, Fixture, opening, request, schema_errors
+import places
 
 
 POLICY = """schema_version = 1
@@ -26,7 +27,7 @@ class ContinueTests(unittest.TestCase):
 
     def setUp(self):
         # The runner mounts snapshots from the home directory.
-        folder = tempfile.TemporaryDirectory(dir=Path.home())
+        folder = places.temporary()
         self.addCleanup(folder.cleanup)
         self.directory = Path(folder.name)
         self.fixture = Fixture(folder.name)
@@ -90,7 +91,7 @@ class ContinueTests(unittest.TestCase):
                                      "--attempt", attempt, *runner), env=self.env(clock))
 
     def fake_runner(self):
-        path = self.directory / "runner.sock"
+        path = places.socket_path(self)
         listener = socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)
         listener.bind(str(path))
@@ -98,8 +99,10 @@ class ContinueTests(unittest.TestCase):
                 "--runner-image", "sha256:" + "0" * 64]
 
     def test_it_stops_at_once_for_the_agent_and_at_a_reserved_attempt(self):
+        # A policy that requires a container leaves the agent to define its environment.
         self.responding_client()
-        run = self.send(1_000, opening(self.tree))["run_id"]
+        tree = self.fixture.tree({".haydn.toml": POLICY + '[verification]\nisolation = "container"\n'})
+        run = self.send(1_000, opening(tree))["run_id"]
         selecting = self.proceed(1_000, run)
         self.assertEqual(selecting["transitions"], [])
         self.assertEqual(selecting["stop"], {"reason": "needs_agent"})

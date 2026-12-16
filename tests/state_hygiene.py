@@ -17,6 +17,7 @@ import unittest
 import uuid
 
 from conformance import BINARY, Fixture, schema_errors
+import places
 
 TARGET = "refs/haydn-test/target"
 DAY_MS = 24 * 60 * 60 * 1000
@@ -30,7 +31,7 @@ POLICY = (
 
 class StateHygieneTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-hygiene-")
+        folder = places.temporary("haydn-hygiene-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)

@@ -13,6 +13,7 @@ import unittest
 import uuid
 
 from conformance import Fixture, opening, request, schema_errors
+import places
 
 TARGET = "refs/haydn-test/target"
 POLICY = (
@@ -25,7 +26,7 @@ POLICY = (
 
 class TaskRevisionTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-task-")
+        folder = places.temporary("haydn-task-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(self.folder)
@@ -40,9 +41,10 @@ class TaskRevisionTests(unittest.TestCase):
         self.run = self.fixture.request(opening(self.baseline))["run_id"]
         runner_socket = socket.socket(socket.AF_UNIX)
         self.addCleanup(runner_socket.close)
-        runner_socket.bind(str(self.folder / "runner.sock"))
+        sock = places.socket_path(self)
+        runner_socket.bind(str(sock))
         # Approval only needs a reachable runner identity; held launches never run it.
-        self.runner = ("--container-client", "/bin/sh", "--container-socket", str(self.folder / "runner.sock"),
+        self.runner = ("--container-client", "/bin/sh", "--container-socket", str(sock),
                        "--runner-image", "sha256:" + "0" * 64)
 
     def inspect(self):

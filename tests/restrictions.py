@@ -16,6 +16,7 @@ import unittest
 import uuid
 
 from conformance import Fixture, opening, request, review_args, schema_errors, submit_review
+import places
 
 TARGET = "refs/haydn-test/target"
 POLICY = f'schema_version = 1\n[delivery]\ntarget_ref = "{TARGET}"\nrequired_verifiers = []\nindependent_review = false\n'
@@ -47,7 +48,7 @@ def proposal(instances, mechanism="guidance", **extra):
 
 class RestrictionTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-restrictions-")
+        folder = places.temporary("haydn-restrictions-")
         self.addCleanup(folder.cleanup)
         self.fixture = Fixture(folder.name)
         self.baseline = self.fixture.tree({
@@ -225,7 +226,7 @@ class DemonstrationTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("HAYDN_TEST_RUNNER"), "requires a local Docker runner")
     def test_a_check_is_demonstrated_before_its_policy_is_proposed(self):
         runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-restrictions-")
+        folder = places.temporary("haydn-restrictions-")
         self.addCleanup(folder.cleanup)
         fixture = Fixture(folder.name)
         baseline = fixture.tree({

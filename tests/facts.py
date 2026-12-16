@@ -8,11 +8,12 @@ import tempfile
 import unittest
 
 from conformance import Fixture
+import places
 
 
 class FactTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-facts-")
+        folder = places.temporary("haydn-facts-")
         self.addCleanup(folder.cleanup)
         self.fixture = Fixture(folder.name)
         self.base = self.fixture.tree({

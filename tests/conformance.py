@@ -14,6 +14,7 @@ import time
 import unittest
 import uuid
 from threading import Thread
+import places
 
 
 BINARY = Path(os.environ.get("HAYDN_TEST_BINARY", "target/debug/haydn")).resolve()
@@ -309,7 +310,7 @@ class Conformance(unittest.TestCase):
         draft = {"findings": [], "coverage_gaps": []}
         target_ref = "refs/haydn-test/target"
         policy_ref = "refs/haydn-test/policy"
-        with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
+        with places.temporary() as directory:
             fixture = Fixture(directory)
             baseline = fixture.tree({
                 "CONTRIBUTING.md": "Run the named export verifier and an independent review before delivering.\n",
@@ -543,7 +544,7 @@ class Conformance(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("HAYDN_TEST_RUNNER"), "requires a local Docker runner")
     def test_verification_distinguishes_case_coverage_from_command_success(self):
         runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
-        with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
+        with places.temporary() as directory:
             fixture = Fixture(directory)
             verifier = """set -eu
 mode="$(cat src/report-mode)"
@@ -642,7 +643,7 @@ exit "$failed"
         runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
         started = datetime.now(timezone.utc)
         docker = docker_argv(runner)
-        with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
+        with places.temporary() as directory:
             fixture = Fixture(directory)
             baseline = fixture.tree({
                 "CONTRIBUTING.md": "CSV verification uses /bin/sh verify.sh.\n",
@@ -741,7 +742,7 @@ exit "$failed"
     def test_deadline_survives_launch_client_process_group_exit(self):
         runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
         docker = docker_argv(runner)
-        with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
+        with places.temporary() as directory:
             fixture = Fixture(directory)
             tree = fixture.tree({
                 "CONTRIBUTING.md": "Run /bin/sh verify.sh.\n",
@@ -794,7 +795,7 @@ exit "$failed"
     def test_checkpoints_hold_and_step_across_concurrent_cli_processes(self):
         runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
         started = datetime.now(timezone.utc)
-        with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
+        with places.temporary() as directory:
             fixture = Fixture(directory)
             baseline = fixture.tree({
                 "CONTRIBUTING.md": "Run /bin/sh verify.sh before delivery.\n",
@@ -1026,9 +1027,9 @@ exit "$failed"
                 binding={"id": "export", "stage": "verify", "argv": ["/bin/sh", "test.sh"],
                          "criterion": "CONTRIBUTING.md"},
             )["attempt_id"]
-            with socket.socket(socket.AF_UNIX) as runner_socket:
-                runner_socket.bind(str(Path(directory) / "runner.sock"))
-                runner = ("--container-client", "/bin/sh", "--container-socket", str(Path(directory) / "runner.sock"),
+            with places.short() as short, socket.socket(socket.AF_UNIX) as runner_socket:
+                runner_socket.bind(str(Path(short) / "runner.sock"))
+                runner = ("--container-client", "/bin/sh", "--container-socket", str(Path(short) / "runner.sock"),
                           "--runner-image", "sha256:" + "0" * 64)
                 outputs["approve"] = fixture.approve(run, attempt, runner)
             hold = submit("arm_checkpoint", verifier="export")["checkpoint_id"]
@@ -1368,7 +1369,7 @@ exit "$failed"
             (("src/CONTRIBUTING.md", "checks/export.sh", False), "total,id", "id,total"),
         ):
             rule, script, declared = args
-            with self.subTest(script=script), tempfile.TemporaryDirectory(dir=Path.home()) as directory:
+            with self.subTest(script=script), places.temporary() as directory:
                 fixture = Fixture(directory)
                 files = {
                     rule: f"Run /bin/sh {script} to check the expected CSV header {header}.\n",

@@ -16,6 +16,7 @@ import unittest
 import uuid
 
 from conformance import BINARY, Fixture, request, review_args, submit_review
+import places
 
 TARGET = "refs/haydn-test/target"
 NO_CONTAINERS = {**os.environ, "PATH": "/usr/bin:/bin"}
@@ -141,7 +142,7 @@ class Harness:
             "submit", run_id=run, expected_revision=revision,
             input={"kind": "reserve", "verifier": "unit", "subject": subject}))
         attempt = reserved["attempt_id"]
-        fixture.apply(("approve", "--store", self.store, "--run", run, "--attempt", attempt), env=NO_CONTAINERS)
+        fixture.apply(("approve", "--store", self.store, "--run", run, "--attempt", attempt, "--runtime", "process"), env=NO_CONTAINERS)
         launched = json.loads(fixture.cli(
             "coordinator", "--store", self.store, "--runtime", "process",
             payload=json.dumps(request("launch", run_id=run, attempt_id=attempt)),
@@ -161,7 +162,7 @@ class Project(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # The process runner mounts snapshots from the home directory.
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-recall-")
+        folder = places.temporary("haydn-recall-")
         cls.addClassCleanup(folder.cleanup)
         cls.h = h = Harness(folder.name)
         h.init(h.fixture, "one")
@@ -342,7 +343,7 @@ class Records(unittest.TestCase):
     """What people said and what agents brought back."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-recall-")
+        folder = places.temporary("haydn-recall-")
         self.addCleanup(folder.cleanup)
         self.h = Harness(folder.name)
         self.h.init(self.h.fixture, "one")

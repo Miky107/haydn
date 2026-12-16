@@ -17,6 +17,7 @@ from pathlib import Path
 
 from conformance import BINARY, Fixture
 from egress import token
+import places
 
 TARGET = "refs/remotes/origin/main"
 POLICY = (
@@ -39,7 +40,7 @@ class Scene(unittest.TestCase):
     """A repository on a task branch with a bare remote, a run, and a store."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-hookless-")
+        folder = places.temporary("haydn-hookless-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name).resolve()
         self.fixture = Fixture(str(self.folder))
@@ -128,8 +129,9 @@ class LivenessTests(Scene):
         found = {item["name"]: item for item in doctor["items"]}
         self.assertEqual(found["enforcement"]["state"], "warning", doctor)
         self.assertIn("cli-only", found["enforcement"]["detail"])
-        # CLI work does not change it: only a hook does.
-        self.cli("check", "--store", self.store, "probe")
+        # CLI work does not change it: only a hook does. (A `check` would run to the end
+        # and deliver this run, which has nothing required, so it reads the run instead.)
+        self.cli("history", "--store", self.store, "--run", run)
         self.assertEqual(self.status(run)["enforcement"]["state"], "cli-only")
         # One hook call in this checkout, and it is gone from every place.
         self.hook("pre-tool-use", {"tool_name": "Bash", "tool_input": {"command": "ls"}})

@@ -13,6 +13,7 @@ import unittest
 import uuid
 
 from conformance import Fixture, opening, request
+import places
 
 HEADER = "schema_version = 1\n"
 CHECK = '[[verifications]]\nid = "check"\nstage = "verify"\nargv = ["/bin/sh", "{script}"]\ncriterion = "CONTRIBUTING.md"\n'
@@ -23,7 +24,7 @@ ROOT = HEADER + CHECK.format(script="verify.sh") + WORKFLOW.format(checks='"chec
 
 class PolicyRevisionTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-policy-")
+        folder = places.temporary("haydn-policy-")
         self.addCleanup(folder.cleanup)
         self.fixture = Fixture(folder.name)
         self.baseline = self.fixture.tree({

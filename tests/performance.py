@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from conformance import BINARY, Fixture, opening, schema_errors
+import places
 
 
 RATE = {"kind": "outcome_rate", "id": "timeouts", "outcome": "timed_out", "at_most_bp": 100}
@@ -46,7 +47,7 @@ def estimate(against, low_bp, high_bp):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-performance-")
+        folder = places.temporary("haydn-performance-")
         self.addCleanup(folder.cleanup)
         self.fixture = Fixture(Path(folder.name))
         self.clock = 1_000
@@ -468,7 +469,7 @@ class RunTests(unittest.TestCase):
     )
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-measure-")
+        folder = places.temporary("haydn-measure-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)

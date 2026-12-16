@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import places
 import tempfile
 import unittest
 
@@ -35,7 +36,7 @@ def generated(columns):
 
 class Generated(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(dir=Path.home())
+        self.directory = places.temporary()
         self.fixture = Fixture(self.directory.name)
         self.baseline = self.fixture.tree({
             ".haydn.toml": POLICY,

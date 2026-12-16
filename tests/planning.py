@@ -12,11 +12,12 @@ import uuid
 
 from conformance import Fixture, opening, request
 from run_graph import GATES_OFF, TARGET, policy
+import places
 
 
 class PlanningCase(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-planning-")
+        folder = places.temporary("haydn-planning-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)

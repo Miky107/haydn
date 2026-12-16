@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from conformance import Fixture, opening, request, schema_errors
+import places
 
 
 def discover(fixture, baseline, *options):
@@ -215,7 +216,7 @@ class DiscoveryTests(unittest.TestCase):
             ("instruction_example", "scripts/columns.sh", "CONTRIBUTING.md"),
             ("ci_run_step", "checks/verify-order.sh", "src/CONTRIBUTING.md"),
         ):
-            with self.subTest(kind=kind), tempfile.TemporaryDirectory(dir=Path.home()) as folder:
+            with self.subTest(kind=kind), places.temporary() as folder:
                 fixture = Fixture(folder)
                 source = criterion if kind == "instruction_example" else ".github/workflows/test.yml"
                 invocation = f"/bin/sh {path}"

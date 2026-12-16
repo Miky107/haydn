@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 
 from conformance import Fixture, request, schema_errors
+import places
 
 TARGET = "refs/haydn-test/target"
 POLICY = (
@@ -63,7 +64,7 @@ class InterrogationCase(unittest.TestCase):
     POLICY = POLICY
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-interrogate-")
+        folder = places.temporary("haydn-interrogate-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)

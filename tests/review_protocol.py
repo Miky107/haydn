@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 from conformance import Fixture, opening, request, review_args
+import places
 
 TARGET = "refs/haydn-test/target"
 POLICY = (
@@ -44,7 +45,7 @@ CAUGHT = review([{"title": "The balance check is gone", "impact": "an overdraft 
 
 class ProtocolCase(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-protocol-")
+        folder = places.temporary("haydn-protocol-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)

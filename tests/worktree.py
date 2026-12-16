@@ -13,6 +13,7 @@ import tempfile
 import unittest
 
 from conformance import Fixture, opening, request, schema_errors
+import places
 
 TARGET = "refs/haydn-test/target"
 
@@ -27,7 +28,7 @@ def policy(extra=""):
 
 class WorktreeTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-worktree-")
+        folder = places.temporary("haydn-worktree-")
         self.addCleanup(folder.cleanup)
         self.fixture = Fixture(folder.name)
         self.other = Path(folder.name) / "other"
@@ -136,8 +137,9 @@ class WorktreeTests(unittest.TestCase):
         self.assertIn(f"bound to {self.fixture.repo.resolve()} on topic", reason)
         self.assertEqual(self.commit(self.other)[0], "deny")
         self.assertEqual(self.hook(self.other, "Bash", {"command": "git status"})[0], "silent")
-        self.assertEqual(self.hook(Path.home(), "Write", {
-            "file_path": str(Path.home() / "haydn-worktree-elsewhere.txt"), "content": "x"})[0], "silent")
+        with tempfile.TemporaryDirectory() as outside:
+            self.assertEqual(self.hook(Path(outside), "Write", {
+                "file_path": str(Path(outside) / "elsewhere.txt"), "content": "x"})[0], "silent")
         self.switch("main")
         decision, reason = self.edit(self.fixture.repo)
         self.assertEqual(decision, "deny")

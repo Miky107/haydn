@@ -17,6 +17,7 @@ import unicodedata
 import unittest
 
 from conformance import BINARY, Fixture, opening, request
+import places
 
 NAME = "ETH Zürich.svg"
 RULE = "Run /bin/sh verify.sh to count the files that carry the institution's name.\n"
@@ -34,7 +35,7 @@ def verifier(count):
 class RunnerStreamTests(unittest.TestCase):
     def setUp(self):
         self.runner = json.loads(os.environ["HAYDN_TEST_RUNNER"])
-        folder = tempfile.TemporaryDirectory(dir=Path.home())
+        folder = places.temporary()
         self.addCleanup(folder.cleanup)
         self.fixture = Fixture(folder.name)
 

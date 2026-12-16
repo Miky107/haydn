@@ -21,6 +21,7 @@ import unittest
 
 from conformance import BINARY, Fixture, schema_errors
 from report_gates import CASES, FIXTURE_FILES, RUNNER, ReportCase, policy as report_policy
+import places
 
 TARGET = "refs/haydn-test/target"
 NO_CONTAINERS = {"PATH": "/usr/bin:/bin"}
@@ -41,7 +42,7 @@ def policy(output=""):
 
 class ConciseCase(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-concise-")
+        folder = places.temporary("haydn-concise-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)
@@ -75,14 +76,8 @@ class ConciseCase(unittest.TestCase):
         return json.loads(self.cli(*argv, full=full, **options))
 
     def finish_a_check(self):
-        """Run the failing verifier as a host process, approved at a terminal."""
-        reserved = self.json("check", "--store", self.store, "probe")
-        attempt = reserved["attempt"]["attempt_id"]
-        self.fixture.apply(
-            ("approve", "--store", self.store, "--run", self.run, "--attempt", attempt,
-             "--runtime", "process"), env={**os.environ, **self.env})
-        self.cli("continue", "--store", self.store, "--run", self.run, "--runtime", "process")
-        return attempt
+        """Run the failing verifier: a host process, approved automatically."""
+        return self.json("check", "--store", self.store, "probe")["attempt"]["attempt_id"]
 
     def schema(self, name):
         return json.loads(self.cli("schema", name))
@@ -217,15 +212,15 @@ class DetailTests(ConciseCase):
 
 
 class CheckTests(ConciseCase):
-    def test_a_reserved_check_summary_names_its_next_command(self):
+    def test_a_check_summary_names_its_next_command(self):
         self.open()
+        # The host process runs the check without an approval or an environment.
         reserved = self.json("check", "--store", self.store, "probe")
         self.assertIs(reserved["summary"], True)
-        self.assertEqual(reserved["attempt"]["state"], "reserved")
-        # With a container engine answering, the agent defines the environment; without one it
-        # approves the host process runtime. Either is a command of the agent's own.
+        self.assertEqual(reserved["attempt"]["state"], "finished")
+        self.assertEqual(reserved["attempt"]["isolation"], "process")
         action = reserved["next_action"]
-        self.assertIn(action["action"], ("define_environment", "await_approval"))
+        self.assertEqual(action["action"], "interpret_receipt")
         self.assertEqual(reserved["stop"], {"reason": "needs_agent"})
         self.assertTrue(action["command"]["argv"], action)
         whole = self.json("check", "--store", self.store, "probe", full=True)

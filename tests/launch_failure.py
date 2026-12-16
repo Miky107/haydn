@@ -24,6 +24,7 @@ import unittest
 import uuid
 
 from conformance import BINARY, Fixture, opening, request
+import places
 
 POLICY = """schema_version = 1
 
@@ -74,7 +75,7 @@ START_WAIT = 60
 
 class LaunchFailure(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-launch-")
+        folder = places.temporary("haydn-launch-")
         self.addCleanup(folder.cleanup)
         self.directory = Path(folder.name)
         self.fixture = Fixture(folder.name)
@@ -89,9 +90,10 @@ class LaunchFailure(unittest.TestCase):
         client.chmod(client.stat().st_mode | stat.S_IXUSR)
         listener = socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)
-        listener.bind(str(self.engine / "s"))
+        sock = places.socket_path(self, "s")
+        listener.bind(str(sock))
         self.runner = ["--container-client", str(client), "--container-socket",
-                       str(self.engine / "s"), "--runner-image", IMAGE]
+                       str(sock), "--runner-image", IMAGE]
         self.run_id = self.fixture.request(opening(self.tree))["run_id"]
 
     def engine_says(self, state=None, **files):

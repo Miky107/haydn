@@ -16,6 +16,7 @@ import unittest
 import uuid
 
 from conformance import Fixture, opening, request, review_args, schema_errors
+import places
 
 FIXTURES = Path(__file__).parent / "fixtures" / "hooks"
 TARGET = "refs/haydn-test/target"
@@ -35,7 +36,7 @@ HOOKS = "[hooks]\nscope_edits = true\nundelivered_commits = true\n"
 
 class HookTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-hooks-")
+        folder = places.temporary("haydn-hooks-")
         self.addCleanup(folder.cleanup)
         self.fixture = Fixture(folder.name)
         self.schema = json.loads(self.fixture.cli("schema", "hook-output").stdout)
@@ -155,8 +156,10 @@ class HookTests(unittest.TestCase):
                                        env={"HAYDN_RUN_STORE": missing})[0], expected)
         self.assertFalse(Path(missing).exists())
         self.open(policy(HOOKS))
-        elsewhere = {"cwd": str(Path.home()), "stop_hook_active": False}
-        self.assertEqual(self.hook("stop", elsewhere, self.fixture.store)[0], "proceed")
+        # A directory in no repository: the places of the suites sit inside the checkout's own.
+        with tempfile.TemporaryDirectory() as outside:
+            elsewhere = {"cwd": outside, "stop_hook_active": False}
+            self.assertEqual(self.hook("stop", elsewhere, self.fixture.store)[0], "proceed")
         self.assertEqual(self.stop(HAYDN_RUN_STORE=str(self.fixture.store))[0], "proceed")
 
     def test_policy_turns_hooks_off(self):
@@ -297,7 +300,7 @@ class GuardTests(unittest.TestCase):
         self.assertIn("is denied", started.stderr)
         self.assertIn("denies every shell command", started.stdout)
         # A readable table restores the usual behaviour.
-        other = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-hooks-")
+        other = places.temporary("haydn-hooks-")
         self.addCleanup(other.cleanup)
         self.fixture = Fixture(other.name)
         self.open(policy('[hooks]\ndeny_commands = []\n'))
@@ -314,7 +317,7 @@ class DetectorTests(unittest.TestCase):
     """The events hooks record and the detectors that judge them (ADR 0070)."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-detect-")
+        folder = places.temporary("haydn-detect-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)
@@ -489,12 +492,13 @@ class DetectorTests(unittest.TestCase):
     def test_edits_under_a_run_or_outside_a_repository_do_not_ask_for_one(self):
         self.open_run()
         self.assertEqual([self.edit("src/lib.rs")[0], self.edit("README.md")[0]], ["silent", "silent"])
-        elsewhere = self.folder / "plain"
-        elsewhere.mkdir()
-        for name in ("a.txt", "b.txt"):
-            payload = self.payload("PostToolUse", cwd=str(elsewhere), tool_name="Edit",
-                                   tool_input={"file_path": str(elsewhere / name)})
-            self.assertEqual(self.hook("post-tool-use", payload)[0], "silent")
+        # In no repository: the suites' places sit inside the checkout's own.
+        with tempfile.TemporaryDirectory() as plain:
+            elsewhere = Path(plain)
+            for name in ("a.txt", "b.txt"):
+                payload = self.payload("PostToolUse", cwd=str(elsewhere), tool_name="Edit",
+                                       tool_input={"file_path": str(elsewhere / name)})
+                self.assertEqual(self.hook("post-tool-use", payload)[0], "silent")
 
     def home_write(self, name, tool="Write"):
         path = str(self.fixture.home() / name)
@@ -1020,7 +1024,7 @@ class LigareCase(unittest.TestCase):
     gates = ""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-binding-")
+        folder = places.temporary("haydn-binding-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)
@@ -1169,7 +1173,7 @@ class UndeclaredVerifierTests(unittest.TestCase):
     bind the verifier"."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-undeclared-")
+        folder = places.temporary("haydn-undeclared-")
         self.addCleanup(folder.cleanup)
         self.fixture = Fixture(folder.name)
         self.store = str(self.fixture.store)
