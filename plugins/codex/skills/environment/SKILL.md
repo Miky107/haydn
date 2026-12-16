@@ -1,11 +1,11 @@
 ---
 name: environment
-description: "Use when check reports no_runner, or a criterion is about a running app. Write the verifier's container environment, or a check that drives the app."
+description: "Use when check reports no_runner because the policy or caller requires a container, or a criterion is about a running app. Write the verifier's container environment, or a check that drives the app."
 ---
 
 # The environment a check runs in
 
-Haydn builds one container image from the candidate and runs the verifier inside it, with no network. It knows no language or package manager: you define the environment from what the repository already uses. A missing environment is yours to write; a missing container engine is the user's. `scripts/haydn` is in this skill's directory.
+A check runs as a host process by default, with your toolchain, network and container socket, and needs no environment. Only when the root policy sets `[verification] isolation = "container"` or the caller passes `--runtime container`, Haydn builds one container image from the candidate and runs the verifier inside it, with no network. Never write a Containerfile otherwise. It knows no language or package manager: you define the environment from what the repository already uses. A missing environment is yours to write; a missing container engine is the user's. `scripts/haydn` is in this skill's directory.
 
 ## Write it
 

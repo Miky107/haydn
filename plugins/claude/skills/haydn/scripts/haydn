@@ -28,7 +28,7 @@
 # concern, so the plugin names them here.
 set -eu
 
-HAYDN_VERSION="0.8.11"
+HAYDN_VERSION="0.9.0"
 INSTRUCTION_FILES="AGENTS.md CLAUDE.md CLAUDE.local.md GEMINI.md"
 HOSTS="claude codex cursor-agent opencode omp"
 
@@ -100,6 +100,12 @@ case "$here" in
             else
                 printf '%s\n' "$trusted" >&2
             fi
+        fi
+        # Only the mark of the install Codex runs now is kept.
+        if [ "${1:-}" != hook ] && [ -e "$mark" ]; then
+            for other in "$home"/codex-trusted-*; do
+                [ "$other" = "$mark" ] || rm -f "$other" 2>/dev/null || true
+            done
         fi
         ;;
 esac

@@ -5,7 +5,7 @@ description: "Turn a vague idea into a checked specification with observable cri
 
 # Decide what to build
 
-Done when someone else could tell, by observation, whether it was built. Writes no product code. `scripts/haydn` is in this skill's directory. Steps are guidance, never a checklist to copy or skips to explain. Note what you observe with `scripts/haydn log "text"`.
+Done when someone else could tell, by observation, whether it was built. Writes no product code. `scripts/haydn` is in this skill's directory. When the session start says this project changes the `shape` playbook, run `scripts/haydn playbook show shape` and follow what it prints instead of the steps below. Steps are guidance, never a checklist to copy or skips to explain. Note what you observe with `scripts/haydn log "text"`.
 
 1. **Read first**: the repository, its documents, notes and tracker.
 2. **State what you understand** in a few lines: who has the problem, what happens today (verified) and what you assume. Let the user correct it.

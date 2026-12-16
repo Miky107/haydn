@@ -5,7 +5,7 @@ description: "Choose a library, approach or technique from primary sources, or s
 
 # Research before choosing
 
-Done when the choice rests on cited sources, and what is still assumed has the check that would settle it. `scripts/haydn` is in this skill's directory. Steps are guidance, never a checklist to copy or skips to explain. Note what you observe with `scripts/haydn log "text"`.
+Done when the choice rests on cited sources, and what is still assumed has the check that would settle it. `scripts/haydn` is in this skill's directory. When the session start says this project changes the `research` playbook, run `scripts/haydn playbook show research` and follow what it prints instead of the steps below. Steps are guidance, never a checklist to copy or skips to explain. Note what you observe with `scripts/haydn log "text"`.
 
 1. **Check whether anything needs building.** The outcome may already exist: find the supported entry point, run it and compare it with the request. If it meets the request, report it with the commit and stop; carry into design only what it cannot meet.
 2. **Local first**: the code and its tests, its history (`git log -L`, `haydn:why`), `scripts/haydn runs search WORDS` for earlier runs that tried something similar and what failed, the notes, and the repository's decisions. Cite `path:line`.

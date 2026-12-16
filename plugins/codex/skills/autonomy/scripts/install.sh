@@ -26,6 +26,11 @@
 #   --codex BIN like --trust-codex with the Codex executable BIN, for an
 #               installer that has just run `codex plugin add` with it
 #
+# A new version removes the older ones from the cache, keeping the one it
+# installs, the one the haydn link points at and the previous one, so the cache
+# does not grow with every release. Staging directories a killed install left
+# are removed with them.
+#
 # A haydn that is not Haydn's own link into the install directory, such as a
 # cargo install or a development build, is never replaced. The script never
 # edits shell startup files and asks nothing of whoever started the agent.
@@ -37,7 +42,7 @@
 # choose another source, for mirrors and tests.
 set -eu
 
-HAYDN_VERSION="0.8.11"
+HAYDN_VERSION="0.9.0"
 
 repo="${HAYDN_REPO:-miky107/haydn}"
 base="${HAYDN_RELEASE_BASE:-https://github.com/$repo/releases/download}"
@@ -278,6 +283,39 @@ link_haydn() {
 if [ -n "$link" ]; then
     link_haydn "$link"
 fi
+
+prune_versions() {
+    # Keep this version, the one the haydn link points at, and the newest other
+    # one. Only directories named MAJOR.MINOR.PATCH are ever removed, and only when
+    # this script installs its own version.
+    [ "$version" = "$HAYDN_VERSION" ] || return 0
+    linked=
+    target="$(readlink "${XDG_BIN_HOME:-$HOME/.local/bin}/haydn" 2>/dev/null || true)"
+    case "$target" in
+        "$home"/*/bin/haydn)
+            linked=${target#"$home"/}
+            linked=${linked%%/*}
+            ;;
+    esac
+    others=
+    for entry in "$home"/[0-9]*.[0-9]*.[0-9]*; do
+        [ -d "$entry" ] || continue
+        name=${entry##*/}
+        case "$name" in
+            *[!0-9.]*|*..*|.*|*.) continue ;;
+        esac
+        [ "$name" = "$version" ] && continue
+        others="$others $name"
+    done
+    [ -n "$others" ] || return 0
+    previous="$(printf '%s\n' $others | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+    for name in $others; do
+        [ "$name" = "$previous" ] || [ "$name" = "$linked" ] || rm -rf "${home:?}/$name"
+    done
+    # A staging directory (.VERSION.PID) of an install that was killed.
+    find "$home" -maxdepth 1 -name '.[0-9]*.[0-9]*.[0-9]*.*' -mtime +0 -exec rm -rf {} + 2>/dev/null || true
+}
+prune_versions
 
 # Codex runs a plugin's hooks only once they are trusted. A plugin that lives
 # in a Codex home is Codex's: record the trust now, as Codex's own interface

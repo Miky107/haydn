@@ -1,6 +1,6 @@
 # The environment a verifier runs in
 
-Haydn builds one container image from the candidate and runs the verifier inside it, with whichever container client the machine has (docker or podman). It knows no language, package manager or container product: you define the environment from what the repository already uses.
+A check runs as a host process unless the root policy sets `[verification] isolation = "container"` or the caller passes `--runtime container`; only then does it need an environment, and never write one otherwise. Haydn then builds one container image from the candidate and runs the verifier inside it, with whichever container client the machine has (docker or podman). It knows no language, package manager or container product: you define the environment from what the repository already uses.
 
 The environment lives in the project's Haydn home, never in its repository. `scripts/haydn home` prints that directory; the files below are written there. The run sees them as `.haydn/...` in its snapshot. A Containerfile a repository still carries moves into the home by itself; its policy files move with `home import`. When the home's environment changes mid-run, Haydn measures the run's base again in it, so a comparison never mixes environments.
 

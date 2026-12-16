@@ -18,7 +18,7 @@ Always give a `--locus` (or `--applies-when` for a lesson): a note about code wi
 
 A `lesson` is a way of working that held, tied to no file (it takes no `--locus`); a `correction` with no `--locus` is one too. Write it without naming a file, the repository or a remote: when two projects hold the same lesson, Haydn promotes it to the operator's memory and reminds every project it applies to at session start. `--source-locus PATH` names the files of the notes it was learned from: it stays in this project, the lesson is shown at an edit of them, and later commits that touch them count as the lesson bearing out. `--applies-when GLOB` limits where it applies (`Cargo.toml`, `*.py`); without one it applies everywhere. Haydn refuses to promote a lesson that names a path of its repository, its name or a remote, and records why.
 
-**When the user corrects you**, record a `correction` with the paths it concerns. When `earlier_corrections` names one, the mistake has recurred: follow the build skill's prevention playbook instead of relying on the note.
+**When the user corrects you**, record a `correction` with the paths it concerns. When `earlier_corrections` names one, the mistake has recurred: load `haydn:prevent` instead of relying on the note.
 
 Keep one fact per note, with its reason. Correct or remove a note that no longer holds. Never record a secret, a task's status, or something you only inferred. Notes change nothing that runs, so editing them does not require the operator.
 

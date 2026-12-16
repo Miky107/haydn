@@ -20,7 +20,7 @@ Before any change, research what could change your approach with your own tools 
 
 ## Choices
 
-Never ask about a reversible choice: make it and record it with `scripts/haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"`. Note anything else you observe with `scripts/haydn log "text"`. Operator-authority actions (waivers, `publish admit`, `revise-policy`, deploys, deletions, force-pushes) are your parent's to run, and each applies: return its exact command and reason.
+Never ask about a reversible choice: make it and record it with `scripts/haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"`. Note anything else you observe with `scripts/haydn log "text"`. Operator-authority actions (waivers, `revise-policy`, deploys, deletions, force-pushes) are your parent's to run, and each applies: return its exact command and reason.
 
 ## Your packet
 

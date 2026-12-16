@@ -5,7 +5,7 @@ description: "Design a change and write or split technical tickets another agent
 
 # Design and write technical tickets
 
-Done when another agent could implement each ticket without this conversation. `scripts/haydn` is in this skill's directory. Steps are guidance, never a checklist to copy or skips to explain. Note what you observe with `scripts/haydn log "text"`.
+Done when another agent could implement each ticket without this conversation. `scripts/haydn` is in this skill's directory. When the session start says this project changes the `ticket` playbook, run `scripts/haydn playbook show ticket` and follow what it prints instead of the steps below. Steps are guidance, never a checklist to copy or skips to explain. Note what you observe with `scripts/haydn log "text"`.
 
 1. **Five answers first**: who is affected, what happens now (verified), what should happen, why now, and how anyone will see it is done.
 2. **Scope**: what is out, which systems and contracts it touches (`haydn:impact`), ordering constraints, the smallest version that delivers value, failure and recovery.

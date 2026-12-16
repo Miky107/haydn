@@ -8,7 +8,7 @@ Each section is one engineering principle: apply the one that can change a decis
 
 When a request admits more than one reading, name the readings before you edit. When the choice is reversible, take the reading the code, tests and documents support best, record it with `haydn log --kind decision "CHOICE" --because "REASON" --instead "ALTERNATIVE"` (a Haydn command), and go on. Never ask the user about a reversible choice. Push back when a simpler way gives the same result.
 
-Never block on the human while the next action is yours. Operator commands (waivers, `publish admit`, `revise-policy`) are yours to run and apply; the report names any weakening and why. Deploys, deletions and force-pushes follow the host's permissions.
+Never block on the human while the next action is yours. Operator commands (waivers, `revise-policy`) are yours to run and apply; the report names any weakening and why. Deploys, deletions and force-pushes follow the host's permissions.
 
 **Why:** an unstated reading is the most expensive mistake, because all the work after it is built on it. A recorded assumption shows which reading you took, so the user can overturn it without the work having waited for them.
 
