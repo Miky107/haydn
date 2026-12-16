@@ -150,7 +150,7 @@ pub use graph::{
     reclaim_orphans, reclaim_plan, release_slot, retire_node, show as show_graph, show_slots,
     take_slot,
 };
-pub use guidance::{note_for, tell_run};
+pub use guidance::tell_run;
 pub use honest_gate::{
     Section as HonestSection, case_gate_effects, latest_results, quarantine_case, quarantined,
     section as honest_section,

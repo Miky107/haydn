@@ -486,16 +486,6 @@ class DetectorTests(unittest.TestCase):
 
     # Detectors
 
-    def test_edits_to_two_files_without_a_run_ask_for_one_once(self):
-        self.commit()
-        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
-        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
-        decision, text = self.edit("README.md")
-        self.assertEqual(decision, "advise")
-        self.assertIn("haydn start", text)
-        self.assertIn("haydn criterion add", text)
-        self.assertEqual(self.edit("docs/more.md")[0], "silent")
-
     def test_edits_under_a_run_or_outside_a_repository_do_not_ask_for_one(self):
         self.open_run()
         self.assertEqual([self.edit("src/lib.rs")[0], self.edit("README.md")[0]], ["silent", "silent"])
@@ -536,14 +526,6 @@ class DetectorTests(unittest.TestCase):
         self.edit("src/lib.rs")
         self.assertEqual(self.edit("README.md")[0], "silent")
 
-    def test_the_first_edit_of_a_run_that_changes_code_says_to_research_first_once(self):
-        self.open_run(kind="bugfix")
-        decision, text = self.edit("src/lib.rs")
-        self.assertEqual(decision, "advise")
-        self.assertIn("research first: PRs, history, comments, docs, web", text)
-        self.assertIn("haydn log --kind finding --source", text)
-        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
-
     def test_a_sourced_finding_a_oneliner_or_no_kind_keep_the_research_detector_quiet(self):
         self.open_run(kind="feature")
         self.fixture.cli("log", "the retry lives in the client", "--kind", "finding",
@@ -552,39 +534,6 @@ class DetectorTests(unittest.TestCase):
         self.open_run(branch="task/one", kind="oneliner")
         self.assertEqual(self.edit("src/lib.rs")[0], "silent")
         self.open_run(branch="task/plain")
-        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
-
-    def test_a_correction_said_twice_injects_prevent_naming_both(self):
-        self.open_run()
-        env = {"XDG_STATE_HOME": str(self.folder / "state-home")}
-        for note, path in (("c1", "src"), ("c2", "src/lib.rs")):
-            self.fixture.cli("notes", "add", "--store", self.fixture.store, "--id", note,
-                             "--kind", "correction", "--path", path, "Never build the path by hand.",
-                             env=env)
-            if note == "c1":
-                self.assertEqual(self.edit("src/lib.rs")[0], "silent")
-        decision, text = self.edit("src/lib.rs")
-        self.assertEqual(decision, "advise")
-        for expected in ("`c1`", "`c2`", "haydn:prevent", "--fault-from"):
-            self.assertIn(expected, text)
-        self.assertEqual(self.edit("src/lib.rs")[0], "silent")
-
-    def test_a_third_edit_after_two_failures_with_edits_between_attacks_the_premise(self):
-        self.open_run()
-        self.criterion("C1")
-        # Failing script: the check fails every time.
-        self.fixture.tree({"test.sh": "exit 1\n"})
-        failing = self.fixture.git("write-tree")
-        first = self.check(failing, 1)
-        self.edit("src/lib.rs")
-        second_tree = self.fixture.tree({"src/lib.rs": "fn b() {}\n"})
-        second = self.check(second_tree, 1)
-        decision, text = self.edit("src/lib.rs")
-        self.assertEqual(decision, "advise")
-        self.assertIn(first, text)
-        self.assertIn(second, text)
-        self.assertIn("C1", text)
-        self.assertIn("assumed", text)
         self.assertEqual(self.edit("src/lib.rs")[0], "silent")
 
     def test_one_failure_or_edits_that_all_follow_it_do_not_attack_the_premise(self):
@@ -653,20 +602,6 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual(self.stop()[0], "proceed")
         (self.fixture.repo / "src" / "lib.rs").write_text("fn changed_again() {}\n")
         self.assertEqual(self.stop()[0], "proceed")
-
-    def test_a_delegation_without_a_haydn_role_under_a_run_names_the_roles_once(self):
-        self.open_run()
-        decision, text = self.delegate(subagent_type="general-purpose", description="Review the diff")
-        self.assertEqual(decision, "advise")
-        self.assertIn("`haydn-reviewer`", text)
-        self.assertIn("`haydn-implementer`", text)
-        # The advice is given once per run, whatever the description says.
-        self.assertEqual(self.delegate(description="Fix the parser", model="opus")[0], "silent")
-        self.assertEqual(self.delegate(subagent_type="haydn-reviewer", model="opus", description="Review")[0], "silent")
-        self.assertEqual(self.delegate(subagent_type="Explore", description="Find")[0], "silent")
-        for role in ("haydn-reviewer", "haydn-implementer", "haydn-investigator",
-                     "haydn-designer", "haydn-evaluator", "haydn-adversary", "haydn-integrator"):
-            self.assertTrue((ROLES / f"{role.removeprefix('haydn-')}.md").is_file(), role)
 
     def test_a_delegation_without_a_run_is_not_judged(self):
         self.commit()

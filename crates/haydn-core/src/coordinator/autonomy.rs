@@ -5,20 +5,16 @@
 //! The user's last turn is `rulings`' (ADR 0079): it keeps the turn, quotes
 //! it as a ruling and reads it back for a pause.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::observe::Observer;
 use super::ports::{ArtifactStore, RunnerOptions, SessionRecord};
 use super::status::{Actor, NextAction, next_action};
 use super::*;
 use crate::artifacts::{LIMIT, digest};
-use crate::autonomy::{Autonomy, Claim, Round, Waiting, WaitingKind};
+use crate::autonomy::Claim;
 use crate::detect::{Event, KeptFile, Observation};
 use crate::transfer::Ownership;
-
-/// The fewest and most paths a refusal names.
-const NAMED: usize = 12;
 
 /// One line for a next step: what it is, then the command that takes it.
 pub(super) fn describe(next: &NextAction) -> String {
@@ -52,51 +48,6 @@ pub(super) fn describe(next: &NextAction) -> String {
     } else {
         format!("{name}: {}", commands.join(" or "))
     }
-}
-
-/// What the run waits on the user for, from its records.
-fn waiting(run: &Run, next: &NextAction, conflicts: &[String]) -> Vec<Waiting> {
-    let mut found = Vec::new();
-    let mut add = |kind, what: String| found.push(Waiting { kind, what });
-    // The agent runs every command a hold names; a pause the user asked for
-    // is the one hold it leaves alone.
-    if let NextAction::Paused { hold_ids, .. } = next {
-        add(WaitingKind::Hold, hold_ids.join(", "));
-    }
-    for unmet in super::unmet::unmet(run)
-        .into_iter()
-        .filter(|unmet| !unmet.agent)
-    {
-        if unmet.requirement == "external_approvals" {
-            add(WaitingKind::Merge, unmet.requirement);
-        }
-    }
-    if !conflicts.is_empty() {
-        add(
-            WaitingKind::Conflict,
-            conflicts
-                .iter()
-                .take(NAMED)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", "),
-        );
-    }
-    found
-}
-
-/// The step the run takes next: the ready nodes of its graph when it has
-/// some, else what `continue` says.
-fn next_step(next: &NextAction, ready: &[String]) -> String {
-    if ready.is_empty() {
-        return describe(next);
-    }
-    format!(
-        "run `haydn graph next` for the {} node{} ready now ({}), launch each with its `haydn graph packet NODE` brief, and finish one only with `haydn graph done NODE`",
-        ready.len(),
-        if ready.len() == 1 { "" } else { "s" },
-        ready.join(", "),
-    )
 }
 
 /// The paths other units own: assignments and graph nodes on their own
@@ -140,132 +91,6 @@ fn claims(records: &dyn Records, run: &Run) -> Result<Vec<Claim>> {
                 writes: other.scope.clone(),
             });
         }
-    }
-    Ok(found)
-}
-
-/// How much a declared report got better in a gate, as a count.
-fn gain(run: &Run, attempt: &str) -> usize {
-    run.report_gates
-        .iter()
-        .find(|gate| gate.candidate_attempt == attempt)
-        .map_or(0, |gate| match &gate.result {
-            super::report_gate::GateResult::Compared { evaluation } => {
-                let better = &evaluation.improved;
-                better.units_improved
-                    + better.results_fixed
-                    + better.cases_fixed
-                    + better.worst_touched.len()
-            }
-            super::report_gate::GateResult::Incomparable { .. } => 0,
-        })
-}
-
-/// What one finished check said about a criterion.
-struct Reading {
-    green: bool,
-    failing: Option<usize>,
-    gain: usize,
-}
-
-/// The finished checks of the run's open criteria, oldest first, each with
-/// whether it moved toward green: red to green, red with fewer failing
-/// cases, or a declared report that improved more than before. A first
-/// reading is a baseline, never a move; a probe or a replay of a kept input
-/// says nothing about the change.
-pub(super) fn rounds(run: &Run) -> Vec<Round> {
-    use crate::cases::CaseState;
-    let open: Vec<(&str, &str, Option<&str>)> = run
-        .criteria
-        .iter()
-        .filter(|criterion| criterion.dropped.is_none())
-        .filter_map(|criterion| match &criterion.proof {
-            super::criteria::Proof::Check { verifier, case, .. } => {
-                Some((criterion.id.as_str(), verifier.as_str(), case.as_deref()))
-            }
-            _ => None,
-        })
-        .collect();
-    let mut before: BTreeMap<&str, Reading> = BTreeMap::new();
-    let mut found = Vec::new();
-    for attempt in &run.attempts {
-        if attempt.disposition != AttemptState::Finished || attempt.input.is_some() || attempt.probe
-        {
-            continue;
-        }
-        let Some(receipt) = attempt.receipt.as_ref() else {
-            continue;
-        };
-        let report = receipt.exit().and_then(|exit| exit.case_report.as_ref());
-        for (id, _, case) in open
-            .iter()
-            .filter(|(_, verifier, _)| *verifier == attempt.binding.id)
-        {
-            let green = match case {
-                None => receipt.outcome == Outcome::CommandSucceeded,
-                Some(name) => {
-                    report.and_then(|report| report.case(name)) == Some(CaseState::Passed)
-                }
-            };
-            let now = Reading {
-                green,
-                failing: report.map(|report| {
-                    report
-                        .cases
-                        .iter()
-                        .filter(|found| found.disposition == CaseState::Failed)
-                        .count()
-                }),
-                gain: gain(run, &attempt.id),
-            };
-            let moved = before.get(id).is_some_and(|prev| {
-                (!prev.green && now.green)
-                    || (!prev.green
-                        && !now.green
-                        && matches!((now.failing, prev.failing), (Some(now), Some(prev)) if now < prev))
-                    || now.gain > prev.gain
-            });
-            found.push(Round {
-                attempt: attempt.id.clone(),
-                criterion: (*id).to_owned(),
-                moved,
-            });
-            before.insert(id, now);
-        }
-    }
-    found
-}
-
-/// The facts the unattended rules read, for the run bound to a hook. The
-/// next step and what waits on the user are read only for a stop in
-/// unattended work, where they are used.
-pub(super) fn facts(
-    records: &dyn Records,
-    run: &Run,
-    observer: &Observer<'_>,
-    ready: &[String],
-    stopping: bool,
-    cwd: &Path,
-) -> Result<Autonomy> {
-    let mut found = Autonomy {
-        rounds: rounds(run),
-        plateau_rounds: run.hooks.plateau_rounds(),
-        scope: run.scope.clone(),
-        claims: claims(records, run)?,
-        ..Autonomy::default()
-    };
-    if stopping {
-        let ownership = Ownership::from_records(&records.transfers(&run.id)?);
-        let next = next_action(
-            records,
-            run,
-            &ownership,
-            observer.runner,
-            observer.store_path,
-        )?;
-        let conflicts = (observer.conflicts)(cwd);
-        found.waiting = waiting(run, &next, &conflicts);
-        found.next = Some(next_step(&next, ready));
     }
     Ok(found)
 }

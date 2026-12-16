@@ -4,8 +4,6 @@
 //! told when its key is first filed, so a repeat of `status`, `continue` or
 //! a hook says nothing more.
 
-use std::path::Path;
-
 use super::observe;
 use super::ports::{Clock, Records, RunStore, SessionRecord, Transaction};
 use super::*;
@@ -138,25 +136,4 @@ pub fn tell_run(store: &dyn RunStore, clock: &dyn Clock, run_id: &str) -> Vec<St
         Ok(said)
     };
     attempt().unwrap_or_default()
-}
-
-/// What the run bound to `cwd` is told after a command ran there, as one
-/// note, or nothing.
-pub fn note_for(
-    store: &dyn RunStore,
-    repositories: &dyn RepositoryProvider,
-    clock: &dyn Clock,
-    cwd: &Path,
-) -> Option<String> {
-    if !store.exists() {
-        return None;
-    }
-    let id = {
-        let records = store.read().ok()?;
-        super::hook::active_run(records.as_ref(), repositories, cwd)
-            .ok()??
-            .id
-    };
-    let said = tell_run(store, clock, &id);
-    (!said.is_empty()).then(|| format!("Haydn: {}", said.join(" ")))
 }

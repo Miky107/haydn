@@ -14,7 +14,7 @@ use super::assignments::AssignmentState;
 use super::context::{ContextLine, Why, hold};
 use super::hypotheses::HypothesisView;
 use super::*;
-use crate::detect::{EntryKind, Event, Observation};
+use crate::detect::{EntryKind, Observation};
 use crate::gates::GateClass;
 
 /// The most decisions, and rulings, a resume point quotes.
@@ -437,35 +437,6 @@ fn framed(run: &Run, plan: &Plan) -> Option<String> {
     let _ = writeln!(out, "- Rigor: {rigor}; gates held: {}.", gates.join(", "));
     let _ = writeln!(out, "- Critical path: {}.", plan.order.join(" → "));
     Some(out)
-}
-
-/// The framing, the first time it is asked for in a run: a record keeps it
-/// from being told twice.
-pub(super) fn framing_once(tx: &dyn Transaction, run: &Run, at_ms: u64) -> Result<Option<String>> {
-    told_once(tx, run, framing(run), at_ms)
-}
-
-pub(super) fn told_once(
-    tx: &dyn Transaction,
-    run: &Run,
-    framing: Option<String>,
-    at_ms: u64,
-) -> Result<Option<String>> {
-    let Some(text) = framing else {
-        return Ok(None);
-    };
-    let told = tx.save_session_event(&ports::SessionRecord {
-        key: "framing".to_owned(),
-        session: String::new(),
-        run_id: Some(run.id.clone()),
-        event: Event {
-            observation: Observation::Framed,
-            repo: None,
-            tree: None,
-            at_ms,
-        },
-    })?;
-    Ok(told.then_some(text))
 }
 
 /// The sections of `report` that come from the resume point: framing,

@@ -10,7 +10,6 @@ mod integration;
 mod playbooks;
 mod quality;
 mod replay;
-mod resume;
 mod retention;
 mod undeclared_verifier;
 mod usage;

@@ -3,9 +3,7 @@
 //! without the condition.
 
 use super::*;
-use crate::coordinator::{
-    HookEvent, HookVerdict, LogEntry, Observed, Observer, hook, note_for, record_log,
-};
+use crate::coordinator::{LogEntry, record_log};
 use crate::detect::EntryKind as Entry;
 use crate::triggers::NEW_FACT;
 
@@ -140,53 +138,6 @@ fn guidance(world: &World, run: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn observer<'a>(
-    world: &'a World,
-    working_tree: &'a dyn Fn(&Path) -> Option<String>,
-) -> Observer<'a> {
-    Observer {
-        clock: &world.clock,
-        session: Some("s"),
-        call: None,
-        working_tree,
-        playbooks: &|_| Vec::new(),
-        agent: None,
-        model: None,
-        runner: &Options,
-        store_path: None,
-        conflicts: &|_| Vec::new(),
-        transcript: &|| None,
-        reads: false,
-        egress: None,
-        archival: None,
-    }
-}
-
-fn hooked(world: &World, event: &HookEvent) -> HookVerdict {
-    let tree = |_: &Path| Some("t1".to_owned());
-    hook(
-        &world.store,
-        &world.repositories,
-        &Options,
-        None,
-        Path::new(ROOT),
-        event,
-        &observer(world, &tree),
-    )
-    .unwrap()
-}
-
-fn edit(path: &str) -> HookEvent {
-    HookEvent::Observe(Observed::Edited(vec![PathBuf::from(ROOT).join(path)]))
-}
-
-fn advised(verdict: HookVerdict) -> String {
-    match verdict {
-        HookVerdict::Advise(said) => said,
-        other => panic!("expected advice, got {other:?}"),
-    }
-}
-
 #[test]
 fn two_failed_attempts_with_nothing_learned_between_them_are_told_once() {
     let world = World::new(Backend::default());
@@ -309,81 +260,5 @@ fn a_single_correction_is_left_to_the_repeated_correction_detector() {
     assert!(
         guidance(&world, &run).is_empty(),
         "the detector that names `haydn:prevent` speaks when a correction is said twice"
-    );
-}
-
-#[test]
-fn an_edit_of_a_declared_output_names_impact_in_the_hook_once() {
-    let world = World::with_policy(Backend::default(), TWO_SCOPES);
-    let run = world.opened(Vec::new(), Vec::new());
-    bound(&world, &run);
-
-    assert_eq!(
-        hooked(&world, &edit("crates/web/lib.rs")),
-        HookVerdict::Allow
-    );
-    let said = advised(hooked(&world, &edit("schemas/api.json")));
-    assert!(
-        said.contains("haydn:impact") && said.contains(&run),
-        "{said}"
-    );
-    assert_eq!(
-        hooked(&world, &edit("schemas/web.json")),
-        HookVerdict::Allow,
-        "told once for the run"
-    );
-    assert!(guidance(&world, &run).is_empty());
-}
-
-#[test]
-fn a_target_is_told_by_the_first_output_and_not_again_by_the_others() {
-    let world = World::new(Backend::default());
-    let run = world.opened(Vec::new(), Vec::new());
-    bound(&world, &run);
-    log(&world, &run, Entry::Note, "all of it", Some("target"));
-
-    let said = advised(hooked(&world, &edit("a.rs")));
-    assert!(said.contains("haydn:arena"), "{said}");
-    assert!(guidance(&world, &run).is_empty());
-    let noted = note_for(
-        &world.store,
-        &world.repositories,
-        &world.clock,
-        Path::new(ROOT),
-    );
-    assert_eq!(noted, None);
-}
-
-#[test]
-fn a_shell_hook_note_carries_what_is_due() {
-    let world = World::new(Backend::default());
-    let run = world.opened(Vec::new(), Vec::new());
-    bound(&world, &run);
-    assert_eq!(
-        note_for(
-            &world.store,
-            &world.repositories,
-            &world.clock,
-            Path::new(ROOT)
-        ),
-        None
-    );
-    log(&world, &run, Entry::Note, "all of it", Some("target"));
-    let note = note_for(
-        &world.store,
-        &world.repositories,
-        &world.clock,
-        Path::new(ROOT),
-    )
-    .unwrap();
-    assert!(note.contains("haydn:arena"), "{note}");
-    assert_eq!(
-        note_for(
-            &world.store,
-            &world.repositories,
-            &world.clock,
-            Path::new(ROOT)
-        ),
-        None
     );
 }

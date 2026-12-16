@@ -13,8 +13,6 @@
 //! name tools, files, skills and trees. They never hold file content,
 //! prompts or replies.
 
-use std::collections::BTreeSet;
-
 use serde::{Deserialize, Serialize};
 
 use crate::kinds::WorkKind;
@@ -514,130 +512,6 @@ impl Situation {
 /// The scope of a decision made where neither a tree nor a checkout is known.
 const UNREADABLE: &str = "unreadable";
 
-/// Edits to two or more distinct files in a repository, with no run open.
-pub fn edit_without_run(situation: &Situation, events: &[Event]) -> Verdict {
-    const SELF: Detector = Detector::EditWithoutRun;
-    let (Some(repo), Binding::None) = (&situation.repo, &situation.binding) else {
-        return Verdict::allow(SELF);
-    };
-    let edited: BTreeSet<&str> = events
-        .iter()
-        .filter(|event| event.repo.as_ref() == Some(repo))
-        .filter_map(|event| match &event.observation {
-            Observation::Edit { paths, .. } => Some(paths.iter().map(String::as_str)),
-            _ => None,
-        })
-        .flatten()
-        .collect();
-    let scope = repo.clone();
-    if edited.len() < 2 || events.iter().any(|event| event.decided(SELF, &scope)) {
-        return Verdict::allow(SELF);
-    }
-    let files = edited
-        .iter()
-        .take(3)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(", ");
-    Verdict {
-        detector: SELF,
-        scope,
-        decision: Decision::Inject(format!(
-            "Haydn: this session has edited {} files ({files}) and no run is open for this checkout. Open one before more edits: on the default branch `git switch -c task/NAME` first, then `haydn start`, then record what must hold with `haydn criterion add --id ID --check VERIFIER \"behavior\"` (or `haydn criterion import TICKET.md`). Load the most specific Haydn skill whose description matches the task for the steps.",
-            edited.len()
-        )),
-    }
-}
-
-/// The same criterion failed twice with edits between the attempts, and
-/// the agent edits a third time.
-pub fn attack_the_premise(situation: &Situation, events: &[Event]) -> Verdict {
-    const SELF: Detector = Detector::AttackThePremise;
-    let Some(run) = situation.run() else {
-        return Verdict::allow(SELF);
-    };
-    let clocks: Vec<u32> = events
-        .iter()
-        .filter_map(|event| match &event.observation {
-            Observation::Edit {
-                attempts: Some(attempts),
-                ..
-            } => Some(*attempts),
-            _ => None,
-        })
-        .collect();
-    // The latest edit is the third one: the attempts it follows are those
-    // the run held before it.
-    let Some(&latest) = events
-        .iter()
-        .rev()
-        .find(|event| matches!(event.observation, Observation::Edit { .. }))
-        .and_then(|event| match &event.observation {
-            Observation::Edit { attempts, .. } => attempts.as_ref(),
-            _ => None,
-        })
-    else {
-        return Verdict::allow(SELF);
-    };
-    for criterion in &run.criteria {
-        let before: Vec<&FailedAttempt> = criterion
-            .failed
-            .iter()
-            .filter(|attempt| attempt.ordinal < latest)
-            .collect();
-        let [.., first, second] = before.as_slice() else {
-            continue;
-        };
-        let between = clocks
-            .iter()
-            .any(|&clock| clock > first.ordinal && clock <= second.ordinal);
-        if !between || latest <= second.ordinal {
-            continue;
-        }
-        let scope = format!("{}:{}:{}", criterion.id, first.id, second.id);
-        if events.iter().any(|event| event.decided(SELF, &scope)) {
-            return Verdict::allow(SELF);
-        }
-        return Verdict {
-            detector: SELF,
-            decision: Decision::Inject(format!(
-                "Haydn run {}: the check for criterion {} failed twice (attempts {} and {}) with edits between them, and you are editing again. {}",
-                run.id,
-                criterion.id,
-                first.id,
-                second.id,
-                crate::triggers::NEW_FACT
-            )),
-            scope,
-        };
-    }
-    Verdict::allow(SELF)
-}
-
-/// Nodes of the run graph are enabled and unfired. It says so once for each
-/// set, so a node that becomes ready is named when work next continues.
-pub fn ready_nodes(situation: &Situation, events: &[Event]) -> Verdict {
-    const SELF: Detector = Detector::ReadyNodes;
-    let Some(run) = situation.run().filter(|run| !run.ready.is_empty()) else {
-        return Verdict::allow(SELF);
-    };
-    let scope = run.ready.join(",");
-    if events.iter().any(|event| event.decided(SELF, &scope)) {
-        return Verdict::allow(SELF);
-    }
-    Verdict {
-        detector: SELF,
-        decision: Decision::Inject(format!(
-            "Haydn run {}: graph node{} {} {} enabled and not fired. `haydn graph next` lists what to launch, in order; `haydn graph packet NODE` is the brief to give each; finish one only with `haydn graph done NODE`.",
-            run.id,
-            if run.ready.len() == 1 { "" } else { "s" },
-            run.ready.join(", "),
-            if run.ready.len() == 1 { "is" } else { "are" },
-        )),
-        scope,
-    }
-}
-
 /// The Haydn roles a delegation can name.
 const ROLES: [&str; 7] = [
     "haydn-reviewer",
@@ -661,14 +535,10 @@ pub struct Launch<'a> {
     pub prompt: &'a str,
 }
 
-/// A delegation under a bound run: one launched without a Haydn role is
-/// pointed to one, and one launched for a Haydn step is linted. A lint
-/// warning never blocks. The role advice is given once per
-/// session and role: a second delegation that fits the same role hears
-/// nothing more.
+/// A delegation under a bound run is linted, whether it names a Haydn role or
+/// none. A lint warning never blocks, and no role is mandated.
 pub fn generic_delegate(
     situation: &Situation,
-    events: &[Event],
     subagent_type: Option<&str>,
     launch: &Launch,
     earlier: &mut dyn FnMut() -> Option<String>,
@@ -677,147 +547,26 @@ pub fn generic_delegate(
     let generic = subagent_type.is_none_or(|kind| matches!(kind.trim(), "" | "general-purpose"));
     let haydn_role = subagent_type
         .is_some_and(|kind| role_names().any(|name| kind.rsplit(':').next() == Some(name)));
-    let Some(run) = situation.run().filter(|_| generic || haydn_role) else {
+    if situation.run().is_none() || !(generic || haydn_role) {
         return Verdict::allow(SELF);
     };
-    let scope = format!("{}:any", run.id);
-    let mut parts = Vec::new();
-    if generic && !events.iter().any(|event| event.decided(SELF, &scope)) {
-        let roles = role_names()
-            .map(|name| format!("`{name}`"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let advice = format!("launch it with the Haydn role that fits: {roles}");
-        parts.push(format!(
-            "Haydn run {} is open, and this delegated agent has no Haydn role: {advice}, so it works within the run's criteria and scope.",
-            run.id
-        ));
-    }
-    let advised = !parts.is_empty();
     let warnings = protocol::lint(launch.model, launch.prompt, earlier);
-    if !warnings.is_empty() {
-        parts.push(format!(
-            "Check this delegation before it runs: {}.",
-            warnings.join("; ")
-        ));
-    }
-    if parts.is_empty() {
+    if warnings.is_empty() {
         return Verdict::allow(SELF);
     }
     Verdict {
         detector: SELF,
-        scope: if advised { scope } else { String::new() },
-        decision: Decision::Inject(parts.join(" ")),
+        scope: String::new(),
+        decision: Decision::Inject(format!(
+            "Check this delegation before it runs: {}.",
+            warnings.join("; ")
+        )),
     }
 }
 
 /// The kinds of work that research first (ADR 0080); a oneliner is exempt.
 pub fn researches_first(kind: WorkKind) -> bool {
     !matches!(kind, WorkKind::Oneliner)
-}
-
-/// Whether the journal holds a finding that names its source.
-pub fn has_sourced_finding(events: &[Event]) -> bool {
-    events.iter().any(|event| {
-        matches!(
-            &event.observation,
-            Observation::Journal {
-                entry: EntryKind::Finding,
-                source: Some(_),
-                ..
-            }
-        )
-    })
-}
-
-/// An edit in a run of a kind that researches first, with no finding that
-/// names a source recorded yet. It reminds; delivery is what refuses.
-pub fn research_first(situation: &Situation, events: &[Event]) -> Verdict {
-    const SELF: Detector = Detector::ResearchFirst;
-    let Some(run) = situation.run() else {
-        return Verdict::allow(SELF);
-    };
-    let edited = events
-        .iter()
-        .any(|event| matches!(event.observation, Observation::Edit { .. }));
-    if !run.kind.is_some_and(researches_first)
-        || !edited
-        || has_sourced_finding(events)
-        || events.iter().any(|event| event.decided(SELF, &run.id))
-    {
-        return Verdict::allow(SELF);
-    }
-    Verdict {
-        detector: SELF,
-        scope: run.id.clone(),
-        decision: Decision::Inject(format!(
-            "Haydn run {}: research first: PRs, history, comments, docs, web, and record what you find with haydn log --kind finding --source",
-            run.id
-        )),
-    }
-}
-
-/// A correction that says what an earlier one did, on the same paths: the
-/// second occurrence, which a reminder has not stopped.
-pub fn repeated_correction(events: &[Event]) -> Verdict {
-    const SELF: Detector = Detector::RepeatedCorrection;
-    for event in events {
-        let Observation::Correction {
-            note,
-            repeats,
-            step,
-            ..
-        } = &event.observation
-        else {
-            continue;
-        };
-        if repeats.is_empty() || events.iter().any(|seen| seen.decided(SELF, note)) {
-            continue;
-        }
-        // A correction about a step of a playbook asks the playbook to change.
-        let playbook = step.as_ref().map_or_else(String::new, |step| {
-            format!(
-                " The correction names the `{}` step of the `{}` playbook: propose the change there with `haydn playbook propose {} --change replace --anchor \"{}\" --text \"TEXT\" --when \"WHEN\"` rather than another rule.",
-                step.title, step.stem, step.stem, step.title
-            )
-        });
-        return Verdict {
-            detector: SELF,
-            scope: note.clone(),
-            decision: Decision::Inject(format!(
-                "Haydn: the correction `{note}` says what `{}` said, on the same paths: this is the second time. Guidance did not stop it. Apply the `prevent` technique (load `haydn:prevent`): fix at the highest level that works (the wrong path removed, a type or lint error, a test), prove the check on the real past mistake with `haydn check VERIFIER --fault-from COMMIT`, and record the rule with `haydn rules add \"text\" --level LEVEL --check VERIFIER`.{playbook}",
-                repeats.join("`, `")
-            )),
-        };
-    }
-    Verdict::allow(SELF)
-}
-
-/// A correction that restates a rule nothing enforces.
-pub fn doc_only_repeat(events: &[Event]) -> Verdict {
-    const SELF: Detector = Detector::DocOnlyRepeat;
-    for event in events {
-        let Observation::Correction {
-            note,
-            doc_rule: Some(rule),
-            ..
-        } = &event.observation
-        else {
-            continue;
-        };
-        let scope = format!("{rule}:{note}");
-        if events.iter().any(|seen| seen.decided(SELF, &scope)) {
-            continue;
-        }
-        return Verdict {
-            detector: SELF,
-            scope,
-            decision: Decision::Inject(format!(
-                "Haydn: this rule existed and nothing enforced it: raise its level in this change. The correction `{note}` restates rule `{rule}`, which is only documented. Make it a type, lint or test error, qualify the check with `haydn check VERIFIER --fault-from COMMIT`, and record it with `haydn rules add \"text\" --level LEVEL --check VERIFIER`; delivery waits for it."
-            )),
-        };
-    }
-    Verdict::allow(SELF)
 }
 
 /// The scope under which a message to a starting session is kept: its
@@ -839,49 +588,6 @@ pub fn already_told(events: &[Event], message: &str) -> bool {
         .any(|event| event.decided(Detector::SessionAdvice, &scope))
 }
 
-/// A run edits agent text: say once per file that it is in scope for
-/// enforce-not-prose. It only informs, and needs a bound run.
-pub fn agent_text_edited(
-    situation: &Situation,
-    events: &[Event],
-    globs: &[String],
-    edited: &[String],
-) -> Vec<Verdict> {
-    const SELF: Detector = Detector::EnforceNotProse;
-    if situation.run().is_none() {
-        return Vec::new();
-    }
-    let mut said: BTreeSet<&str> = BTreeSet::new();
-    edited
-        .iter()
-        .filter(|path| crate::agent_text::is_agent_text(globs, path))
-        .filter(|path| !events.iter().any(|event| event.decided(SELF, path)))
-        .filter(|path| said.insert(path.as_str()))
-        .map(|path| Verdict {
-            detector: SELF,
-            scope: path.clone(),
-            decision: Decision::Inject(format!("Haydn: {}", crate::agent_text::BOY_SCOUT)),
-        })
-        .collect()
-}
-
-/// What to say after an edit was recorded.
-pub fn after_edit(situation: &Situation, events: &[Event]) -> Vec<Verdict> {
-    [
-        edit_without_run(situation, events),
-        attack_the_premise(situation, events),
-        ready_nodes(situation, events),
-        research_first(situation, events),
-        repeated_correction(events),
-        doc_only_repeat(events),
-        crate::autonomy::plateau(situation, events),
-        crate::autonomy::side_fix(situation, events),
-    ]
-    .into_iter()
-    .filter(|verdict| !verdict.allows())
-    .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -897,33 +603,11 @@ mod tests {
         }
     }
 
-    fn edit(path: &str, attempts: Option<u32>) -> Event {
-        event(Observation::Edit {
-            paths: vec![path.to_owned()],
-            attempts,
-            agent: None,
-        })
-    }
-
     fn decided(detector: Detector, scope: &str) -> Event {
         event(Observation::Decision {
             detector,
             scope: scope.to_owned(),
         })
-    }
-
-    fn criterion(id: &str, met: bool, failed: &[(u32, &str)]) -> CriterionFacts {
-        CriterionFacts {
-            id: id.to_owned(),
-            met,
-            failed: failed
-                .iter()
-                .map(|(ordinal, id)| FailedAttempt {
-                    ordinal: *ordinal,
-                    id: (*id).to_owned(),
-                })
-                .collect(),
-        }
     }
 
     fn run(criteria: Vec<CriterionFacts>, evaluated: bool) -> RunFacts {
@@ -958,132 +642,27 @@ mod tests {
     }
 
     #[test]
-    fn two_distinct_edited_files_without_a_run_inject_once() {
-        let none = with(Binding::None, None);
-        let one = [edit("a.rs", None), edit("a.rs", None)];
-        assert!(edit_without_run(&none, &one).allows());
-        let two = [edit("a.rs", None), edit("b.rs", None)];
-        let verdict = edit_without_run(&none, &two);
-        assert!(matches!(verdict.decision, Decision::Inject(_)));
-        assert!(message(&verdict).contains("`haydn start`"));
-        assert!(message(&verdict).contains("a.rs, b.rs"));
-        assert_eq!(verdict, edit_without_run(&none, &two));
-        let told = [
-            two[0].clone(),
-            two[1].clone(),
-            decided(Detector::EditWithoutRun, REPO),
-        ];
-        assert!(edit_without_run(&none, &told).allows());
-    }
-
-    #[test]
-    fn edits_elsewhere_or_under_a_run_or_outside_a_repository_stay_quiet() {
-        let two = [edit("a.rs", None), edit("b.rs", None)];
-        let ambiguous = with(Binding::Ambiguous, None);
-        assert!(edit_without_run(&ambiguous, &two).allows());
-        assert!(edit_without_run(&bound(vec![], false, "t"), &two).allows());
-        let outside = Situation {
-            repo: None,
-            ..with(Binding::None, None)
-        };
-        assert!(edit_without_run(&outside, &two).allows());
-        let other = Event {
-            repo: Some("/other".to_owned()),
-            ..edit("b.rs", None)
-        };
-        assert!(edit_without_run(&with(Binding::None, None), &[two[0].clone(), other]).allows());
-    }
-
-    #[test]
-    fn a_third_edit_after_two_failures_with_edits_between_attacks_the_premise() {
-        let failed = [(0, "att-a"), (2, "att-b")];
-        let situation = bound(vec![criterion("c1", false, &failed)], false, "t");
-        // Edits at run clocks 1 (between the attempts) and 3 (after both).
-        let events = [edit("a.rs", Some(1)), edit("a.rs", Some(3))];
-        let verdict = attack_the_premise(&situation, &events);
-        let Decision::Inject(text) = &verdict.decision else {
-            panic!("{verdict:?}");
-        };
-        assert!(text.contains("att-a") && text.contains("att-b") && text.contains("c1"));
-        assert_eq!(verdict.scope, "c1:att-a:att-b");
-        assert_eq!(verdict, attack_the_premise(&situation, &events));
-        let told = [
-            events[0].clone(),
-            events[1].clone(),
-            decided(Detector::AttackThePremise, "c1:att-a:att-b"),
-        ];
-        assert!(attack_the_premise(&situation, &told).allows());
-    }
-
-    #[test]
-    fn the_premise_is_left_alone_without_edits_between_or_after() {
-        let failed = [(0, "att-a"), (2, "att-b")];
-        let situation = bound(vec![criterion("c1", false, &failed)], false, "t");
-        // No edit between the attempts: both failures saw the same tree.
-        assert!(attack_the_premise(&situation, &[edit("a.rs", Some(3))]).allows());
-        // The latest edit is not after the second failure.
-        assert!(
-            attack_the_premise(&situation, &[edit("a.rs", Some(1)), edit("a.rs", Some(2))])
-                .allows()
-        );
-        // One failure is not two.
-        let once = bound(vec![criterion("c1", false, &[(0, "att-a")])], false, "t");
-        assert!(
-            attack_the_premise(&once, &[edit("a.rs", Some(1)), edit("a.rs", Some(3))]).allows()
-        );
-        // Edits recorded without a run carry no clock.
-        assert!(attack_the_premise(&situation, &[edit("a.rs", None), edit("a.rs", None)]).allows());
-        // The failures belong to different criteria.
-        let split = bound(
-            vec![
-                criterion("c1", false, &[(0, "att-a")]),
-                criterion("c2", false, &[(2, "att-b")]),
-            ],
-            false,
-            "t",
-        );
-        assert!(
-            attack_the_premise(&split, &[edit("a.rs", Some(1)), edit("a.rs", Some(3))]).allows()
-        );
-    }
-
-    /// A delegation with a model and a clean prompt, so only the role matters.
-    fn delegate(situation: &Situation, kind: Option<&str>) -> Verdict {
-        let launch = Launch {
-            model: Some("opus"),
-            prompt: "Do the task.",
-        };
-        generic_delegate(situation, &[], kind, &launch, &mut || None)
-    }
-
-    #[test]
-    fn a_haydn_role_launch_is_linted_and_only_warned() {
+    fn a_delegation_is_linted_and_only_warned_and_never_pointed_to_a_role() {
         let situation = bound(vec![], false, "t");
         let run = |kind: Option<&str>, model, prompt: &str| {
             let launch = Launch { model, prompt };
-            generic_delegate(&situation, &[], kind, &launch, &mut || None)
+            generic_delegate(&situation, kind, &launch, &mut || None)
         };
         assert!(run(Some("haydn:haydn-reviewer"), Some("opus"), "Review it.").allows());
         let unmodeled = run(Some("haydn-reviewer"), None, "Review it.");
         assert!(message(&unmodeled).contains("no model"));
         assert!(matches!(unmodeled.decision, Decision::Inject(_)));
+        // A generic agent with a clean launch hears nothing: no role is mandated.
+        for kind in [None, Some("general-purpose"), Some("")] {
+            assert!(run(kind, Some("opus"), "Do the task.").allows(), "{kind:?}");
+        }
         // Not a Haydn step: no lint.
         assert!(run(Some("Explore"), None, "Look.").allows());
-    }
-
-    #[test]
-    fn the_same_delegation_advice_is_given_once_per_session() {
-        let situation = bound(vec![], false, "t");
         let launch = Launch {
-            model: Some("opus"),
+            model: None,
             prompt: "",
         };
-        let said =
-            |events: &[Event]| generic_delegate(&situation, events, None, &launch, &mut || None);
-        let first = said(&[]);
-        assert!(!first.allows());
-        let told = [decided(Detector::GenericDelegate, &first.scope)];
-        assert!(said(&told).allows());
+        assert!(generic_delegate(&with(Binding::None, None), None, &launch, &mut || None).allows());
     }
 
     #[test]
@@ -1100,168 +679,10 @@ mod tests {
     }
 
     #[test]
-    fn a_generic_delegate_under_a_run_is_pointed_to_a_role() {
-        let situation = bound(vec![], false, "t");
-        for kind in [None, Some("general-purpose"), Some("")] {
-            let verdict = delegate(&situation, kind);
-            let text = message(&verdict);
-            // Every role is named: the description is never read.
-            assert!(
-                role_names().all(|name| text.contains(&format!("`{name}`"))),
-                "{kind:?}"
-            );
-            assert!(matches!(verdict.decision, Decision::Inject(_)));
-            // The advice is kept per run, so it is not repeated.
-            assert_eq!(verdict.scope, "run-1:any");
-        }
-        assert!(delegate(&situation, Some("haydn-reviewer")).allows());
-        assert!(delegate(&situation, Some("Explore")).allows());
-        assert!(delegate(&with(Binding::None, None), None).allows());
-        assert!(delegate(&with(Binding::Ambiguous, None), None).allows());
-    }
-
-    #[test]
     fn every_role_the_detector_names_is_distinct() {
-        let names: BTreeSet<_> = role_names().collect();
+        let names: std::collections::BTreeSet<_> = role_names().collect();
         assert_eq!(names.len(), ROLES.len());
         assert!(names.iter().all(|name| name.starts_with("haydn-")));
-    }
-
-    #[test]
-    fn enabled_graph_nodes_are_named_once_for_each_set() {
-        let mut facts = run(Vec::new(), false);
-        let none = Situation {
-            repo: Some(REPO.to_owned()),
-            tree: None,
-            binding: Binding::Bound(facts.clone()),
-        };
-        assert!(ready_nodes(&none, &[]).allows());
-        facts.ready = vec!["n2".to_owned(), "n3".to_owned()];
-        let ready = Situation {
-            binding: Binding::Bound(facts),
-            ..none
-        };
-        let verdict = ready_nodes(&ready, &[]);
-        let Decision::Inject(text) = &verdict.decision else {
-            panic!("an inject, got {:?}", verdict.decision);
-        };
-        assert!(text.contains("n2, n3") && text.contains("haydn graph next"));
-        assert_eq!(verdict.scope, "n2,n3");
-        // Said once for this set; a different set is said again.
-        assert!(ready_nodes(&ready, &[decided(Detector::ReadyNodes, "n2,n3")]).allows());
-        assert!(!ready_nodes(&ready, &[decided(Detector::ReadyNodes, "n2")]).allows());
-        // It rides along after an edit, and no run, no nudge.
-        assert_eq!(after_edit(&ready, &[edit("a.rs", None)]).len(), 1);
-        let unbound = Situation {
-            binding: Binding::None,
-            ..ready
-        };
-        assert!(ready_nodes(&unbound, &[]).allows());
-    }
-
-    fn finding(source: Option<&str>) -> Event {
-        event(Observation::Journal {
-            entry: EntryKind::Finding,
-            text: "the retry lives in the client".to_owned(),
-            because: None,
-            instead: None,
-            attached: Attached::default(),
-            tag: None,
-            hypothesis: None,
-            source: source.map(str::to_owned),
-        })
-    }
-
-    fn of_kind(kind: Option<WorkKind>) -> Situation {
-        let mut facts = run(vec![], false);
-        facts.kind = kind;
-        with(Binding::Bound(facts), Some("t"))
-    }
-
-    #[test]
-    fn an_edit_before_any_sourced_finding_says_to_research_first_once() {
-        let edits = [edit("a.rs", None)];
-        for kind in [
-            WorkKind::Bugfix,
-            WorkKind::Feature,
-            WorkKind::Refactor,
-            WorkKind::Perf,
-        ] {
-            let situation = of_kind(Some(kind));
-            let verdict = research_first(&situation, &edits);
-            assert!(matches!(verdict.decision, Decision::Inject(_)), "{kind:?}");
-            assert!(
-                message(&verdict).contains("research first: PRs, history, comments, docs, web")
-            );
-            assert!(message(&verdict).contains("haydn log --kind finding --source"));
-            assert_eq!(verdict.scope, "run-1");
-            let told = [edits[0].clone(), decided(Detector::ResearchFirst, "run-1")];
-            assert!(research_first(&situation, &told).allows());
-        }
-    }
-
-    #[test]
-    fn research_is_left_alone_for_a_oneliner_a_kindless_run_or_a_sourced_finding() {
-        let edits = [edit("a.rs", None)];
-        assert!(research_first(&of_kind(Some(WorkKind::Oneliner)), &edits).allows());
-        assert!(research_first(&of_kind(None), &edits).allows());
-        assert!(research_first(&with(Binding::None, None), &edits).allows());
-        let situation = of_kind(Some(WorkKind::Bugfix));
-        assert!(research_first(&situation, &[]).allows());
-        let sourced = [finding(Some("src/a.rs:3")), edits[0].clone()];
-        assert!(research_first(&situation, &sourced).allows());
-        // A finding with no source is not research.
-        let bare = [finding(None), edits[0].clone()];
-        assert!(!research_first(&situation, &bare).allows());
-    }
-
-    fn corrected(note: &str, repeats: &[&str], doc_rule: Option<&str>) -> Event {
-        event(Observation::Correction {
-            note: note.to_owned(),
-            repeats: repeats.iter().map(|id| (*id).to_owned()).collect(),
-            doc_rule: doc_rule.map(str::to_owned),
-            step: None,
-        })
-    }
-
-    #[test]
-    fn a_repeated_correction_names_both_and_points_to_prevent_once() {
-        assert!(repeated_correction(&[corrected("two", &[], None)]).allows());
-        let events = [corrected("two", &["one"], None)];
-        let verdict = repeated_correction(&events);
-        assert!(matches!(verdict.decision, Decision::Inject(_)));
-        let text = message(&verdict);
-        assert!(text.contains("`two`") && text.contains("`one`"));
-        assert!(text.contains("haydn:prevent") && text.contains("--fault-from"));
-        assert_eq!(verdict.scope, "two");
-        let told = [
-            events[0].clone(),
-            decided(Detector::RepeatedCorrection, "two"),
-        ];
-        assert!(repeated_correction(&told).allows());
-    }
-
-    #[test]
-    fn a_repeated_correction_about_a_playbook_step_proposes_the_change_there() {
-        let step = crate::playbook::step_named("Always Reproduce it before you touch the code")
-            .expect("a bundled step");
-        let named = event(Observation::Correction {
-            note: "two".to_owned(),
-            repeats: vec!["one".to_owned()],
-            doc_rule: None,
-            step: Some(step),
-        });
-        let verdict = repeated_correction(&[named]);
-        let text = message(&verdict);
-        assert!(
-            text.contains("haydn playbook propose bugfix --change replace"),
-            "{text}"
-        );
-        assert!(text.contains("\"Reproduce it\""), "{text}");
-        // One that names no step keeps to the prevent technique alone.
-        let verdict = repeated_correction(&[corrected("two", &["one"], None)]);
-        let plain = message(&verdict);
-        assert!(!plain.contains("playbook propose"), "{plain}");
     }
 
     #[test]
@@ -1273,24 +694,6 @@ mod tests {
         );
         assert!(crate::playbook::step_named("please verify it").is_none());
         assert!(crate::playbook::step_named("close the file").is_none());
-    }
-
-    #[test]
-    fn a_correction_of_a_doc_only_rule_says_nothing_enforced_it() {
-        assert!(doc_only_repeat(&[corrected("two", &["one"], None)]).allows());
-        let events = [corrected("two", &[], Some("abc"))];
-        let verdict = doc_only_repeat(&events);
-        assert!(
-            message(&verdict).contains(
-                "this rule existed and nothing enforced it: raise its level in this change"
-            )
-        );
-        assert_eq!(verdict.scope, "abc:two");
-        let told = [
-            events[0].clone(),
-            decided(Detector::DocOnlyRepeat, "abc:two"),
-        ];
-        assert!(doc_only_repeat(&told).allows());
     }
 
     #[test]
@@ -1389,32 +792,5 @@ mod tests {
                 observation
             );
         }
-    }
-
-    #[test]
-    fn editing_agent_text_in_a_run_informs_once_per_file() {
-        let globs = vec!["RULES.md".to_owned(), "docs/**".to_owned()];
-        let run = bound(Vec::new(), false, "t");
-        let edited = [
-            "RULES.md".to_owned(),
-            "src/a.rs".to_owned(),
-            "docs/a.md".to_owned(),
-        ];
-        let verdicts = agent_text_edited(&run, &[], &globs, &edited);
-        let scopes: Vec<&str> = verdicts.iter().map(|v| v.scope.as_str()).collect();
-        assert_eq!(scopes, ["RULES.md", "docs/a.md"]);
-        for verdict in &verdicts {
-            assert!(matches!(verdict.decision, Decision::Inject(_)));
-            assert!(message(verdict).contains(crate::agent_text::BOY_SCOUT));
-        }
-        let told = [decided(Detector::EnforceNotProse, "RULES.md")];
-        let again = agent_text_edited(&run, &told, &globs, &edited);
-        assert_eq!(again.len(), 1);
-        assert_eq!(again[0].scope, "docs/a.md");
-        // The same file twice in one call is one reminder; nothing without a run or globs.
-        let twice = ["RULES.md".to_owned(), "RULES.md".to_owned()];
-        assert_eq!(agent_text_edited(&run, &[], &globs, &twice).len(), 1);
-        assert!(agent_text_edited(&with(Binding::None, None), &[], &globs, &edited).is_empty());
-        assert!(agent_text_edited(&run, &[], &[], &edited).is_empty());
     }
 }

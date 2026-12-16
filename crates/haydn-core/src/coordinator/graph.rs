@@ -2181,12 +2181,3 @@ pub(super) fn renew_for(
     }
     Ok(subjects.len())
 }
-
-/// The nodes a hook may name: enabled, unfired, and allowed by resources.
-pub(super) fn ready_ids(records: &dyn Records, run: &Run) -> Result<Vec<String>> {
-    if run.graph.is_empty() {
-        return Ok(Vec::new());
-    }
-    let seen = Seen::gather(records, run)?;
-    Ok(graph::ready(&run.graph, &seen, limits(run)).ready)
-}

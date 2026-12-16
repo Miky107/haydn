@@ -181,67 +181,9 @@ class StopTests(AutonomyCase):
         self.assertIsNone(self.passed(self.stop()))
 
 
-class PlateauTests(AutonomyCase):
-    def rounds(self, *outcomes):
-        said = []
-        for number, passing in enumerate(outcomes):
-            script = f"# round {number}\n" + ("true\n" if passing else "exit 1\n")
-            self.check(self.tree(script))
-            said.append(self.edit("src/lib.rs"))
-        return said
-
-    def plateaus(self, said):
-        return [text for text in said if text and "plateau:" in text]
-
-    def test_three_flat_rounds_inject_a_plateau_and_progress_does_not(self):
-        self.open_scoped()
-        self.criterion("C1")
-        said = self.rounds(False, False)
-        self.assertEqual(self.plateaus(said), [])
-        said = self.rounds(False)
-        [plateau] = self.plateaus(said)
-        self.assertIn("plateau: attack the premise and try another hypothesis; never relax a criterion", plateau)
-        self.assertIn("C1", plateau)
-        self.assertIn("3 rounds", plateau)
-        # It speaks once for this plateau, however long it lasts.
-        self.assertEqual(self.plateaus(self.rounds(False, False)), [])
-
-    def test_a_round_that_moved_is_progress_and_a_new_plateau_speaks_again(self):
-        self.open_scoped()
-        self.criterion("C1")
-        self.assertEqual(self.plateaus(self.rounds(False, False, True)), [])
-        # Green then red twice more: the last three rounds hold the move.
-        self.assertEqual(self.plateaus(self.rounds(False, False)), [])
-        [again] = self.plateaus(self.rounds(False))
-        self.assertIn("plateau:", again)
-
-    def test_the_policy_sets_how_many_rounds(self):
-        self.open_scoped("[hooks]\nplateau_rounds = 2\n")
-        self.criterion("C1")
-        self.assertEqual(self.plateaus(self.rounds(False)), [])
-        self.assertEqual(len(self.plateaus(self.rounds(False))), 1)
-
-
 class SideFixTests(AutonomyCase):
     def candidate(self, **files):
         return self.fixture.tree({"src/lib.rs": "fn a() {}\nfn b() {}\n", **files})
-
-    def test_an_out_of_scope_edit_is_allowed_but_holds_delivery_until_it_is_reverted(self):
-        self.open_scoped()
-        self.edit("src/lib.rs")
-        told = self.edit("docs/x.md")
-        self.assertIn("docs/x.md", told)
-        self.assertIn("delivery is refused", told)
-        subject = self.candidate(**{"docs/x.md": "a side fix\n"})
-        held = self.blockers(subject)["side_fix:docs/x.md"]
-        self.assertEqual(held["reason"], "side_fix_unresolved")
-        for way in ("assignment or graph node on its own branch", "scope revision with a reason", "revert"):
-            self.assertIn(way, held["hint"])
-        self.assertNotIn("side_fix:src/lib.rs", self.blockers(subject))
-        # A revert: the candidate no longer differs from the base on that path.
-        self.fixture.git("rm", "-q", "--cached", "-f", "docs/x.md")
-        reverted = self.candidate()
-        self.assertEqual([name for name in self.blockers(reverted) if name.startswith("side_fix:")], [])
 
     def test_a_scope_revision_with_a_reason_settles_it(self):
         self.open_scoped()

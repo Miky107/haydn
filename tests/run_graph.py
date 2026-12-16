@@ -545,23 +545,6 @@ class AssignmentReadsTests(GraphCase):
         self.assertEqual(elsewhere["disposition"], "assignment_admitted", elsewhere)
 
 
-class HookTests(GraphCase):
-    def test_an_edit_names_the_nodes_that_became_ready_once(self):
-        self.open_run()
-        self.assertIsNone(self.edit("src/lib.rs"))
-        self.add("research", "look", node_id="a")
-        self.add("custom", "later", "--after", "a", "--output", "entry:b", node_id="b")
-        text = self.edit("src/lib.rs")
-        self.assertIn("graph node a is enabled", text)
-        self.assertIn("haydn graph next", text)
-        self.assertNotIn("b,", text)
-        self.assertIsNone(self.edit("src/lib.rs"))
-        self.fire("a")
-        self.log("done", tag="a")
-        self.graph("done", "a")
-        self.assertIn("graph node b is enabled", self.edit("src/lib.rs"))
-
-
 class StoreTests(GraphCase):
     def test_the_store_is_format_20(self):
         self.open_run()

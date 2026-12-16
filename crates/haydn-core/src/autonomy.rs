@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::detect::{Decision, Detector, Event, Observation, RulingSource, Situation, Verdict};
+use crate::detect::{Event, Observation, RulingSource};
 
 /// The tag of a ruling that puts the run on its own: the user said they are
 /// away and the work should go on to its criteria.
@@ -86,15 +86,6 @@ pub struct Autonomy {
     pub claims: Vec<Claim>,
 }
 
-impl Autonomy {
-    fn plateau_rounds(&self) -> usize {
-        match self.plateau_rounds {
-            0 => DEFAULT_PLATEAU_ROUNDS as usize,
-            rounds => rounds as usize,
-        }
-    }
-}
-
 /// The user's standing instruction about the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unattended {
@@ -142,72 +133,6 @@ pub fn spoke_since_ruling(events: &[Event]) -> bool {
     match (unattended(events), turn(events)) {
         (Some(mode), Some(turn)) => turn > mode.ruled_ms,
         _ => false,
-    }
-}
-
-fn unmet(situation: &Situation) -> Vec<&str> {
-    situation.run().map_or_else(Vec::new, |run| {
-        run.criteria
-            .iter()
-            .filter(|criterion| !criterion.met)
-            .map(|criterion| criterion.id.as_str())
-            .collect()
-    })
-}
-
-/// The last rounds of checks, when the last `n` of them moved nothing toward
-/// green while a criterion is still unmet.
-fn flat_rounds(situation: &Situation) -> Option<&[Round]> {
-    let run = situation.run()?;
-    let wanted = run.autonomy.plateau_rounds();
-    let rounds = &run.autonomy.rounds;
-    if wanted == 0 || rounds.len() < wanted || unmet(situation).is_empty() {
-        return None;
-    }
-    let last = &rounds[rounds.len() - wanted..];
-    last.iter().all(|round| !round.moved).then_some(last)
-}
-
-/// How many rounds moved something so far: a plateau is the same one until
-/// this grows.
-fn progress(situation: &Situation) -> usize {
-    situation.run().map_or(0, |run| {
-        run.autonomy
-            .rounds
-            .iter()
-            .filter(|round| round.moved)
-            .count()
-    })
-}
-
-fn plateau_text(situation: &Situation) -> Option<String> {
-    let run = situation.run()?;
-    let flat = flat_rounds(situation)?;
-    let attempts: Vec<&str> = flat.iter().map(|round| round.attempt.as_str()).collect();
-    Some(format!(
-        "plateau: attack the premise and try another hypothesis; never relax a criterion. The last {} rounds of checks ({}) moved no criterion toward green ({}) and no declared report improved.",
-        flat.len(),
-        attempts.join(", "),
-        unmet(situation).join(", "),
-    ))
-    .map(|text| format!("Haydn run {}: {text}", run.id))
-}
-
-/// Rounds of checks that moved nothing. It speaks once for each plateau: it
-/// speaks again only after a round moved and a new plateau followed.
-pub fn plateau(situation: &Situation, events: &[Event]) -> Verdict {
-    const SELF: Detector = Detector::Plateau;
-    let Some(text) = plateau_text(situation) else {
-        return Verdict::allow(SELF);
-    };
-    let scope = format!("plateau:{}", progress(situation));
-    if events.iter().any(|event| event.decided(SELF, &scope)) {
-        return Verdict::allow(SELF);
-    }
-    Verdict {
-        detector: SELF,
-        scope,
-        decision: Decision::Inject(text),
     }
 }
 
@@ -280,40 +205,6 @@ pub fn unresolved(
 /// The three ways out, as a refusal says them.
 pub const WAYS_OUT: &str = "split it into its own assignment or graph node on its own branch and take it out of this candidate; record a scope revision with a reason (`haydn revise-scope`); or revert it so the candidate no longer differs from the base there";
 
-/// What the agent is told right after an edit outside the scope.
-pub fn side_fix(situation: &Situation, events: &[Event]) -> Verdict {
-    const SELF: Detector = Detector::SideFix;
-    let Some(run) = situation.run() else {
-        return Verdict::allow(SELF);
-    };
-    let edited: BTreeSet<String> = events
-        .iter()
-        .filter_map(|event| match &event.observation {
-            Observation::Edit { paths, .. } => Some(paths.iter().cloned()),
-            _ => None,
-        })
-        .flatten()
-        .collect();
-    let paths = unresolved(&edited, &run.autonomy.scope, &run.autonomy.claims, None);
-    if paths.is_empty() {
-        return Verdict::allow(SELF);
-    }
-    let scope = paths.join(",");
-    if events.iter().any(|event| event.decided(SELF, &scope)) {
-        return Verdict::allow(SELF);
-    }
-    Verdict {
-        detector: SELF,
-        scope,
-        decision: Decision::Inject(format!(
-            "Haydn run {}: {} outside the run's scope ({}). The edit stands, but delivery is refused until each path is settled: {WAYS_OUT}. Keep a side fix in its own pull request.",
-            run.id,
-            paths.join(", "),
-            run.autonomy.scope.join(", "),
-        )),
-    }
-}
-
 /// What delivery says for one unresolved path.
 pub fn refusal(run: &str, path: &str, scope: &[String]) -> String {
     format!(
@@ -325,7 +216,6 @@ pub fn refusal(run: &str, path: &str, scope: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::detect::{Binding, CriterionFacts, RunFacts};
 
     fn event(observation: Observation, at_ms: u64) -> Event {
         Event {
@@ -355,47 +245,6 @@ mod tests {
             },
             at_ms,
         )
-    }
-
-    fn decided(detector: Detector, scope: &str) -> Event {
-        event(
-            Observation::Decision {
-                detector,
-                scope: scope.to_owned(),
-            },
-            0,
-        )
-    }
-
-    fn situation(autonomy: Autonomy, met: &[(&str, bool)]) -> Situation {
-        Situation {
-            repo: Some("/r".to_owned()),
-            tree: Some("t".repeat(40)),
-            binding: Binding::Bound(RunFacts {
-                kind: None,
-                id: "run-1".to_owned(),
-                baseline: "b".repeat(40),
-                criteria: met
-                    .iter()
-                    .map(|(id, met)| CriterionFacts {
-                        id: (*id).to_owned(),
-                        met: *met,
-                        failed: Vec::new(),
-                    })
-                    .collect(),
-                evaluated: false,
-                ready: Vec::new(),
-                autonomy: Box::new(autonomy),
-            }),
-        }
-    }
-
-    fn round(attempt: &str, moved: bool) -> Round {
-        Round {
-            attempt: attempt.to_owned(),
-            criterion: "C1".to_owned(),
-            moved,
-        }
     }
 
     fn away() -> Vec<Event> {
@@ -437,71 +286,6 @@ mod tests {
         events.push(user_turn(20));
         assert!(spoke_since_ruling(&events));
         assert!(!spoke_since_ruling(&[user_turn(5)]));
-    }
-
-    fn plateaued(rounds: Vec<Round>, wanted: u32) -> Situation {
-        situation(
-            Autonomy {
-                rounds,
-                plateau_rounds: wanted,
-                ..Autonomy::default()
-            },
-            &[("C1", false)],
-        )
-    }
-
-    #[test]
-    fn three_flat_rounds_are_a_plateau_and_progress_is_not() {
-        let flat = plateaued(vec![round("a1", false), round("a2", false)], 0);
-        assert!(plateau(&flat, &[]).allows(), "two rounds are not three");
-        let flat = plateaued(
-            vec![round("a1", false), round("a2", false), round("a3", false)],
-            0,
-        );
-        let verdict = plateau(&flat, &[]);
-        let Decision::Inject(text) = &verdict.decision else {
-            panic!("expected a plateau");
-        };
-        assert!(text.contains("plateau: attack the premise"), "{text}");
-        assert!(
-            !text.contains("list what"),
-            "one sentence of advice: {text}"
-        );
-        assert!(text.contains("never relax a criterion"), "{text}");
-        assert!(text.contains("a1, a2, a3") && text.contains("C1"), "{text}");
-        let moved = plateaued(
-            vec![round("a1", false), round("a2", true), round("a3", false)],
-            0,
-        );
-        assert!(plateau(&moved, &[]).allows());
-        let policy = plateaued(vec![round("a1", false), round("a2", false)], 2);
-        assert!(!plateau(&policy, &[]).allows());
-        let met = situation(
-            Autonomy {
-                rounds: vec![round("a1", false); 3],
-                ..Autonomy::default()
-            },
-            &[("C1", true)],
-        );
-        assert!(plateau(&met, &[]).allows(), "nothing unmet, nothing flat");
-    }
-
-    #[test]
-    fn a_plateau_speaks_once_and_again_only_after_progress() {
-        let flat = plateaued(vec![round("a1", false); 3], 0);
-        let verdict = plateau(&flat, &[]);
-        assert_eq!(verdict.scope, "plateau:0");
-        let spoken = [decided(Detector::Plateau, &verdict.scope)];
-        assert!(plateau(&flat, &spoken).allows());
-        let longer = plateaued(vec![round("a1", false); 5], 0);
-        assert!(plateau(&longer, &spoken).allows(), "same plateau, longer");
-        let mut later = vec![round("a1", false); 3];
-        later.push(round("a4", true));
-        later.extend(vec![round("a5", false); 3]);
-        let again = plateaued(later, 0);
-        let verdict = plateau(&again, &spoken);
-        assert_eq!(verdict.scope, "plateau:1");
-        assert!(!verdict.allows());
     }
 
     fn edited(paths: &[&str]) -> BTreeSet<String> {
@@ -559,36 +343,5 @@ mod tests {
             Some(&edited(&["docs/x.md", "src/a.rs"])),
         );
         assert_eq!(unresolved_paths, ["docs/x.md"]);
-    }
-
-    #[test]
-    fn an_edit_outside_the_scope_is_told_once() {
-        let autonomy = Autonomy {
-            scope: scope(&["src"]),
-            ..Autonomy::default()
-        };
-        let here = situation(autonomy, &[("C1", false)]);
-        let edit = event(
-            Observation::Edit {
-                paths: vec!["src/a.rs".to_owned(), "docs/x.md".to_owned()],
-                attempts: Some(0),
-                agent: None,
-            },
-            1,
-        );
-        let verdict = side_fix(&here, std::slice::from_ref(&edit));
-        let Decision::Inject(text) = &verdict.decision else {
-            panic!("expected an inject");
-        };
-        assert!(
-            text.contains("docs/x.md") && !text.contains("src/a.rs,"),
-            "{text}"
-        );
-        assert!(
-            text.contains("scope revision") && text.contains("revert"),
-            "{text}"
-        );
-        let spoken = [edit, decided(Detector::SideFix, &verdict.scope)];
-        assert!(side_fix(&here, &spoken).allows());
     }
 }

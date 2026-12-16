@@ -290,7 +290,6 @@ class CandidateTests(Home):
             "generic_delegate": {"trigger"},
             "repeated_failure": {"prevent"},
             "missing_check": {"trigger"},
-            "research_first": {"trigger"},
             "reverted_hypothesis": {"playbook"},
             "reverted_decision": {"playbook"},
         })

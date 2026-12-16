@@ -367,38 +367,9 @@ class DeletionGateTests(TextCase):
 
 
 class DetectorTests(TextCase):
-    def test_editing_agent_text_injects_once_per_file_and_never_blocks(self):
-        self.declare(*GLOBS)
-        said = "this file is in scope for enforce-not-prose: classify its claims, enforce what can be enforced, keep judgment short"
-        decision, text = self.edit_event("AGENTS.md")
-        self.assertEqual(decision, "advise")
-        self.assertIn(said, text)
-        self.assertEqual(self.edit_event("AGENTS.md"), ("silent", None))
-        decision, text = self.edit_event("docs/guide.md")
-        self.assertEqual(decision, "advise")
-        self.assertIn(said, text)
-        self.assertEqual(self.edit_event("docs/guide.md"), ("silent", None))
-        # Not agent text: nothing to say.
-        self.assertEqual(self.edit_event("src/app.txt"), ("silent", None))
-        # And a stop is never held for it.
-        stop = self.hook("stop", self.payload("Stop", stop_hook_active=False,
-                                              last_assistant_message="Done."))
-        self.assertNotEqual(stop[0], "hold", stop)
-
     def test_it_says_nothing_before_the_project_declared_agent_text(self):
         self.start_session()
         self.assertEqual(self.edit_event("AGENTS.md"), ("silent", None))
-
-    def test_it_is_a_hook_reply_that_is_not_a_block(self):
-        self.declare(*GLOBS)
-        done = self.cli("hook", "post-tool-use", "--store", self.fixture.store, payload=json.dumps(
-            self.payload("PostToolUse", tool_name="Edit", tool_input={
-                "file_path": f"{self.repo}/AGENTS.md", "old_string": "a", "new_string": "b"})))
-        reply = json.loads(done.stdout)
-        self.assertEqual(done.returncode, 0)
-        self.assertNotIn("decision", reply)
-        self.assertEqual(reply["hookSpecificOutput"]["hookEventName"], "PostToolUse")
-
 
 class ReportTests(TextCase):
     def test_the_report_lists_files_in_scope_that_were_never_opened(self):

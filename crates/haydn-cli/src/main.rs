@@ -8928,7 +8928,6 @@ fn after_shell(
     cwd: &Path,
     store: Option<PathBuf>,
 ) -> Result<()> {
-    let store_again = store.clone();
     let attempt = || -> Result<Option<String>> {
         let (Some(command), Some(response)) = (input.command_text(), input.response_text()) else {
             return Ok(None);
@@ -8954,24 +8953,7 @@ fn after_shell(
             None
         }
     };
-    // What the run's record calls for, told once for the run (`triggers`).
-    let called_for = || -> Result<Option<String>> {
-        let store = store_again.or_else(|| std::env::var_os("HAYDN_RUN_STORE").map(PathBuf::from));
-        Ok(coordinator::note_for(
-            &run_store(store)?,
-            &git::GitRepositories,
-            clock()?,
-            &resolved(cwd),
-        ))
-    };
-    let called_for = called_for().unwrap_or_else(|error| {
-        eprintln!("haydn hook: guidance: {error}");
-        None
-    });
-    let text = match (remembered, called_for) {
-        (Some(remembered), Some(called)) => Some(format!("{remembered}\n{called}")),
-        (remembered, called) => remembered.or(called),
-    };
+    let text = remembered;
     match text {
         Some(text) => emit(&haydn_core::hooks::HookOutput::Advise(
             haydn_core::hooks::Advise {

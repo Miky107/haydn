@@ -1,20 +1,16 @@
-//! What a starting session is told (ADR 0055): the run bound to this
-//! checkout and branch, other open runs of the repository, or that a
-//! repository declaring verifiers has none. It reads records and the
-//! repository and changes neither.
+//! What a starting session is told (ADR 0055): the one run bound to this
+//! checkout and branch, once, when the session starts. Nothing else is said
+//! at a session start or later: not other open runs, not what a repository
+//! declares or documents. It reads records and the repository and changes
+//! neither.
 
 use std::path::Path;
 
 use super::ports::RunnerOptions;
 use super::status::next_action;
 use super::*;
-use crate::commands::Query;
-use crate::repository::discover;
 use crate::transfer::Ownership;
 use crate::worktree::Checkout;
-
-/// The most runs one message names.
-const LISTED: usize = 5;
 
 /// The advice for a session starting in `cwd`, when there is any.
 pub(super) fn advice(
@@ -80,52 +76,7 @@ pub(super) fn advice(
             qualify = qualify,
         )));
     }
-    if !open.is_empty() {
-        let listed: Vec<String> = open
-            .iter()
-            .take(LISTED)
-            .map(|run| {
-                let place = run.checkout.as_ref().map_or_else(
-                    || run.repository.display().to_string(),
-                    |bound| format!("{} on {}", bound.path.display(), branch(bound)),
-                );
-                format!("{} ({place})", run.id)
-            })
-            .collect();
-        let more = open.len().saturating_sub(LISTED);
-        let rest = if more == 0 {
-            String::new()
-        } else {
-            format!(", and {more} more in `runs list{flag}`")
-        };
-        return Ok(Some(format!(
-            "Haydn has open runs for this repository, and none is the only run bound to this checkout and branch ({}): {}{rest}. Do not pick one yourself. If the request concerns earlier work, name the run you continue in your first reply.",
-            branch(&here),
-            listed.join(", "),
-        )));
-    }
-    Ok(checks(repository.as_ref())?.map(|checks| {
-        let found = match checks {
-            Checks::Declared(ids) => {
-                format!("This repository declares Haydn verifiers ({})", ids.join(", "))
-            }
-            Checks::Documented(commands) => format!(
-                "This repository documents how it is tested ({}) and declares no Haydn verifier, so propose that documented command as the verifier",
-                commands.join("; "),
-            ),
-        };
-        format!(
-            "{found}. No run is open for it. Before you edit files for a task that changes the repository, load the most specific Haydn skill whose description matches the task and record there: `start`, then `check`. Questions and read-only work need no run."
-        )
-    }))
-}
-
-/// How a repository says it is checked.
-enum Checks {
-    /// Verifier IDs its committed policy declares.
-    Declared(Vec<String>),
-    /// Test commands its build files and workflows already run.
-    Documented(Vec<String>),
+    Ok(None)
 }
 
 /// The run opened in this checkout on the branch it has checked out. A
@@ -148,45 +99,6 @@ pub(super) fn binds_at(run: &Run, path: &Path, branch: Option<&str>) -> bool {
             && bound.branch.as_deref() == branch
             && branch != bound.default_branch.as_deref()
     })
-}
-
-/// The most documented commands one message quotes.
-const QUOTED: usize = 3;
-/// A longer command is left for `discover` to show.
-const COMMAND: usize = 120;
-
-/// The checks the committed tree names, unless its policy turns hooks off.
-fn checks(repository: &dyn RepositoryView) -> Result<Option<Checks>> {
-    // An unborn branch has no policy yet.
-    let Ok(tree) = repository.tree("HEAD") else {
-        return Ok(None);
-    };
-    let query = Query::new(Some("test".to_owned()), Vec::new(), Vec::new())?;
-    let discovery = discover(repository, &tree, &[], query)?;
-    if !discovery.policy.hooks.enabled {
-        return Ok(None);
-    }
-    let declared: Vec<String> = discovery
-        .policy
-        .verifications
-        .into_iter()
-        .map(|binding| binding.id)
-        .collect();
-    if !declared.is_empty() {
-        return Ok(Some(Checks::Declared(declared)));
-    }
-    let mut documented: Vec<String> = Vec::new();
-    for (path, command) in discovery
-        .command_discovery
-        .iter()
-        .flat_map(|report| report.documented())
-    {
-        let usable = command.len() <= COMMAND && !command.chars().any(char::is_control);
-        if usable && documented.len() < QUOTED {
-            documented.push(format!("`{command}` in {path}"));
-        }
-    }
-    Ok((!documented.is_empty()).then_some(Checks::Documented(documented)))
 }
 
 fn branch(checkout: &Checkout) -> &str {

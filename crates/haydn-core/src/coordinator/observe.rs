@@ -472,47 +472,18 @@ pub(super) fn observe(
     }
     tx.prune_session_events(now.saturating_sub(RETENTION_MS))?;
 
-    let events = session_events(tx.as_ref(), &session, run.map(|run| run.id.as_str()), repo)?;
     let situation = Situation {
         repo: place.repo.clone(),
         tree: tree.clone(),
         binding: match &place.run {
-            Some(run) => {
-                let mut bound = facts(run, String::new())?;
-                // An edit says what is ready.
-                if matches!(observed, Observed::Edited(_)) {
-                    bound.ready = super::graph::ready_ids(tx.as_ref(), run)?;
-                }
-                bound.autonomy = Box::new(super::autonomy::facts(
-                    tx.as_ref(),
-                    run,
-                    observer,
-                    &bound.ready,
-                    false,
-                    cwd,
-                )?);
-                Binding::Bound(bound)
-            }
+            Some(run) => Binding::Bound(facts(run, String::new())?),
             None if place.ambiguous => Binding::Ambiguous,
             None => Binding::None,
         },
     };
+    // Only a delegation is judged, by the lint of its launch; an edit, a
+    // skill and a read are recorded and say nothing.
     let mut verdicts = match observed {
-        Observed::Edited(paths) => {
-            let mut verdicts = detect::after_edit(&situation, &events);
-            if let Some(repo) = repo {
-                let globs = super::agent_text::declared_globs(repositories, cwd);
-                let edited: Vec<String> = paths
-                    .iter()
-                    .filter_map(|path| path.strip_prefix(repo).ok())
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .collect();
-                verdicts.extend(detect::agent_text_edited(
-                    &situation, &events, &globs, &edited,
-                ));
-            }
-            verdicts
-        }
         Observed::Delegate {
             subagent_type,
             model,
@@ -520,7 +491,6 @@ pub(super) fn observe(
             ..
         } => vec![detect::generic_delegate(
             &situation,
-            &events,
             subagent_type.as_deref(),
             &detect::Launch {
                 model: model.as_deref(),
@@ -528,33 +498,12 @@ pub(super) fn observe(
             },
             &mut || (observer.transcript)(),
         )],
-        Observed::Skill(_) | Observed::Read(_) => Vec::new(),
+        Observed::Edited(_) | Observed::Skill(_) | Observed::Read(_) => Vec::new(),
     };
     verdicts.retain(|verdict| !verdict.allows() || verdict.scope.starts_with("delivered:"));
-    // Long work is framed once in the chat, where the agent reads it and
-    // keeps working.
-    let framed = match &place.run {
-        None => None,
-        Some(run) => super::resume::framing_once(tx.as_ref(), run, now)?,
-    };
-    // What the run's record calls for is told once, after an edit.
-    let told = match (&place.run, observed) {
-        (Some(run), Observed::Edited(_)) if run.hooks.enabled => {
-            super::guidance::tell(tx.as_ref(), clock, run)?
-        }
-        _ => Vec::new(),
-    };
-    let framed = match (framed, told.is_empty()) {
-        (framed, true) => framed,
-        (framed, false) => {
-            let run = place.run.as_ref().map_or("", |run| run.id.as_str());
-            let said = format!("Haydn run {run}: {}", told.join(" "));
-            Some(framed.map_or(said.clone(), |framed| format!("{framed}\n{said}")))
-        }
-    };
     if verdicts.is_empty() {
         tx.commit()?;
-        return Ok(framed.map_or(HookVerdict::Allow, HookVerdict::Advise));
+        return Ok(HookVerdict::Allow);
     }
 
     // The detectors read a policy that turns hooks off: a repository
@@ -564,13 +513,7 @@ pub(super) fn observe(
     }
     let spoken = speak(&filing, verdicts)?;
     tx.commit()?;
-    Ok(match (spoken, framed) {
-        (HookVerdict::Allow, Some(framed)) => HookVerdict::Advise(framed),
-        (HookVerdict::Advise(said), Some(framed)) => {
-            HookVerdict::Advise(format!("{said}\n{framed}"))
-        }
-        (spoken, _) => spoken,
-    })
+    Ok(spoken)
 }
 
 /// File what each detector said, so it speaks once, and fold the verdicts

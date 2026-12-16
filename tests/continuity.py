@@ -105,15 +105,6 @@ class ContinuityCase(unittest.TestCase):
 
 
 class SessionStartTests(ContinuityCase):
-    def test_a_repository_with_verifiers_and_no_run_asks_for_one(self):
-        self.commit()
-        missing = self.folder / "none" / "runs.sqlite3"
-        for store in (missing, None):
-            advice = self.advice(store)
-            self.assertIn("No run is open", advice)
-            self.assertIn("unit", advice)
-        self.assertFalse(missing.exists())
-
     def test_hooks_turned_off_say_nothing(self):
         self.commit(policy(extra="[hooks]\nenabled = false\n"))
         self.assertIsNone(self.advice())
@@ -287,40 +278,6 @@ class SessionStartTests(ContinuityCase):
         self.assertEqual(inspected["baseline"], self.fixture.pinned(base), inspected)
         self.assertEqual(inspected["delivery_policy"]["target_ref"], TARGET)
 
-    def test_a_test_command_only_a_readme_shows_is_still_advised(self):
-        git = self.fixture.git
-        git("symbolic-ref", "HEAD", "refs/heads/main")
-        self.fixture.tree({"README.md": "Check with `python3 -m unittest -q`.\n", "app.py": "x = 1\n"})
-        git("update-ref", "HEAD", git("commit-tree", git("write-tree"), "-m", "baseline"))
-        advice = self.advice()
-        self.assertIn("`python3 -m unittest -q` in README.md", advice or "")
-
-    def test_two_runs_of_a_branch_are_the_users_choice(self):
-        self.commit()
-        self.branch("task/one")
-        runs = [self.open(), self.open()]
-        advice = self.advice()
-        for run in runs:
-            self.assertIn(run, advice)
-        self.assertIn("Do not pick one yourself", advice)
-        self.assertNotIn("without asking", advice)
-
-    def test_a_run_of_another_branch_is_only_listed(self):
-        self.commit()
-        self.branch("task/one")
-        run = self.open()
-        self.branch("task/two")
-        advice = self.advice()
-        self.assertIn(run, advice)
-        self.assertIn("Do not pick one yourself", advice)
-
-    def test_the_default_branch_binds_nothing(self):
-        self.commit()
-        self.fixture.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
-        self.open()
-        self.assertIn("Do not pick one yourself", self.advice())
-
-
 class RunnerConfigTests(ContinuityCase):
     def setup_runner(self, *flags):
         return self.fixture.apply(("setup", "runner", *flags), env=self.env)
@@ -361,17 +318,6 @@ class RunnerConfigTests(ContinuityCase):
         self.assertEqual(self.status(run)["current_attempt"]["disposition"], "approved")
         # No approval stands for the next attempt.
         self.assertNotIn("standing_approvals", self.status(run))
-
-
-class DocumentedCommandTests(ContinuityCase):
-    def test_a_repository_without_a_policy_names_its_documented_tests(self):
-        git = self.fixture.git
-        git("symbolic-ref", "HEAD", "refs/heads/main")
-        self.fixture.tree({"package.json": '{"scripts": {"test": "node --test"}}\n'})
-        git("update-ref", "HEAD", git("commit-tree", git("write-tree"), "-m", "baseline"))
-        advice = self.advice()
-        self.assertIn("`node --test` in package.json", advice)
-        self.assertIn("propose that documented command", advice)
 
 
 @unittest.skipUnless(RUNNER, "requires a local Docker runner")

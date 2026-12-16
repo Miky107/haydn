@@ -322,15 +322,5 @@ class InjectionTests(ConciseCase):
         self.assertEqual(self.session("compact"), first)
         self.assertIsNone(self.session("resume"))
 
-    def test_the_same_delegation_advice_is_given_once_per_session(self):
-        self.open()
-        first = self.delegate()
-        self.assertIn("haydn-reviewer", first)
-        # Whatever the description says, the advice is not repeated; another session hears it.
-        self.assertIsNone(self.delegate(description="Audit the change"))
-        self.assertIsNone(self.delegate(description="Fix the parser"))
-        self.assertEqual(self.delegate(session="s2"), first)
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -162,23 +162,6 @@ class SourceTests(Case):
 
 
 class ResearchFirstTests(Case):
-    def test_the_first_edit_of_a_bugfix_says_to_research_first_once(self):
-        self.open(kind="bugfix")
-        reminder = self.edit()
-        self.assertIn("research first: PRs, history, comments, docs, web", reminder)
-        self.assertIn("haydn log --kind finding --source", reminder)
-        self.assertNotIn("research first", self.edit() or "")
-
-    def test_every_kind_but_a_oneliner_is_reminded(self):
-        for kind in ("feature", "refactor", "perf"):
-            with self.subTest(kind=kind):
-                self.open(kind=kind, branch=f"task/{kind}")
-                self.session = f"session-{kind}"
-                self.assertIn("research first", self.edit() or "")
-        self.open(kind="oneliner", description="typo in the error message", branch="task/one")
-        self.session = "session-one"
-        self.assertIsNone(self.edit())
-
     def test_a_sourced_finding_before_the_edit_silences_it(self):
         self.open(kind="bugfix")
         self.finding()
@@ -228,35 +211,6 @@ class ResearchGateTests(Case):
 
 
 class RecurrenceTests(Case):
-    def test_the_second_correction_injects_prevent_naming_both(self):
-        self.open()
-        first = self.note("c1", "Never build the path by hand.", "src")
-        self.assertEqual(first["repeats"], [])
-        self.assertIsNone(self.edit())
-        second = self.note("c2", "never  build the path by hand", "src/lib.txt")
-        self.assertEqual(second["repeats"], ["c1"])
-        reminder = self.edit()
-        self.assertIn("`c2`", reminder)
-        self.assertIn("`c1`", reminder)
-        self.assertIn("haydn:prevent", reminder)
-        self.assertIn("--fault-from", reminder)
-        self.assertIsNone(self.edit())
-
-    def test_a_repeat_about_a_playbook_step_proposes_the_change_to_the_playbook(self):
-        self.open()
-        self.note("c1", "You skipped Reproduce it again.", "src")
-        self.assertIsNone(self.edit())
-        self.note("c2", "you skipped  reproduce it again", "src/lib.txt")
-        reminder = self.edit()
-        self.assertIn("haydn:prevent", reminder)
-        self.assertIn('haydn playbook propose bugfix --change replace --anchor "Reproduce it"', reminder)
-
-    def test_a_repeat_that_names_no_step_does_not_mention_the_playbooks(self):
-        self.open()
-        self.note("c1", "Never build the path by hand.", "src")
-        self.note("c2", "Never build the path by hand.", "src/lib.txt")
-        self.assertNotIn("playbook propose", self.edit())
-
     def test_another_text_or_other_paths_are_not_a_repeat(self):
         self.open()
         self.note("c1", "Never build the path by hand.", "src")
@@ -304,20 +258,6 @@ class RuleTableTests(Case):
 
 
 class DocOnlyRepeatTests(Case):
-    def test_a_correction_that_restates_a_doc_only_rule_blocks_until_it_is_raised(self):
-        self.open(extra=DOC_RULE)
-        corrected = self.note("c1", RULE, "src")
-        self.assertEqual(corrected["correction"]["doc_only_rule"], self.rules()["rules"][0]["id"])
-        reminder = self.edit()
-        self.assertIn("this rule existed and nothing enforced it: raise its level in this change", reminder)
-        rule = self.rules()["rules"][0]["id"]
-        self.assertEqual(self.blockers().get(f"rule:{rule}"), "rule_not_raised")
-        # Raising it to a level a check enforces is not enough without a
-        # qualification: the check must have caught the real mistake.
-        self.tool("rules", "add", "--store", self.fixture.store, "--level", "lint",
-                  "--check", "probe", RULE)
-        self.assertEqual(self.blockers().get(f"rule:{rule}"), "rule_unqualified")
-
     def test_a_text_that_restates_no_rule_owes_nothing(self):
         self.open(extra=DOC_RULE)
         corrected = self.note("c1", "Close the file.", "src")
