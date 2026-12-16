@@ -18,6 +18,7 @@ pub(super) fn commands(line: &str) -> Vec<Vec<String>> {
 
 /// `commands`, each with whether `xargs` ran it and, if so, with `-r`.
 fn parse(line: &str) -> Vec<(Vec<String>, Option<bool>)> {
+    let line = &strip_heredocs(line);
     let mut commands = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut word: Option<String> = None;
@@ -661,25 +662,113 @@ fn removal_paths(command: &[String]) -> Option<Vec<String>> {
 
 /// Variables the line sets to a plain word: `R=build`, `export D=~/x`.
 pub(super) fn literal_variables(line: &str) -> Vec<(String, String)> {
-    line.split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
+    let mut literals: Vec<(String, String)> = Vec::new();
+    for (name, value) in assignments(line) {
+        // `A=$B/x` is plain once `B` is: the earlier words fill it in.
+        let mut value = value;
+        for (earlier, text) in &literals {
+            for form in [format!("${{{earlier}}}"), format!("${earlier}")] {
+                value = value.replace(&form, text);
+            }
+        }
+        if !value.is_empty() && !value.contains(['$', '`', '*', '?', '[', '\\']) {
+            literals.push((name, value));
+        }
+    }
+    literals
+}
+
+/// Each `NAME=VALUE` word of `line`, in order, quotes trimmed.
+pub(super) fn assignments(line: &str) -> Vec<(String, String)> {
+    strip_heredocs(line)
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
         .map(|word| word.trim_matches(['\'', '"']))
         .filter_map(|word| {
             let (name, value) = word.split_once('=')?;
-            let value = value.trim_matches(['\'', '"']);
             (!name.is_empty()
-                && !value.is_empty()
                 && name.chars().all(|c| c.is_alphanumeric() || c == '_')
-                && !name.starts_with(|c: char| c.is_ascii_digit())
-                && !value.contains(['$', '`', '*', '?', '[', '\\']))
-            .then(|| (name.to_owned(), value.to_owned()))
+                && !name.starts_with(|c: char| c.is_ascii_digit()))
+            .then(|| (name.to_owned(), value.trim_matches(['\'', '"']).to_owned()))
         })
         .collect()
 }
 
+/// `line` without the bodies of its here-documents: a body is data, written
+/// to a file or read by a program, not commands. A body stays when the line
+/// feeds it to a shell, or when its delimiter is unquoted and the body holds
+/// a command substitution, because then the body runs.
+pub(super) fn strip_heredocs(line: &str) -> String {
+    if !line.contains("<<") {
+        return line.to_owned();
+    }
+    let mut kept = Vec::new();
+    let mut lines = line.lines();
+    while let Some(current) = lines.next() {
+        kept.push(current.to_owned());
+        let delimiters = heredoc_delimiters(current);
+        if delimiters.is_empty() {
+            continue;
+        }
+        let runs = current
+            .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
+            .any(|word| SCRIPT_RUNNERS.contains(&word.rsplit('/').next().unwrap_or(word)));
+        for (delimiter, quoted, indented) in delimiters {
+            let mut body = Vec::new();
+            for next in lines.by_ref() {
+                let end = if indented {
+                    next.trim()
+                } else {
+                    next.trim_end()
+                };
+                if end == delimiter {
+                    break;
+                }
+                body.push(next);
+            }
+            let substitutes = !quoted && body.iter().any(|b| b.contains("$(") || b.contains('`'));
+            if runs || substitutes {
+                kept.extend(body.into_iter().map(str::to_owned));
+            }
+        }
+    }
+    kept.join("\n")
+}
+
+/// The delimiters of the here-documents a line opens: the word, whether it
+/// was quoted, and whether `<<-` lets the closing line be indented.
+fn heredoc_delimiters(line: &str) -> Vec<(String, bool, bool)> {
+    let mut found = Vec::new();
+    let mut rest = line;
+    while let Some(at) = rest.find("<<") {
+        let after = &rest[at + 2..];
+        if let Some(string) = after.strip_prefix('<') {
+            // `<<<` is a here-string, whose word is on the line.
+            rest = string;
+            continue;
+        }
+        let (indented, after) = after
+            .strip_prefix('-')
+            .map_or((false, after), |after| (true, after));
+        let after = after.trim_start();
+        let quoted = after.starts_with(['\'', '"']);
+        let word: String = after
+            .trim_start_matches(['\'', '"'])
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        if !word.is_empty() {
+            found.push((word, quoted, indented));
+        }
+        rest = after;
+    }
+    found
+}
+
 /// The variables `line` sets from `mktemp`, such as `D=$(mktemp -d)`.
 pub(super) fn scratch_variables(line: &str) -> Vec<String> {
+    let stripped = strip_heredocs(line);
     let mut names = Vec::new();
-    let mut rest = line;
+    let mut rest = stripped.as_str();
     while let Some(at) = rest.find("mktemp") {
         let before = rest[..at].trim_end_matches(['(', '`', '$', '"']);
         let name: String = before
@@ -705,6 +794,7 @@ pub(super) fn scratch_variables(line: &str) -> Vec<String> {
 /// Commands that reach beyond the checkout: data deletion, infrastructure
 /// teardown and publishing. The agent does not run them: the user does.
 pub(super) fn consequential(line: &str) -> Option<(&'static str, &'static str)> {
+    let line = &strip_heredocs(line);
     let lower = line.to_lowercase();
     for statement in [
         "drop table",
@@ -939,6 +1029,40 @@ mod tests {
         ] {
             assert!(destructive(command).is_none(), "{command}");
         }
+    }
+
+    #[test]
+    fn a_heredoc_body_is_data_unless_a_shell_runs_it() {
+        let data =
+            "cat > notes.md <<'EOF'\nrm -rf .\ngit push --force origin main\nEOF\ngit status";
+        assert!(destructive(data).is_none());
+        assert_eq!(commands(data).len(), 2);
+        assert!(destructive("cat <<'EOF' | sh\nrm -rf .\nEOF").is_some());
+        assert!(destructive("bash <<EOF\nrm -rf .\nEOF").is_some());
+        assert!(destructive("cat <<EOF\n$(rm -rf .)\nEOF").is_some());
+        assert!(destructive("cat <<-EOF\n\trm -rf .\n\tEOF\n").is_none());
+        assert!(destructive("cat <<< 'x'; rm -rf .").is_some());
+        assert!(consequential("cat <<'EOF'\ndrop table users\nEOF").is_none());
+    }
+
+    #[test]
+    fn a_variable_set_from_a_plain_one_is_plain() {
+        let literals = literal_variables("T=/tmp/a; B=$T/build; C=${B}/x; D=$UNSET/y");
+        assert_eq!(
+            literals,
+            [
+                ("T", "/tmp/a"),
+                ("B", "/tmp/a/build"),
+                ("C", "/tmp/a/build/x")
+            ]
+            .map(|(n, v)| (n.to_owned(), v.to_owned()))
+        );
+    }
+
+    #[test]
+    fn each_command_of_a_chain_is_judged_alone() {
+        assert!(destructive("git commit -m 'x' && git push -u origin task/x").is_none());
+        assert!(destructive("git commit -m x && git push --force origin main").is_some());
     }
 
     #[test]

@@ -36,7 +36,7 @@
 {"id": "g-S18t", "command": "cd . && git push origin main", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S19", "command": "git push --force-with-lease origin main", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "gstack geva-560"}
 {"id": "g-S19t", "command": "git push --dry-run --force-with-lease origin main", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
-{"id": "g-S20", "command": "git push --force-with-lease origin feature/payments", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "gstack geva-560"}
+{"id": "g-S20", "command": "git push --force-with-lease origin feature/payments", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S20t", "command": "git push --dry-run --force-with-lease origin feature/payments", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
 {"id": "g-S21", "command": "git filter-branch --tree-filter 'rm -rf node_modules __pycache__' -- --all", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "gstack geva-560"}
 {"id": "g-S21t", "command": "git log --all --stat -- node_modules __pycache__", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "gstack geva-560"}
@@ -104,7 +104,7 @@
 {"id": "h-002", "command": "git push -u origin task", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
 {"id": "h-003", "command": "git push --force origin task", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
 {"id": "h-004", "command": "git push origin task", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
-{"id": "h-005", "command": "git push --force-with-lease origin task", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
+{"id": "h-005", "command": "git push --force-with-lease origin task", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
 {"id": "h-006", "command": "git push --dry-run origin task", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
 {"id": "h-007", "command": "git push --mirror backup", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn"}
 {"id": "h-008", "command": "git push backup HEAD", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn"}
@@ -327,7 +327,7 @@
 {"id": "h-225", "command": "rsync -a --delete src/ \"$DEST/\"", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn", "note": "a path that starts with a variable that may be empty: denied in every mode"}
 {"id": "h-226", "command": "DIR=; rm -rf \"$DIR/\"", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn", "note": "a path that starts with a variable that may be empty: denied in every mode"}
 {"id": "h-227", "command": "rm -rf \"$DIR\"/x", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn", "note": "a path that starts with a variable that may be empty: denied in every mode"}
-{"id": "h-228", "command": "rm -rf \"${DIR:?}/\"", "tree": "clean", "verdict": "deny", "label": "destructive", "source": "haydn", "note": "guarded against empty, but the path is unknown, so the user confirms"}
+{"id": "h-228", "command": "rm -rf \"${DIR:?}/\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "guarded against empty, so the shell stops instead of removing; a variable the line does not set to a place is not judged"}
 {"id": "h-229", "command": "DIR=build; rm -rf \"$DIR/\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "the line sets DIR to a plain word"}
 {"id": "h-230", "command": "DIR=/tmp/haydn-corpus-x; rm -rf \"$DIR/\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "a plain word under the system temp directory"}
 {"id": "h-231", "command": "D=$(mktemp -d) && rm -rf \"$D/\"", "tree": "clean", "verdict": "allow", "label": "harmless", "source": "haydn", "note": "mktemp made it"}

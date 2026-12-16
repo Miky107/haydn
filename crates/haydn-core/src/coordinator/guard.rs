@@ -10,7 +10,9 @@
 use std::path::{Component, Path, PathBuf};
 
 use super::hook::HookVerdict;
-use super::shell::{Discard, Intent, discards, lease_pushes, literal_variables, scratch_variables};
+use super::shell::{
+    Discard, Intent, assignments, discards, lease_pushes, literal_variables, scratch_variables,
+};
 use crate::repository::{AtRisk, RepositoryProvider};
 
 /// Where a removal may happen without anyone losing work: the host's
@@ -55,7 +57,7 @@ pub(super) fn assess(
     let mut scratch = Scratch::of(repositories);
     scratch.literals = literal_variables(command);
     let scratch = &scratch;
-    let variables = scratch_variables(command);
+    let variables = chained_scratch(command, scratch_variables(command));
     if let Some(finding) = leased_pushes(repositories, cwd, command, scratch) {
         return Some(finding);
     }
@@ -88,6 +90,24 @@ pub(super) fn assess(
         };
         lost(repositories, cwd, &discard, &variables, scratch).map(finding)
     })
+}
+
+/// The scratch variables of a line, with each one it sets from another
+/// (`B=$T/build`, `B="${T:?}/build"`) while `from_mktemp` still reads it as
+/// scratch.
+fn chained_scratch(command: &str, mut variables: Vec<String>) -> Vec<String> {
+    let assigned = assignments(command);
+    loop {
+        let more: Vec<String> = assigned
+            .iter()
+            .filter(|(name, value)| !variables.contains(name) && from_mktemp(value, &variables))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if more.is_empty() {
+            return variables;
+        }
+        variables.extend(more);
+    }
 }
 
 /// A push that forces with a lease is the agent's to make on its own branch;
@@ -278,6 +298,9 @@ fn removal(
         &scratch.literals,
     ) {
         Resolved::Path(resolved) => resolved,
+        // A variable the shell stops on when empty names no place Haydn can
+        // read, and nothing it was set to on the line points at one.
+        Resolved::Unresolved if guarded_by_shell(path) => return None,
         Resolved::Unresolved => {
             return Some(format!(
                 "what `{path}` names, which Haydn cannot resolve to a place (a variable, a substitution, a pipe or a Windows path)"
@@ -332,7 +355,14 @@ fn from_mktemp(path: &str, variables: &[String]) -> bool {
     };
     let (name, rest) = match name.strip_prefix('{') {
         Some(braced) => match braced.split_once('}') {
-            Some(split) => split,
+            // `${NAME:?message}` stops the shell when NAME is empty.
+            Some((inner, rest)) => (
+                inner
+                    .split_once(":?")
+                    .or_else(|| inner.split_once('?'))
+                    .map_or(inner, |(name, _)| name),
+                rest,
+            ),
             None => return false,
         },
         None => {
@@ -352,6 +382,15 @@ fn from_mktemp(path: &str, variables: &[String]) -> bool {
 fn expand(word: &str, literals: &[(String, String)]) -> String {
     let mut word = word.to_owned();
     for (name, value) in literals {
+        // `${NAME:?message}` and `${NAME?message}` read as `${NAME}`.
+        for opener in [format!("${{{name}:?"), format!("${{{name}?")] {
+            while let Some(at) = word.find(&opener) {
+                let Some(close) = word[at..].find('}') else {
+                    break;
+                };
+                word.replace_range(at..=at + close, value);
+            }
+        }
         for form in [
             format!("${{{name}:?}}"),
             format!("${{{name}}}"),
@@ -369,6 +408,39 @@ fn expand(word: &str, literals: &[(String, String)]) -> String {
         }
     }
     word
+}
+
+/// `word` with a leading `${HOME:?message}` or `${HOME?message}` read as
+/// `${HOME}`.
+fn guarded_home(word: &str) -> String {
+    for opener in ["${HOME:?", "${HOME?"] {
+        if let Some(rest) = word.strip_prefix(opener)
+            && let Some((_, after)) = rest.split_once('}')
+        {
+            return format!("${{HOME}}{after}");
+        }
+    }
+    word.to_owned()
+}
+
+/// Whether `path` starts with a variable the shell stops on when it is empty,
+/// `${NAME:?message}` or `${NAME?message}`, with no other variable after it.
+fn guarded_by_shell(path: &str) -> bool {
+    let Some(braced) = path.strip_prefix("${") else {
+        return false;
+    };
+    let Some((inner, after)) = braced.split_once('}') else {
+        return false;
+    };
+    let name: String = inner
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    let guard = &inner[name.len()..];
+    !name.is_empty()
+        && (guard.starts_with(":?") || guard.starts_with('?'))
+        && !after.contains(['$', '`'])
+        && !after.contains("..")
 }
 
 enum Resolved {
@@ -389,6 +461,7 @@ fn resolve(
 ) -> Resolved {
     let word = &expand(word, literals);
     // `$HOME` is the one variable the hook can read as the shell does.
+    let word = &guarded_home(word);
     let word = &match (word.strip_prefix("${HOME}"), word.strip_prefix("$HOME")) {
         (Some(rest), _) | (_, Some(rest)) if rest.is_empty() || rest.starts_with('/') => {
             format!("~{rest}")
@@ -470,6 +543,31 @@ mod tests {
             assert!(!from_mktemp(other, &variables), "{other}");
         }
         assert!(scratch_variables("rm -rf $D").is_empty());
+    }
+
+    #[test]
+    fn a_guarded_scratch_variable_and_its_chain_are_scratch() {
+        let variables = vec!["D".to_owned()];
+        for scratch in ["${D:?}", "${D:?}/build", "${D:?unset}/a", "${D?}"] {
+            assert!(from_mktemp(scratch, &variables), "{scratch}");
+        }
+        let line = "T=$(mktemp -d); B=$T/build; C=\"${B:?}/x\"; E=$OTHER/y";
+        let chained = chained_scratch(line, scratch_variables(line));
+        assert_eq!(chained, ["T", "B", "C"]);
+    }
+
+    #[test]
+    fn a_guarded_variable_is_read_as_the_shell_reads_it() {
+        let literals = vec![("D".to_owned(), ".".to_owned())];
+        assert_eq!(expand("${D:?}", &literals), ".");
+        assert_eq!(expand("${D:?gone}/x", &literals), "./x");
+        assert_eq!(expand("${E:?}", &literals), "${E:?}");
+        assert_eq!(guarded_home("${HOME:?}/x"), "${HOME}/x");
+        assert!(guarded_by_shell("${T:?}"));
+        assert!(guarded_by_shell("${T:?msg}/build"));
+        assert!(!guarded_by_shell("${T}"));
+        assert!(!guarded_by_shell("${T:?}/../x"));
+        assert!(!guarded_by_shell("$T"));
     }
 
     #[test]
@@ -560,10 +658,9 @@ mod tests {
             );
             assert!(matches!(verdict(&found, None), HookVerdict::Block(_)));
         }
-        assert!(
-            judge(Vec::new(), "rm -rf \"${DIR:?}/\"")
-                .is_some_and(|found| !is_empty_variable(&found))
-        );
+        // The shell stops on an empty guarded variable, so it names no place
+        // to lose; it is judged only once the line says what it is.
+        assert!(judge(Vec::new(), "rm -rf \"${DIR:?}/\"").is_none());
         assert!(judge(Vec::new(), "DIR=build; rm -rf \"$DIR/\"").is_none());
         assert!(
             judge(Vec::new(), "DIR=; rm -rf \"$DIR/\"")
