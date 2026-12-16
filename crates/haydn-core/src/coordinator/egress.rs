@@ -669,6 +669,16 @@ mod tests {
             ["push origin x"]
         );
         assert_eq!(kinds("git add . && git commit -m x; git push"), ["push  "]);
+        // Where the output goes is no remote and no refspec (seen in 0.8.11: `2>` read as the remote).
+        assert_eq!(kinds("git push 2>&1 | tail -15"), ["push  "]);
+        assert_eq!(
+            kinds("git push -u origin task/x 2>&1 | tail -15"),
+            ["push origin task/x"]
+        );
+        assert_eq!(
+            kinds("git push --dry-run origin task/x > out.log 2>/dev/null"),
+            ["push origin task/x"]
+        );
         assert!(kinds("git push --delete origin old").is_empty());
         assert!(kinds("git pull origin main").is_empty());
         assert!(kinds("git commit -m 'git push'").is_empty());

@@ -204,6 +204,22 @@ class EdgeTests(unittest.TestCase):
         self.assertEqual(s.cli("egress", "verify", "--store", s.store).returncode, 0)
 
 
+    def test_a_redirection_is_not_the_remote(self):
+        """Haydn 0.8.11 read the `2>` of `git push 2>&1 | tail -15` as the remote."""
+        s = self.scene
+        secret = token()
+        s.commit({"src/app.txt": f"key = {secret}\n"}, "add config")
+        for command in ("git push 2>&1 | tail -15", "git push origin main > push.log 2>&1"):
+            verdict, reason = s.shell(command)
+            self.assertEqual(verdict, "advise", f"{command}: {reason}")
+            self.assertIn("github_token", reason)
+            self.assertNotIn("2>", reason)
+        s.commit({"src/app.txt": "clean\n"}, "clean")
+        s.git("reset", "-q", "--hard", "origin/main")
+        s.commit({"src/other.txt": "clean\n"}, "clean change")
+        self.assertEqual(s.shell("git push 2>&1 | tail -15")[0], "allow")
+        self.assertEqual(s.sent()[-1]["destination"], "origin/main")
+
     def test_a_shallow_clones_push_scans_the_full_snapshot(self):
         s = self.scene
         secret = token("b")

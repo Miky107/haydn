@@ -21,6 +21,10 @@ fn parse(line: &str) -> Vec<(Vec<String>, Option<bool>)> {
     let mut commands = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut word: Option<String> = None;
+    // Whether the word being read had a quote in it: a quoted `>` is text.
+    let mut quoted = false;
+    // The target of a redirection is the next word, and is no argument.
+    let mut skip = false;
     let mut quote = None;
     let mut characters = line.chars();
     while let Some(character) = characters.next() {
@@ -34,17 +38,21 @@ fn parse(line: &str) -> Vec<(Vec<String>, Option<bool>)> {
             (Some(_), other) => word.get_or_insert_default().push(other),
             (None, '\'' | '"') => {
                 quote = Some(character);
+                quoted = true;
                 word.get_or_insert_default();
             }
             (None, ';' | '&' | '|' | '\n' | '(' | ')' | '`') => {
-                words.extend(word.take());
+                finish(&mut words, word.take(), &mut quoted, &mut skip);
+                skip = false;
                 commands.push(std::mem::take(&mut words));
             }
-            (None, space) if space.is_whitespace() => words.extend(word.take()),
+            (None, space) if space.is_whitespace() => {
+                finish(&mut words, word.take(), &mut quoted, &mut skip);
+            }
             (None, other) => word.get_or_insert_default().push(other),
         }
     }
-    words.extend(word);
+    finish(&mut words, word, &mut quoted, &mut skip);
     commands.push(words);
     let mut piped: Vec<Option<bool>> = vec![None; commands.len()];
     for (command, piped) in commands.iter_mut().zip(piped.iter_mut()) {
@@ -121,6 +129,39 @@ fn parse(line: &str) -> Vec<(Vec<String>, Option<bool>)> {
         .collect();
     commands.extend(scripts.iter().flat_map(|script| parse(script)));
     commands
+}
+
+/// End a word: a redirection (`2>&1`, `>out`, `< in`) and its target are no
+/// arguments of the command, so every reader of the line sees the same words.
+fn finish(words: &mut Vec<String>, word: Option<String>, quoted: &mut bool, skip: &mut bool) {
+    let was_quoted = std::mem::take(quoted);
+    let Some(word) = word else {
+        return;
+    };
+    if std::mem::take(skip) {
+        return;
+    }
+    if !was_quoted {
+        match redirection(&word) {
+            Some(true) => {
+                *skip = true;
+                return;
+            }
+            Some(false) => return,
+            None => {}
+        }
+    }
+    words.push(word);
+}
+
+/// A word that redirects a stream (`2>/dev/null`, `>out`, `<in`), or the
+/// bare operator whose target is the next word.
+fn redirection(word: &str) -> Option<bool> {
+    let rest = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    let target = rest
+        .strip_prefix(">>")
+        .or_else(|| rest.strip_prefix(['>', '<']))?;
+    Some(target.is_empty())
 }
 
 pub(super) fn program(command: &[String]) -> &str {
@@ -763,6 +804,27 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_redirection_and_its_target_are_no_arguments() {
+        let words = |line: &str| commands(line).into_iter().next().unwrap();
+        for line in [
+            "git push origin task/x 2>&1 | tail -15",
+            "git push origin task/x 2>/dev/null",
+            "git push origin task/x > out.log 2>&1",
+            "git push origin task/x >> out.log",
+            "git push origin task/x &>/dev/null",
+            "git push origin task/x < /dev/null",
+            "git push 2> err.log origin task/x",
+        ] {
+            assert_eq!(words(line), ["git", "push", "origin", "task/x"], "{line}");
+        }
+        // A quoted operator is text, not a redirection.
+        assert_eq!(
+            words("git commit -m '<tag> x' -m \">\""),
+            ["git", "commit", "-m", "<tag> x", "-m", ">"]
+        );
+    }
 
     #[test]
     fn git_commit_and_push_are_found_in_any_segment() {
