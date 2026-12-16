@@ -14,10 +14,10 @@ old executable to see the verdict it got then:
 import json
 import os
 from pathlib import Path
-import tempfile
 import unittest
 
 from conformance import Fixture, opening
+import places
 
 POLICY = (
     "schema_version = 1\n"
@@ -76,7 +76,7 @@ REFUSED = [
 
 class ReplayTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=Path.home(), prefix="haydn-replay-")
+        folder = places.temporary("haydn-replay-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.fixture = Fixture(folder.name)
