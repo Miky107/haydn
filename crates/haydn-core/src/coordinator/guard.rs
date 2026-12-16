@@ -10,7 +10,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use super::hook::HookVerdict;
-use super::shell::{Discard, Intent, discards, literal_variables, scratch_variables};
+use super::shell::{Discard, Intent, discards, lease_pushes, literal_variables, scratch_variables};
 use crate::repository::{AtRisk, RepositoryProvider};
 
 /// Where a removal may happen without anyone losing work: the host's
@@ -56,6 +56,9 @@ pub(super) fn assess(
     scratch.literals = literal_variables(command);
     let scratch = &scratch;
     let variables = scratch_variables(command);
+    if let Some(finding) = leased_pushes(repositories, cwd, command, scratch) {
+        return Some(finding);
+    }
     discards(command).into_iter().find_map(|discard| {
         if let Intent::Remove { paths } = &discard.intent {
             if discard.xargs == Some(false) {
@@ -84,6 +87,43 @@ pub(super) fn assess(
             instead: discard.intent.instead().to_owned(),
         };
         lost(repositories, cwd, &discard, &variables, scratch).map(finding)
+    })
+}
+
+/// A push that forces with a lease is the agent's to make on its own branch;
+/// it is refused on the repository's default branch, on `main` and `master`,
+/// and where the branch cannot be told.
+fn leased_pushes(
+    repositories: &dyn RepositoryProvider,
+    cwd: &Path,
+    command: &str,
+    scratch: &Scratch,
+) -> Option<Finding> {
+    lease_pushes(command).into_iter().find_map(|(moved, targets)| {
+        let checkout = acts_in(repositories, cwd, &moved, scratch)
+            .and_then(|directory| root_of(repositories, &directory))
+            .and_then(|root| repositories.open(&root).ok())
+            .and_then(|view| view.checkout().ok().flatten());
+        let protected = |name: &str| {
+            name == "*"
+                || name == "main"
+                || name == "master"
+                || checkout
+                    .as_ref()
+                    .is_some_and(|c| c.default_branch.as_deref() == Some(name))
+        };
+        let refused = targets.iter().any(|target| match target.as_str() {
+            "HEAD" => checkout
+                .as_ref()
+                .and_then(|c| c.branch.as_deref())
+                .is_none_or(protected),
+            name => protected(name),
+        });
+        refused.then(|| Finding {
+            what: "a forced push to the default branch",
+            lost: "the commits the branch holds that the push does not".to_owned(),
+            instead: "Force only your own task branch, with `--force-with-lease`; add a commit to the default branch instead.".to_owned(),
+        })
     })
 }
 

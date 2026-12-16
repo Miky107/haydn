@@ -271,6 +271,43 @@ pub(super) fn commits_or_pushes(line: &str) -> Vec<Vec<String>> {
     found
 }
 
+/// Each `git push` that forces with a lease (`--force-with-lease`,
+/// `--force-if-includes`) as the directories that move it and the branches it
+/// updates on the remote: the destination of each refspec, `HEAD` for the
+/// current branch when none is named, `*` for every branch.
+pub(super) fn lease_pushes(line: &str) -> Vec<(Vec<String>, Vec<String>)> {
+    git_in(line)
+        .into_iter()
+        .filter(|(_, subcommand, arguments)| {
+            subcommand == "push"
+                && !(short(arguments, 'n') || long(arguments, "--dry-run"))
+                && (long(arguments, "--force-with-lease") || long(arguments, "--force-if-includes"))
+        })
+        .map(|(directories, _, arguments)| {
+            let mut targets: Vec<String> = arguments
+                .iter()
+                .filter(|argument| !argument.starts_with('-'))
+                .skip(1)
+                .map(|refspec| {
+                    let refspec = refspec.trim_start_matches('+');
+                    let destination = refspec.rsplit(':').next().unwrap_or(refspec);
+                    destination
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(destination)
+                        .to_owned()
+                })
+                .collect();
+            if long(&arguments, "--all") || long(&arguments, "--branches") {
+                targets.push("*".to_owned());
+            }
+            if targets.is_empty() {
+                targets.push("HEAD".to_owned());
+            }
+            (directories, targets)
+        })
+        .collect()
+}
+
 /// The messages of every `git commit` in `line`: what follows `-m` or
 /// `--message`, as a separate word, glued to `-m` or after `=`.
 pub fn commit_messages(line: &str) -> Vec<String> {
@@ -353,11 +390,13 @@ pub(super) fn destructive(line: &str) -> Option<(&'static str, &'static str)> {
             "push"
                 if short(&arguments, 'f')
                     || long(&arguments, "--force")
-                    || long(&arguments, "--force-with-lease")
                     || long(&arguments, "--mirror")
                     || arguments.iter().any(|argument| argument.starts_with('+')) =>
             {
-                Some(("a forced push", "Add a commit and push it without force."))
+                Some((
+                    "a forced push without a lease",
+                    "Use `git push --force-with-lease` on your own branch, or add a commit and push it without force.",
+                ))
             }
             "push"
                 if long(&arguments, "--delete")
@@ -879,7 +918,7 @@ mod tests {
         for command in [
             "git push -f",
             "git push origin +main",
-            "git push --force-with-lease",
+            "git push --force",
             "git push origin :old",
             "git worktree remove --force ../x",
             "rm -rf .",
@@ -892,6 +931,7 @@ mod tests {
             "git reset --keep HEAD~1",
             "git push -u origin task/x",
             "git push --dry-run --force-with-lease origin main",
+            "git push --force-with-lease origin task/x",
             "git checkout main",
             "git commit -m 'never git reset --hard'",
             "rm -r build",
@@ -899,6 +939,25 @@ mod tests {
         ] {
             assert!(destructive(command).is_none(), "{command}");
         }
+    }
+
+    #[test]
+    fn a_leased_push_names_the_branches_it_updates() {
+        let found = |line: &str| {
+            lease_pushes(line)
+                .into_iter()
+                .map(|(_, t)| t)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found("git push --force-with-lease"), [["HEAD"]]);
+        assert_eq!(found("git push --force-with-lease origin x"), [["x"]]);
+        assert_eq!(
+            found("git push origin --force-if-includes +a:refs/heads/main"),
+            [["main"]]
+        );
+        assert_eq!(found("git push --force-with-lease --all"), [["*"]]);
+        assert!(found("git push --dry-run --force-with-lease").is_empty());
+        assert!(found("git push -u origin x").is_empty());
     }
 
     #[test]
