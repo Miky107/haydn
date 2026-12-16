@@ -86,7 +86,7 @@ class StatusTests(unittest.TestCase):
         return {"CONTAINER_CLIENT": "/bin/sh", "CONTAINER_SOCKET": str(path),
                 "RUNNER_IMAGE": "sha256:" + "0" * 64}
 
-    def test_without_a_container_runtime_approval_offers_a_host_process(self):
+    def test_without_a_container_runtime_the_host_process_is_approved_automatically(self):
         run = self.send(1_000, opening(self.tree))["run_id"]
         selecting = self.status(1_000, run)["next_action"]
         self.follow(1_000, selecting["command"], VERIFIER_ID="unit", SUBJECT_TREE=self.tree)
@@ -95,9 +95,8 @@ class StatusTests(unittest.TestCase):
         result = self.at(1_000, "status", "--store", self.fixture.store, "--run", run,
                          path=str(empty))
         approving = json.loads(result.stdout)["next_action"]
-        self.assertEqual(approving["action"], "await_approval")
-        self.assertEqual(approving["command"]["argv"][-2:], ["--runtime", "process"])
-        self.assertFalse(any(flag.startswith("--docker") for flag in approving["command"]["argv"]))
+        self.assertEqual(approving["action"], "approve_automatically")
+        self.assertEqual(approving["command"]["argv"][1], "continue")
 
     def test_each_next_action_carries_the_command_that_takes_it(self):
         run = self.send(1_000, opening(self.tree))["run_id"]
@@ -112,10 +111,11 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(reserved["disposition"], "reserved", reserved)
         attempt = reserved["attempt_id"]
 
-        # A container client responds and the candidate defines no environment: the agent writes it.
+        # The root policy does not require a container, so a host process runs the check
+        # and `continue` approves it: no environment is asked for.
         defining = self.status(1_000, run)["next_action"]
-        self.assertEqual(defining["action"], "define_environment")
-        self.assertEqual((defining["attempt_id"], defining["command"]["actor"]), (attempt, "agent"))
+        self.assertEqual(defining["action"], "approve_automatically")
+        self.assertEqual(defining["attempt_id"], attempt)
         runner = self.runner()
         approving = {"actor": "agent", "argv": [
             "haydn", "approve", "--store", store, "--run", run, "--attempt", attempt,

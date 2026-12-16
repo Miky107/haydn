@@ -195,7 +195,7 @@ Run these yourself; each applies when you run it, and Haydn asks the user nothin
 | Keep the agent's accepted reflections in Haydn's home | `reflect apply` |
 | Declare which text of the repository is agent-facing | `text propose --glob GLOB...` |
 | Attest a criterion a person judges, or drop one | `criterion attest --run RUN_UUID --criterion ID --subject TREE_ID --revision REV --request-id UUID`; `criterion drop --run RUN_UUID --criterion ID --revision REV --request-id UUID --reason TEXT` |
-| Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID [--container-client PATH --container-socket PATH --runner-image sha256:ID] [--runtime container\|process\|auto] [--process-path DIRS]` |
+| Approve one reserved attempt and its runner | `approve --run RUN_UUID --attempt ATTEMPT_UUID [--container-client PATH --container-socket PATH --runner-image sha256:ID] [--runtime host\|container\|process\|auto] [--process-path DIRS]` |
 | Remember the runner, so approving needs no runner flags | `setup runner [--repo PATH] [--image IMAGE] [--container-client PATH] [--container-socket PATH] [--tool NAME]... [--path DIR]...` |
 | Change the run's allowed paths | `revise-scope --run RUN_UUID --revision REV --request-id UUID (--scope PATH... \| --all) --reason TEXT` |
 | Change the requested outcome and criteria | `revise-task --run RUN_UUID --revision REV --request-id UUID --outcome TEXT [--criterion TEXT...] --reason TEXT` |
@@ -222,7 +222,7 @@ Run these yourself; each applies when you run it, and Haydn asks the user nothin
 
 ## Automatic decisions
 
-`continue` approves a reserved attempt for a container runner and records a delivery that meets its policy. It builds the runner from the `Containerfile` (or `Dockerfile`) in the project's home, with the first of docker or podman that answers, (environment (`environment.md`)), or uses the image of `setup runner`. A host process runs only after `approve --runtime process`, and the receipt records the weaker isolation. When the home's policy or environment files differ from the ones the run pinned, `status`, delivery and the report name the difference.
+`continue` approves a reserved attempt and records a delivery that meets its policy. The attempt runs as a host process in a scratch checkout with the developer's environment unless the root policy requires a container, the caller passes `--runtime container`, or `setup runner` named one; then it builds the runner from the `Containerfile` (or `Dockerfile`) in the project's home (environment (`environment.md`)) or uses the image of `setup runner`. The receipt records the isolation used. When the home's policy or environment files differ from the ones the run pinned, `status`, delivery and the report name the difference.
 
 Design signals are findings: only a size crossing holds delivery, until `log --kind decision` names the path. Thresholds are the policy's `[design]` table (`window`, `bulk_commit_files`, `min_support`, `min_confidence`, `module_depth`, `size_threshold`, `size_growth_percent`, `scattered_units`, `decision_score`, `calibration_agreement`, `calibration_min_entries`). The taste corpus, the calibrations and the operator's promoted entries live in Haydn's state directory under `taste/`, keyed by project, never in the repository. A lever tagged `level = "architecture"` is an architecture rule.
 

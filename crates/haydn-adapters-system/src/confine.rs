@@ -87,6 +87,41 @@ pub fn plan(limits: &Limits, deadline: Duration) -> Plan {
     plan
 }
 
+/// The host runtime: the developer's machine with a deadline. Nothing but the CPU time and the
+/// descriptors is limited, and the record says what is left open.
+pub fn plan_developer(deadline: Duration) -> Plan {
+    let mut plan = Plan {
+        rlimits: Vec::new(),
+        jail: Vec::new(),
+        enforcement: Enforcement::default(),
+    };
+    plan.limit(
+        ControlKind::CpuTime,
+        Resource::CpuSeconds,
+        deadline.as_secs().max(1),
+        |seconds| seconds,
+        "RLIMIT_CPU in seconds, the verifier deadline, per process",
+    );
+    plan.limit(
+        ControlKind::OpenFiles,
+        Resource::OpenFiles,
+        OPEN_FILES,
+        |files| files,
+        "RLIMIT_NOFILE per process",
+    );
+    for (control, what) in [
+        (ControlKind::Memory, "memory"),
+        (ControlKind::Processes, "processes"),
+        (ControlKind::Network, "the network"),
+    ] {
+        plan.not_enforced(
+            control,
+            format!("the host runtime leaves {what} to the developer's machine"),
+        );
+    }
+    plan
+}
+
 impl Plan {
     /// Queue an rlimit of `wanted` and record the control as enforced. A lower hard limit that
     /// already binds the command wins, and `shown` turns the value that applies into the number

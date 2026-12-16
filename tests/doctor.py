@@ -79,7 +79,7 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(items["store"]["state"], "ok")
         self.assertFalse(report["ready"])
 
-    def test_a_policy_that_requires_containers_makes_a_missing_runtime_missing(self):
+    def test_a_policy_that_requires_containers_makes_a_missing_runtime_missing_and_otherwise_it_is_fine(self):
         self.commit({".haydn.toml": 'schema_version = 1\n[verification]\nisolation = "container"\n'})
         items = self.items(self.doctor(GIT))
         self.assertEqual(items["container"]["state"], "missing")
@@ -87,7 +87,7 @@ class DoctorTests(unittest.TestCase):
         self.commit({".haydn.toml": "schema_version = 1\n"})
         report = self.doctor(f"{GIT};claude-like=1.0", "--host", "claude-like")
         items = self.items(report)
-        self.assertEqual(items["container"]["state"], "warning")
+        self.assertEqual(items["container"]["state"], "ok")
         self.assertEqual(items["claude-like"]["state"], "ok")
         self.assertTrue(report["ready"])
 

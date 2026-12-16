@@ -28,6 +28,8 @@ pub struct PendingApproval {
     pub repository: PathBuf,
     pub policy_tree: String,
     pub subject: String,
+    /// The weakest isolation the root policy accepts for this run.
+    pub isolation: Isolation,
 }
 
 /// Whether `continue` records the delivery of a candidate that meets its
@@ -62,10 +64,12 @@ pub fn awaiting_approval(context: RunContext<'_>, run_id: &str) -> Result<Option
             repository: run.repository.clone(),
             policy_tree: run.policy_tree.clone(),
             subject: attempt.subject.clone(),
+            isolation: run.verification.unwrap_or_default().isolation,
         }))
 }
 
-/// Approve the reserved attempt for a container runner. Returns whether
+/// Approve the reserved attempt for the runner that will run it, a host
+/// process or a container. Returns whether
 /// it did; anything the policy or operator keeps manual is left alone.
 pub fn approve_automatically(
     context: RunContext<'_>,
@@ -73,12 +77,9 @@ pub fn approve_automatically(
     backend: &dyn ExecutionBackend,
     environment: Option<AttemptEnvironment>,
 ) -> Result<bool> {
-    if backend.isolation() < Isolation::Container {
-        return Ok(false);
-    }
     let tx = context.store.begin()?;
     let mut run = load_run(tx.as_ref(), run_id)?.ok_or("unknown run")?;
-    if !approves(&run) {
+    if !approves(&run) || backend.isolation() < run.verification.unwrap_or_default().isolation {
         return Ok(false);
     }
     let held = run
@@ -93,7 +94,7 @@ pub fn approve_automatically(
         return Ok(false);
     };
     attempt.runner = Some(backend.identity());
-    attempt.isolation = Some(Isolation::Container);
+    attempt.isolation = Some(backend.isolation());
     attempt.disposition = AttemptState::Approved;
     attempt.automatic = true;
     // An environment the candidate wrote is not the approved policy's: what the

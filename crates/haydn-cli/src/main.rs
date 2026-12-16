@@ -2560,7 +2560,10 @@ struct LocalExecution {
 impl LocalExecution {
     fn new(store: &SqliteRunStore, backend: Backend) -> Result<Self> {
         let forwarded = std::env::var_os(TEST_CLOCK).map(|value| (TEST_CLOCK.into(), value));
-        let supervisor = ProcessSupervisor::new(store.path(), backend.cli_args(), forwarded);
+        let mut supervisor = ProcessSupervisor::new(store.path(), backend.cli_args(), forwarded);
+        if matches!(&backend, Backend::Process(process) if process.is_developer()) {
+            supervisor = supervisor.inheriting();
+        }
         Ok(Self {
             stager: TempDirStager::beside(store.path())?,
             backend,
@@ -2610,22 +2613,19 @@ impl Backend {
             ProcessBackend::beside(store.path())?.with_toolchain(toolchain)?,
         ))
     }
-}
 
-/// Recovers the flags of either local runner from its approved identity,
-/// and probes once for a container runtime before any is approved.
-#[derive(Default)]
-struct LocalRunnerOptions {
-    container: OnceLock<bool>,
-}
-
-impl LocalRunnerOptions {
-    fn container(&self) -> bool {
-        *self.container.get_or_init(|| {
-            isolation::RuntimeReadiness::probe(&PathProbe::from_env()).container_runtime_responded
-        })
+    /// The default runtime: a host process in the developer's own environment.
+    fn host(store: &SqliteRunStore, toolchain: Vec<PathBuf>) -> Result<Self> {
+        Ok(Self::Process(
+            ProcessBackend::beside(store.path())?
+                .with_toolchain(toolchain)?
+                .developer(),
+        ))
     }
 }
+
+/// Recovers the flags of either local runner from its approved identity.
+struct LocalRunnerOptions;
 
 impl coordinator::ports::RunnerOptions for LocalRunnerOptions {
     fn arguments(&self, identity: &str) -> Option<Vec<String>> {
@@ -2634,10 +2634,10 @@ impl coordinator::ports::RunnerOptions for LocalRunnerOptions {
             .or_else(|| OciRunnerOptions.arguments(identity))
     }
 
-    fn containers(&self, repository: &Path) -> bool {
-        config::load_default()
-            .is_ok_and(|config| config.runner.choose(repository).container.is_some())
-            || self.container()
+    fn containers(&self, repository: &Path, required: isolation::Isolation) -> bool {
+        required == isolation::Isolation::Container
+            || config::load_default()
+                .is_ok_and(|config| config.runner.choose(repository).container.is_some())
     }
 
     fn missing_environment(
@@ -2659,7 +2659,7 @@ impl coordinator::ports::RunnerOptions for LocalRunnerOptions {
         }
     }
 
-    fn unapproved(&self, repository: &Path) -> Vec<String> {
+    fn unapproved(&self, repository: &Path, required: isolation::Isolation) -> Vec<String> {
         // A configured runner needs no flags. A config that cannot be read
         // is reported when `approve` loads it.
         if config::load_default()
@@ -2667,10 +2667,10 @@ impl coordinator::ports::RunnerOptions for LocalRunnerOptions {
         {
             return Vec::new();
         }
-        if self.container() {
+        if required == isolation::Isolation::Container {
             coordinator::ports::container_placeholders()
         } else {
-            vec!["--runtime".into(), "process".into()]
+            Vec::new()
         }
     }
 }
@@ -2678,7 +2678,10 @@ impl coordinator::ports::RunnerOptions for LocalRunnerOptions {
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum RuntimeChoice {
     Container,
+    /// A scrubbed host process.
     Process,
+    /// A host process in the developer's environment: the default.
+    Host,
     Auto,
 }
 
@@ -2687,6 +2690,7 @@ impl From<RuntimeChoice> for isolation::Runtime {
         match choice {
             RuntimeChoice::Container => Self::Container,
             RuntimeChoice::Process => Self::Process,
+            RuntimeChoice::Host => Self::Host,
             RuntimeChoice::Auto => Self::Auto,
         }
     }
@@ -2702,7 +2706,7 @@ impl isolation::ContainerProbe for Unusable {
 }
 
 const CONTAINER_FLAGS: &str = "container isolation requires --container-client, --container-socket and \
-    --runner-image; pass --runtime process to run as a host process instead";
+    --runner-image; pass --runtime host to run as a host process instead";
 
 #[derive(Args)]
 struct RunnerOptions {
@@ -2714,9 +2718,11 @@ struct RunnerOptions {
     docker_socket: Option<PathBuf>,
     #[arg(long, requires_all = ["docker_bin", "docker_socket"])]
     runner_image: Option<String>,
-    /// Where approved verification runs. A container is recommended; `auto` uses one when a
-    /// container client responds and otherwise falls back to a host process with a warning.
-    /// Approval defaults to `container` with the container flags and to `auto` without them.
+    /// Where approved verification runs. `host` (the default) is a host process in a scratch
+    /// checkout with the developer's toolchain, network and container socket; `container` runs in
+    /// an isolated container and is the default only when the root policy asks for it or the
+    /// container flags are given; `process` is a host process with a scrubbed environment;
+    /// `auto` uses a container when a container client responds.
     #[arg(long, value_enum)]
     runtime: Option<RuntimeChoice>,
     /// Directories, separated by ':', a host process searches before the system ones.
@@ -2732,8 +2738,12 @@ impl RunnerOptions {
     }
 
     fn backend(self, store: &SqliteRunStore) -> Result<Option<Backend>> {
-        if let Some(RuntimeChoice::Process) = self.runtime {
-            return Backend::process(store, self.toolchain()).map(Some);
+        match self.runtime {
+            Some(RuntimeChoice::Process) => {
+                return Backend::process(store, self.toolchain()).map(Some);
+            }
+            Some(RuntimeChoice::Host) => return Backend::host(store, self.toolchain()).map(Some),
+            _ => {}
         }
         Ok(self
             .oci()?
@@ -2751,7 +2761,10 @@ impl RunnerOptions {
     /// Fill what the flags leave open from the operator's `[runner]`
     /// config for this repository. Flags always win.
     fn configured(mut self, choice: RunnerChoice) -> Self {
-        let process = matches!(self.runtime, Some(RuntimeChoice::Process));
+        let process = matches!(
+            self.runtime,
+            Some(RuntimeChoice::Process | RuntimeChoice::Host)
+        );
         if !process
             && self.docker_bin.is_none()
             && let Some((bin, socket, image)) = choice.container
@@ -2778,11 +2791,16 @@ impl RunnerOptions {
     fn approved(store: &SqliteRunStore, identity: &str) -> Result<Option<Backend>> {
         if let Some(arguments) = ProcessRunnerOptions.arguments(identity) {
             let process_path = arguments.get(3).cloned();
+            let runtime = if arguments.get(1).map(String::as_str) == Some("host") {
+                RuntimeChoice::Host
+            } else {
+                RuntimeChoice::Process
+            };
             return Self {
                 docker_bin: None,
                 docker_socket: None,
                 runner_image: None,
-                runtime: Some(RuntimeChoice::Process),
+                runtime: Some(runtime),
                 process_path,
             }
             .backend(store);
@@ -2803,13 +2821,13 @@ impl RunnerOptions {
         .backend(store)
     }
 
-    /// Selects the runtime an approval names. Only `auto` probes for a container client.
+    /// Selects the runtime an approval names: a host process by default. Only `auto` probes for a container client.
     fn approval(self, store: &SqliteRunStore) -> Result<(Backend, isolation::Selection)> {
         let requested = self.runtime.map_or(
             if self.docker_bin.is_some() {
                 isolation::Runtime::Container
             } else {
-                isolation::Runtime::Auto
+                isolation::Runtime::Host
             },
             Into::into,
         );
@@ -2823,6 +2841,9 @@ impl RunnerOptions {
             };
         let selection = isolation::select(requested, probe.as_ref());
         let backend = match selection.isolation {
+            isolation::Isolation::Process if requested == isolation::Runtime::Host => {
+                Backend::host(store, self.toolchain())?
+            }
             isolation::Isolation::Process => Backend::process(store, self.toolchain())?,
             isolation::Isolation::Container => {
                 Backend::Container(OciBackend::new(self.oci()?.ok_or(CONTAINER_FLAGS)?))
@@ -4872,17 +4893,17 @@ fn advance(
     max_transitions: u32,
     runner: RunnerOptions,
 ) -> Result<Advanced> {
-    let options = LocalRunnerOptions::default();
+    let options = LocalRunnerOptions;
     let mut no_runner = None;
     if let Some(pending) = coordinator::awaiting_approval(run_context(records)?, run)? {
         // A runner that cannot be prepared is the agent's to fix: the
         // attempt stays reserved and the reason is reported.
-        match automatic_runner(&pending) {
+        match automatic_runner(&pending, records, &runner) {
             Ok((backend, environment)) => {
                 coordinator::approve_automatically(
                     run_context(records)?,
                     run,
-                    &backend,
+                    backend.port(),
                     environment,
                 )?;
             }
@@ -5031,16 +5052,37 @@ fn save_runner(setup: RunnerSetup) -> Result<RunnerSaved> {
 /// environment the candidate defines, else the configured image.
 fn automatic_runner(
     pending: &coordinator::PendingApproval,
-) -> Result<(OciBackend, Option<coordinator::AttemptEnvironment>)> {
+    records: &SqliteRunStore,
+    flags: &RunnerOptions,
+) -> Result<(Backend, Option<coordinator::AttemptEnvironment>)> {
     let settings = config::load_default()?.runner;
     let choice = settings.choose(&pending.repository);
-    // Without a container engine nothing runs in one; `status` then shows the
-    // `approve` command that runs the check once as a host process.
+    let container = match flags.runtime {
+        Some(RuntimeChoice::Container) => true,
+        Some(RuntimeChoice::Process | RuntimeChoice::Host) => false,
+        Some(RuntimeChoice::Auto) => {
+            isolation::ContainerProbe::respond(&PathProbe::from_env()).is_ok()
+        }
+        None => {
+            pending.isolation == isolation::Isolation::Container
+                || flags.docker_bin.is_some()
+                || choice.container.is_some()
+        }
+    };
+    if !container {
+        // The default: the developer's own environment, in a scratch checkout.
+        let toolchain = if flags.process_path.is_some() {
+            flags.toolchain()
+        } else {
+            choice.toolchain.clone()
+        };
+        return Ok((Backend::host(records, toolchain)?, None));
+    }
     if settings.docker_bin.is_none()
         && let Err(error) = haydn_adapters_oci::container_client()
     {
         return Err(format!(
-            "this machine has no container engine ({error}). Do not write an environment for it: start Docker or Podman, or run the `approve` command that `status` shows, which adds `--runtime process` and runs this check once as a host process"
+            "this check needs a container (the root policy or --runtime asks for one) and this machine has no container engine ({error}). Start Docker or Podman"
         )
         .into());
     }
@@ -5050,7 +5092,10 @@ fn automatic_runner(
         let Some((bin, socket, image)) = choice.container else {
             return Err(no_environment(&pending.repository)?.reason.into());
         };
-        return Ok((OciBackend::new(OciCli::local(&bin, &socket, image)?), None));
+        return Ok((
+            Backend::Container(OciBackend::new(OciCli::local(&bin, &socket, image)?)),
+            None,
+        ));
     };
     let bin = match settings.docker_bin {
         Some(bin) => bin,
@@ -5063,7 +5108,7 @@ fn automatic_runner(
     eprintln!("haydn: preparing the runner image {}", defined.recipe.tag());
     let image = haydn_adapters_oci::build_image(&bin, &socket, &defined.recipe)?;
     Ok((
-        OciBackend::new(OciCli::local(&bin, &socket, image)?),
+        Backend::Container(OciBackend::new(OciCli::local(&bin, &socket, image)?)),
         Some(coordinator::AttemptEnvironment {
             definition: defined.definition,
             approved: defined.approved,
@@ -5077,7 +5122,7 @@ fn automatic_runner(
 fn no_environment(repository: &Path) -> Result<coordinator::ports::MissingEnvironment> {
     let home = git::Repository::open(repository)?.home()?.directory;
     let reason = format!(
-        "the candidate defines no environment. Writing it is your step: put Containerfile (and environment.toml for the files it copies and the limits it needs) in the Haydn home {}, from what the repository already uses, then run the same check again. Nothing goes into the repository and no commit is needed",
+        "the candidate defines no environment and this check must run in a container. Writing it is your step: put Containerfile (and environment.toml for the files it copies and the limits it needs) in the Haydn home {}, from what the repository already uses, then run the same check again. Nothing goes into the repository and no commit is needed",
         home.display()
     );
     Ok(coordinator::ports::MissingEnvironment {
@@ -6378,13 +6423,8 @@ fn run(cli: Cli) -> Result<()> {
                 coordinator::enforcement(context, &run, enforce::skew_ms(records.path()))?;
             let git = enforce::git_hook(&here, haydn_adapters_git::pre_push::Depth::Full);
             emit(
-                &coordinator::status(
-                    context,
-                    &LocalRunnerOptions::default(),
-                    store.as_deref(),
-                    &run,
-                )?
-                .with_enforcement(enforcement, git),
+                &coordinator::status(context, &LocalRunnerOptions, store.as_deref(), &run)?
+                    .with_enforcement(enforcement, git),
             )
         }
         Command::Continue {
@@ -6440,7 +6480,7 @@ fn run(cli: Cli) -> Result<()> {
             let here = repo.canonicalize()?;
             let recalled = coordinator::recall(
                 context,
-                &LocalRunnerOptions::default(),
+                &LocalRunnerOptions,
                 store.as_deref(),
                 &here,
                 &coordinator::RecallOptions {

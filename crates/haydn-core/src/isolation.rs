@@ -1,7 +1,7 @@
 //! How strongly an approved verification is isolated from the host.
 //!
-//! A container is recommended; a host process in a scratch checkout is accepted
-//! unless the root policy asks for more.
+//! A host process in a scratch checkout is the default; a container is used
+//! when the root policy or the caller asks for one.
 
 use schemars::JsonSchema;
 
@@ -50,7 +50,10 @@ fn is_automatic(mode: &Mode) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Runtime {
     Container,
+    /// A host process with a scrubbed environment.
     Process,
+    /// A host process in the developer's environment: the default.
+    Host,
     /// A container when a container CLI responds, otherwise a host process.
     Auto,
 }
@@ -102,6 +105,7 @@ pub struct Selection {
 }
 
 /// Resolve the requested runtime. Only `auto` consults the probe.
+/// A host process is the default; a container only when asked for.
 pub fn select(requested: Runtime, probe: &dyn ContainerProbe) -> Selection {
     let process = |reason, detail| Selection {
         isolation: Isolation::Process,
@@ -113,6 +117,10 @@ pub fn select(requested: Runtime, probe: &dyn ContainerProbe) -> Selection {
             warning: None,
         },
         Runtime::Process => process(WarningReason::ProcessRequested, None),
+        Runtime::Host => Selection {
+            isolation: Isolation::Process,
+            warning: None,
+        },
         Runtime::Auto => match probe.respond() {
             Ok(()) => Selection {
                 isolation: Isolation::Container,
@@ -133,10 +141,10 @@ pub struct RuntimeReadiness {
 
 impl RuntimeReadiness {
     pub fn probe(probe: &dyn ContainerProbe) -> Self {
-        let selection = select(Runtime::Auto, probe);
+        // A host process is the default, so an absent container runtime is no warning.
         Self {
-            container_runtime_responded: selection.isolation == Isolation::Container,
-            warning: selection.warning,
+            container_runtime_responded: probe.respond().is_ok(),
+            warning: None,
         }
     }
 }
@@ -433,16 +441,26 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_container_runtime_is_only_a_warning() {
+    fn a_missing_container_runtime_is_no_warning() {
         let missing = RuntimeReadiness::probe(&Probe::new(Err("no docker".into())));
         assert!(!missing.container_runtime_responded);
-        assert_eq!(
-            missing.warning.map(|warning| warning.reason),
-            Some(WarningReason::ContainerRuntimeUnavailable)
-        );
+        assert_eq!(missing.warning, None);
         let present = RuntimeReadiness::probe(&Probe::new(Ok(())));
         assert!(present.container_runtime_responded);
         assert_eq!(present.warning, None);
+    }
+
+    #[test]
+    fn the_host_runtime_never_probes_and_never_warns() {
+        let probe = Probe::new(Ok(()));
+        assert_eq!(
+            select(Runtime::Host, &probe),
+            Selection {
+                isolation: Isolation::Process,
+                warning: None
+            }
+        );
+        assert_eq!(probe.calls.get(), 0);
     }
 
     #[test]

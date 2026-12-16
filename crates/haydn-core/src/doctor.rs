@@ -387,9 +387,9 @@ pub fn report(
         (Err(error), Isolation::Process) => Item::new(
             Check::Container,
             "container",
-            State::Warning,
-            format!("{error}; verification falls back to a host process"),
-            Some("start docker or podman to isolate verification in a container"),
+            State::Ok,
+            format!("{error}; verification runs as a host process, as the root policy accepts"),
+            None,
         ),
     });
     items.extend(hosts(inputs.hosts, tools, inputs.hooks.capabilities));
@@ -842,7 +842,7 @@ mod tests {
         assert_eq!(states["git"], State::Ok);
         assert_eq!(states["store"], State::Missing);
         assert_eq!(states["go"], State::Missing);
-        assert_eq!(states["container"], State::Warning);
+        assert_eq!(states["container"], State::Ok);
         assert_eq!(states["hosts"], State::Warning);
         assert!(!optional.ready);
 

@@ -15,7 +15,7 @@ import unittest
 import uuid
 
 from conformance import docker_argv, request
-from continuity import ContinuityCase
+from continuity import ContinuityCase, policy
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -33,7 +33,7 @@ class EnvironmentOwner(ContinuityCase):
         client.chmod(client.stat().st_mode | stat.S_IXUSR)
         self.env = {**self.env, "PATH": f"{engine}:/usr/bin:/bin"}
         self.configure("")
-        self.commit()
+        self.commit(policy(extra='[verification]\nisolation = "container"\n'))
         self.branch("task/env")
         self.home = self.fixture.home()
 

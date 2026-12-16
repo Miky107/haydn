@@ -38,20 +38,19 @@ pub trait Clock {
 /// so a next action can repeat them.
 pub trait RunnerOptions {
     fn arguments(&self, identity: &str) -> Option<Vec<String>>;
-    /// The flags to offer before a runner is approved: container
-    /// placeholders, or `--runtime process` where no container runtime
-    /// responds. Empty when the operator's own config names the runner
+    /// The flags to offer before a runner is approved: none for the default
+    /// host process, container placeholders when the root policy requires a
+    /// container. Empty when the operator's own config names the runner
     /// for this repository.
-    fn unapproved(&self, repository: &Path) -> Vec<String> {
-        let _ = repository;
+    fn unapproved(&self, repository: &Path, required: crate::isolation::Isolation) -> Vec<String> {
+        let _ = (repository, required);
         container_placeholders()
     }
-    /// Whether a container runner is configured or a container engine
-    /// responds, so a reserved attempt runs in one when `continue` approves
-    /// it. Without one the agent approves the attempt with `approve`, which
-    /// runs it once as a host process.
-    fn containers(&self, repository: &Path) -> bool {
-        let _ = repository;
+    /// Whether a reserved attempt runs in a container when `continue`
+    /// approves it: the root policy requires one or the operator's config
+    /// names one. Otherwise it runs as a host process.
+    fn containers(&self, repository: &Path, required: crate::isolation::Isolation) -> bool {
+        let _ = (repository, required);
         true
     }
     /// Why an automatic approval of an attempt on `subject` would find no

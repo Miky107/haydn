@@ -653,7 +653,7 @@ pub(super) fn next_action(
         Next::SelectVerifier => line.select_verifier(records)?,
         Next::AwaitApproval
             if super::automatic::approves(run)
-                && runner.containers(&run.repository)
+                && runner.containers(&run.repository, required(run))
                 && let Some(missing) = runner.missing_environment(
                     &run.repository,
                     &run.policy_tree,
@@ -673,16 +673,14 @@ pub(super) fn next_action(
                 },
             }
         }
-        Next::AwaitApproval
-            if super::automatic::approves(run) && runner.containers(&run.repository) =>
-        {
+        Next::AwaitApproval if super::automatic::approves(run) => {
             NextAction::ApproveAutomatically {
                 command: line.continuation(records)?,
                 attempt_id,
             }
         }
         Next::AwaitApproval => {
-            let flags = runner.unapproved(&run.repository);
+            let flags = runner.unapproved(&run.repository, required(run));
             let mut arguments = vec!["--attempt", &attempt.id];
             arguments.extend(flags.iter().map(String::as_str));
             NextAction::AwaitApproval {
@@ -747,7 +745,7 @@ pub(super) fn next_action(
         Next::Paused => line.paused(records, crate::checkpoint::pauses(&run.checkpoints))?,
         Next::Launch => NextAction::Launch {
             command: line.coordinator(
-                runner_flags(runner, &run.repository, attempt),
+                runner_flags(runner, run, attempt),
                 Request::Launch {
                     schema_version: 1,
                     run_id: run.id.clone(),
@@ -759,7 +757,7 @@ pub(super) fn next_action(
         },
         Next::ReconcileAttempt => NextAction::ReconcileAttempt {
             command: line.coordinator(
-                runner_flags(runner, &run.repository, attempt),
+                runner_flags(runner, run, attempt),
                 Request::Reconcile {
                     schema_version: 1,
                     run_id: run.id.clone(),
@@ -837,14 +835,19 @@ fn request_id(records: &dyn Records, run: &Run, step: &str) -> Result<String> {
     }
 }
 
+/// The weakest isolation the root policy accepts for this run.
+fn required(run: &Run) -> crate::isolation::Isolation {
+    run.verification.unwrap_or_default().isolation
+}
+
 /// The approved runner's options, or the unapproved offer when its
 /// identity does not name them.
-fn runner_flags(runner: &dyn RunnerOptions, repository: &Path, attempt: &Attempt) -> Vec<String> {
+fn runner_flags(runner: &dyn RunnerOptions, run: &Run, attempt: &Attempt) -> Vec<String> {
     attempt
         .runner
         .as_deref()
         .and_then(|identity| runner.arguments(identity))
-        .unwrap_or_else(|| runner.unapproved(repository))
+        .unwrap_or_else(|| runner.unapproved(&run.repository, required(run)))
 }
 
 /// The `[handoff]` limit the run has reached, with the command that

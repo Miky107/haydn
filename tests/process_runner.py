@@ -27,10 +27,13 @@ def policy(isolation):
     )
 
 
+SCRUBBED = 'test -z "${DOCKER_HOST:-}${HAYDN_LEAK:-}"\n'
+# The host runtime runs in the developer's environment: their variables reach the check.
+DEVELOPER = 'test "$HAYDN_LEAK" = 1 && test "$DOCKER_HOST" = unix:///nowhere\n'
 VERIFY = (
     'set -eu\n'
     'test "$(head -n 1 src/export.csv)" = id,total\n'
-    'test -z "${DOCKER_HOST:-}${HAYDN_LEAK:-}"\n'
+    '@ENVIRONMENT@'
     'test "$(ulimit -n)" -le 1024\n'
     'touch scratch-only\n'
     "printf 'TAP version 13\\n1..1\\nok 1 - header\\n'\n"
@@ -38,12 +41,13 @@ VERIFY = (
 
 
 class ProcessRunner(unittest.TestCase):
-    def verify(self, isolation):
+    def verify(self, isolation, runtime="process"):
         with tempfile.TemporaryDirectory() as directory:
             fixture = Fixture(directory)
             baseline = fixture.tree({
                 "CONTRIBUTING.md": "Run the export verifier before delivering.\n",
-                ".haydn.toml": policy(isolation), "verify.sh": VERIFY,
+                ".haydn.toml": policy(isolation), "verify.sh": VERIFY.replace(
+                    "@ENVIRONMENT@", SCRUBBED if runtime == "process" else DEVELOPER),
                 "src/export.csv": "total,id\n",
             })
             candidate = fixture.tree({"src/export.csv": "id,total\n"})
@@ -61,11 +65,13 @@ class ProcessRunner(unittest.TestCase):
             attempt = reserved["attempt_id"]
             outputs = {}
             outputs["approve"] = fixture.apply(
-                ("approve", "--store", fixture.store, "--run", run, "--attempt", attempt), env=NO_CONTAINERS,
+                ("approve", "--store", fixture.store, "--run", run, "--attempt", attempt,
+                 *(("--runtime", "process") if runtime == "process" else ())),
+                env=NO_CONTAINERS,
             )
             launch = request("launch", run_id=run, attempt_id=attempt)
             claimed = json.loads(fixture.cli(
-                "coordinator", "--store", fixture.store, "--runtime", "process",
+                "coordinator", "--store", fixture.store, "--runtime", runtime,
                 payload=json.dumps(launch),
                 env={**NO_CONTAINERS, "HAYDN_LEAK": "1", "DOCKER_HOST": "unix:///nowhere"},
             ).stdout)
@@ -110,7 +116,7 @@ class ProcessRunner(unittest.TestCase):
         self.assertEqual(approval["runner"], "process:host")
         self.assertEqual(approval["isolation"], "process")
         self.assertEqual(approval["warning"]["code"], "container_isolation_recommended")
-        self.assertEqual(approval["warning"]["reason"], "container_runtime_unavailable")
+        self.assertEqual(approval["warning"]["reason"], "process_requested")
         self.assertEqual(receipt["isolation"], "process", receipt)
         self.assertEqual((receipt["runner"], receipt["exit_code"]), ("process:host", 0), receipt)
         self.assertEqual(receipt["outcome"], "command_succeeded", receipt)
@@ -121,7 +127,21 @@ class ProcessRunner(unittest.TestCase):
         self.assertEqual(steps[-1]["isolation"], "process")
         readiness = outputs["discover"]["verification_runtime"]
         self.assertFalse(readiness["container_runtime_responded"])
-        self.assertEqual(readiness["warning"]["reason"], "container_runtime_unavailable")
+        self.assertNotIn("warning", readiness)
+        self.assertEqual(blockers, [])
+
+    def test_the_default_runtime_is_a_host_process_in_the_developers_environment(self):
+        outputs, receipt, blockers = self.verify(None, runtime="host")
+        approval = outputs["approve"]
+        self.assertEqual(approval["disposition"], "approved", approval)
+        self.assertEqual(approval["runner"], "process:developer")
+        self.assertEqual(approval["isolation"], "process")
+        self.assertNotIn("warning", approval)
+        self.assertEqual(receipt["isolation"], "process", receipt)
+        self.assertEqual(receipt["runner"], "process:developer", receipt)
+        self.assertEqual(receipt["outcome"], "command_succeeded", receipt)
+        network = [c for c in receipt["enforcement"]["controls"] if c["control"] == "network"]
+        self.assertFalse(network[0]["enforced"], network)
         self.assertEqual(blockers, [])
 
     def test_a_policy_requiring_containers_leaves_a_process_receipt_unmet(self):

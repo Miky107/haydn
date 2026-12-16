@@ -14,6 +14,7 @@ pub struct ProcessSupervisor {
     store: PathBuf,
     backend_args: Vec<OsString>,
     env: Option<(OsString, OsString)>,
+    inherit: bool,
 }
 
 impl ProcessSupervisor {
@@ -28,7 +29,14 @@ impl ProcessSupervisor {
             store: store.to_owned(),
             backend_args,
             env,
+            inherit: false,
         }
+    }
+
+    /// Keep the caller's environment, so the host runtime's check sees the developer's.
+    pub fn inheriting(mut self) -> Self {
+        self.inherit = true;
+        self
     }
 }
 
@@ -37,13 +45,17 @@ impl Supervisor for ProcessSupervisor {
         let preparation = |error: io::Error| LaunchError::Preparation(error.to_string());
         let executable = std::env::current_exe().map_err(preparation)?;
         let store = pathfs::canonicalize(&self.store).map_err(preparation)?;
-        let mut child = Command::new(executable)
+        let mut command = Command::new(executable);
+        command
             .arg("supervise")
             .arg("--store")
             .arg(store)
             .args(["--run", run_id, "--attempt", attempt_id])
-            .args(&self.backend_args)
-            .env_clear()
+            .args(&self.backend_args);
+        if !self.inherit {
+            command.env_clear();
+        }
+        let mut child = command
             .envs(self.env.clone())
             .current_dir("/")
             .stdin(Stdio::piped())

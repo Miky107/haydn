@@ -25,6 +25,8 @@ use crate::confine;
 
 /// The runner identity an approval records for a host process.
 pub const IDENTITY: &str = "process:host";
+/// The runner identity of the default host runtime: the developer's own environment.
+pub const DEVELOPER: &str = "process:developer";
 /// System tools win; Homebrew on Apple silicon holds node, python and go.
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin";
 const LOG_LIMIT: u64 = 256 * 1024;
@@ -36,6 +38,8 @@ pub struct ProcessBackend {
     deadline: Duration,
     /// Directories searched before the system ones.
     toolchain: Vec<PathBuf>,
+    /// Run in the developer's environment: their variables, `PATH`, network and sockets.
+    developer: bool,
 }
 
 impl ProcessBackend {
@@ -47,7 +51,15 @@ impl ProcessBackend {
             root: parent.join("executions"),
             deadline: Duration::from_secs(60),
             toolchain: Vec::new(),
+            developer: false,
         })
+    }
+
+    /// Run with the developer's toolchain, environment, network and container socket,
+    /// in the scratch checkout, instead of a scrubbed environment.
+    pub fn developer(mut self) -> Self {
+        self.developer = true;
+        self
     }
 
     /// Search these directories before the system ones, so a verifier
@@ -71,6 +83,11 @@ impl ProcessBackend {
         Ok(self)
     }
 
+    /// Whether the check runs in the developer's environment.
+    pub fn is_developer(&self) -> bool {
+        self.developer
+    }
+
     /// A run's declared time limit, else the backend's.
     fn limit_of(&self, limits: &Limits) -> Duration {
         limits
@@ -83,7 +100,10 @@ impl ProcessBackend {
         if !path.is_empty() {
             path.push(':');
         }
-        path.push_str(PATH);
+        match std::env::var("PATH") {
+            Ok(inherited) if self.developer && !inherited.is_empty() => path.push_str(&inherited),
+            _ => path.push_str(PATH),
+        }
         path
     }
 
@@ -207,10 +227,11 @@ fn output_len(directory: &Path) -> u64 {
 
 impl ExecutionBackend for ProcessBackend {
     fn identity(&self) -> String {
+        let base = if self.developer { DEVELOPER } else { IDENTITY };
         if self.toolchain.is_empty() {
-            IDENTITY.to_owned()
+            base.to_owned()
         } else {
-            format!("{IDENTITY}+{}", joined(&self.toolchain))
+            format!("{base}+{}", joined(&self.toolchain))
         }
     }
 
@@ -271,7 +292,12 @@ impl ExecutionBackend for ProcessBackend {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Limits::DEFAULT,
             Err(error) => return Err(error.into()),
         };
-        let plan = confine::plan(&limits, self.limit_of(&limits));
+        let deadline = self.limit_of(&limits);
+        let plan = if self.developer {
+            confine::plan_developer(deadline)
+        } else {
+            confine::plan(&limits, deadline)
+        };
         pathfs::write(
             directory.join("enforcement.json"),
             serde_json::to_vec(&plan.enforcement)?,
@@ -289,12 +315,18 @@ impl ExecutionBackend for ProcessBackend {
             .arg(WRAPPER)
             .arg("sh")
             .arg(&directory)
-            .args(argv.split('\0'))
-            .env_clear()
-            .env("PATH", self.path())
-            .env("HOME", directory.join("home"))
-            .env("TMPDIR", directory.join("tmp"))
-            .env("LANG", "C")
+            .args(argv.split('\0'));
+        if self.developer {
+            command.env("PATH", self.path());
+        } else {
+            command
+                .env_clear()
+                .env("PATH", self.path())
+                .env("HOME", directory.join("home"))
+                .env("TMPDIR", directory.join("tmp"))
+                .env("LANG", "C");
+        }
+        command
             .current_dir(snapshot)
             .stdin(Stdio::null())
             .stdout(pathfs::create(directory.join("stdout"))?)
@@ -419,8 +451,11 @@ pub struct ProcessRunnerOptions;
 
 impl RunnerOptions for ProcessRunnerOptions {
     fn arguments(&self, identity: &str) -> Option<Vec<String>> {
-        let rest = identity.strip_prefix(IDENTITY)?;
-        let mut arguments = vec!["--runtime".to_owned(), "process".to_owned()];
+        let (rest, runtime) = match identity.strip_prefix(DEVELOPER) {
+            Some(rest) => (rest, "host"),
+            None => (identity.strip_prefix(IDENTITY)?, "process"),
+        };
+        let mut arguments = vec!["--runtime".to_owned(), runtime.to_owned()];
         if !rest.is_empty() {
             let toolchain = rest.strip_prefix('+').filter(|path| !path.is_empty())?;
             arguments.extend(["--process-path".to_owned(), toolchain.to_owned()]);
@@ -701,6 +736,47 @@ mod tests {
         let (_, _, enforcement) = finished(&backend, &id)?;
         assert_eq!(enforcement, None);
         Ok(())
+    }
+
+    #[test]
+    fn the_developer_identity_round_trips_to_the_host_runtime() -> Result<()> {
+        let store = tempfile::tempdir()?;
+        let backend = ProcessBackend::beside(&store.path().join("runs.sqlite3"))?.developer();
+        assert_eq!(backend.identity(), DEVELOPER);
+        assert_eq!(backend.isolation(), Isolation::Process);
+        assert_eq!(
+            ProcessRunnerOptions.arguments(DEVELOPER),
+            Some(vec!["--runtime".to_owned(), "host".to_owned()])
+        );
+        assert_eq!(
+            ProcessRunnerOptions.arguments("process:developer+/opt/bin"),
+            Some(
+                ["--runtime", "host", "--process-path", "/opt/bin"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_host_runtime_plan_limits_only_cpu_and_descriptors() {
+        let plan = confine::plan_developer(Duration::from_secs(60));
+        assert!(plan.jail.is_empty());
+        let enforced: Vec<_> = plan
+            .enforcement
+            .controls
+            .iter()
+            .filter(|control| control.enforced)
+            .map(|control| control.control)
+            .collect();
+        assert_eq!(enforced, [ControlKind::CpuTime, ControlKind::OpenFiles]);
+        assert!(
+            plan.enforcement
+                .controls
+                .iter()
+                .all(|control| control.enforced || control.detail.starts_with("not enforced: "))
+        );
     }
 
     #[test]
