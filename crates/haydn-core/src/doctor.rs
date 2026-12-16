@@ -2,8 +2,6 @@
 //! verifiers. Every reading arrives through a port or as a value the
 //! composition root gathered; the report itself is pure.
 
-use std::collections::BTreeSet;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +21,8 @@ pub trait Toolchains {
     /// Whether PROGRAM's own sign-in check, run with ARGS, passes; the
     /// error says why it did not. The answer is a verdict, never a credential.
     fn signed_in(&self, program: &str, args: &[&str]) -> std::result::Result<(), String>;
+    /// Whether PROGRAM resolves: a name on PATH, or a path to a file.
+    fn resolves(&self, program: &str) -> bool;
 }
 
 /// What the composition root read before the report.
@@ -120,8 +120,7 @@ impl Repository {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct DoctorReport {
     pub schema_version: u32,
-    /// No item is `missing`. A toolchain only a build file calls for, and
-    /// that no verifier runs, is a `warning`.
+    /// No item is `missing`.
     pub ready: bool,
     /// The items that keep the repository from being ready.
     pub missing: Vec<Missing>,
@@ -154,7 +153,8 @@ pub enum Check {
     Repository,
     Policy,
     Container,
-    Toolchain,
+    /// The program a declared verifier runs.
+    Verifier,
     Host,
     /// The change request provider's client, when the policy needs it.
     Provider,
@@ -182,109 +182,6 @@ impl Item {
             fix: fix.map(str::to_owned),
         }
     }
-}
-
-/// A tool a tracked build file calls for.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Need {
-    language: &'static str,
-    program: &'static str,
-    args: &'static [&'static str],
-    /// The tracked file that calls for it.
-    marker: String,
-}
-
-/// Build files by name, the language they imply, and the program that
-/// language's verifiers run. A tracked wrapper script stands in for its
-/// build tool.
-type Toolchain = (
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static [&'static str],
-    Option<&'static str>,
-);
-
-const TOOLCHAINS: &[Toolchain] = &[
-    ("package.json", "node", "node", &["--version"], None),
-    ("pnpm-lock.yaml", "node", "pnpm", &["--version"], None),
-    ("yarn.lock", "node", "yarn", &["--version"], None),
-    ("bun.lock", "node", "bun", &["--version"], None),
-    ("bun.lockb", "node", "bun", &["--version"], None),
-    ("pyproject.toml", "python", "python3", &["--version"], None),
-    (
-        "requirements.txt",
-        "python",
-        "python3",
-        &["--version"],
-        None,
-    ),
-    ("setup.py", "python", "python3", &["--version"], None),
-    ("Pipfile", "python", "python3", &["--version"], None),
-    ("uv.lock", "python", "uv", &["--version"], None),
-    ("poetry.lock", "python", "poetry", &["--version"], None),
-    ("pom.xml", "java", "java", &["-version"], None),
-    ("pom.xml", "java", "mvn", &["--version"], Some("mvnw")),
-    ("build.gradle", "java", "java", &["-version"], None),
-    (
-        "build.gradle",
-        "java",
-        "gradle",
-        &["--version"],
-        Some("gradlew"),
-    ),
-    ("build.gradle.kts", "java", "java", &["-version"], None),
-    (
-        "build.gradle.kts",
-        "java",
-        "gradle",
-        &["--version"],
-        Some("gradlew"),
-    ),
-    ("Project.toml", "julia", "julia", &["--version"], None),
-    ("go.mod", "go", "go", &["version"], None),
-    ("Cargo.toml", "rust", "cargo", &["--version"], None),
-    ("global.json", "dotnet", "dotnet", &["--version"], None),
-    (".csproj", "dotnet", "dotnet", &["--version"], None),
-    (".fsproj", "dotnet", "dotnet", &["--version"], None),
-    (".sln", "dotnet", "dotnet", &["--version"], None),
-    ("Gemfile", "ruby", "ruby", &["--version"], None),
-    ("composer.json", "php", "php", &["--version"], None),
-    ("mix.exs", "elixir", "elixir", &["--version"], None),
-    ("Package.swift", "swift", "swift", &["--version"], None),
-];
-
-/// The toolchains the tracked build files call for, one per program.
-fn needs(paths: &[String]) -> Vec<Need> {
-    let names = paths
-        .iter()
-        .map(|path| path.rsplit('/').next().unwrap_or(path))
-        .collect::<BTreeSet<_>>();
-    let mut needs = Vec::<Need>::new();
-    for path in paths {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        for &(marker, language, program, args, wrapper) in TOOLCHAINS {
-            let matches = if marker.starts_with('.') {
-                name.ends_with(marker)
-            } else {
-                name == marker
-            };
-            if !matches
-                || wrapper.is_some_and(|wrapper| names.contains(wrapper))
-                || needs.iter().any(|need| need.program == program)
-            {
-                continue;
-            }
-            needs.push(Need {
-                language,
-                program,
-                args,
-                marker: path.clone(),
-            });
-        }
-    }
-    needs.sort();
-    needs
 }
 
 /// Check the environment against what the store, the policy and the
@@ -352,9 +249,7 @@ pub fn report(
                     ),
                 ));
             }
-            for need in needs(&paths) {
-                items.push(toolchain(&need, &verifiers, tools));
-            }
+            items.extend(verifier_programs(&verifiers, &paths, tools));
             items.extend(provider_approvals.map(|mode| provider(mode, tools)));
             isolation
         }
@@ -470,44 +365,53 @@ fn store(status: std::result::Result<StoreStatus, String>) -> Item {
     )
 }
 
-/// Whether a verifier runs `program`: it is the command, or a word of a
-/// shell line the command is given.
-fn runs(verifiers: &[Vec<String>], program: &str) -> bool {
-    let word = |text: &str| {
-        text.split(|c: char| c.is_whitespace() || ";&|()".contains(c))
-            .any(|word| word.rsplit('/').next() == Some(program))
-    };
-    verifiers
+/// The program each declared verifier runs, once each: its first word. A
+/// verifier cannot run where that program is neither on PATH nor a file the
+/// checkout tracks, so a program that resolves nowhere is `missing`.
+fn verifier_programs(
+    verifiers: &[Vec<String>],
+    paths: &[String],
+    tools: &dyn Toolchains,
+) -> Vec<Item> {
+    let programs: std::collections::BTreeSet<&str> = verifiers
         .iter()
-        .any(|argv| argv.iter().any(|part| word(part)))
-}
-
-fn toolchain(need: &Need, verifiers: &[Vec<String>], tools: &dyn Toolchains) -> Item {
-    // A build file asks for a toolchain; only a verifier that runs it needs it.
-    let absent = if runs(verifiers, need.program) {
-        State::Missing
-    } else {
-        State::Warning
-    };
-    match tools.version(need.program, need.args) {
-        Ok(version) => Item::new(
-            Check::Toolchain,
-            need.program,
-            State::Ok,
-            format!("{version} ({} for {})", need.language, need.marker),
-            None,
-        ),
-        Err(error) => Item::new(
-            Check::Toolchain,
-            need.program,
-            absent,
-            format!("{error}; {} calls for {}", need.marker, need.language),
-            Some(&format!(
-                "install {} and put it on PATH before verifying",
-                need.program
-            )),
-        ),
-    }
+        .filter_map(|argv| argv.first())
+        .map(String::as_str)
+        .filter(|program| !program.is_empty())
+        .collect();
+    programs
+        .into_iter()
+        .map(|program| {
+            let tracked = program.trim_start_matches("./");
+            if tracked.contains('/') && paths.iter().any(|path| path == tracked) {
+                return Item::new(
+                    Check::Verifier,
+                    program,
+                    State::Ok,
+                    "a script the checkout tracks".to_owned(),
+                    None,
+                );
+            }
+            if tools.resolves(program) {
+                return Item::new(
+                    Check::Verifier,
+                    program,
+                    State::Ok,
+                    "found".to_owned(),
+                    None,
+                );
+            }
+            Item::new(
+                Check::Verifier,
+                program,
+                State::Missing,
+                format!("{program} is not on PATH and is no tracked file; a verifier runs it"),
+                Some(&format!(
+                    "install {program} and put it on PATH before verifying, or correct the verifier's command"
+                )),
+            )
+        })
+        .collect()
 }
 
 /// The GitHub client `external approvals` reads reviews through. Where the
@@ -760,6 +664,10 @@ mod tests {
                 .ok_or_else(|| format!("{program} is not on PATH"))
         }
 
+        fn resolves(&self, program: &str) -> bool {
+            self.0.contains_key(program)
+        }
+
         fn signed_in(&self, program: &str, _: &[&str]) -> std::result::Result<(), String> {
             match self.0.get(format!("{program}:login").as_str()) {
                 Some(&"ok") => Ok(()),
@@ -783,33 +691,29 @@ mod tests {
     }
 
     #[test]
-    fn build_files_call_for_their_toolchains_once() {
-        let found = needs(&paths(&[
-            "app/package.json",
-            "web/package.json",
-            "svc/build.gradle.kts",
-            "svc/gradlew",
-            "lib/pom.xml",
-            "src/App.csproj",
-        ]));
-        let programs = found.iter().map(|need| need.program).collect::<Vec<_>>();
-        assert_eq!(programs, ["dotnet", "java", "mvn", "node"]);
-    }
-
-    #[test]
-    fn only_a_command_a_verifier_runs_is_needed() {
-        let argv = |parts: &[&str]| vec![parts.iter().map(|part| (*part).to_owned()).collect()];
-        assert!(runs(&argv(&["go", "test"]), "go"));
-        assert!(runs(&argv(&["/usr/bin/cargo", "test"]), "cargo"));
-        assert!(runs(
-            &argv(&["/bin/sh", "-c", "cd web && yarn test; true"]),
-            "yarn"
-        ));
-        assert!(!runs(
-            &argv(&["cargo", "test", "--package", "yarn-lock"]),
-            "yarn"
-        ));
-        assert!(!runs(&argv(&["cargo", "test"]), "node"));
+    fn each_declared_verifier_program_is_checked_once_whatever_the_files() {
+        let tools = Fake(BTreeMap::from([("cargo", "1")]));
+        let argv = |parts: &[&str]| parts.iter().map(|part| (*part).to_owned()).collect();
+        let verifiers = vec![
+            argv(&["cargo", "test"]),
+            argv(&["cargo", "clippy"]),
+            argv(&["./ci/check.sh"]),
+            argv(&["go", "test"]),
+        ];
+        let found = verifier_programs(&verifiers, &paths(&["ci/check.sh", "yarn.lock"]), &tools);
+        let states = found
+            .iter()
+            .map(|item| (item.name.as_str(), item.state))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            states,
+            [
+                ("./ci/check.sh", State::Ok),
+                ("cargo", State::Ok),
+                ("go", State::Missing)
+            ]
+        );
+        assert!(verifier_programs(&[], &paths(&["go.mod"]), &tools).is_empty());
     }
 
     #[test]
@@ -826,7 +730,7 @@ mod tests {
         let optional = report(
             Inputs {
                 store: Err("unreadable".to_owned()),
-                repository: Ok(repository(paths(&["go.mod"]), Isolation::Process)),
+                repository: Ok(repository(Vec::new(), Isolation::Process)),
                 hosts: &[],
                 orphans: None,
                 hooks: HookReadings::default(),

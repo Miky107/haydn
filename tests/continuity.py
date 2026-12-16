@@ -202,11 +202,13 @@ class SessionStartTests(ContinuityCase):
         self.assertEqual(shell("git push -u origin task/ship"), "")
         self.assertIn("Ask the user", shell("sudo make deploy"))
         self.assertIn("can lose work", shell("rm -rf ."))
-        # What reaches beyond the checkout is denied, never asked about: the agent names it in its report.
-        outward = shell("npm publish")
+        # What destroys data through the OS is denied, never asked about: the agent names it in its report.
+        outward = shell("dd if=/dev/zero of=/dev/sda")
         self.assertIn("deny", outward)
         self.assertNotIn('"ask"', outward)
         self.assertIn("say in your report what it would do", outward)
+        # A vendor's command is that program's to refuse: Haydn reads none.
+        self.assertEqual(shell("npm publish"), "")
         # The tree decides: nothing to lose is allowed, an untracked file is work.
         self.assertEqual(shell("git reset --hard HEAD"), "")
         self.assertEqual(shell("git clean -fd"), "")

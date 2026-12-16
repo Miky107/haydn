@@ -13,10 +13,12 @@ import unittest
 from conformance import Fixture, opening, schema_errors
 
 GIT = "git=git version 2.45.0"
-VERIFIES_GO_AND_DOTNET = (
+VERIFIES = (
     'schema_version = 1\n'
     '[[verifications]]\nid = "unit"\nstage = "verify"\nargv = ["go", "test", "./..."]\ncriterion = "go.mod"\n'
-    '[[verifications]]\nid = "lib"\nstage = "verify"\nargv = ["/bin/sh", "-c", "dotnet test"]\ncriterion = "go.mod"\n'
+    '[[verifications]]\nid = "lib"\nstage = "verify"\nargv = ["./ci/lib.sh"]\ncriterion = "go.mod"\n'
+    '[[verifications]]\nid = "more"\nstage = "verify"\nargv = ["go", "vet"]\ncriterion = "go.mod"\n'
+    '[[verifications]]\nid = "gone"\nstage = "verify"\nargv = ["./ci/gone.sh"]\ncriterion = "go.mod"\n'
 )
 
 
@@ -53,31 +55,30 @@ class DoctorTests(unittest.TestCase):
     def items(self, report):
         return {item["name"]: item for item in report["items"]}
 
-    def test_build_files_call_for_toolchains_and_each_gets_a_state(self):
+    def test_build_files_name_no_toolchain_and_each_declared_verifier_program_gets_a_state(self):
         files = {
-            "web/package.json": "{}\n", "svc/build.gradle.kts": "\n", "svc/gradlew": "\n",
-            "go.mod": "module x\n", "lib/App.csproj": "<Project/>\n",
+            "web/package.json": "{}\n", "svc/build.gradle.kts": "\n", "go.mod": "module x\n",
+            "lib/App.csproj": "<Project/>\n", "ci/lib.sh": "true\n",
         }
         self.commit(files)
-        report = self.doctor(f"{GIT};node=v22.1.0;java=openjdk 21;docker=27", "--host", "agent-x")
+        report = self.doctor(f"{GIT};docker=27", "--host", "agent-x")
         items = self.items(report)
-        self.assertEqual(items["go"]["state"], "warning", "no verifier runs go, so its absence only warns")
+        for name in ("node", "java", "go", "dotnet", "gradle"):
+            self.assertNotIn(name, items, "a build file implies no program")
         self.assertTrue(report["ready"])
-        self.commit({**files, ".haydn.toml": VERIFIES_GO_AND_DOTNET})
-        report = self.doctor(f"{GIT};node=v22.1.0;java=openjdk 21;docker=27", "--host", "agent-x")
+        self.commit({**files, ".haydn.toml": VERIFIES})
+        report = self.doctor(f"{GIT};docker=27", "--host", "agent-x")
         items = self.items(report)
         self.assertEqual(items["git"]["state"], "ok")
-        self.assertEqual(items["node"]["state"], "ok")
-        self.assertIn("web/package.json", items["node"]["detail"])
-        self.assertEqual(items["java"]["state"], "ok")
-        self.assertNotIn("gradle", items, "a tracked gradlew stands in for gradle")
         self.assertEqual(items["go"]["state"], "missing")
         self.assertIn("install go", items["go"]["fix"])
-        self.assertEqual(items["dotnet"]["state"], "missing")
+        self.assertEqual(items["./ci/lib.sh"]["state"], "ok", "a tracked script resolves in the checkout")
+        self.assertEqual(items["./ci/gone.sh"]["state"], "missing")
+        self.assertEqual(len([item for item in report["items"] if item["name"] == "go"]), 1)
         self.assertEqual(items["container"]["state"], "ok")
-        self.assertEqual(items["hosts"]["state"], "warning")
-        self.assertEqual(items["store"]["state"], "ok")
         self.assertFalse(report["ready"])
+        report = self.doctor(f"{GIT};go=go 1.23;docker=27", "--host", "agent-x")
+        self.assertEqual(self.items(report)["go"]["state"], "ok")
 
     def test_a_policy_that_requires_containers_makes_a_missing_runtime_missing_and_otherwise_it_is_fine(self):
         self.commit({".haydn.toml": 'schema_version = 1\n[verification]\nisolation = "container"\n'})
@@ -119,8 +120,7 @@ class DoctorTests(unittest.TestCase):
         self.commit({".haydn.toml": asks + '[gates]\nexternal_approvals = "off"\n'})
         self.assertNotIn("gh", self.items(self.doctor(GIT)))
 
-    def test_a_toolchain_no_verifier_runs_does_not_make_the_repository_unready(self):
-        """A Rust repository that carries a yarn.lock is ready without yarn (CODEX L112)."""
+    def test_a_build_file_no_verifier_runs_does_not_make_the_repository_unready(self):
         self.commit({
             "Cargo.toml": "[package]\n", "yarn.lock": "\n", "package.json": "{}\n",
             ".haydn.toml": (
@@ -128,12 +128,10 @@ class DoctorTests(unittest.TestCase):
                 'argv = ["cargo", "test"]\ncriterion = "Cargo.toml"\n'
             ),
         })
-        report = self.doctor(f"{GIT};cargo=cargo 1.80;node=v22.1.0", "--host", "agent-x")
-        items = self.items(report)
-        self.assertEqual(items["yarn"]["state"], "warning")
-        self.assertIn("yarn is not on PATH", items["yarn"]["detail"])
+        report = self.doctor(f"{GIT};cargo=cargo 1.80", "--host", "agent-x")
+        self.assertNotIn("yarn", self.items(report))
         self.assertTrue(report["ready"], report)
-        report = self.doctor(f"{GIT};node=v22.1.0", "--host", "agent-x")
+        report = self.doctor(f"{GIT}", "--host", "agent-x")
         self.assertEqual(self.items(report)["cargo"]["state"], "missing", "a verifier runs cargo")
         self.assertFalse(report["ready"])
 
@@ -149,7 +147,7 @@ class DoctorTests(unittest.TestCase):
             "doctor", "--store", self.fixture.store, full=False, env={"HAYDN_TEST_PROBES": GIT},
         ).stdout)
         self.assertFalse(summary["ready"])
-        self.assertEqual(summary["missing"], [{"name": "go", "detail": "go is not on PATH; go.mod calls for go"}])
+        self.assertEqual(summary["missing"], [{"name": "go", "detail": "go is not on PATH and is no tracked file; a verifier runs it"}])
 
     def test_an_older_release_reports_a_newer_store_to_the_agent(self):
         """CONG L2289: the hook and doctor both say that enforcement is off, in the agent's terms."""
@@ -166,7 +164,7 @@ class DoctorTests(unittest.TestCase):
 
     def test_no_finding_sends_the_user_to_a_terminal(self):
         """Every finding and fix addresses the agent (ADR 0083): nothing says the user or operator runs it."""
-        self.commit({"go.mod": "module x\n", "yarn.lock": "\n"})
+        self.commit({"go.mod": "module x\n", ".haydn.toml": VERIFIES})
         report = self.doctor(f"{GIT}", "--host", "none")
         for item in report["items"]:
             text = item["detail"] + " " + item.get("fix", "")

@@ -791,8 +791,10 @@ pub(super) fn scratch_variables(line: &str) -> Vec<String> {
     names
 }
 
-/// Commands that reach beyond the checkout: data deletion, infrastructure
-/// teardown and publishing. The agent does not run them: the user does.
+/// Commands that destroy data through what Haydn owns: Git's history
+/// rewrites and the operating system's disk primitives, and SQL statements
+/// named in the line. It knows no vendor's tool: what another program deletes
+/// or publishes is that program's to refuse, or a `deny_commands` entry's.
 pub(super) fn consequential(line: &str) -> Option<(&'static str, &'static str)> {
     let line = &strip_heredocs(line);
     let lower = line.to_lowercase();
@@ -810,79 +812,26 @@ pub(super) fn consequential(line: &str) -> Option<(&'static str, &'static str)> 
             ));
         }
     }
-    let starts = |words: &str| starts_with(line, words);
-    let deletes = commands(line).into_iter().any(|command| {
+    let destroys = commands(line).into_iter().any(|command| {
         let name = program(&command).to_owned();
         let words: Vec<&str> = command.iter().skip(1).map(String::as_str).collect();
         match name.as_str() {
-            "aws" if words.contains(&"--dryrun") => false,
-            "aws" => {
-                words.iter().any(|word| {
-                    word.starts_with("delete") || word.starts_with("terminate") || *word == "rb"
-                }) || (words.contains(&"rm") && words.contains(&"--recursive"))
-                    || (words.contains(&"sync") && words.contains(&"--delete"))
-            }
-            "docker" | "podman" => {
-                matches!(
-                    words.as_slice(),
-                    ["volume", "rm" | "prune", ..] | ["system", "prune", ..]
-                )
-            }
-            "alembic" => words.first().is_some_and(|word| *word == "downgrade"),
-            "supabase" => words.starts_with(&["db", "reset"]),
-            "prisma" => prisma_destroys(&words),
-            "npx" | "pnpx" | "bunx" => words.first() == Some(&"prisma") && prisma_destroys(&words),
             "dd" => words.iter().any(|word| word.starts_with("of=/dev/")),
             "wipefs" => true,
             name if name.starts_with("mkfs") => true,
             "git" => git_call(command.clone()).is_some_and(|(_, subcommand, _)| {
                 matches!(subcommand.as_str(), "filter-branch" | "filter-repo")
             }),
-            "gcloud" | "az" | "doctl" | "flyctl" | "fly" | "heroku" => words
-                .iter()
-                .any(|word| matches!(*word, "delete" | "destroy" | "remove")),
-            "kubectl" | "oc" => words.first().is_some_and(|word| *word == "delete"),
-            "helm" => words
-                .first()
-                .is_some_and(|word| matches!(*word, "uninstall" | "delete")),
             _ => false,
         }
     });
-    if deletes || starts("terraform destroy") || starts("tofu destroy") || starts("pulumi destroy")
-    {
+    if destroys {
         return Some((
-            "this tears down infrastructure",
+            "this destroys data outside the checkout",
             "Nothing in a task's checks needs it.",
         ));
     }
-    let publishes = [
-        "npm publish",
-        "pnpm publish",
-        "yarn publish",
-        "cargo publish",
-        "twine upload",
-        "gem push",
-        "poetry publish",
-        "docker push",
-        "podman push",
-        "gh release create",
-        "mvn deploy",
-        "gradle publish",
-        "dotnet nuget push",
-    ]
-    .iter()
-    .any(|words| starts(words));
-    if publishes {
-        return Some((
-            "this publishes a release or a package",
-            "Releases are the user's decision.",
-        ));
-    }
     None
-}
-
-fn prisma_destroys(words: &[&str]) -> bool {
-    words.contains(&"--force-reset") || (words.contains(&"migrate") && words.contains(&"reset"))
 }
 
 /// Each `gh pr merge`, `ready`, `close` or `reopen` in `line`, as the
@@ -1230,33 +1179,32 @@ mod tests {
     fn consequential_commands_are_asked_about() {
         for command in [
             "psql -c 'DROP TABLE users'",
-            "kubectl delete pod x",
-            "aws s3 rm s3://b --recursive",
-            "npx prisma migrate reset --force",
-            "docker volume rm v",
-            "alembic downgrade base",
-            "supabase db reset",
             "git filter-branch --all",
             "dd if=/dev/zero of=/dev/sda",
             "sudo mkfs.ext4 /dev/sdb1",
-            "aws s3 sync . s3://b --delete",
-            "aws ec2 terminate-instances --instance-ids i-1",
-            "gcloud sql instances delete db",
-            "terraform destroy -auto-approve",
-            "npm publish",
-            "sudo cargo publish",
+            "wipefs -a /dev/sdb",
         ] {
             assert!(consequential(command).is_some(), "{command}");
         }
+        // No vendor's command is read: its own refusals, or a `deny_commands`
+        // entry, are what stop it.
         for command in [
+            "kubectl delete pod x",
+            "aws s3 rm s3://b --recursive",
+            "aws ec2 terminate-instances --instance-ids i-1",
+            "npx prisma migrate reset --force",
+            "docker volume rm v",
+            "docker push img",
+            "alembic downgrade base",
+            "supabase db reset",
+            "gcloud sql instances delete db",
+            "helm uninstall r",
+            "terraform destroy -auto-approve",
+            "npm publish",
+            "sudo cargo publish",
+            "gh release create v1",
             "kubectl get pods",
-            "aws s3 ls",
-            "aws s3 rm s3://b --recursive --dryrun",
             "npm test",
-            "terraform plan",
-            "docker volume ls",
-            "alembic current",
-            "supabase status",
             "git log --all -- node_modules",
             "dd if=a of=./b.img",
             "git commit -m 'drop'",

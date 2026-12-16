@@ -449,7 +449,7 @@ enum Command {
     },
     /// Report what the environment offers haydn and the repository's
     /// verifiers: git, the store, the policy, the container runtime, the
-    /// toolchains the build files call for, and the installed hosts.
+    /// programs the declared verifiers run, and the installed hosts.
     Doctor {
         #[arg(long, default_value = ".")]
         repo: PathBuf,

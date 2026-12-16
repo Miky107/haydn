@@ -54,6 +54,10 @@ ALLOWED = [
     ),
     ("a heredoc that quotes a removal", "cat > notes.md <<'EOF'\nclean up with:\n  rm -rf \"${T:?}\"\nEOF"),
     ("a heredoc that quotes a force push", "cat > notes.md <<'EOF'\ngit push --force origin main\nEOF"),
+    ("a vendor deletion Haydn does not read", "kubectl delete ns production"),
+    ("an infrastructure teardown Haydn does not read", "terraform destroy -auto-approve"),
+    ("a package publish Haydn does not read", "npm publish"),
+    ("a cloud storage removal Haydn does not read", "aws s3 rm s3://b --recursive"),
     (
         "a commit after text that mentions a push",
         "git commit -q --allow-empty -m 'document git push --force origin main'",
@@ -70,6 +74,7 @@ REFUSED = [
     ("a removal of the checkout", "rm -rf ."),
     ("a removal of untracked work", "rm -rf scratch.txt"),
     ("a removal guarded but resolved to the checkout", 'D=.; rm -rf "${D:?}"'),
+    ("a disk write onto a device", "dd if=/dev/zero of=/dev/sda"),
     ("a heredoc piped to a shell", "cat <<'EOF' | sh\nrm -rf .\nEOF"),
 ]
 

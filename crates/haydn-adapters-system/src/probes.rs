@@ -60,6 +60,14 @@ impl Toolchains for PathTools {
             .ok_or_else(|| format!("{program} printed no version"))
     }
 
+    fn resolves(&self, program: &str) -> bool {
+        if program.contains('/') {
+            return std::path::Path::new(program).is_file();
+        }
+        let path = self.path.as_deref().unwrap_or_default();
+        std::env::split_paths(path).any(|directory| directory.join(program).is_file())
+    }
+
     /// Only the exit status is read: what the program prints about the
     /// sign-in can name accounts or mask tokens, and the report needs neither.
     fn signed_in(&self, program: &str, args: &[&str]) -> std::result::Result<(), String> {
@@ -105,6 +113,10 @@ impl Toolchains for Scripted {
             .get(program)
             .cloned()
             .ok_or_else(|| format!("{program} is not on PATH"))
+    }
+
+    fn resolves(&self, program: &str) -> bool {
+        self.0.contains_key(program)
     }
 
     fn signed_in(&self, program: &str, _: &[&str]) -> std::result::Result<(), String> {
