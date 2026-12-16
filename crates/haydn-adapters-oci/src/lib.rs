@@ -712,6 +712,60 @@ pub fn image_id(docker: &Path, socket: &Path, reference: &str) -> Result<String>
     Ok(id)
 }
 
+/// Remove the runner images Haydn built (`haydn-runner:*`) that no open run's
+/// approved runner names. `in_use` holds the runner identities of those runs; an
+/// image one of them mentions stays, and so does any image a container still
+/// uses (the engine refuses, and nothing is forced). A rebuilt environment builds
+/// its image again. Returns the tags removed.
+pub fn prune_runner_images(docker: &Path, socket: &Path, in_use: &[String]) -> Result<Vec<String>> {
+    let (client, socket_path) = local_paths(docker, socket)?;
+    let mut command = Command::new(&client);
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(endpoint(&client, &socket_path))
+        .args([
+            "image",
+            "ls",
+            "--filter",
+            "reference=haydn-runner:*",
+            "--format",
+            "{{.Repository}}:{{.Tag}}",
+        ]);
+    if let Some(home) = std::env::var_os("HOME") {
+        command.env("HOME", home);
+    }
+    let listed = capture(command, Duration::from_secs(8), 64 * 1024, 8192)?;
+    check(&listed, "image list")?;
+    let mut removed = Vec::new();
+    for tag in listed.stdout.text().lines().map(str::trim) {
+        if !tag.starts_with("haydn-runner:") || tag.ends_with(":<none>") {
+            continue;
+        }
+        let Ok(id) = image_id(docker, socket, tag) else {
+            continue;
+        };
+        if in_use.iter().any(|identity| identity.contains(&id)) {
+            continue;
+        }
+        let mut remove = Command::new(&client);
+        remove
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .args(endpoint(&client, &socket_path))
+            .args(["image", "rm", tag]);
+        if let Some(home) = std::env::var_os("HOME") {
+            remove.env("HOME", home);
+        }
+        if capture(remove, Duration::from_secs(30), 4096, 8192)
+            .is_ok_and(|output| output.exit_code == Some(0))
+        {
+            removed.push(tag.to_owned());
+        }
+    }
+    Ok(removed)
+}
+
 /// The directory the client was found in, then the caller's own search path.
 fn build_path(docker: &Path, inherited: Option<OsString>) -> Result<OsString> {
     let mut directories: Vec<PathBuf> = docker.parent().map(Path::to_owned).into_iter().collect();

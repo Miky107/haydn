@@ -106,6 +106,58 @@ class InstallTests(unittest.TestCase):
         self.install("--quiet", XDG_BIN_HOME=str(other))
         self.assertEqual(os.readlink(other / "haydn"), str(executable))
 
+    def cached(self, *versions):
+        for version in versions:
+            (self.data / version / "bin").mkdir(parents=True)
+            (self.data / version / "bin" / "haydn").write_text("#!/bin/sh\n")
+
+    def releases(self):
+        return sorted(path.name for path in self.data.iterdir() if path.is_dir())
+
+    def test_an_install_removes_releases_older_than_the_previous_one(self):
+        self.cached("0.1.0", "0.2.0", "0.7.0")
+        (self.data / "keys").mkdir()
+        (self.data / ".0.1.0.4242").mkdir()
+        os.utime(self.data / ".0.1.0.4242", (0, 0))
+        self.install("--no-link")
+        # This release, the previous one, and what is not a release at all; the staging
+        # directory of a killed install is gone.
+        self.assertEqual(self.releases(), sorted(["0.7.0", "keys", PLUGIN_VERSION]))
+        self.assertFalse((self.data / ".0.1.0.4242").exists())
+        self.assertTrue((self.data / PLUGIN_VERSION / "bin" / "haydn").is_file())
+
+    def test_the_release_the_link_points_at_is_never_removed(self):
+        self.cached("0.1.0", "0.2.0", "0.7.0")
+        self.bin.mkdir(parents=True)
+        os.symlink(self.data / "0.1.0" / "bin" / "haydn", self.link())
+        self.install("--no-link")
+        self.assertEqual(self.releases(), sorted(["0.1.0", "0.7.0", PLUGIN_VERSION]))
+
+    def test_an_install_of_another_version_prunes_nothing(self):
+        self.cached("0.1.0", "0.2.0", "0.7.0")
+        self.publish("0.3.0")
+        self.install("--no-link", "--version", "0.3.0")
+        self.assertEqual(self.releases(), ["0.1.0", "0.2.0", "0.3.0", "0.7.0"])
+
+    def test_the_wrapper_under_codex_keeps_only_the_current_trust_mark(self):
+        codex = self.root / "codex-home"
+        scripts = codex / "plugins" / "haydn" / "skills" / "haydn" / "scripts"
+        scripts.mkdir(parents=True)
+        for script in ("haydn", "install.sh"):
+            (scripts / script).write_text((SOURCE / script).read_text())
+            (scripts / script).chmod(0o755)
+        stub = self.root / "stub-haydn"
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
+        self.data.mkdir(parents=True)
+        for stale in ("codex-trusted-1", "codex-trusted-2"):
+            (self.data / stale).write_text("")
+        subprocess.run([scripts / "haydn", "--version"], capture_output=True, text=True, check=True,
+                       env=self.environment(CODEX_HOME=str(codex), HAYDN_BIN=str(stub)), timeout=60)
+        marks = [path.name for path in self.data.glob("codex-trusted-*")]
+        self.assertEqual(len(marks), 1, marks)
+        self.assertNotIn(marks[0], ("codex-trusted-1", "codex-trusted-2"))
+
     def test_the_wrapper_links_a_release_that_was_already_cached(self):
         self.install("--no-link")
         self.assertFalse(self.link().exists())

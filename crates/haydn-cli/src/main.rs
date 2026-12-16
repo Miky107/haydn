@@ -36,6 +36,7 @@ use serde::Serialize;
 mod gates;
 mod memory;
 mod reflect;
+mod tidy;
 
 use haydn_core::environment;
 use haydn_core::receipts::{self, Signer, SignerTrust, Trust};
@@ -595,6 +596,9 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         arguments: Vec<String>,
     },
+    /// Remove what Haydn itself left on the machine. It runs by itself once a day.
+    #[command(hide = true)]
+    Housekeeping,
     #[command(hide = true)]
     Supervise {
         #[arg(long)]
@@ -5647,6 +5651,12 @@ fn main() {
         .unwrap_or_else(|error| hints::exit(error, &std::env::args().collect::<Vec<_>>()));
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     concise::configure(&matches, cli.full);
+    if !matches!(
+        cli.command,
+        Command::Housekeeping | Command::Supervise { .. }
+    ) {
+        tidy::at_start();
+    }
     let _ = IF_REVISION.set(cli.if_revision.clone());
     if let Err(error) = run(cli) {
         eprintln!("haydn: {error}");
@@ -5660,6 +5670,7 @@ fn leaves_git_alone(command: &Command) -> bool {
     matches!(
         command,
         Command::Hook { .. }
+            | Command::Housekeeping
             | Command::Schema { .. }
             | Command::Version { .. }
             | Command::Doctor { .. }
@@ -7617,6 +7628,7 @@ fn run(cli: Cli) -> Result<()> {
                 .unwrap_or_default()
         )
         .into()),
+        Command::Housekeeping => emit(&tidy::pass()?),
         Command::Supervise {
             store,
             run,

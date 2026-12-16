@@ -101,6 +101,12 @@ case "$here" in
                 printf '%s\n' "$trusted" >&2
             fi
         fi
+        # Only the mark of the install Codex runs now is kept.
+        if [ "${1:-}" != hook ] && [ -e "$mark" ]; then
+            for other in "$home"/codex-trusted-*; do
+                [ "$other" = "$mark" ] || rm -f "$other" 2>/dev/null || true
+            done
+        fi
         ;;
 esac
 

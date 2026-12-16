@@ -230,7 +230,7 @@ pub use restrictions::{
     FactCase, ProposalInput, RestrictionReport, TrialGrade, propose_restriction,
 };
 pub use resume::{ContinueOutput, Resume, resume_point};
-pub use retention::{Pruning, prune_artifacts};
+pub use retention::{Pruning, open_runner_identities, prune_artifacts};
 pub use rules::{
     Corrected, RuleLine, RulesView, policy_block, propose_rule, record_correction, rules_view,
     waive_rule,

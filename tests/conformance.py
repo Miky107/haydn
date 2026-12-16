@@ -71,6 +71,8 @@ _CONFIG = tempfile.TemporaryDirectory(prefix="haydn-test-config-")
 (Path(_CONFIG.name) / "haydn").mkdir()
 (Path(_CONFIG.name) / "haydn" / "config.toml").write_text("", encoding="utf-8")
 os.environ["XDG_CONFIG_HOME"] = _CONFIG.name
+# No test starts the daily housekeeping pass of its own; tests/housekeeping.py clears this.
+os.environ["HAYDN_NO_HOUSEKEEPING"] = "1"
 
 
 def home_path(name):

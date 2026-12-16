@@ -8,9 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use super::load_run;
 use super::ports::{ArtifactStore, Clock, Records, RunStore};
 use super::runs::request_run_id;
+use super::{Run, load_run};
 use crate::Result;
 use crate::artifacts::{Expiration, PruneReport, RetentionPolicy, RetiredRequest, VERSION};
 
@@ -20,6 +20,34 @@ pub struct Pruning<'a> {
     pub store: &'a dyn RunStore,
     pub artifacts: &'a dyn ArtifactStore,
     pub clock: &'a dyn Clock,
+}
+
+/// The runner identities of the attempts of every run that is still open:
+/// not archived and not cancelled. An image one of them names must stay.
+pub fn open_runner_identities(store: &dyn RunStore) -> Result<Vec<String>> {
+    if !store.exists() {
+        return Ok(Vec::new());
+    }
+    let records = store.read()?;
+    let mut identities = Vec::new();
+    for (id, state) in records.runs()? {
+        let run: Run = serde_json::from_str(&state)
+            .map_err(|error| format!("run {id} has an unreadable record: {error}"))?;
+        let ownership = crate::transfer::Ownership::from_records(&records.transfers(&id)?);
+        let status = super::runs::RunStatus::of(&run, &ownership, records.archive(&id)?.is_some());
+        if matches!(
+            status,
+            super::runs::RunStatus::Archived | super::runs::RunStatus::Cancelled
+        ) {
+            continue;
+        }
+        identities.extend(
+            run.attempts
+                .iter()
+                .filter_map(|attempt| attempt.runner.clone()),
+        );
+    }
+    Ok(identities)
 }
 
 pub fn prune_artifacts(ports: Pruning<'_>) -> Result<PruneReport> {
