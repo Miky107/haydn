@@ -1029,11 +1029,14 @@ exit "$failed"
                 binding={"id": "export", "stage": "verify", "argv": ["/bin/sh", "test.sh"],
                          "criterion": "CONTRIBUTING.md"},
             )["attempt_id"]
-            with places.short() as short, socket.socket(socket.AF_UNIX) as runner_socket:
-                runner_socket.bind(str(Path(short) / "runner.sock"))
-                runner = ("--container-client", "/bin/sh", "--container-socket", str(Path(short) / "runner.sock"),
-                          "--runner-image", "sha256:" + "0" * 64)
-                outputs["approve"] = fixture.approve(run, attempt, runner)
+            # The approved runner names this socket, so it lives until the test ends.
+            sockets = places.socket_path(self)
+            runner_socket = socket.socket(socket.AF_UNIX)
+            self.addCleanup(runner_socket.close)
+            runner_socket.bind(str(sockets))
+            runner = ("--container-client", "/bin/sh", "--container-socket", str(sockets),
+                      "--runner-image", "sha256:" + "0" * 64)
+            outputs["approve"] = fixture.approve(run, attempt, runner)
             hold = submit("arm_checkpoint", verifier="export")["checkpoint_id"]
 
             def control(action, *args):

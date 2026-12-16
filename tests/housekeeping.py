@@ -55,12 +55,26 @@ class Machine(unittest.TestCase):
         return sorted(path.name for path in self.data.iterdir()
                       if path.is_dir() and path.name[0].isdigit())
 
+    def wait_for_the_pass(self):
+        """The detached pass writes `housekeeping.done` when it ends."""
+        done = self.state / "housekeeping.done"
+        for _ in range(300):
+            if done.exists():
+                return
+            time.sleep(0.1)
+        self.fail("the detached pass did not end")
+
     def age(self, path, seconds):
         stamp = time.time() - seconds
         os.utime(path, (stamp, stamp))
 
 
 class Releases(Machine):
+    def setUp(self):
+        super().setUp()
+        # The day is already claimed, so no detached pass runs beside these tests.
+        (self.state / "housekeeping").write_text("")
+
     def test_a_new_version_removes_the_releases_older_than_the_previous_one_once(self):
         self.release("0.0.1")
         self.release("0.0.2")
@@ -121,10 +135,7 @@ class DailyPass(Machine):
         self.haydn("version")
         stamp = self.state / "housekeeping"
         self.assertTrue(stamp.exists(), "the first command of the day claims it")
-        for _ in range(150):
-            if not old.exists():
-                break
-            time.sleep(0.1)
+        self.wait_for_the_pass()
         self.assertFalse(old.exists(), "the detached pass swept the scratch")
         claimed = stamp.stat().st_mtime_ns
         again = self.state / ".tmpKILLED-AGAIN"
@@ -136,11 +147,9 @@ class DailyPass(Machine):
         self.assertTrue(again.exists(), "a second command the same day starts no pass")
         # A day later it is due again.
         self.age(stamp, 25 * 3600)
+        (self.state / "housekeeping.done").unlink()
         self.haydn("version")
-        for _ in range(150):
-            if not again.exists():
-                break
-            time.sleep(0.1)
+        self.wait_for_the_pass()
         self.assertFalse(again.exists())
 
     def test_the_pass_never_touches_the_store_or_a_hosts_plugin_cache(self):

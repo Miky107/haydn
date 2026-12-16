@@ -13,7 +13,7 @@ use std::time::SystemTime;
 
 use haydn_adapters_oci as oci;
 use haydn_adapters_sqlite::{SqliteRunStore, default_path};
-use haydn_adapters_system::{artifacts::FsArtifactStore, config, housekeeping, system};
+use haydn_adapters_system::{artifacts::FsArtifactStore, config, housekeeping, pathfs, system};
 use haydn_core::Result;
 use haydn_core::coordinator::{self, ports::RunStore as _};
 
@@ -69,8 +69,19 @@ pub struct Report {
     runner_images: Vec<String>,
 }
 
-/// The daily pass. It stops itself after [`housekeeping::BUDGET`].
+/// The daily pass. It stops itself after [`housekeeping::BUDGET`], and writes
+/// `housekeeping.done` beside the store when it ends, so a caller can wait for it.
 pub fn pass() -> Result<Report> {
+    let report = run_pass();
+    if let Ok(path) = default_path()
+        && let Some(state) = path.parent()
+    {
+        let _ = pathfs::write(state.join("housekeeping.done"), b"");
+    }
+    report
+}
+
+fn run_pass() -> Result<Report> {
     std::thread::spawn(|| {
         std::thread::sleep(housekeeping::BUDGET);
         std::process::exit(0);
