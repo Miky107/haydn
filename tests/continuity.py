@@ -194,7 +194,7 @@ class SessionStartTests(ContinuityCase):
         detached = json.loads(self.fixture.cli("status", "--store", self.fixture.store).stdout)
         self.assertEqual(detached["run_id"], admitted["run_id"])
 
-    def test_publishing_waits_for_an_admission_and_work_is_not_discarded(self):
+    def test_publishing_needs_no_admission_and_work_is_not_discarded(self):
         self.commit(policy(extra=(
             '[hooks]\ndeny_commands = [{ command = "make deploy", reason = "Ask the user." }]\n')))
         self.branch("task/ship")
@@ -206,7 +206,8 @@ class SessionStartTests(ContinuityCase):
             return self.fixture.cli("hook", "pre-tool-use", "--store", self.fixture.store,
                                     payload=json.dumps(payload)).stdout
 
-        self.assertIn("publish admit", shell("git push -u origin task/ship"))
+        # A push of the run's own branch and a pull request need nothing first.
+        self.assertEqual(shell("git push -u origin task/ship"), "")
         self.assertIn("Ask the user", shell("sudo make deploy"))
         self.assertIn("can lose work", shell("rm -rf ."))
         # What reaches beyond the checkout is denied, never asked about: the agent names it in its report.
@@ -221,13 +222,12 @@ class SessionStartTests(ContinuityCase):
         self.assertIn("Keep the work first", shell("git clean -fd"))
         self.assertEqual(shell("git reset --hard HEAD"), "")
         self.assertNotIn("deny", shell("git commit -m 'mention git push'"))
-        self.fixture.apply(("publish", "admit", "--store", self.fixture.store, "--run", run))
-        self.assertNotIn("deny", shell("git push -u origin task/ship"))
-        self.assertNotIn("deny", shell("gh pr create --draft --title x --body y"))
-        for refused in ("git push origin main", "git push -f", "gh pr merge 1", "gh pr create -t x"):
+        for allowed in ("git push -u origin task/ship", "git push origin main", "gh pr create -t x",
+                        "gh pr create --draft --title x --body y", "gh pr edit 1 --title y"):
+            self.assertNotIn("deny", shell(allowed), allowed)
+        # What the user decides, and a forced push, stay refused.
+        for refused in ("git push -f", "gh pr merge 1", "gh pr ready 1"):
             self.assertIn("deny", shell(refused), refused)
-        self.fixture.cli("publish", "revoke", "--store", self.fixture.store, "--run", run)
-        self.assertIn("deny", shell("git push"))
         self.branch("task/other")
         self.assertNotIn("deny", shell("git reset --hard HEAD"))
 
@@ -244,43 +244,37 @@ class SessionStartTests(ContinuityCase):
 
         return run, shell
 
-    def test_a_push_is_judged_against_the_run_of_the_checkout_it_acts_in(self):
+    def test_a_decision_is_judged_against_the_run_of_the_checkout_it_acts_in(self):
         run, shell = self.publication_setup()
         other = self.folder / "other"
         subprocess.run(["/usr/bin/git", "init", "-q", str(other)], check=True)
         sibling = self.folder / "sibling"
         self.fixture.git("worktree", "add", "-q", "-b", "task/sibling", str(sibling))
-        push = "git push origin HEAD:main"
-        # Pushed from the run's own checkout it is judged, and the denial says what to do next.
-        denied = shell(push)
+        merge = "gh pr merge 3"
+        # Merged from the run's own checkout it is judged, and the denial says what to do next.
+        denied = shell(merge)
         self.assertIn(run, denied)
         self.assertNotRegex(denied, r"(?i)terminal|run it yourself|have the user")
-        # Pushed to another repository, or from a checkout no run binds, it is nobody's gate.
+        # In another repository, or from a checkout no run binds, it is nobody's gate.
         for command, cwd in (
-            (f"cd {other} && {push} 2>&1 | tail -5", None),
-            (f"git -C {other} push origin HEAD:main", None),
-            (f"cd {sibling} && {push}", None),
+            (f"cd {other} && {merge} 2>&1 | tail -5", None),
+            (f"cd {sibling} && {merge}", None),
+            (merge, other),
+            (merge, sibling),
+            ("git push origin HEAD:main", None),
             (f"cd {other} && gh pr create --draft --title x", None),
-            (push, other),
-            (push, sibling),
         ):
             self.assertEqual(shell(command, cwd), "", f"{command} in {cwd}")
         # From elsewhere into the run's checkout it is judged again.
-        for command in (f"cd {self.fixture.repo} && {push}", f"git -C {self.fixture.repo} push origin HEAD:main"):
-            self.assertIn(run, shell(command, other), command)
+        self.assertIn(run, shell(f"cd {self.fixture.repo} && {merge}", other))
 
-    def test_redirections_and_a_reader_do_not_make_a_plain_push_something_else(self):
+    def test_redirections_and_a_reader_do_not_change_what_a_push_is(self):
         run, shell = self.publication_setup()
-        for command in ("git push origin task/ship 2>&1 | tail -5", "git push -u origin task/ship >/dev/null 2>&1"):
-            denied = shell(command)
-            self.assertIn("publish admit", denied, command)
-            self.assertNotIn("only a plain push", denied, command)
-        self.fixture.apply(("publish", "admit", "--store", self.fixture.store, "--run", run))
-        for command in ("git push origin task/ship 2>&1 | tail -5", "git push origin task/ship 2>/dev/null",
-                        "git push -u origin task/ship > push.log 2>&1 | head -3"):
+        for command in ("git push origin task/ship 2>&1 | tail -5", "git push -u origin task/ship >/dev/null 2>&1",
+                        "git push origin task/ship 2>/dev/null", "git push -u origin task/ship > push.log 2>&1 | head -3",
+                        "git push --dry-run -u origin task/x 2>&1"):
             self.assertEqual(shell(command), "", command)
-        for command in ("git push origin task/ship:main 2>&1 | tail -5", "git push --force origin task/ship 2>&1"):
-            self.assertIn("deny", shell(command), command)
+        self.assertIn("deny", shell("git push --force origin task/ship 2>&1"))
 
     def test_a_run_on_a_branch_ahead_of_the_target_starts_from_the_target(self):
         base = self.commit()

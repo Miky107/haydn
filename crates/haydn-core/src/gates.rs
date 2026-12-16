@@ -529,7 +529,8 @@ pub struct HookPolicy {
     /// Deny Git commands that discard work on the run's branch.
     #[serde(default = "yes")]
     pub destructive_commands: bool,
-    /// Deny pushes and pull request changes the operator has not admitted.
+    /// Deny marking a change request ready, merging, closing and reopening it:
+    /// they are the user's decisions.
     #[serde(default = "yes")]
     pub publish_admission: bool,
     /// Commands this repository never lets an agent run in a run's

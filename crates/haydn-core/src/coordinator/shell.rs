@@ -715,30 +715,10 @@ fn prisma_destroys(words: &[&str]) -> bool {
     words.contains(&"--force-reset") || (words.contains(&"migrate") && words.contains(&"reset"))
 }
 
-/// A step that makes a change visible to others.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Publication {
-    /// A push that only sends the named branch to `origin`, or the current one.
-    Push { branch: Option<String> },
-    /// Any other push.
-    OtherPush,
-    /// Opening a draft change request, or editing one.
-    Change,
-    /// Opening a change request that is ready for review.
-    ReadyChange,
-    /// Marking ready, merging, closing or reopening: the user's decisions.
-    Decision,
-}
-
-/// A publication with the directories `cd` and `git -C` moved the command
-/// to, as the line states them: where it acts.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Placed {
-    pub directories: Vec<String>,
-    pub publication: Publication,
-}
-
-pub(super) fn publications(line: &str) -> Vec<Placed> {
+/// Each `gh pr merge`, `ready`, `close` or `reopen` in `line`, as the
+/// directories `cd` moved it to: where it acts. These are the user's
+/// decisions, not the agent's.
+pub(super) fn user_decisions(line: &str) -> Vec<Vec<String>> {
     let mut found = Vec::new();
     let mut moved: Vec<String> = Vec::new();
     for command in commands(line) {
@@ -746,64 +726,15 @@ pub(super) fn publications(line: &str) -> Vec<Placed> {
             moved.push(command.get(1).cloned().unwrap_or_else(|| "~".to_owned()));
             continue;
         }
-        let placed = |directories: Vec<String>, publication| Placed {
-            directories: moved.iter().cloned().chain(directories).collect(),
-            publication,
-        };
-        if let Some((directories, subcommand, arguments)) = git_call(command.clone()) {
-            if subcommand == "push" {
-                found.push(placed(directories, push(&arguments)));
-            }
-            continue;
-        }
         if program(&command) != "gh" {
             continue;
         }
         let words: Vec<&str> = command.iter().skip(1).map(String::as_str).collect();
-        let draft = words.iter().any(|word| matches!(*word, "--draft" | "-d"));
-        let publication = match words.as_slice() {
-            ["pr", "create", ..] if draft => Publication::Change,
-            ["pr", "create", ..] => Publication::ReadyChange,
-            ["pr", "edit", ..] => Publication::Change,
-            ["pr", "merge" | "ready" | "close" | "reopen", ..] => Publication::Decision,
-            _ => continue,
-        };
-        found.push(placed(Vec::new(), publication));
-    }
-    found
-}
-
-/// A word that redirects a stream (`2>/dev/null`, `>out`, `<in`), or the
-/// bare operator whose target is the next word: neither is an argument.
-fn redirection(word: &str) -> Option<bool> {
-    let rest = word.trim_start_matches(|c: char| c.is_ascii_digit());
-    let target = rest
-        .strip_prefix(">>")
-        .or_else(|| rest.strip_prefix(['>', '<']))?;
-    Some(target.is_empty())
-}
-
-fn push(arguments: &[String]) -> Publication {
-    let mut positional = Vec::new();
-    let mut words = arguments.iter();
-    while let Some(argument) = words.next() {
-        match argument.as_str() {
-            "-u" | "--set-upstream" => {}
-            word if redirection(word) == Some(true) => {
-                words.next();
-            }
-            word if redirection(word).is_some() => {}
-            option if option.starts_with('-') => return Publication::OtherPush,
-            word => positional.push(word),
+        if let ["pr", "merge" | "ready" | "close" | "reopen", ..] = words.as_slice() {
+            found.push(moved.clone());
         }
     }
-    match positional.as_slice() {
-        [] | ["origin"] | ["origin", "HEAD"] => Publication::Push { branch: None },
-        ["origin", branch] if !branch.contains([':', '+']) => Publication::Push {
-            branch: Some((*branch).to_owned()),
-        },
-        _ => Publication::OtherPush,
-    }
+    found
 }
 
 #[cfg(test)]
@@ -1104,81 +1035,25 @@ mod tests {
     }
 
     #[test]
-    fn a_publication_is_placed_where_the_line_moves_it() {
-        let placed = |command: &str| {
-            publications(command)
-                .into_iter()
-                .map(|placed| placed.directories)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(placed("git push"), [Vec::<String>::new()]);
+    fn a_decision_of_the_user_is_found_where_the_line_moves_it() {
         assert_eq!(
-            placed("cd /a/b && git push origin HEAD:main 2>&1 | tail -5"),
-            [["/a/b"]]
-        );
-        assert_eq!(
-            placed("cd a; cd ../b && git -C c push && git push"),
-            [vec!["a", "../b", "c"], vec!["a", "../b"]]
-        );
-        assert_eq!(placed("cd x && gh pr create --draft"), [["x"]]);
-        assert_eq!(
-            placed("git push && cd x && git status"),
+            user_decisions("gh pr merge 3 --squash"),
             [Vec::<String>::new()]
         );
-    }
-
-    #[test]
-    fn publishing_is_told_apart() {
-        let only = |command: &str| publications(command).pop().map(|placed| placed.publication);
-        assert_eq!(only("git push"), Some(Publication::Push { branch: None }));
         assert_eq!(
-            only("git push -u origin task/x"),
-            Some(Publication::Push {
-                branch: Some("task/x".into())
-            })
+            user_decisions("cd /a/b && gh pr ready 3 && gh pr close 4"),
+            [["/a/b"], ["/a/b"]]
         );
+        assert_eq!(user_decisions("gh pr reopen 3"), [Vec::<String>::new()]);
         for command in [
-            "git push upstream x",
-            "git push origin a:main",
-            "git push --tags",
+            "gh pr view 3",
+            "gh pr create --base main --title t",
+            "gh pr create --draft -t x",
+            "gh pr edit 3 --title t",
+            "git push -u origin task/x",
+            "echo gh pr merge 3",
         ] {
-            assert_eq!(only(command), Some(Publication::OtherPush), "{command}");
+            assert!(user_decisions(command).is_empty(), "{command}");
         }
-        // Where the output goes, and a reader at the end of a pipe, do not change what is pushed.
-        for command in [
-            "git push origin task/x 2>&1 | tail -15",
-            "git push origin task/x 2>/dev/null",
-            "git push origin task/x > out.log 2>&1",
-            "git push origin task/x >> out.log",
-            "git push origin task/x &>/dev/null",
-            "git push origin task/x 2>&1 | head -5",
-            "git push origin task/x | cat",
-            "git push origin task/x < /dev/null",
-        ] {
-            assert_eq!(
-                only(command),
-                Some(Publication::Push {
-                    branch: Some("task/x".into())
-                }),
-                "{command}"
-            );
-        }
-        assert_eq!(
-            only("git push -u origin HEAD 2>&1 | tail -5"),
-            Some(Publication::Push { branch: None })
-        );
-        // Options and refspecs still do.
-        for command in [
-            "git push --force origin task/x 2>&1 | tail -5",
-            "git push origin HEAD:main 2>&1 | tail -5",
-            "git push origin task/x --tags 2>/dev/null",
-            "git push upstream task/x > out.log",
-        ] {
-            assert_eq!(only(command), Some(Publication::OtherPush), "{command}");
-        }
-        assert_eq!(only("gh pr create --draft -t x"), Some(Publication::Change));
-        assert_eq!(only("gh pr create -t x"), Some(Publication::ReadyChange));
-        assert_eq!(only("gh pr merge 3 --squash"), Some(Publication::Decision));
-        assert_eq!(only("gh pr view 3"), None);
     }
 }

@@ -5,10 +5,10 @@ description: "Use when opening a pull request, fixing its CI, answering its thre
 
 # Take a change to ready for merge
 
-Done when the pull request is a draft, its required checks pass and every open thread has an answer. Marking it ready and merging are the user's: leave it a draft and say so in the report. `scripts/haydn` is in this skill's directory; [babysit](references/babysit.md) has the details.
+Done when the pull request is open, its required checks pass and every open thread has an answer. Marking it ready, merging, closing and reopening are the user's: leave it as it is and say so in the report. `scripts/haydn` is in this skill's directory; [babysit](references/babysit.md) has the details.
 
 1. **Verify first**: `check` the candidate and meet the criteria (`haydn:evaluate`); never push to find out whether it works.
-2. **Admit once.** Run `scripts/haydn publish admit`; it applies. Then `git push -u origin BRANCH` and `gh pr create --draft` with why, what changed and `scripts/haydn report --full` (the concise form cuts long sections).
+2. **Publish.** `git push -u origin BRANCH` and `gh pr create --draft` with why, what changed and `scripts/haydn report --full` (the concise form cuts long sections).
 3. **Declare the mode**: `scripts/haydn log --kind decision --because WHY "babysit mode: drive"`, or `threads`, or `check` (report only).
 4. **Follow the frontier.** `scripts/haydn change next --change N --run RUN` lists the blockers (conflict, threads, checks, the user's step) and one action. Do it, push, call it again. `change watch` waits 30 minutes; for longer use the host's wakeup and call `change next` on each wake, never a loop of your own.
 5. **Conflict or behind the base**: report the branch and base, name the callers the base may have grown, and stop. Never rebase, retarget or force-push.

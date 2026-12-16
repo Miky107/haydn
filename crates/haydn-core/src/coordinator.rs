@@ -51,7 +51,6 @@ mod porcelain;
 pub mod ports;
 mod preview;
 mod properties;
-mod publish;
 pub mod quality;
 mod recall;
 mod receipt;
@@ -208,7 +207,6 @@ pub use porcelain::{
     verified_trees, working_checkout,
 };
 pub use preview::{PreviewReport, preview};
-pub use publish::{PublishDecision, admit_publication, revoke_publication};
 pub use recall::{
     Inputs as RecallInputs, Options as RecallOptions, Recall, ThreadStatus, recall, thread_status,
 };
@@ -406,9 +404,6 @@ struct Run {
     /// Reruns allowed and review claims reproduced while babysitting (ADR 0085).
     #[serde(default, skip_serializing_if = "babysit::Babysit::is_empty")]
     babysit: babysit::Babysit,
-    /// The operator's admission to publish the run's branch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    publication: Option<publish::PublishAdmission>,
     /// Changes that applied and weaken how the work is judged, each with its
     /// reason (ADR 0106); status, delivery and the report name them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1392,7 +1387,6 @@ fn submit(
                 external_drafts: Vec::new(),
                 provider_approvals: Vec::new(),
                 babysit: babysit::Babysit::default(),
-                publication: None,
                 weakenings: Vec::new(),
                 criteria: Vec::new(),
                 checkout: repo.checkout().ok().flatten(),

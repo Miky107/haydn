@@ -99,7 +99,7 @@ class ShippedTextTests(unittest.TestCase):
             "The user can also run it themselves at an interactive terminal.",
             "the operator confirms the change at a local interactive terminal",
             "Only the operator refutes or defers a finding",
-            "publishing this branch is not admitted; show the user `haydn publish admit` and wait",
+            "the policy is not adopted; show the user `haydn revise-policy --adopt-home` and wait",
             "this needs the user's confirmation and this host cannot carry it",
             "Tell the user that this action cannot be approved from here; retrying will not change it",
             "Where the host reports the user's answers, it refuses with an `ap-` request",

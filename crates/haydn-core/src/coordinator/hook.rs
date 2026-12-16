@@ -261,7 +261,7 @@ fn enforce(
     let records = store.read()?;
     let Some(run) = active_run(records.as_ref(), repositories, cwd)? else {
         if let HookEvent::Shell { command } = event
-            && let Some(reason) = publication_block(records.as_ref(), repositories, cwd, command)
+            && let Some(reason) = decision_block(records.as_ref(), repositories, cwd, command)
         {
             return Ok(HookVerdict::Block(reason));
         }
@@ -286,7 +286,7 @@ fn enforce(
             return Ok(HookVerdict::Block(reason));
         }
         if let Some(reason) = shell_block(repositories, &run, cwd, command)
-            .or_else(|| publication_block(records.as_ref(), repositories, cwd, command))
+            .or_else(|| decision_block(records.as_ref(), repositories, cwd, command))
         {
             return Ok(HookVerdict::Block(reason));
         }
@@ -474,25 +474,27 @@ fn shell_block(
         })
 }
 
-/// Deny a publication the run bound to the checkout it acts in has not
-/// admitted. Where it acts is read from the line (`cd DIR`, `git -C DIR`)
-/// and the run is the one that checkout binds, however the session's own
-/// directory is bound; a checkout or repository no run binds is not gated.
-/// A directory Haydn cannot read leaves the session's own directory in charge.
-fn publication_block(
+/// Deny what only the user decides about a change request: marking it ready,
+/// merging, closing or reopening it. Where it acts is read from the line
+/// (`cd DIR`) and the run is the one that checkout binds, however the
+/// session's own directory is bound; a checkout or repository no run binds is
+/// not gated. A directory Haydn cannot read leaves the session's own directory
+/// in charge. Publishing the branch and opening a change request need no
+/// admission.
+fn decision_block(
     records: &dyn Records,
     repositories: &dyn RepositoryProvider,
     cwd: &Path,
     command: &str,
 ) -> Option<String> {
-    let placed = super::shell::publications(command);
-    if placed.is_empty() {
+    let decisions = super::shell::user_decisions(command);
+    if decisions.is_empty() {
         return None;
     }
     let mut scratch = super::guard::Scratch::of(repositories);
     scratch.literals = super::shell::literal_variables(command);
-    placed.into_iter().find_map(|placed| {
-        let place = super::guard::acts_in(repositories, cwd, &placed.directories, &scratch)
+    decisions.into_iter().find_map(|directories| {
+        let place = super::guard::acts_in(repositories, cwd, &directories, &scratch)
             .unwrap_or_else(|| cwd.to_path_buf());
         let here = checkout_of(repositories, &place)?;
         let owner = active_run(records, repositories, &place).ok()??;
@@ -500,7 +502,10 @@ fn publication_block(
         {
             return None;
         }
-        super::publish::denial(&owner, &here, &placed.publication)
+        Some(format!(
+            "haydn run {}: marking ready, merging, closing and reopening are the user's decisions, not yours: leave the change as it is and say in your report that the user does them.",
+            owner.id
+        ))
     })
 }
 

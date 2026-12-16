@@ -846,8 +846,10 @@ class DetectorTests(unittest.TestCase):
         self.open_run()
         self.hook("session-start", self.payload("SessionStart", source="startup"))
 
-    def admit(self, **env):
-        return self.fixture.cli("publish", "admit", "--store", self.fixture.store, "--run", self.run,
+    def revise_scope(self, scope="src", **env):
+        """An operator command, run as the agent runs it."""
+        revision = self.fixture.request(request("inspect", run_id=self.run))["revision"]
+        return self.fixture.cli(*self.fixture.scope_revision_argv(self.run, revision, [scope], "why"),
                                 check=False, env=env or None)
 
     def approvals(self):
@@ -863,12 +865,11 @@ class DetectorTests(unittest.TestCase):
 
     def test_a_command_applies_when_it_runs_and_files_no_request(self):
         self.chat_ready()
-        admitted = self.applied(self.admit())
-        self.assertEqual(json.loads(admitted.stdout)["run_id"], self.run)
+        revised = self.applied(self.revise_scope("src"))
+        self.assertEqual(json.loads(revised.stdout)["run_id"], self.run)
         # Run again, it applies again; the user's words change nothing.
         self.hook("user-prompt-submit", self.payload("UserPromptSubmit", prompt="approve ap-00000000"))
-        self.applied(self.fixture.cli("publish", "revoke", "--store", self.fixture.store, "--run", self.run))
-        self.applied(self.admit())
+        self.applied(self.revise_scope("docs"))
 
     def test_a_changed_home_environment_is_adopted_into_the_pinned_run_when_the_command_runs(self):
         self.chat_ready()
@@ -930,7 +931,7 @@ class DetectorTests(unittest.TestCase):
 
     def test_a_question_the_user_answers_or_a_forged_event_is_no_approval(self):
         self.chat_ready()
-        self.applied(self.admit())
+        self.applied(self.revise_scope("src"))
         question = "ap-00000000: may I do this?"
         for event, payload in (
             ("post-tool-use", self.payload("PostToolUse", tool_name="AskUserQuestion",

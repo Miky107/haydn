@@ -733,11 +733,6 @@ enum Command {
         #[command(subcommand)]
         action: ChangeAction,
     },
-    /// Admit or revoke the agent publishing a run's own branch.
-    Publish {
-        #[command(subcommand)]
-        action: PublishAction,
-    },
     /// Break the lines the change adds, one mutant at a time, and run a
     /// check on each: a mutant it passes names logic no case covers. The
     /// candidate is checked again last.
@@ -1412,25 +1407,6 @@ enum TextClass {
     Restates,
     Enforceable,
     Judgment,
-}
-
-#[derive(Subcommand)]
-enum PublishAction {
-    /// Record that the agent may push the run's
-    /// branch to origin and open or edit its draft pull request.
-    Admit {
-        #[arg(long)]
-        store: Option<PathBuf>,
-        #[arg(long)]
-        run: Option<String>,
-    },
-    /// Withdraw that admission.
-    Revoke {
-        #[arg(long)]
-        store: Option<PathBuf>,
-        #[arg(long)]
-        run: Option<String>,
-    },
 }
 
 // `Add` carries every flag of a node; the enum is parsed once and dropped.
@@ -6702,20 +6678,6 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Command::Publish { action } => match action {
-            PublishAction::Admit { store, run } => {
-                let records = run_store(store)?;
-                let context = run_context(&records)?;
-                let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
-                emit(&coordinator::admit_publication(context, &run)?)
-            }
-            PublishAction::Revoke { store, run } => {
-                let records = run_store(store)?;
-                let context = run_context(&records)?;
-                let run = coordinator::current_run(context, &std::env::current_dir()?, run)?;
-                emit(&coordinator::revoke_publication(context, &run)?)
-            }
-        },
         Command::Assignment { action } => {
             let here = std::env::current_dir()?;
             match action {

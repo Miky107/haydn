@@ -498,16 +498,18 @@ impl Ligare {
 }
 
 #[test]
-fn a_push_in_another_repository_is_not_judged_against_the_run_of_the_session() {
+fn a_decision_in_another_repository_is_not_judged_against_the_run_of_the_session() {
     let ligare = Ligare::new();
     ligare.git.0.borrow_mut().foreign(FOREIGN, "task/x");
-    let push = "git push origin HEAD:main";
-    assert!(held_for(ligare.shell(MAIN, push)).contains("only a plain push"));
+    let merge = "gh pr merge 3";
+    assert!(held_for(ligare.shell(MAIN, merge)).contains("the user's decisions"));
     for command in [
-        format!("cd {FOREIGN} && {push} 2>&1 | tail -5"),
-        format!("cd ../foreign; {push}"),
-        format!("git -C {FOREIGN} push origin HEAD:main"),
-        format!("cd {FOREIGN} && git -C . push origin HEAD:main"),
+        format!("cd {FOREIGN} && {merge} 2>&1 | tail -5"),
+        format!("cd ../foreign; {merge}"),
+        // Publishing needs no admission anywhere.
+        "git push origin HEAD:main".to_owned(),
+        "git push -u origin task/b 2>&1 | tail -5".to_owned(),
+        format!("cd {MAIN} && gh pr create --base main --title t"),
         format!("cd {FOREIGN} && gh pr create --draft"),
     ] {
         assert_eq!(
@@ -519,22 +521,20 @@ fn a_push_in_another_repository_is_not_judged_against_the_run_of_the_session() {
 }
 
 #[test]
-fn a_push_back_into_the_checkout_of_the_run_is_still_judged() {
+fn a_decision_back_in_the_checkout_of_the_run_is_still_judged() {
     let ligare = Ligare::new();
     ligare.git.0.borrow_mut().foreign(FOREIGN, "task/x");
-    let push = "git push origin HEAD:main";
+    let merge = "gh pr merge 3";
     for command in [
-        format!("cd {FOREIGN} && cd {MAIN} && {push}"),
-        format!("git -C {MAIN} push origin HEAD:main"),
-        format!("cd {MAIN} && {push}"),
+        format!("cd {FOREIGN} && cd {MAIN} && {merge}"),
+        format!("cd {MAIN} && {merge}"),
     ] {
         let reason = held_for(ligare.shell(FOREIGN, &command));
         assert!(reason.contains(&ligare.a), "{command}: {reason}");
     }
     // An unresolvable directory keeps the session's own run in charge.
     assert!(
-        held_for(ligare.shell(MAIN, "cd $WHERE && git push origin HEAD:main"))
-            .contains("only a plain push")
+        held_for(ligare.shell(MAIN, "cd $WHERE && gh pr merge 3")).contains("the user's decisions")
     );
 }
 
@@ -553,12 +553,11 @@ fn with_sibling_run(ligare: &Ligare, head: &str) -> String {
 }
 
 #[test]
-fn a_push_is_judged_against_the_run_bound_to_the_checkout_it_acts_in() {
+fn a_decision_is_judged_against_the_run_bound_to_the_checkout_it_acts_in() {
     let ligare = Ligare::new();
     let b = with_sibling_run(&ligare, "c1");
-    // The session sits in /main (task/b, no run), and pushes from the sibling run's worktree.
-    let reason =
-        held_for(ligare.shell(MAIN, &format!("cd {SIBLING} && git push origin HEAD:main")));
+    // The session sits in /main (task/b, no run), and merges from the sibling run's worktree.
+    let reason = held_for(ligare.shell(MAIN, &format!("cd {SIBLING} && gh pr merge 3")));
     assert!(
         reason.contains(&b) && !reason.contains(&ligare.a),
         "{reason}"
@@ -566,7 +565,7 @@ fn a_push_is_judged_against_the_run_bound_to_the_checkout_it_acts_in() {
     // A checkout of the repository that no run binds is not gated.
     ligare.git.0.borrow_mut().switch("/unbound", "task/free");
     assert_eq!(
-        ligare.shell(SIBLING, "cd /unbound && git push origin HEAD:main"),
+        ligare.shell(SIBLING, "cd /unbound && gh pr merge 3"),
         HookVerdict::Allow
     );
 }
