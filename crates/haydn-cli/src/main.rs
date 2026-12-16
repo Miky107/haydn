@@ -8708,7 +8708,6 @@ fn hook(
     if event == haydn_core::hooks::HookPoint::PostToolUse
         && input.tool_name.as_deref() == Some("Bash")
     {
-        follow_shell(&input, store.clone());
         return after_shell(&input, &cwd, store);
     }
     let Some(mut decision) = input.event(event) else {
@@ -8868,7 +8867,7 @@ fn git_pre_push(store: Option<PathBuf>, arguments: &[String], input: &str) -> Re
         },
     )?;
     Ok(match verdict {
-        None | Some(coordinator::HookVerdict::Allow | coordinator::HookVerdict::Release(_)) => 0,
+        None | Some(coordinator::HookVerdict::Allow) => 0,
         Some(coordinator::HookVerdict::Advise(note)) => {
             eprintln!("{note}");
             0
@@ -8958,32 +8957,6 @@ fn around(
             verdict
         }
         (_, verdict) => verdict,
-    }
-}
-
-/// After a shell command: the run its `haydn` command names is the one the
-/// session works, so the session's stop is held for it. Memory and
-/// the stop's other judges must not fail on it.
-fn follow_shell(input: &haydn_core::hooks::HookInput, store: Option<PathBuf>) {
-    let (Some(session), Some(command)) = (input.session_id.as_deref(), input.command_text()) else {
-        return;
-    };
-    let output = input.response_text().unwrap_or_default();
-    let store = store.or_else(|| std::env::var_os("HAYDN_RUN_STORE").map(PathBuf::from));
-    let cwd = input.cwd.clone().unwrap_or_default();
-    let followed = run_store(store).and_then(|records| {
-        coordinator::follow(
-            &records,
-            &git::GitRepositories,
-            clock()?,
-            session,
-            &resolved(&cwd),
-            &command,
-            &output,
-        )
-    });
-    if let Err(error) = followed {
-        eprintln!("haydn hook: could not record the run this session works: {error}");
     }
 }
 

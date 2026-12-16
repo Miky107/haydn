@@ -82,18 +82,6 @@ pub enum Observed {
     /// A read tool finished on these absolute paths. Only the paths that are
     /// agent text are kept (ADR 0094).
     Read(Vec<PathBuf>),
-    /// The agent claims to be done. `delegated` is a delegated agent's stop,
-    /// which is judged only for what `hold` says it owns and is never filed
-    /// as the session's own stop.
-    Stopped {
-        reply: Option<String>,
-        hold: Option<Box<detect::Hold>>,
-        /// The checkout of the run the session follows, when `hold` is for a
-        /// run no checkout of this directory binds: its tree is what the
-        /// hold is judged on, so edits there hold the next stop again.
-        followed: Option<PathBuf>,
-        delegated: bool,
-    },
 }
 
 /// The place a session works in, and the run it works under.
@@ -420,44 +408,7 @@ pub(super) fn observe(
         Some(call) => format!("{kind}:{call}"),
         None => format!("{kind}:{subject}:{}", now / WINDOW_MS),
     };
-    let tree = match observed {
-        Observed::Stopped { followed, .. } => {
-            (observer.working_tree)(followed.as_deref().unwrap_or(cwd))
-        }
-        _ => None,
-    };
-    // A delegated agent's report is its caller's to read: it leaves no stop, and
-    // only what the agent itself holds can hold it.
-    if let Observed::Stopped {
-        hold,
-        delegated: true,
-        ..
-    } = observed
-    {
-        let situation = Situation {
-            repo: place.repo.clone(),
-            tree,
-            binding: Binding::None,
-        };
-        let events = session_events(tx.as_ref(), &session, run.map(|run| run.id.as_str()), repo)?;
-        let Some(verdict) = hold
-            .as_ref()
-            .map(|hold| detect::delivery_hold(&situation, &events, hold))
-        else {
-            return Ok(HookVerdict::Allow);
-        };
-        let filing = Filing {
-            tx: tx.as_ref(),
-            session: &session,
-            run,
-            repo,
-            tree: situation.tree.as_deref(),
-            at_ms: now,
-        };
-        let spoken = speak(&filing, vec![verdict], observed)?;
-        tx.commit()?;
-        return Ok(spoken);
-    }
+    let tree: Option<String> = None;
     let observation = match observed {
         Observed::Edited(paths) => {
             let root = repo.map(Path::new);
@@ -501,10 +452,6 @@ pub(super) fn observe(
                 prompt_reported: prompt.is_some(),
             },
         ),
-        Observed::Stopped { .. } => (
-            format!("stop:{}", tree.as_deref().unwrap_or_default()),
-            Observation::Stop,
-        ),
         // Handled above: a read is recorded only for agent text and never judged.
         Observed::Read(_) => return Ok(HookVerdict::Allow),
     };
@@ -526,25 +473,14 @@ pub(super) fn observe(
     tx.prune_session_events(now.saturating_sub(RETENTION_MS))?;
 
     let events = session_events(tx.as_ref(), &session, run.map(|run| run.id.as_str()), repo)?;
-    // The run's starting tree is only a stop's question, and costs a Git process.
-    let baseline = match (&place.run, observed) {
-        (Some(run), Observed::Stopped { .. }) => repositories
-            .open(cwd)
-            .and_then(|repository| repository.tree(&run.baseline))
-            .unwrap_or_else(|_| run.baseline.clone()),
-        _ => String::new(),
-    };
     let situation = Situation {
         repo: place.repo.clone(),
         tree: tree.clone(),
         binding: match &place.run {
             Some(run) => {
-                let mut bound = facts(run, baseline)?;
-                // An edit says what is ready; a stop in unattended work says
-                // where the run goes next, which can be a ready node.
-                let stopping = matches!(observed, Observed::Stopped { .. })
-                    && crate::autonomy::unattended(&events).is_some();
-                if matches!(observed, Observed::Edited(_)) || stopping {
+                let mut bound = facts(run, String::new())?;
+                // An edit says what is ready.
+                if matches!(observed, Observed::Edited(_)) {
                     bound.ready = super::graph::ready_ids(tx.as_ref(), run)?;
                 }
                 bound.autonomy = Box::new(super::autonomy::facts(
@@ -552,7 +488,7 @@ pub(super) fn observe(
                     run,
                     observer,
                     &bound.ready,
-                    stopping,
+                    false,
                     cwd,
                 )?);
                 Binding::Bound(bound)
@@ -592,19 +528,14 @@ pub(super) fn observe(
             },
             &mut || (observer.transcript)(),
         )],
-        // A run whose policy does not hold stops holds none here either.
-        Observed::Stopped { .. } if place.run.as_ref().is_some_and(|run| !run.hooks.stop) => {
-            Vec::new()
-        }
-        Observed::Stopped { hold, .. } => detect::at_stop(&situation, &events, hold.as_deref()),
         Observed::Skill(_) | Observed::Read(_) => Vec::new(),
     };
     verdicts.retain(|verdict| !verdict.allows() || verdict.scope.starts_with("delivered:"));
     // Long work is framed once in the chat, where the agent reads it and
-    // keeps working; a stop could not say it, so it is not told there.
-    let framed = match (&place.run, observed) {
-        (_, Observed::Stopped { .. }) | (None, _) => None,
-        (Some(run), _) => super::resume::framing_once(tx.as_ref(), run, now)?,
+    // keeps working.
+    let framed = match &place.run {
+        None => None,
+        Some(run) => super::resume::framing_once(tx.as_ref(), run, now)?,
     };
     // What the run's record calls for is told once, after an edit.
     let told = match (&place.run, observed) {
@@ -631,39 +562,10 @@ pub(super) fn observe(
     if place.run.is_none() && !hooks_enabled(repositories, cwd) {
         return Ok(HookVerdict::Allow);
     }
-    // A hold that blocks has said what the run was due; mark it told.
-    let blocked_by_hold = verdicts.iter().any(|verdict| {
-        verdict.detector == Detector::DeliveryHold
-            && matches!(verdict.decision, Decision::BlockOnce(_))
-    });
-    let spoken = speak(&filing, verdicts, observed)?;
-    // The turn has its hold: its later stops are not held again.
-    if let (HookVerdict::Block(_), Observed::Stopped { .. }, Some(turn)) =
-        (&spoken, observed, detect::held_this_turn(&events))
-    {
-        filing.file(
-            format!("decision:stop_held:{turn}"),
-            Observation::Decision {
-                detector: Detector::StopHeld,
-                scope: turn,
-            },
-        )?;
-    }
-    if let (
-        true,
-        Observed::Stopped {
-            hold: Some(hold), ..
-        },
-        Some(run),
-    ) = (blocked_by_hold, observed, run)
-    {
-        for condition in &hold.guidance {
-            super::guidance::mark(tx.as_ref(), clock, &run.id, *condition)?;
-        }
-    }
+    let spoken = speak(&filing, verdicts)?;
     tx.commit()?;
     Ok(match (spoken, framed) {
-        (HookVerdict::Allow | HookVerdict::Release(_), Some(framed)) => HookVerdict::Advise(framed),
+        (HookVerdict::Allow, Some(framed)) => HookVerdict::Advise(framed),
         (HookVerdict::Advise(said), Some(framed)) => {
             HookVerdict::Advise(format!("{said}\n{framed}"))
         }
@@ -674,57 +576,31 @@ pub(super) fn observe(
 /// File what each detector said, so it speaks once, and fold the verdicts
 /// into the hook's: a block first, then advice, then a release.
 /// hook-rule: advice
-fn speak(
-    filing: &Filing<'_>,
-    mut verdicts: Vec<Verdict>,
-    observed: &Observed,
-) -> Result<HookVerdict> {
-    // A stop that is held says nothing of why it would pass: that is said at
-    // the stop that does pass.
-    if verdicts
-        .iter()
-        .any(|verdict| matches!(verdict.decision, Decision::BlockOnce(_)))
-    {
-        verdicts.retain(|verdict| !matches!(verdict.decision, Decision::Release(_)));
-    }
-    let mut blocks = Vec::new();
+fn speak(filing: &Filing<'_>, verdicts: Vec<Verdict>) -> Result<HookVerdict> {
     let mut injects = Vec::new();
-    let mut releases = Vec::new();
     for verdict in verdicts {
-        // Only advice meant to repeat, as a lint of each delegation is, has no
-        // scope; a hold without one would hold at every stop.
-        let scope = match (verdict.scope.is_empty(), &verdict.decision) {
-            (true, Decision::Inject(_)) => None,
-            (true, _) => Some("session".to_owned()),
-            (false, _) => Some(verdict.scope.clone()),
-        };
-        if let Some(scope) = scope {
+        // Only advice meant to repeat, as a lint of each delegation is, has no scope.
+        if !verdict.scope.is_empty() {
             filing.file(
-                format!("decision:{}:{scope}", detector_name(verdict.detector)),
+                format!(
+                    "decision:{}:{}",
+                    detector_name(verdict.detector),
+                    verdict.scope
+                ),
                 Observation::Decision {
                     detector: verdict.detector,
-                    scope,
+                    scope: verdict.scope.clone(),
                 },
             )?;
         }
-        match verdict.decision {
-            Decision::BlockOnce(text) => blocks.push(text),
-            Decision::Release(text) => releases.push(text),
-            Decision::Inject(text) if !matches!(observed, Observed::Stopped { .. }) => {
-                injects.push(text);
-            }
-            Decision::Inject(_) | Decision::Allow => {}
+        if let Decision::Inject(text) = verdict.decision {
+            injects.push(text);
         }
     }
-    Ok(if !blocks.is_empty() {
-        HookVerdict::Block(blocks.join("\n"))
-    } else if !injects.is_empty() {
-        HookVerdict::Advise(injects.join("\n"))
-    } else if !releases.is_empty() {
-        // A stop that passes, with what the user is waited for.
-        HookVerdict::Release(releases.join("\n"))
-    } else {
+    Ok(if injects.is_empty() {
         HookVerdict::Allow
+    } else {
+        HookVerdict::Advise(injects.join("\n"))
     })
 }
 

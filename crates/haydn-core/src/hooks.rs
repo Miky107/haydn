@@ -202,12 +202,7 @@ impl HookInput {
     pub fn event(&self, point: HookPoint) -> Option<HookEvent> {
         match point {
             HookPoint::Stop => {
-                return Some(HookEvent::Stop {
-                    active: self.stop_hook_active,
-                    delegated: self.hook_event_name.as_deref() == Some("SubagentStop")
-                        || self.agent_id.is_some(),
-                    reply: self.last_assistant_message.clone(),
-                });
+                return Some(HookEvent::Stop);
             }
             HookPoint::SessionStart => {
                 return Some(HookEvent::SessionStart {
@@ -302,27 +297,12 @@ fn patch_paths(patch: &str) -> Vec<PathBuf> {
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(untagged)]
 pub enum HookOutput {
-    /// Keep the agent working at a stop.
-    Hold(Hold),
     /// Refuse a tool call.
     Deny(Deny),
     /// Let a stop through.
     Proceed(Proceed),
     /// Add context to a starting session.
     Advise(Advise),
-}
-
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Hold {
-    pub decision: Block,
-    pub reason: String,
-}
-
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Block {
-    Block,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -355,14 +335,6 @@ pub enum Permission {
 pub struct Proceed {
     #[serde(rename = "continue")]
     pub proceed: bool,
-    /// What the host shows the user when a stop passes: the action the
-    /// run waits on them for (ADR 0089).
-    #[serde(
-        default,
-        rename = "systemMessage",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub system_message: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
@@ -410,14 +382,8 @@ pub fn reply(point: HookPoint, verdict: HookVerdict) -> Option<HookOutput> {
         other => other,
     };
     match (point, verdict) {
-        (HookPoint::Stop, HookVerdict::Block(reason)) => Some(HookOutput::Hold(Hold {
-            decision: Block::Block,
-            reason,
-        })),
-        (HookPoint::Stop, HookVerdict::Allow) => Some(HookOutput::Proceed(Proceed {
-            proceed: true,
-            system_message: None,
-        })),
+        // A stop is never held, whatever the verdict.
+        (HookPoint::Stop, _) => Some(HookOutput::Proceed(Proceed { proceed: true })),
         (HookPoint::PreToolUse, HookVerdict::Block(reason)) => Some(HookOutput::Deny(Deny {
             hook_specific_output: ToolDecision {
                 hook_event_name: ToolHook::PreToolUse,
@@ -441,14 +407,6 @@ pub fn reply(point: HookPoint, verdict: HookVerdict) -> Option<HookOutput> {
                 },
                 additional_context: context,
             },
-        })),
-        (HookPoint::Stop, HookVerdict::Release(said)) => Some(HookOutput::Proceed(Proceed {
-            proceed: true,
-            system_message: Some(said),
-        })),
-        (HookPoint::Stop, HookVerdict::Advise(_)) => Some(HookOutput::Proceed(Proceed {
-            proceed: true,
-            system_message: None,
         })),
         (
             HookPoint::PreToolUse
@@ -555,14 +513,7 @@ mod tests {
             "stop",
             r#"{"cwd":"/r","stop_hook_active":true,"session_id":"s"}"#,
         );
-        assert!(matches!(
-            stop,
-            Some(HookEvent::Stop {
-                active: true,
-                delegated: false,
-                reply: None
-            })
-        ));
+        assert!(matches!(stop, Some(HookEvent::Stop)));
         assert!("Stop".parse::<HookPoint>().is_err());
     }
 
@@ -591,9 +542,10 @@ mod tests {
     #[test]
     fn replies_match_the_host_shapes() {
         let text = |point, verdict| serde_json::to_string(&reply(point, verdict)).unwrap();
+        // A stop is never held, whatever the verdict.
         assert_eq!(
             text(HookPoint::Stop, HookVerdict::Block("r".into())),
-            r#"{"decision":"block","reason":"r"}"#
+            r#"{"continue":true}"#
         );
         assert_eq!(
             text(HookPoint::PreToolUse, HookVerdict::Block("r".into())),
@@ -604,15 +556,6 @@ mod tests {
             r#"{"continue":true}"#
         );
         assert_eq!(reply(HookPoint::PreToolUse, HookVerdict::Allow), None);
-        // A stop that passes can say what the user is waited for.
-        assert_eq!(
-            text(HookPoint::Stop, HookVerdict::Release("w".into())),
-            r#"{"continue":true,"systemMessage":"w"}"#
-        );
-        assert_eq!(
-            reply(HookPoint::PreToolUse, HookVerdict::Release("w".into())),
-            None
-        );
         assert_eq!(
             text(HookPoint::SessionStart, HookVerdict::Advise("a".into())),
             r#"{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"a"}}"#

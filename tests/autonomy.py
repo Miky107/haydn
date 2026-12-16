@@ -57,10 +57,6 @@ class AutonomyCase(GraphCase):
         self.says(words)
         return self.ruling("unattended")
 
-    def held(self, stop):
-        self.assertEqual((stop or {}).get("decision"), "block", stop)
-        return stop["reason"]
-
     def passed(self, stop):
         self.assertEqual(stop.get("continue"), True, stop)
         self.assertNotIn("decision", stop)
@@ -97,20 +93,19 @@ class UnattendedModeTests(AutonomyCase):
         self.says(AWAY)
         logged = self.ruling("unattended")
         self.assertEqual((logged["kind"], logged["quoted"]), ("ruling", AWAY))
-        self.assertIn("unattended", self.held(self.stop()))
+        self.assertIsNone(self.passed(self.stop()))
 
     def test_a_ruling_tagged_attended_ends_the_mode(self):
         self.open_scoped()
         self.criterion("C1")
         self.go_away()
-        self.held(self.stop())
         self.says("I am back, stop the autonomy.")
         self.ruling("attended")
         self.says("any news?")
         self.assertIsNone(self.passed(self.stop()))
         self.says("go away again, same rules")
         self.ruling("unattended")
-        self.assertIn("unattended", self.held(self.stop()))
+        self.assertIsNone(self.passed(self.stop()))
 
     def test_the_turn_is_kept_once_and_replaced_by_the_next(self):
         self.open_scoped()
@@ -153,84 +148,28 @@ class GuardTests(AutonomyCase):
 
 
 class StopTests(AutonomyCase):
-    def test_a_stop_is_held_once_with_the_next_action_and_not_twice_in_a_turn(self):
+    def test_a_stop_is_never_held_in_unattended_work(self):
         self.open_scoped()
         self.criterion("C1")
+        self.add("research", "survey the module", node_id="n1")
+        # Attended or not, with an unmet criterion and a ready node, every stop passes, every time.
+        self.assertIsNone(self.passed(self.stop()))
         self.go_away()
-        reason = self.held(self.stop())
-        self.assertIn("C1", reason)
-        self.assertIn("Do not stop", reason)
-        self.assertIn("never relax a criterion", reason.lower())
-        # The next action is what `continue` says: reserve the criterion's verifier.
-        self.assertIn("select_verifier", reason)
-        self.assertIn("haydn savepoint", reason)
-        # The same turn is not held again.
-        self.assertIsNone(self.passed(self.stop()))
-        self.assertIsNone(self.passed(self.stop()))
-        # A new turn of the user's is held once more.
+        for _ in range(3):
+            self.assertIsNone(self.passed(self.stop()))
+        # A new turn of the user's is no different.
         self.says("still here? keep going")
-        self.held(self.stop())
         self.assertIsNone(self.passed(self.stop()))
 
-    def test_an_ordinary_obstacle_is_the_agents_and_a_withheld_one_is_reported(self):
+    def test_a_reported_blocker_is_listed_in_the_report_and_holds_nothing(self):
         self.open_scoped()
         self.criterion("C1")
         self.go_away()
-        reason = self.held(self.stop())
-        self.assertIn("Ordinary obstacles", reason)
-        self.assertIn("deliberately withheld", reason)
-        self.assertIn("haydn log --tag blocker", reason)
-
-    def test_a_reported_blocker_lets_the_stop_through_once_and_the_report_lists_it(self):
-        self.open_scoped()
-        self.criterion("C1")
-        self.go_away()
-        self.fixture.cli("report", "--store", self.fixture.store, "--run", self.run)
         self.log("the deploy token is withheld", tag="blocker")
-        said = self.passed(self.stop())
-        self.assertIn("reported a problem", said)
-        self.assertNotIn("deploy token", said)
         self.assertIsNone(self.passed(self.stop()))
         report = self.fixture.cli("report", "--store", self.fixture.store, "--run", self.run).stdout
         self.assertIn("## Blocked\n\n- the deploy token is withheld", report)
         self.assertNotIn("- note: the deploy token", report)
-        # It asks nothing: the user's next turn is held again.
-        self.says("any news?")
-        self.held(self.stop())
-
-    def test_a_stop_names_the_next_node_when_the_run_has_a_graph(self):
-        self.open_scoped()
-        self.criterion("C1")
-        self.add("research", "survey the module", node_id="n1")
-        self.go_away()
-        reason = self.held(self.stop())
-        self.assertIn("haydn graph next", reason)
-        self.assertIn("n1", reason)
-
-    def test_an_attended_run_and_a_met_criterion_are_not_held(self):
-        self.open_scoped()
-        self.criterion("C1")
-        self.assertIsNone(self.passed(self.stop()))
-        self.go_away()
-        # A criterion is met once its check failed and then passed.
-        self.check(self.tree("exit 1\n"))
-        self.check(self.tree("true\n"))
-        # Another detector may hold this stop (no evaluation yet); mine does not.
-        self.assertNotIn("unattended", (self.stop() or {}).get("reason", ""))
-
-    def test_a_publication_or_a_draft_reply_is_the_agents_step_and_holds_the_stop(self):
-        self.open_scoped()
-        self.criterion("C1")
-        self.go_away()
-        revision = self.fixture.request(request("inspect", run_id=self.run))["revision"]
-        self.fixture.cli(
-            "external", "draft", "--store", self.fixture.store, "--run", self.run, "--revision", revision,
-            "--request-id", str(uuid.uuid4()), "--target", "pr_comment", "--target-ref", "o/r#3",
-            payload="Thanks, fixed in the last commit.\n")
-        # Nothing waits on the user: the draft is approved and published by the agent's commands.
-        reason = self.held(self.stop())
-        self.assertIn("nothing waits on the user", reason)
-        self.assertNotRegex(reason, r"(?i)ask the user|ap-[0-9a-f]{8}")
 
     def test_a_stop_passes_at_a_pause_the_user_asked_for(self):
         self.open_scoped()
@@ -239,29 +178,7 @@ class StopTests(AutonomyCase):
         paused = self.fixture.cli("pause", "--store", self.fixture.store, "--run", self.run,
                                   "--request-id", str(uuid.uuid4()), "--reason", "the user holds it")
         self.assertEqual(json.loads(paused.stdout)["disposition"], "paused", paused.stdout)
-        message = self.passed(self.stop())
-        # The person reads it: what waits on them, with no hold id or criterion name.
-        self.assertIn("waiting on you: a pause", message)
-        self.assertNotIn(self.run, message)
-        self.assertNotRegex(message, r"`|hold-|C1|_")
-
-    def test_a_stop_passes_at_a_conflict_that_needs_a_rebase(self):
-        self.open_scoped()
-        self.criterion("C1")
-        self.go_away()
-        git = self.fixture.git
-        git("switch", "-q", "-c", "side")
-        (Path(self.repo) / "src/lib.rs").write_text("fn side() {}\n", encoding="utf-8")
-        git("commit", "-qam", "side")
-        git("switch", "-q", "task/autonomy")
-        (Path(self.repo) / "src/lib.rs").write_text("fn here() {}\n", encoding="utf-8")
-        git("commit", "-qam", "here")
-        subprocess.run(["/usr/bin/git", "-C", self.repo, "merge", "side"], capture_output=True)
-        # The stale report holds this stop once; the stop that follows passes.
-        self.assertNotIn("conflict", self.held(self.stop()))
-        message = self.passed(self.stop())
-        self.assertIn("a conflict that needs a rebase", message)
-        self.assertIn("src/lib.rs", message)
+        self.assertIsNone(self.passed(self.stop()))
 
 
 class PlateauTests(AutonomyCase):
@@ -303,13 +220,6 @@ class PlateauTests(AutonomyCase):
         self.criterion("C1")
         self.assertEqual(self.plateaus(self.rounds(False)), [])
         self.assertEqual(len(self.plateaus(self.rounds(False))), 1)
-
-    def test_a_held_stop_carries_the_plateau(self):
-        self.open_scoped()
-        self.criterion("C1")
-        self.go_away()
-        self.rounds(False, False, False)
-        self.assertIn("plateau: attack the premise", self.held(self.stop()))
 
 
 class SideFixTests(AutonomyCase):

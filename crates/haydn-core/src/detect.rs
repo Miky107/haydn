@@ -4,8 +4,8 @@
 //! Every detector is a pure function. Its input is the situation (run
 //! state, the tree, the repository) plus the events recorded for the
 //! session, and, at a stop, the reply text the host passes. Its output is
-//! a [`Verdict`]: [`Decision::Allow`], [`Decision::Inject`] or
-//! [`Decision::BlockOnce`]. The same input gives the same output.
+//! a [`Verdict`]: [`Decision::Allow`] or [`Decision::Inject`]. The same
+//! input gives the same output.
 //!
 //! A detector speaks at most once for what it saw: the caller records each
 //! non-allow verdict as an [`Observation::Decision`], and the detector
@@ -26,10 +26,6 @@ pub enum Decision {
     Allow,
     /// Put this in front of the model without blocking anything.
     Inject(String),
-    /// Hold a stop, once, for this reason.
-    BlockOnce(String),
-    /// Let a stop through and say why it waits.
-    Release(String),
 }
 
 /// The detectors, as recorded in a [`Observation::Decision`].
@@ -48,7 +44,7 @@ pub enum Detector {
     /// What a starting session was told, kept so it is not told again
     /// (ADR 0081).
     SessionAdvice,
-    /// A stop held, or let through, for unattended work (ADR 0089).
+    /// Kept so records of the stop holds Haydn once made still read; none is made now.
     UnattendedStop,
     /// A trigger of the table told its guidance for a run (`triggers`).
     Trigger,
@@ -57,11 +53,9 @@ pub enum Detector {
     /// An edit outside the run's declared scope (ADR 0089).
     SideFix,
     EnforceNotProse,
-    /// A stop held for the next action of a run's unmet gates, or of what a
-    /// delegated agent holds (ADR 0089).
+    /// Kept so records of the stop holds Haydn once made still read; none is made now.
     DeliveryHold,
-    /// A stop was held in the user's current turn; the turn is its scope, so
-    /// the turn holds no second stop (see [`held_this_turn`]).
+    /// Kept so records of the stop holds Haydn once made still read; none is made now.
     StopHeld,
 }
 
@@ -318,11 +312,12 @@ pub enum Observation {
     /// so its events renew `ID`'s leases (ADR 0097).
     Bound { agent: String },
     /// The session ran a `haydn` command that names this run: it works that
-    /// run, wherever its checkout is, so its stop is held for the run.
+    /// run, wherever its checkout is. Kept so records read; none is made now.
     Follows { run: String },
     /// The session worked in the checkout the event names, by an edit or a
     /// `haydn` command that named no run: the latest one per session. A run
     /// followed before it, in another checkout, is no longer the work in hand.
+    /// Kept so records read; none is made now.
     Worked,
     /// The agent that owns a lease did something in the run (ADR 0097). `subject`
     /// is `node:ID` or `slot:TARGET`; `via` names the event that renewed it.
@@ -519,10 +514,6 @@ impl Situation {
 /// The scope of a decision made where neither a tree nor a checkout is known.
 const UNREADABLE: &str = "unreadable";
 
-fn short(tree: &str) -> &str {
-    tree.get(..12).unwrap_or(tree)
-}
-
 /// Edits to two or more distinct files in a repository, with no run open.
 pub fn edit_without_run(situation: &Situation, events: &[Event]) -> Verdict {
     const SELF: Detector = Detector::EditWithoutRun;
@@ -644,61 +635,6 @@ pub fn ready_nodes(situation: &Situation, events: &[Event]) -> Verdict {
             if run.ready.len() == 1 { "is" } else { "are" },
         )),
         scope,
-    }
-}
-
-/// A stop where every criterion is met and nothing evaluated the candidate.
-pub fn missing_evaluation(situation: &Situation, events: &[Event]) -> Verdict {
-    const SELF: Detector = Detector::MissingEvaluation;
-    let Some(run) = situation.run() else {
-        return Verdict::allow(SELF);
-    };
-    let scope = situation.tree_scope();
-    if run.criteria.is_empty()
-        || !run.criteria.iter().all(|criterion| criterion.met)
-        || run.evaluated
-        || events.iter().any(|event| event.decided(SELF, &scope))
-    {
-        return Verdict::allow(SELF);
-    }
-    Verdict {
-        detector: SELF,
-        decision: Decision::BlockOnce(format!(
-            "Haydn run {id}: every acceptance criterion is met on tree {tree}, and no independent evaluation is recorded for it. Run `haydn evaluate prepare --run {id} --subject {tree} --request-id NEW_UUID`. Then launch the `haydn-evaluator` role on the packet it releases, and report its verdicts before you say the work is done.",
-            id = run.id,
-            tree = situation.tree.as_deref().unwrap_or("TREE"),
-        )),
-        scope,
-    }
-}
-
-/// A stop whose run has criteria and no `haydn report` for this tree.
-pub fn stale_report(situation: &Situation, events: &[Event]) -> Verdict {
-    const SELF: Detector = Detector::StaleReport;
-    let (Some(run), Some(tree)) = (situation.run(), situation.tree.as_deref()) else {
-        return Verdict::allow(SELF);
-    };
-    let reported = events
-        .iter()
-        .rev()
-        .find(|event| matches!(event.observation, Observation::Report))
-        .and_then(|event| event.tree.as_deref());
-    if run.criteria.is_empty()
-        || tree == run.baseline
-        || reported == Some(tree)
-        || events.iter().any(|event| event.decided(SELF, tree))
-    {
-        return Verdict::allow(SELF);
-    }
-    Verdict {
-        detector: SELF,
-        scope: tree.to_owned(),
-        decision: Decision::BlockOnce(format!(
-            "Haydn run {}: no `haydn report` was produced for the current tree ({}). Run `haydn report --run {}` and include its output in your reply.",
-            run.id,
-            short(tree),
-            run.id
-        )),
     }
 }
 
@@ -946,166 +882,6 @@ pub fn after_edit(situation: &Situation, events: &[Event]) -> Vec<Verdict> {
     .collect()
 }
 
-/// What `references/cli.md` tells the agent about a held stop. The text is
-/// kept here, beside the detector that keeps the promise, and a test reads
-/// the shipped reference for it, so prose and behavior cannot drift apart.
-pub const HOLD_RULE: &str = "A stop is held at most once for each run, tree and next action. When the next action is unchanged since that hold, or `continue` already reported it `repeated`, the stop passes with a `systemMessage` that names what is pending, once. A delegated agent's stop is held only for the nodes and slots whose lease it holds, never for the run's gates.";
-
-/// Who takes the next step of a hold.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Acts {
-    /// The agent can: the hold names the command.
-    Agent,
-    /// `continue` already reported the step repeated: it waits on something
-    /// outside this session, and nothing the agent runs moves it.
-    Waits,
-}
-
-/// What holds a stop: the next action of a run's unmet gates, or of what a
-/// delegated agent holds the lease for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Hold {
-    pub run: String,
-    /// The next action, as a value that stays the same while it does.
-    pub next: String,
-    /// What is unmet, in a few words.
-    pub summary: String,
-    /// The step an agent that can take it takes, in words.
-    pub step: String,
-    /// The hold's words for an agent that can take the step.
-    pub reason: String,
-    /// What is pending, in plain words for the person the host shows a
-    /// passing stop to: no identifier, command or internal name.
-    pub told: String,
-    pub acts: Acts,
-    /// What the run's record calls for and the run was not told yet; the
-    /// hold that blocks says it, and the caller marks it told (`triggers`).
-    pub guidance: Vec<crate::triggers::Condition>,
-}
-
-/// A stop held for a [`Hold`]. It blocks at most once for each run, tree and
-/// next action. When the step was already tried, or is unchanged since the
-/// last hold, the stop passes with one message naming what is pending, and
-/// nothing after it: an agent is never held, or
-/// told, again for what it cannot move.
-pub fn delivery_hold(situation: &Situation, events: &[Event], hold: &Hold) -> Verdict {
-    hold_or_release(situation, events, hold, true)
-}
-
-/// [`delivery_hold`], which blocks only when `may_block`: a stop the turn has
-/// already held passes with the message of the person's, and blocks no more.
-fn hold_or_release(
-    situation: &Situation,
-    events: &[Event],
-    hold: &Hold,
-    may_block: bool,
-) -> Verdict {
-    const SELF: Detector = Detector::DeliveryHold;
-    let held = format!("{}:{}:{}", hold.run, situation.tree_scope(), hold.next);
-    let released = format!("release:{held}");
-    let said = match &hold.acts {
-        Acts::Agent if may_block && !events.iter().any(|event| event.decided(SELF, &held)) => {
-            let told = hold
-                .guidance
-                .iter()
-                .map(|condition| condition.row().guidance);
-            return Verdict {
-                detector: SELF,
-                scope: held,
-                decision: Decision::BlockOnce(
-                    std::iter::once(hold.reason.as_str())
-                        .chain(told)
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ),
-            };
-        }
-        // The host shows a passing stop to the person, not the agent: it is
-        // said in their words, with nothing of Haydn's inside.
-        Acts::Agent => format!(
-            "Haydn: {} The agent stopped without taking the next step.",
-            hold.told
-        ),
-        Acts::Waits => format!(
-            "Haydn: {} It is waiting on something outside this session.",
-            hold.told
-        ),
-    };
-    if events.iter().any(|event| event.decided(SELF, &released)) {
-        return Verdict::allow(SELF);
-    }
-    Verdict {
-        detector: SELF,
-        scope: released,
-        decision: Decision::Release(said),
-    }
-}
-
-/// What to say when the agent stops. The blocks are the detectors that
-/// hold the stop, once each; the injects wait for a hook that can reach
-/// the model, because a stop that is not held ends the turn.
-pub fn at_stop(situation: &Situation, events: &[Event], hold: Option<&Hold>) -> Vec<Verdict> {
-    // A turn holds one stop: what is due now is said together in that one
-    // hold, and a later stop of the same turn is not held for it again.
-    let may_block = held_this_turn(events).is_none_or(|turn| {
-        !events
-            .iter()
-            .any(|event| event.decided(Detector::StopHeld, &turn))
-    });
-    let verdicts = [
-        hold.map_or_else(
-            || Verdict::allow(Detector::DeliveryHold),
-            |hold| hold_or_release(situation, events, hold, may_block),
-        ),
-        missing_evaluation(situation, events),
-        stale_report(situation, events),
-        crate::autonomy::unattended_stop(situation, events),
-    ];
-    verdicts
-        .into_iter()
-        .filter(|verdict| !verdict.allows())
-        .filter(|verdict| may_block || !matches!(verdict.decision, Decision::BlockOnce(_)))
-        .collect()
-}
-
-/// The scope that stands for the user's current turn, when the host reports
-/// the user's turns: a stop held in it is the turn's one hold.
-pub fn held_this_turn(events: &[Event]) -> Option<String> {
-    crate::autonomy::turn(events).map(|turn| format!("turn:{turn}"))
-}
-
-/// A text the host shows the person holds nothing of Haydn's: no command,
-/// no quoted name, no identifier and no internal state name.
-#[cfg(test)]
-pub(crate) fn assert_plain(text: &str) {
-    assert!(
-        !text.contains('`'),
-        "a quoted name reaches the person: {text}"
-    );
-    assert!(
-        !text.to_lowercase().contains("haydn "),
-        "a command reaches the person: {text}"
-    );
-    for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
-        assert!(
-            !word.contains('_'),
-            "an internal name reaches the person: {word} in {text}"
-        );
-        let hex = word.chars().filter(char::is_ascii_hexdigit).count();
-        assert!(
-            hex < 8
-                || word
-                    .chars()
-                    .any(|c| c.is_ascii_alphabetic() && !c.is_ascii_hexdigit()),
-            "an identifier reaches the person: {word} in {text}"
-        );
-        assert!(
-            !(word.contains('-') && word.chars().any(|c| c.is_ascii_digit())),
-            "an identifier reaches the person: {word} in {text}"
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1127,13 +903,6 @@ mod tests {
             attempts,
             agent: None,
         })
-    }
-
-    fn reported(tree: &str) -> Event {
-        Event {
-            tree: Some(tree.to_owned()),
-            ..event(Observation::Report)
-        }
     }
 
     fn decided(detector: Detector, scope: &str) -> Event {
@@ -1183,7 +952,7 @@ mod tests {
 
     fn message(verdict: &Verdict) -> &str {
         match &verdict.decision {
-            Decision::Inject(text) | Decision::BlockOnce(text) | Decision::Release(text) => text,
+            Decision::Inject(text) => text,
             Decision::Allow => "",
         }
     }
@@ -1276,269 +1045,6 @@ mod tests {
         assert!(
             attack_the_premise(&split, &[edit("a.rs", Some(1)), edit("a.rs", Some(3))]).allows()
         );
-    }
-
-    #[test]
-    fn a_stop_with_every_criterion_met_and_no_evaluation_blocks_once_per_tree() {
-        let met = bound(
-            vec![criterion("c1", true, &[]), criterion("c2", true, &[])],
-            false,
-            "tree-1",
-        );
-        let verdict = missing_evaluation(&met, &[]);
-        assert!(matches!(verdict.decision, Decision::BlockOnce(_)));
-        assert!(message(&verdict).contains("haydn evaluate prepare --run run-1"));
-        assert!(message(&verdict).contains("haydn-evaluator"));
-        assert_eq!(verdict, missing_evaluation(&met, &[]));
-        let told = [decided(Detector::MissingEvaluation, "tree-1")];
-        assert!(missing_evaluation(&met, &told).allows());
-        let moved = bound(vec![criterion("c1", true, &[])], false, "tree-2");
-        assert!(!missing_evaluation(&moved, &told).allows());
-    }
-
-    #[test]
-    fn evaluation_is_not_missing_when_recorded_or_a_criterion_is_open_or_none_exist() {
-        let evaluated = bound(vec![criterion("c1", true, &[])], true, "t");
-        assert!(missing_evaluation(&evaluated, &[]).allows());
-        let open = bound(
-            vec![criterion("c1", true, &[]), criterion("c2", false, &[])],
-            false,
-            "t",
-        );
-        assert!(missing_evaluation(&open, &[]).allows());
-        assert!(missing_evaluation(&bound(vec![], false, "t"), &[]).allows());
-        assert!(missing_evaluation(&with(Binding::None, Some("t")), &[]).allows());
-    }
-
-    #[test]
-    fn a_stop_without_a_report_for_the_current_tree_blocks_once() {
-        let situation = bound(vec![criterion("c1", false, &[])], false, "tree-1");
-        let verdict = stale_report(&situation, &[reported("tree-0")]);
-        assert!(matches!(verdict.decision, Decision::BlockOnce(_)));
-        assert!(message(&verdict).contains("haydn report --run run-1"));
-        assert_eq!(verdict, stale_report(&situation, &[reported("tree-0")]));
-        assert!(!stale_report(&situation, &[]).allows());
-        assert!(stale_report(&situation, &[reported("tree-0"), reported("tree-1")]).allows());
-        // Only the latest report counts.
-        assert!(!stale_report(&situation, &[reported("tree-1"), reported("tree-0")]).allows());
-        let told = [decided(Detector::StaleReport, "tree-1")];
-        assert!(stale_report(&situation, &told).allows());
-    }
-
-    #[test]
-    fn a_report_is_not_owed_without_criteria_changes_or_a_tree() {
-        assert!(stale_report(&bound(vec![], false, "tree-1"), &[]).allows());
-        let unchanged = bound(vec![criterion("c1", false, &[])], false, "base");
-        assert!(stale_report(&unchanged, &[]).allows());
-        let untaken = with(
-            Binding::Bound(run(vec![criterion("c1", false, &[])], false)),
-            None,
-        );
-        assert!(stale_report(&untaken, &[]).allows());
-        assert!(stale_report(&with(Binding::None, Some("t")), &[]).allows());
-    }
-
-    #[test]
-    fn a_decision_has_a_scope_that_holds_when_the_working_tree_cannot_be_read() {
-        // No tree, with or without a checkout: the bare repository of the session that found this.
-        for (repo, tree) in [(Some("/bare"), None), (None, None)] {
-            let situation = Situation {
-                repo: repo.map(str::to_owned),
-                tree: tree.map(str::to_owned),
-                binding: Binding::Bound(run(vec![criterion("c1", true, &[])], false)),
-            };
-            let edited = [edit("a.rs", None)];
-            let mut events = edited.to_vec();
-            let spoken = at_stop(&situation, &events, None);
-            assert_eq!(
-                spoken.iter().map(|v| v.detector).collect::<Vec<_>>(),
-                [Detector::MissingEvaluation]
-            );
-            for verdict in &spoken {
-                assert!(!verdict.scope.is_empty(), "{verdict:?} has no scope");
-                events.push(decided(verdict.detector, &verdict.scope));
-            }
-            // Each spoke once: the same stop is let through.
-            let again = at_stop(&situation, &events, None);
-            assert!(again.is_empty(), "{repo:?}: {again:?}");
-        }
-    }
-
-    fn hold(acts: Acts) -> Hold {
-        Hold {
-            run: "run-1".to_owned(),
-            next: "reconcile".to_owned(),
-            summary: "unmet delivery gates criteria L1 (criterion_unverified)".to_owned(),
-            step: "`haydn coordinator` with its request on stdin".to_owned(),
-            reason: "haydn run run-1 has unmet delivery gates. Next action: reconcile".to_owned(),
-            told: "The work is not ready to deliver: 1 check has not passed on the latest version."
-                .to_owned(),
-            acts,
-            guidance: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn a_hold_that_blocks_says_what_the_run_is_due_and_a_release_does_not() {
-        let due = Hold {
-            guidance: vec![crate::triggers::Condition::Target],
-            ..hold(Acts::Agent)
-        };
-        let situation = Situation {
-            repo: Some(REPO.to_owned()),
-            tree: Some("t1".to_owned()),
-            binding: Binding::None,
-        };
-        let blocked = delivery_hold(&situation, &[], &due);
-        let Decision::BlockOnce(text) = &blocked.decision else {
-            panic!("{blocked:?}");
-        };
-        assert!(
-            text.starts_with(&due.reason) && text.contains("haydn:arena"),
-            "{text}"
-        );
-        let events = [decided(Detector::DeliveryHold, &blocked.scope)];
-        let released = delivery_hold(&situation, &events, &due);
-        assert!(
-            matches!(&released.decision, Decision::Release(said) if !said.contains("haydn:arena"))
-        );
-        let plain = delivery_hold(&situation, &[], &hold(Acts::Agent));
-        assert_eq!(
-            plain.decision,
-            Decision::BlockOnce(hold(Acts::Agent).reason)
-        );
-    }
-
-    fn say(verdict: &Verdict) -> &str {
-        match &verdict.decision {
-            Decision::BlockOnce(text) | Decision::Release(text) => text,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_hold_blocks_once_for_a_run_tree_and_next_action_then_releases_once() {
-        let situation = with(Binding::None, Some("t1"));
-        let pending = hold(Acts::Agent);
-        let first = delivery_hold(&situation, &[], &pending);
-        assert!(
-            matches!(first.decision, Decision::BlockOnce(_)),
-            "{first:?}"
-        );
-        assert_eq!(first.scope, "run-1:t1:reconcile");
-        // The agent stops again with nothing changed: released, with what and who, once.
-        let mut events = vec![decided(first.detector, &first.scope)];
-        let second = delivery_hold(&situation, &events, &pending);
-        let Decision::Release(text) = &second.decision else {
-            panic!("{second:?}");
-        };
-        // The host shows it to the person: what is pending, in their words.
-        assert!(
-            text.contains("not ready to deliver") && text.contains("without taking the next step"),
-            "{text}"
-        );
-        assert_plain(text);
-        events.push(decided(second.detector, &second.scope));
-        assert!(delivery_hold(&situation, &events, &pending).allows());
-        // A tree that moved, or another next action, is a new situation: held once more.
-        let moved = with(Binding::None, Some("t2"));
-        assert!(matches!(
-            delivery_hold(&moved, &events, &pending).decision,
-            Decision::BlockOnce(_)
-        ));
-        let other = Hold {
-            next: "deliver".to_owned(),
-            ..pending.clone()
-        };
-        assert!(matches!(
-            delivery_hold(&situation, &events, &other).decision,
-            Decision::BlockOnce(_)
-        ));
-        // Another run's hold is not this one's.
-        let elsewhere = Hold {
-            run: "run-2".to_owned(),
-            ..pending
-        };
-        assert!(matches!(
-            delivery_hold(&situation, &events, &elsewhere).decision,
-            Decision::BlockOnce(_)
-        ));
-    }
-
-    #[test]
-    #[should_panic(expected = "reaches the person")]
-    fn the_release_a_person_was_shown_before_held_haydn_internals() {
-        assert_plain(
-            "Haydn run 0a1b2c3d-4e5f: unmet delivery gates: `L1` has no passing verification. `haydn continue` reported the next step repeated.",
-        );
-    }
-
-    #[test]
-    fn a_step_that_waits_outside_the_session_never_blocks() {
-        let situation = with(Binding::None, None);
-        let verdict = delivery_hold(&situation, &[], &hold(Acts::Waits));
-        let Decision::Release(text) = &verdict.decision else {
-            panic!("{verdict:?}");
-        };
-        assert!(!verdict.scope.is_empty());
-        assert!(
-            text.contains("not ready to deliver") && text.contains("outside this session"),
-            "{text}"
-        );
-        assert_plain(text);
-        // Said once, then silent, held or not before.
-        let told = [decided(verdict.detector, &verdict.scope)];
-        assert!(delivery_hold(&situation, &told, &hold(Acts::Waits)).allows());
-    }
-
-    #[test]
-    fn the_shipped_reference_states_the_rule_the_hold_keeps() {
-        let reference = include_str!("../../../plugin/references/cli.md");
-        assert!(
-            reference.contains(HOLD_RULE),
-            "plugin/references/cli.md must carry detect::HOLD_RULE verbatim"
-        );
-    }
-
-    #[test]
-    fn a_hold_scope_is_never_empty_even_with_no_tree_and_no_checkout() {
-        let nowhere = Situation {
-            repo: None,
-            ..with(Binding::None, None)
-        };
-        let verdict = delivery_hold(&nowhere, &[], &hold(Acts::Agent));
-        assert_eq!(verdict.scope, "run-1:unreadable:reconcile");
-        let bare = with(Binding::None, None);
-        assert_eq!(bare.tree_scope(), "checkout:/r");
-    }
-
-    #[test]
-    fn what_a_stop_says_never_tells_the_user_or_operator_to_run_anything() {
-        // The agent runs every command; the user is asked nothing.
-        let situation = with(Binding::None, Some("t"));
-        let mut said = vec![
-            say(&delivery_hold(&situation, &[], &hold(Acts::Waits))).to_owned(),
-            say(&delivery_hold(&situation, &[], &hold(Acts::Agent))).to_owned(),
-        ];
-        let told = [decided(Detector::DeliveryHold, "run-1:t:reconcile")];
-        said.push(say(&delivery_hold(&situation, &told, &hold(Acts::Agent))).to_owned());
-        let met = bound(vec![criterion("c1", true, &[])], false, "t");
-        said.push(say(&missing_evaluation(&met, &[])).to_owned());
-        for text in said {
-            let lowered = text.to_lowercase();
-            for banned in [
-                "ask the operator",
-                "operator command",
-                "the operator runs",
-                "run it themselves",
-                "user can run",
-                "user runs",
-                "ask the user",
-                "approv",
-            ] {
-                assert!(!lowered.contains(banned), "`{banned}` in: {text}");
-            }
-        }
     }
 
     /// A delegation with a model and a clean prompt, so only the role matters.
@@ -1651,22 +1157,6 @@ mod tests {
             ..ready
         };
         assert!(ready_nodes(&unbound, &[]).allows());
-    }
-
-    #[test]
-    fn the_stop_and_edit_aggregates_keep_only_what_speaks() {
-        let situation = bound(vec![criterion("c1", true, &[])], false, "tree-1");
-        let verdicts = at_stop(&situation, &[reported("tree-1")], None);
-        assert_eq!(
-            verdicts.iter().map(|v| v.detector).collect::<Vec<_>>(),
-            [Detector::MissingEvaluation]
-        );
-        let none = with(Binding::None, None);
-        assert!(after_edit(&none, &[edit("a.rs", None)]).is_empty());
-        assert_eq!(
-            after_edit(&none, &[edit("a.rs", None), edit("b.rs", None)]).len(),
-            1
-        );
     }
 
     fn finding(source: Option<&str>) -> Event {

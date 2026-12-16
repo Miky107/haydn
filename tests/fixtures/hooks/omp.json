@@ -1,5 +1,5 @@
 [
-  {"name": "agent end", "event": "stop", "expect": "hold",
+  {"name": "agent end", "event": "stop", "expect": "proceed",
    "payload": {"cwd": "$REPO", "hook_event_name": "Stop", "session_id": "omp-1", "stop_hook_active": false}},
   {"name": "agent end after a hold", "event": "stop", "expect": "proceed",
    "payload": {"cwd": "$REPO", "hook_event_name": "Stop", "session_id": "omp-1", "stop_hook_active": true}},

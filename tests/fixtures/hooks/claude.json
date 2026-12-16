@@ -1,5 +1,5 @@
 [
-  {"name": "stop with an unmet gate", "event": "stop", "expect": "hold",
+  {"name": "stop with an unmet gate", "event": "stop", "expect": "proceed",
    "payload": {"session_id": "s1", "transcript_path": "/tmp/s1.jsonl", "cwd": "$REPO", "hook_event_name": "Stop",
                "permission_mode": "default", "stop_hook_active": false, "last_assistant_message": "Done."}},
   {"name": "stop after a hold", "event": "stop", "expect": "proceed",

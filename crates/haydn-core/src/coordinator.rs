@@ -26,7 +26,6 @@ mod experiments;
 mod export;
 mod external;
 mod findings;
-mod follow;
 mod generation;
 mod graph;
 mod guard;
@@ -144,7 +143,6 @@ pub use experiments::{
 pub use export::{Selection, export_receipt};
 pub use external::{TargetKind, approve_external, draft_external, record_publication};
 pub use findings::{Evidence, FindingDisposition, FindingReport, dispose_finding};
-pub use follow::follow;
 pub use generation::generated_evidence;
 use generation::regeneration_check;
 pub use graph::{

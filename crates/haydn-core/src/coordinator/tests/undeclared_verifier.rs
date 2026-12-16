@@ -2,7 +2,6 @@
 //! the step that declares it, instead of leaving the run to "identify or bind
 //! the verifier".
 
-use super::binding::{held_for, stop_at};
 use super::*;
 use crate::coordinator::{Proof, add_criterion, bind_criterion, undeclared_check};
 
@@ -102,30 +101,5 @@ fn a_declared_verifier_or_an_attestation_needs_no_note() {
     assert_eq!(
         undeclared_check(world.context(), &run, &attest).unwrap(),
         None
-    );
-}
-
-#[test]
-fn a_stop_names_the_undeclared_verifier_a_criterion_waits_for() {
-    let world = bare();
-    let run = world.opened(Vec::new(), Vec::new());
-    add(&world, &run, UNDECLARED);
-    let held = held_for(stop_at(
-        &world,
-        &world.repositories,
-        &|_| Some("t1".into()),
-        "s",
-        Path::new(ROOT),
-    ));
-    assert!(!held.contains("identify or bind"), "{held}");
-    assert!(
-        held.contains(&format!("`{UNDECLARED}` is not a verifier")),
-        "{held}"
-    );
-    assert!(
-        held.contains(&format!(
-            "haydn check {UNDECLARED} --source FILE -- COMMAND"
-        )),
-        "{held}"
     );
 }

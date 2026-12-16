@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::coordinator::context::resolve;
-use crate::coordinator::{HookEvent, HookVerdict, Observer, follow, hook, retire_ended_runs};
+use crate::coordinator::{HookEvent, HookVerdict, Observer, hook, retire_ended_runs};
 use crate::coordinator::{load_run, record_run};
 use crate::detect::{Event, Observation};
 use crate::hygiene::GitFacts;
@@ -222,8 +222,6 @@ struct Ligare {
     world: World,
     git: Git,
     a: String,
-    /// How often the working copy of each directory changed.
-    edits: RefCell<BTreeMap<PathBuf, u32>>,
 }
 
 impl Ligare {
@@ -244,12 +242,7 @@ impl Ligare {
             graph.switch(MAIN, "task/a");
         }
         let (a, _) = world.approved_attempt();
-        let me = Self {
-            world,
-            git,
-            a,
-            edits: RefCell::default(),
-        };
+        let me = Self { world, git, a };
         me.bind(&me.a, MAIN, "task/a", "c0");
         me
     }
@@ -329,60 +322,6 @@ impl Ligare {
             .cancelled
             .map(|cancelled| cancelled.reason)
     }
-
-    fn stop(&self, session: &str, path: &str) -> HookVerdict {
-        let working_tree = |dir: &Path| {
-            let edits = self.edits.borrow().get(dir).copied().unwrap_or(0);
-            Some(format!("tree-{}-{edits}", dir.display()))
-        };
-        stop_at(
-            &self.world,
-            &self.git,
-            &working_tree,
-            session,
-            Path::new(path),
-        )
-    }
-
-    /// The working copy of `path` changes.
-    fn edit(&self, path: &str) {
-        *self.edits.borrow_mut().entry(path.into()).or_default() += 1;
-    }
-
-    /// The host reports that `session` ran `command`, which printed `output`.
-    fn ran(&self, session: &str, command: &str, output: &str) {
-        self.ran_in(session, MAIN, command, output);
-    }
-
-    /// `ran`, with the host's session standing in `path`.
-    fn ran_in(&self, session: &str, path: &str, command: &str, output: &str) {
-        follow(
-            &self.world.store,
-            &self.git,
-            &self.world.clock,
-            session,
-            Path::new(path),
-            command,
-            output,
-        )
-        .unwrap();
-    }
-}
-
-/// The host's stop in `session`, with `repositories` and the working copies `working_tree` reads.
-pub(super) fn stop_at(
-    world: &World,
-    repositories: &dyn RepositoryProvider,
-    working_tree: &dyn Fn(&Path) -> Option<String>,
-    session: &str,
-    path: &Path,
-) -> HookVerdict {
-    let event = HookEvent::Stop {
-        active: false,
-        delegated: false,
-        reply: None,
-    };
-    event_at(world, repositories, working_tree, session, path, &event)
 }
 
 /// The host's `event` in `session`, with `repositories` and the working copies `working_tree` reads.
@@ -536,299 +475,7 @@ fn a_run_with_work_the_default_branch_lacks_is_not_retired() {
     assert_eq!(ligare.resolved(MAIN).unwrap(), ligare.a);
 }
 
-#[test]
-fn a_stop_is_not_held_for_a_run_that_is_not_bound_to_the_checkout() {
-    let ligare = Ligare::new();
-    // A is open and unmet, on a branch the session left.
-    assert!(held_for(ligare.stop("before", MAIN)).contains(&ligare.a));
-    ligare.git.0.borrow_mut().set("refs/heads/main", "c0");
-    ligare.cut("task/other");
-    assert_eq!(ligare.stop("after", MAIN), HookVerdict::Allow);
-}
-
-#[test]
-fn a_stop_is_not_held_for_a_landed_run() {
-    let ligare = Ligare::new();
-    ligare.land(true);
-    ligare.git.0.borrow_mut().set("refs/heads/task/a", "c1");
-    ligare.git.0.borrow_mut().switch(MAIN, "task/a");
-    assert_eq!(ligare.stop("s", MAIN), HookVerdict::Allow);
-}
-
-/// The ligare sequence after A landed: B opened for another branch in a sibling worktree.
-fn with_sibling_run(ligare: &Ligare, head: &str) -> String {
-    ligare.land(true);
-    ligare.cut("task/b");
-    {
-        let mut graph = ligare.git.0.borrow_mut();
-        graph.set("refs/heads/task/sibling", "c1");
-        graph.switch(SIBLING, "task/sibling");
-    }
-    let b = ligare.another("second");
-    ligare.bind(&b, SIBLING, "task/sibling", head);
-    b
-}
-
-#[test]
-fn a_session_that_started_a_run_elsewhere_is_held_for_it() {
-    let ligare = Ligare::new();
-    let b = with_sibling_run(&ligare, "c1");
-    // Nothing is bound to /main on task/b, and nothing is followed.
-    assert_eq!(ligare.stop("s", MAIN), HookVerdict::Allow);
-    ligare.ran(
-        "s",
-        &format!("haydn start --repo {SIBLING} --kind feature"),
-        &format!(r#"{{"disposition":"accepted","run_id":"{b}"}}"#),
-    );
-    let reason = held_for(ligare.stop("s", MAIN));
-    assert!(reason.contains(&b), "{reason}");
-    assert!(reason.contains("Next action"), "{reason}");
-    // Another session follows nothing.
-    assert_eq!(ligare.stop("other", MAIN), HookVerdict::Allow);
-}
-
-#[test]
-fn a_followed_hold_speaks_once_like_a_bound_one() {
-    let ligare = Ligare::new();
-    let b = with_sibling_run(&ligare, "c1");
-    ligare.ran("s", &format!("haydn continue --run {b}"), "{}");
-    assert!(held_for(ligare.stop("s", MAIN)).contains(&b));
-    let released = match ligare.stop("s", MAIN) {
-        HookVerdict::Release(said) => said,
-        other => panic!("{other:?}"),
-    };
-    assert!(
-        released.contains("not ready to deliver") && !released.contains(&b),
-        "{released}"
-    );
-    crate::detect::assert_plain(&released);
-    assert_eq!(ligare.stop("s", MAIN), HookVerdict::Allow);
-}
-
-#[test]
-fn a_followed_hold_is_judged_on_the_followed_checkout_not_the_one_the_session_is_in() {
-    let ligare = Ligare::new();
-    let b = with_sibling_run(&ligare, "c1");
-    ligare.ran("s", &format!("haydn continue --run {b}"), "{}");
-    assert!(held_for(ligare.stop("s", MAIN)).contains(&b));
-    assert!(matches!(ligare.stop("s", MAIN), HookVerdict::Release(_)));
-    // Work in the run's checkout is new work: held again.
-    ligare.edit(SIBLING);
-    assert!(held_for(ligare.stop("s", MAIN)).contains(&b));
-    assert!(matches!(ligare.stop("s", MAIN), HookVerdict::Release(_)));
-    // Work where the session stands is not the run's.
-    ligare.edit(MAIN);
-    assert_eq!(ligare.stop("s", MAIN), HookVerdict::Allow);
-}
-
-impl Ligare {
-    /// The host reports that `session`, standing in `path`, edited `file`.
-    fn edited(&self, session: &str, path: &str, file: &str) -> HookVerdict {
-        let working_tree = |dir: &Path| Some(format!("tree-{}", dir.display()));
-        event_at(
-            &self.world,
-            &self.git,
-            &working_tree,
-            session,
-            Path::new(path),
-            &HookEvent::Observe(crate::coordinator::Observed::Edited(vec![PathBuf::from(
-                file,
-            )])),
-        )
-    }
-
-    /// The user's turn in `session`, standing in `path`.
-    fn said(&self, session: &str, path: &str, words: &str) {
-        let working_tree = |dir: &Path| Some(format!("tree-{}", dir.display()));
-        event_at(
-            &self.world,
-            &self.git,
-            &working_tree,
-            session,
-            Path::new(path),
-            &HookEvent::UserTurn(words.to_owned()),
-        );
-    }
-}
-
-#[test]
-fn a_follow_holds_only_while_the_session_still_works_the_run() {
-    let ligare = Ligare::new();
-    ligare.git.0.borrow_mut().foreign(FOREIGN, "task/x");
-    let b = with_sibling_run(&ligare, "c1");
-    let tick = |ms| ligare.world.set_clock(ms);
-    // The run's checkout has new work at each stop, so a stop that is not
-    // held is not held for the follow alone.
-    let stop = || {
-        ligare.edit(SIBLING);
-        ligare.stop("s", MAIN)
-    };
-    tick(1_000);
-    ligare.ran("s", &format!("haydn continue --run {b}"), "{}");
-    assert!(held_for(stop()).contains(&b));
-    // Work in the run's own checkout keeps it held.
-    tick(2_000);
-    ligare.edited("s", MAIN, "/sibling/src/lib.rs");
-    assert!(held_for(stop()).contains(&b));
-    // An edit in another repository: the session works there now.
-    tick(3_000);
-    ligare.edited("s", MAIN, "/foreign/src/lib.rs");
-    assert_eq!(stop(), HookVerdict::Allow);
-    // Naming the run again makes it the work in hand.
-    tick(4_000);
-    ligare.ran("s", &format!("haydn check --run {b}"), "{}");
-    assert!(held_for(stop()).contains(&b));
-    // A `haydn` command that ran in another repository, naming no run.
-    tick(5_000);
-    ligare.ran_in("s", FOREIGN, "haydn status", "{}");
-    assert_eq!(stop(), HookVerdict::Allow);
-    // A `cd` into the run's checkout puts it back.
-    tick(6_000);
-    ligare.ran_in("s", MAIN, "cd /sibling && haydn status", "{}");
-    assert!(held_for(stop()).contains(&b));
-    // The user naming the run in a turn puts it back too.
-    tick(7_000);
-    ligare.edited("s", MAIN, "/foreign/src/lib.rs");
-    assert_eq!(stop(), HookVerdict::Allow);
-    tick(8_000);
-    ligare.said("s", MAIN, &format!("please finish run {b}"));
-    assert!(held_for(stop()).contains(&b));
-    // Another session's work elsewhere does not move this one.
-    tick(9_000);
-    ligare.edited("other", MAIN, "/foreign/src/lib.rs");
-    assert!(held_for(stop()).contains(&b));
-}
-
-#[test]
-fn a_run_bound_to_the_checkout_wins_over_a_followed_one() {
-    let ligare = Ligare::new();
-    let b = with_sibling_run(&ligare, "c1");
-    let bound = ligare.another("third");
-    ligare.git.0.borrow_mut().set("refs/heads/task/b", "c1");
-    ligare.bind(&bound, MAIN, "task/b", "c1");
-    ligare.ran("s", &format!("haydn continue --run {b}"), "{}");
-    let reason = held_for(ligare.stop("s", MAIN));
-    assert!(reason.contains(&bound) && !reason.contains(&b), "{reason}");
-}
-
-#[test]
-fn the_most_recently_followed_open_run_is_the_one_held() {
-    let ligare = Ligare::new();
-    let b = with_sibling_run(&ligare, "c1");
-    let later = ligare.another("third");
-    ligare.bind(&later, SIBLING, "task/sibling", "c1");
-    ligare.ran("s", &format!("haydn continue --run {b}"), "{}");
-    ligare.world.set_clock(2_000);
-    ligare.ran("s", &format!("haydn continue --run {later}"), "{}");
-    ligare.world.set_clock(3_000);
-    ligare.ran("s", &format!("haydn continue --run {b}"), "{}");
-    assert!(held_for(ligare.stop("s", MAIN)).contains(&b));
-    // Cancelling it leaves the earlier follow as the one held.
-    let tx = ligare.world.store.begin().unwrap();
-    let mut state = load_run(tx.as_ref(), &b).unwrap().unwrap();
-    state.cancelled = Some(super::super::hygiene::Cancelled {
-        reason: "test".into(),
-        at_ms: 1,
-    });
-    record_run(
-        tx.as_ref(),
-        &ligare.world.clock,
-        &mut state,
-        "run_cancelled",
-    )
-    .unwrap();
-    tx.commit().unwrap();
-    assert!(held_for(ligare.stop("s", MAIN)).contains(&later));
-}
-
-#[test]
-fn a_followed_run_that_landed_or_is_unknown_holds_nothing() {
-    let ligare = Ligare::new();
-    // B opened at c0 on a branch that now holds c1, which `main` has: it landed.
-    let b = with_sibling_run(&ligare, "c0");
-    ligare.ran(
-        "s",
-        "haydn continue --run 00000000-0000-4000-8000-000000000000",
-        "{}",
-    );
-    assert_eq!(ligare.stop("s", MAIN), HookVerdict::Allow, "unknown run");
-    ligare.ran("s", &format!("haydn continue --run {b}"), "{}");
-    assert_eq!(ligare.stop("s", MAIN), HookVerdict::Allow, "landed run");
-}
-
-#[test]
-fn a_run_is_followed_by_the_haydn_command_that_names_it_not_by_other_text() {
-    use crate::coordinator::follow::named_runs;
-    let id = "6e2e2a85-7a59-48b7-8f24-a9aecc9c90fc";
-    let other = "7fde4042-ec9c-4add-b7e8-ba7c343a4bce";
-    // A `start` response names the run it opened, whether a host reports it as a string or an object.
-    let start = format!(r#"{{"disposition":"accepted","run_id":"{id}"}}"#);
-    assert_eq!(named_runs("haydn start --repo ../x", &start), [id]);
-    assert_eq!(
-        named_runs("cd x && scripts/haydn start --kind bugfix", &start),
-        [id]
-    );
-    // `--run` names one in the command, with a space or an equals sign.
-    assert_eq!(
-        named_runs(&format!("haydn continue --run {id}"), "{}"),
-        [id]
-    );
-    // A command that only reads a run is a lookup, not work on it: it names
-    // no run to follow, so looking into another project never holds a stop.
-    for read in [
-        "status",
-        "report",
-        "history",
-        "runs list",
-        "budget",
-        "cases",
-    ] {
-        assert!(
-            named_runs(&format!("haydn {read} --run {id}"), "{}").is_empty(),
-            "{read}"
-        );
-    }
-    assert_eq!(
-        named_runs(&format!("haydn log --run={other} 'x'"), ""),
-        [other]
-    );
-    // Output of a command that is not a haydn command names nothing.
-    assert!(named_runs("cat run.json", &start).is_empty());
-    assert!(named_runs("echo haydn start", &start).is_empty());
-    // A haydn command other than `start` does not take its run from the output.
-    assert!(named_runs("haydn status", &start).is_empty());
-    assert!(named_runs("haydn runs list", &start).is_empty());
-    assert!(named_runs(&format!("grep {id} notes"), "").is_empty());
-}
-
-#[test]
-fn a_follow_is_kept_per_session_and_refreshed_by_the_run_named_again() {
-    let ligare = Ligare::new();
-    let a = ligare.a.clone();
-    ligare.ran("s1", &format!("haydn continue --run {a}"), "{}");
-    ligare.world.set_clock(5_000);
-    ligare.ran("s1", &format!("haydn continue --run {a}"), "{}");
-    ligare.ran("s2", &format!("haydn continue --run {a}"), "{}");
-    let records = ligare.world.store.read().unwrap();
-    let follows = |session: &str| -> Vec<u64> {
-        records
-            .session_events(Some(session), None, None)
-            .unwrap()
-            .into_iter()
-            .filter(|record| record.session == session)
-            .filter_map(|record| match record.event {
-                Event {
-                    observation: Observation::Follows { .. },
-                    at_ms,
-                    ..
-                } => Some(at_ms),
-                _ => None,
-            })
-            .collect()
-    };
-    assert_eq!(follows("s1"), [5_000]);
-    assert_eq!(follows("s2"), [5_000]);
-}
+impl Ligare {}
 
 /// A repository's other checkout and a repository of its own, beside `/main`.
 const FOREIGN: &str = "/foreign";
@@ -889,6 +536,20 @@ fn a_push_back_into_the_checkout_of_the_run_is_still_judged() {
         held_for(ligare.shell(MAIN, "cd $WHERE && git push origin HEAD:main"))
             .contains("only a plain push")
     );
+}
+
+/// The ligare sequence after A landed: B opened for another branch in a sibling worktree.
+fn with_sibling_run(ligare: &Ligare, head: &str) -> String {
+    ligare.land(true);
+    ligare.cut("task/b");
+    {
+        let mut graph = ligare.git.0.borrow_mut();
+        graph.set("refs/heads/task/sibling", "c1");
+        graph.switch(SIBLING, "task/sibling");
+    }
+    let b = ligare.another("second");
+    ligare.bind(&b, SIBLING, "task/sibling", head);
+    b
 }
 
 #[test]

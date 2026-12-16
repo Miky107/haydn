@@ -1,5 +1,5 @@
 [
-  {"name": "session idle", "event": "stop", "expect": "hold",
+  {"name": "session idle", "event": "stop", "expect": "proceed",
    "payload": {"cwd": "$REPO", "hook_event_name": "Stop", "session_id": "ses_1", "stop_hook_active": false}},
   {"name": "session idle after a hold", "event": "stop", "expect": "proceed",
    "payload": {"cwd": "$REPO", "hook_event_name": "Stop", "session_id": "ses_1", "stop_hook_active": true}},

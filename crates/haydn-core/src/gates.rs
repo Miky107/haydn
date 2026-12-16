@@ -516,8 +516,8 @@ pub struct HookPolicy {
     /// `false` makes every hook a silent allow.
     #[serde(default = "yes")]
     pub enabled: bool,
-    /// Hold the agent from stopping while an `error` gate it can act on
-    /// is unmet.
+    /// Ignored: Haydn never holds a stop. Accepted so a policy that sets it
+    /// still parses.
     #[serde(default = "yes")]
     pub stop: bool,
     /// Deny file edits outside the active run's admitted scope.

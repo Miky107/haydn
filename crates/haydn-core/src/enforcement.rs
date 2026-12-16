@@ -39,13 +39,6 @@ pub struct Rule {
 /// listed here with its boundary, or say why it has none.
 pub const RULES: &[Rule] = &[
     Rule {
-        id: "stop-hold",
-        held_early: "a turn that ends with a criterion or delivery requirement unmet",
-        boundary: &["deliver", "handoff", "integrate", "graph", "report"],
-        boundary_holds: "`deliver`, `handoff`, `integrate` and `graph done` refuse while a criterion has no receipt on the candidate; `report` marks every criterion without a receipt as unverified",
-        host_only: None,
-    },
-    Rule {
         id: "egress",
         held_early: "a push, pull request body, issue or prompt that carries a secret, named to the agent and recorded in the egress ledger",
         boundary: &["hook git-pre-push", "external"],

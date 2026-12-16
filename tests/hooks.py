@@ -102,14 +102,6 @@ class HookTests(unittest.TestCase):
                     if decision in ("hold", "deny", "advise"):
                         self.assertIn(self.run, reason)
 
-    def test_a_hold_names_the_agent_next_action(self):
-        self.open(policy())
-        decision, reason = self.stop()
-        self.assertEqual(decision, "hold")
-        self.assertIn("`unit` has not run on this candidate", reason)
-        self.assertIn("`haydn check unit`", reason)
-        self.assertNotIn("check VERIFIER", reason)
-
     def stop_reply(self, **fields):
         """The host's reply to a stop in one session, as the JSON the hook printed."""
         payload = {"cwd": str(self.fixture.repo), "stop_hook_active": False, "hook_event_name": "Stop",
@@ -122,84 +114,24 @@ class HookTests(unittest.TestCase):
         return self.stop_reply(hook_event_name="SubagentStop", agent_id=agent,
                                last_assistant_message="Report.", **fields)
 
-    def test_a_hold_blocks_once_for_the_same_run_tree_and_next_action(self):
-        # A run belongs to a branch of its own: the default branch binds none.
-        self.fixture.git("symbolic-ref", "HEAD", "refs/heads/task/holds")
+    def test_a_stop_is_never_held_whatever_is_unmet(self):
         self.open(policy())
-        # With a commit the working tree can be read, and it moves with an edit.
-        self.fixture.git("update-ref", "HEAD", self.fixture.git("commit-tree", self.fixture.git("write-tree"), "-m", "c"))
-        first = self.stop_reply()
-        self.assertEqual(first["decision"], "block", first)
-        # The next turn stops with nothing changed: the same words are not said again as a block.
-        again = self.stop_reply()
-        self.assertNotIn("decision", again, again)
-        self.assertEqual(again["continue"], True)
-        self.assertIn("not ready to deliver", again["systemMessage"])
-        # The person reads it: no command and no run id.
-        self.assertNotIn("haydn ", again["systemMessage"].lower())
-        self.assertNotIn("`", again["systemMessage"])
-        # Said once as a release, then silent.
-        self.assertEqual(self.stop_reply(), {"continue": True})
-        # A tree that moved is a new situation: held once more.
+        self.submit("reserve", verifier="unit", subject=self.baseline)
+        self.graph("add", "--kind", "research", "--estimate", "1", "--id", "n1", "look")
+        self.graph("fire", "n1", "--agent", "a1")
+        for _ in range(3):
+            self.assertEqual(self.stop_reply(), {"continue": True})
+            self.assertEqual(self.subagent_stop("a1"), {"continue": True})
+            self.assertEqual(self.subagent_stop("reader"), {"continue": True})
         (self.fixture.repo / "src" / "lib.rs").write_text("fn moved() {}\n")
-        self.assertEqual(self.stop_reply()["decision"], "block")
-        self.assertNotIn("decision", self.stop_reply())
-
-    def test_a_reserved_attempt_is_the_agents_next_step_and_holds_the_stop_once(self):
-        self.open(policy())
-        reserved = self.submit("reserve", verifier="unit", subject=self.baseline)
-        self.assertEqual(reserved["disposition"], "reserved", reserved)
-        stop = self.stop_reply()
-        self.assertEqual(stop["decision"], "block", stop)
-        # The next action is a command the agent runs; nothing is put to the user.
-        self.assertIn("haydn continue", stop["reason"])
-        self.assertNotRegex(stop["reason"], r"(?i)ask the user|operator|approve ap-")
-        again = self.stop_reply()
-        self.assertNotIn("decision", again, again)
-        self.assertEqual(again["continue"], True)
         self.assertEqual(self.stop_reply(), {"continue": True})
 
     def graph(self, *argv):
         return self.fixture.cli("graph", argv[0], "--store", self.fixture.store, "--run", self.run, *argv[1:])
 
-    def test_a_subagent_is_never_held_by_the_runs_gates(self):
-        self.open(policy())
-        self.assertEqual(self.stop_reply()["decision"], "block")
-        for _ in range(2):
-            reply = self.subagent_stop("reader")
-            self.assertEqual(reply, {"continue": True}, reply)
-        # The parent's own hold was not spent by the subagent.
-        self.assertNotIn("decision", self.stop_reply())
-
-    def test_a_subagent_is_held_once_for_the_node_it_holds_the_lease_for(self):
-        self.open(policy())
-        self.graph("add", "--kind", "research", "--estimate", "1", "--id", "n1", "look")
-        self.graph("fire", "n1", "--agent", "a1")
-        reader = self.subagent_stop("a2")
-        self.assertEqual(reader, {"continue": True}, reader)
-        held = self.subagent_stop("a1")
-        self.assertEqual(held["decision"], "block", held)
-        self.assertIn("n1", held["reason"])
-        self.assertIn("graph done n1 --agent a1", held["reason"])
-        self.assertNotIn("decision", self.subagent_stop("a1"))
-        # A node it finished is no obligation.
-        self.graph("fire", "n1", "--agent", "a1")
-        self.graph("fail", "n1", "gave up", "--agent", "a1")
-        self.assertEqual(self.subagent_stop("a1"), {"continue": True})
-
-    def test_a_hold_says_where_haydn_is_without_the_hosts_variable(self):
-        """PROD subagent L169: a subagent without the skill read the host's hook command and
-        called `${CLAUDE_PLUGIN_ROOT}/...`, which its shell does not set."""
-        self.open(policy())
-        _, reason = self.stop()
-        self.assertNotIn("PLUGIN_ROOT", reason)
-        self.assertIn("`haydn` is the `haydn` skill's `scripts/haydn`", reason)
-
     def test_a_payload_without_cwd_reads_the_process_directory(self):
         self.open(policy())
-        decision, reason = self.hook("stop", {"stop_hook_active": False}, self.fixture.store)
-        self.assertEqual(decision, "hold")
-        self.assertIn(self.run, reason)
+        self.assertEqual(self.hook("stop", {"stop_hook_active": False}, self.fixture.store)[0], "proceed")
 
     def test_a_hook_that_fails_allows_and_says_why(self):
         for event, expected in (("stop", '{"continue":true}'), ("pre-tool-use", "")):
@@ -225,7 +157,7 @@ class HookTests(unittest.TestCase):
         self.open(policy(HOOKS))
         elsewhere = {"cwd": str(Path.home()), "stop_hook_active": False}
         self.assertEqual(self.hook("stop", elsewhere, self.fixture.store)[0], "proceed")
-        self.assertEqual(self.stop(HAYDN_RUN_STORE=str(self.fixture.store))[0], "hold")
+        self.assertEqual(self.stop(HAYDN_RUN_STORE=str(self.fixture.store))[0], "proceed")
 
     def test_policy_turns_hooks_off(self):
         self.open(policy("[hooks]\nenabled = false\nscope_edits = true\nundelivered_commits = true\n"))
@@ -270,7 +202,7 @@ class HookTests(unittest.TestCase):
     def test_a_nested_policy_cannot_loosen_a_gate(self):
         nested = 'schema_version = 1\n[gates]\nverification = "off"\n'
         self.open(policy(), {"src/.haydn.toml": nested})
-        self.assertEqual(self.stop()[0], "hold")
+        self.assertEqual(self.stop()[0], "proceed")
         self.assertNotIn("gate_warnings", self.status())
 
 
@@ -518,12 +450,11 @@ class DetectorTests(unittest.TestCase):
                                    {"kind": "agent", "call": "call-2", "prompt_reported": True}])
         self.assertNotIn("SECRET-PROMPT", json.dumps(self.rows()))
 
-    def test_a_stop_is_recorded_with_the_tree_and_never_the_reply(self):
+    def test_a_stop_is_not_recorded_or_judged_and_never_keeps_the_reply(self):
         self.commit()
         self.edit("src/lib.rs")
         self.assertEqual(self.stop("SECRET-REPLY")[0], "proceed")
-        [row] = self.rows("stop")
-        self.assertEqual(row[6], self.fixture.pinned(self.fixture.git("rev-parse", "HEAD^{tree}")))
+        self.assertEqual(self.rows("stop"), [])
         self.assertNotIn("SECRET-REPLY", json.dumps(self.rows()))
 
     def test_a_subagent_stop_is_not_recorded_or_judged(self):
@@ -708,23 +639,11 @@ class DetectorTests(unittest.TestCase):
         self.check(self.fixture.git("rev-parse", "HEAD^{tree}"), 0)
         self.fixture.cli("report", "--store", self.fixture.store)
 
-    def test_a_stop_with_every_criterion_met_and_no_evaluation_holds_once(self):
+    def test_a_stop_with_every_criterion_met_and_no_evaluation_or_report_passes(self):
         self.met_run()
         self.edit("src/lib.rs")
-        decision, reason = self.stop()
-        self.assertEqual(decision, "hold", reason)
-        self.assertIn("haydn evaluate prepare --run " + self.run, reason)
-        self.assertIn("haydn-evaluator", reason)
-        self.assertEqual(self.stop()[0], "proceed")
-
-    def test_a_stop_without_a_report_for_the_current_tree_holds_once(self):
-        self.open_run()
-        self.criterion("C1")
-        (self.fixture.repo / "src" / "lib.rs").write_text("fn changed() {}\n")
-        decision, reason = self.stop()
-        self.assertEqual(decision, "hold", reason)
-        self.assertIn("haydn report --run " + self.run, reason)
-        self.assertEqual(self.stop()[0], "proceed")
+        for _ in range(2):
+            self.assertEqual(self.stop()[0], "proceed")
 
     def test_a_report_for_the_current_tree_lets_a_stop_through(self):
         self.open_run()
@@ -733,7 +652,7 @@ class DetectorTests(unittest.TestCase):
         self.fixture.cli("report", "--store", self.fixture.store)
         self.assertEqual(self.stop()[0], "proceed")
         (self.fixture.repo / "src" / "lib.rs").write_text("fn changed_again() {}\n")
-        self.assertEqual(self.stop()[0], "hold")
+        self.assertEqual(self.stop()[0], "proceed")
 
     def test_a_delegation_without_a_haydn_role_under_a_run_names_the_roles_once(self):
         self.open_run()
@@ -839,18 +758,6 @@ class DetectorTests(unittest.TestCase):
         self.assertNotEqual(other, tree)
         self.assertEqual(moved["attached"], {"attempts": 1, "commit": head})
 
-    def test_stop_points_to_the_failed_verifier_before_retrying(self):
-        self.commit("echo 'prerequisite: No such file or directory' >&2\nexit 127\n")
-        self.fixture.git("switch", "-q", "-c", "task/dns")
-        self.run = self.fixture.request(opening("HEAD"))["run_id"]
-        self.criterion("dns")
-        self.check(self.fixture.git("write-tree"), 127)
-        decision, reason = self.stop()
-        self.assertEqual(decision, "hold")
-        self.assertIn("`dns` could not be verified because of the runner environment", reason)
-        self.assertIn("read the failed receipt for `unit`", reason)
-        self.assertNotIn("check VERIFIER", reason)
-
     def test_a_failed_check_is_attached_as_failed(self):
         self.open_run()
         self.criterion("C1")
@@ -930,7 +837,7 @@ class DetectorTests(unittest.TestCase):
         (self.fixture.repo / "src" / "lib.rs").write_text("fn changed() {}\n")
         self.trail()
         self.assertEqual(self.rows("report"), [])
-        self.assertEqual(self.stop()[0], "hold")
+        self.assertEqual(self.stop()[0], "proceed")
 
     # Operator commands apply when the agent runs them (ADR 0106)
 
@@ -1283,10 +1190,7 @@ class BindingTests(LigareCase):
         self.assertEqual(started["disposition"], "accepted", started)
         self.assertNotEqual(started["run_id"], self.a)
         # The new run is the one this checkout and branch bind; A is left to be retired.
-        stop = self.stop_in(self.repo)
-        self.assertEqual(stop["decision"], "block", stop)
-        self.assertIn(started["run_id"], stop["reason"])
-        self.assertNotIn(self.a, stop["reason"])
+        self.assertEqual(self.stop_in(self.repo), {"continue": True})
 
     def stop_in(self, cwd):
         self.session = "codex-new-branch"
@@ -1296,53 +1200,6 @@ class BindingTests(LigareCase):
         output = self.fixture.cli("hook", "stop", "--store", self.store,
                                   payload=json.dumps(payload)).stdout
         return json.loads(output) if output.strip() else {}
-
-    def test_a_session_is_held_for_the_run_it_opened_in_a_sibling_worktree(self):
-        self.session = "codex-sibling"
-        self.land_run_a()
-        self.hook("session-start", hook_event_name="SessionStart", source="startup")
-        run, command, output = self.sibling_run()
-        # Nothing yet says the session works that run.
-        self.assertNotIn("decision", self.stop())
-        # Codex reports a command's output as one string.
-        self.ran(command, output)
-        stop = self.stop()
-        self.assertEqual(stop["decision"], "block", stop)
-        self.assertIn(run, stop["reason"])
-        self.assertIn("Next action: run `haydn check unit`", stop["reason"])
-        self.assertNotIn(self.a, stop["reason"])
-        # The hold speaks once for the same next action, like a bound run's.
-        released = self.stop()
-        self.assertNotIn("decision", released, released)
-        self.assertIn("not ready to deliver", released["systemMessage"])
-
-    def test_claude_reports_the_output_as_an_object_and_a_run_is_followed_by_its_id(self):
-        self.session = "claude-sibling"
-        self.land_run_a()
-        run, command, output = self.sibling_run()
-        self.ran(command, {"stdout": output, "stderr": "", "interrupted": False, "isImage": False})
-        stop = self.stop()
-        self.assertEqual(stop["decision"], "block", stop)
-        self.assertIn(run, stop["reason"])
-        # Another session that never ran a haydn command for it is not held.
-        self.session = "claude-elsewhere"
-        self.assertNotIn("decision", self.stop())
-        # Naming a run with `--run` follows it too.
-        self.ran(f"haydn continue --run {run}", "{}")
-        self.assertEqual(self.stop()["decision"], "block")
-
-    def test_a_run_bound_to_the_checkout_is_held_before_one_the_session_followed(self):
-        self.session = "codex-both"
-        self.land_run_a()
-        followed, command, output = self.sibling_run()
-        self.ran(command, output)
-        self.fixture.git("switch", "-q", "-c", "task/here")
-        bound = json.loads(self.fixture.cli("start", "--store", self.store).stdout)["run_id"]
-        stop = self.stop()
-        self.assertEqual(stop["decision"], "block", stop)
-        self.assertIn(bound, stop["reason"])
-        self.assertNotIn(followed, stop["reason"])
-
 
 class LandedRunUnderTheWorktreeGate(LigareCase):
     """The `worktree` gate denies work made away from where a run lives; it does not make a
@@ -1397,18 +1254,6 @@ class UndeclaredVerifierTests(unittest.TestCase):
         self.assertIn("`fortran-contract` is not a verifier the run's policy declares", added.stderr)
         self.assertIn("haydn check fortran-contract --source FILE -- COMMAND", added.stderr)
         self.assertIn("haydn revise-policy --adopt-home", added.stderr)
-
-    def test_the_stop_that_holds_for_it_names_the_verifier_not_just_that_one_is_needed(self):
-        self.criterion("--check", "fortran-contract")
-        payload = {"cwd": str(self.fixture.repo), "session_id": "s-undeclared", "hook_event_name": "Stop",
-                   "stop_hook_active": False, "last_assistant_message": "Done."}
-        reply = json.loads(self.fixture.cli(
-            "hook", "stop", "--store", self.store, payload=json.dumps(payload)).stdout)
-        self.assertEqual(reply["decision"], "block", reply)
-        self.assertNotIn("identify or bind", reply["reason"])
-        self.assertIn("`fortran-contract` is not a verifier", reply["reason"])
-        self.assertIn(self.run, reply["reason"])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -293,7 +293,6 @@ class CandidateTests(Home):
             "research_first": {"trigger"},
             "reverted_hypothesis": {"playbook"},
             "reverted_decision": {"playbook"},
-            "stale_report": {"trigger"},
         })
         self.assertEqual(self.candidate("correction", paths=["src/paths.rs"])["destination"], "prevent")
         self.assertEqual(self.candidate("correction", lesson="We write the failing test first in this codebase.")

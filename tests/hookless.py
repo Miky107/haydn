@@ -419,7 +419,6 @@ class BoundaryTests(Scene):
 # The test that shows each rule's boundary holds with no host, by rule id of
 # enforcement::RULES. A rule a hook enforces that is not here fails the next test.
 PROOFS = {
-    "stop-hold": ["hookless:BoundaryTests.test_report_marks_an_unmet_criterion_unverified_and_handoff_refuses_it"],
     "egress": ["hookless:GitHookTests.test_it_scans_a_push_from_any_harness_and_names_what_it_sent",
                "hookless:BoundaryTests.test_a_body_with_a_secret_is_not_drafted_so_gh_bodies_have_a_boundary"],
     "session-context": ["hookless:BoundaryTests.test_status_and_continue_say_what_session_start_says_about_the_run"],

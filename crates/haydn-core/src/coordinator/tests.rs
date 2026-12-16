@@ -4246,24 +4246,17 @@ mod egress_gate {
     }
 }
 
-mod stop_holds {
+mod stops {
     use super::*;
     use crate::coordinator::{HookEvent, HookVerdict, Observer, hook};
 
-    /// The host's stop in `session`, from `agent` when a delegated agent stops,
-    /// with the working tree `tree` (`None` when it cannot be read).
-    fn stop(
-        world: &World,
-        session: &str,
-        tree: Option<&'static str>,
-        agent: Option<&str>,
-    ) -> HookVerdict {
-        let working_tree = move |_: &Path| tree.map(str::to_owned);
+    /// The host's stop in `session`, from `agent` when a delegated agent stops.
+    fn stop(world: &World, session: &str, agent: Option<&str>) -> HookVerdict {
         let observer = Observer {
             clock: &world.clock,
             session: Some(session),
             call: None,
-            working_tree: &working_tree,
+            working_tree: &|_: &Path| Some("t1".to_owned()),
             playbooks: &|_| Vec::new(),
             agent,
             model: None,
@@ -4275,158 +4268,39 @@ mod stop_holds {
             egress: None,
             archival: None,
         };
-        let event = HookEvent::Stop {
-            active: false,
-            delegated: agent.is_some(),
-            reply: None,
-        };
         hook(
             &world.store,
             &world.repositories,
             &Options,
             None,
             Path::new(ROOT),
-            &event,
+            &HookEvent::Stop,
             &observer,
         )
         .unwrap()
     }
 
-    fn blocked(verdict: HookVerdict) -> String {
-        match verdict {
-            HookVerdict::Block(reason) => reason,
-            other => panic!("expected a hold, got {other:?}"),
-        }
-    }
-
-    fn released(verdict: HookVerdict) -> String {
-        match verdict {
-            HookVerdict::Release(said) => said,
-            other => panic!("expected a release, got {other:?}"),
-        }
-    }
-
     #[test]
-    fn a_step_that_continue_reported_repeated_releases_the_stop_instead_of_holding_it() {
+    fn a_stop_is_never_held_whatever_the_run_has_unmet() {
         let world = World::with_policy(Backend::default(), &delivering_policy());
         world.backend.running.set(true);
         let (run, _) = world.approved_attempt();
-        // Before anything was tried the step is the agent's to take.
-        assert!(blocked(stop(&world, "before", Some("t1"), None)).contains(&run));
-        let report = continued(&world, &run, 8, Some(world.executor()));
-        assert_eq!(report["stop"]["reason"], "repeated");
-        assert_eq!(report["next_action"]["action"], "reconcile_attempt");
-        // Now it is not: nothing the agent runs moves it, and the person is
-        // told so once, in plain words.
-        let said = released(stop(&world, "after", Some("t1"), None));
-        assert!(
-            said.contains("outside this session") && !said.contains(&run),
-            "{said}"
-        );
-        crate::detect::assert_plain(&said);
-        assert!(!said.to_lowercase().contains("operator"), "{said}");
-        assert_eq!(stop(&world, "after", Some("t1"), None), HookVerdict::Allow);
-    }
-
-    #[test]
-    fn a_hold_blocks_once_and_releases_once_even_when_the_tree_cannot_be_read() {
-        let world = World::with_policy(Backend::default(), &delivering_policy());
-        world.backend.running.set(true);
-        world.approved_attempt();
-        for tree in [Some("t1"), None] {
-            let first = blocked(stop(&world, "s", tree, None));
-            assert!(first.contains("unmet delivery gates"), "{first}");
-            let again = released(stop(&world, "s", tree, None));
-            assert!(again.contains("not ready to deliver"), "{again}");
-            crate::detect::assert_plain(&again);
-            assert_eq!(stop(&world, "s", tree, None), HookVerdict::Allow);
+        // Unmet gates and a next action exist, and the stop still passes, every time.
+        assert_ne!(status_of(&world, &run)["next_action"]["action"], "none");
+        for agent in [None, Some("reader")] {
+            for _ in 0..3 {
+                assert_eq!(stop(&world, "s", agent), HookVerdict::Allow);
+            }
         }
     }
 
     #[test]
-    fn a_reserved_attempt_is_a_step_the_agent_takes_and_holds_the_stop() {
+    fn a_stop_with_a_reserved_attempt_passes() {
         let world = World::with_policy(Backend::default(), &delivering_policy());
         let run = world.opened(Vec::new(), Vec::new());
         let reserved = world.reserve(&run, "reserve", "unit");
         assert!(matches!(reserved.disposition, Disposition::Reserved(_)));
-        assert_eq!(
-            status_of(&world, &run)["next_action"]["action"],
-            "approve_automatically"
-        );
-        let said = blocked(stop(&world, "s", Some("t1"), None));
-        assert!(said.contains(&run), "{said}");
-        let lowered = said.to_lowercase();
-        assert!(
-            !lowered.contains("ask the user") && !lowered.contains("approve"),
-            "{said}"
-        );
-    }
-
-    #[test]
-    fn the_same_requirement_with_a_new_reason_is_a_new_hold() {
-        use crate::coordinator::hook::hold_key;
-        use crate::detect::{
-            Acts, Binding, Decision, Detector, Event, Hold, Observation, Situation, delivery_hold,
-        };
-        let key = |reason| hold_key("deliver", [("criterion:C1", reason)].into_iter());
-        assert_eq!(key("report_unqualified"), key("report_unqualified"));
-        assert_ne!(key("report_unqualified"), key("report_debt"));
-        // Held for the first reason, the stop is held again for the second.
-        let situation = Situation {
-            repo: Some(ROOT.into()),
-            tree: Some("t1".into()),
-            binding: Binding::None,
-        };
-        let hold = |reason| Hold {
-            run: "r".into(),
-            next: key(reason),
-            summary: String::new(),
-            step: String::new(),
-            reason: reason.into(),
-            told: String::new(),
-            acts: Acts::Agent,
-            guidance: Vec::new(),
-        };
-        let first = delivery_hold(&situation, &[], &hold("report_unqualified"));
-        let told = [Event {
-            observation: Observation::Decision {
-                detector: Detector::DeliveryHold,
-                scope: first.scope.clone(),
-            },
-            repo: None,
-            tree: None,
-            at_ms: 0,
-        }];
-        assert!(matches!(
-            delivery_hold(&situation, &told, &hold("report_unqualified")).decision,
-            Decision::Release(_)
-        ));
-        assert!(matches!(
-            delivery_hold(&situation, &told, &hold("report_debt")).decision,
-            Decision::BlockOnce(_)
-        ));
-    }
-
-    #[test]
-    fn a_delegated_agent_is_never_held_by_the_runs_gates() {
-        let world = World::with_policy(Backend::default(), &delivering_policy());
-        world.backend.running.set(true);
-        world.approved_attempt();
-        assert!(matches!(
-            stop(&world, "s", Some("t1"), None),
-            HookVerdict::Block(_)
-        ));
-        for _ in 0..2 {
-            assert_eq!(
-                stop(&world, "s", Some("t1"), Some("reader")),
-                HookVerdict::Allow
-            );
-        }
-        // The caller's own hold was not spent by the agent's stop, and is still once.
-        assert!(matches!(
-            stop(&world, "s", Some("t1"), None),
-            HookVerdict::Release(_)
-        ));
+        assert_eq!(stop(&world, "s", None), HookVerdict::Allow);
     }
 }
 

@@ -7,7 +7,7 @@ use std::path::Path;
 use super::observe::{self, Observed, Observer};
 use super::ports::RunnerOptions;
 use super::shell::{commits_or_pushes, destructive};
-use super::status::{Actor, handoff_advice, next_action};
+use super::status::handoff_advice;
 use super::*;
 use crate::gates::{GateClass, GateMode};
 use crate::transfer::Ownership;
@@ -19,15 +19,9 @@ const COMPACTION_DEBOUNCE_MS: u64 = 5_000;
 
 /// A host hook event, reduced to what a decision needs.
 pub enum HookEvent {
-    /// The agent is about to stop; `active` when a stop hook already
-    /// held it once in this turn. `delegated` is a delegated agent's stop,
-    /// whose reply is a report to its caller, and `reply` is the reply
-    /// text the host passed, which is read and never kept.
-    Stop {
-        active: bool,
-        delegated: bool,
-        reply: Option<String>,
-    },
+    /// The agent is about to stop, or a delegated agent is. Haydn never
+    /// holds a stop: what is unmet is in `haydn report` and `haydn status`.
+    Stop,
     /// Something to record and judge, not to enforce (ADR 0070).
     Observe(Observed),
     /// The user sent a message; the run keeps their last turn (ADR 0079).
@@ -46,7 +40,7 @@ impl HookEvent {
     /// The word the observation of this event is filed under.
     fn name(&self) -> &'static str {
         match self {
-            Self::Stop { .. } => "stop",
+            Self::Stop => "stop",
             Self::Observe(_) => "tool",
             Self::UserTurn(_) => "prompt",
             Self::Edit { .. } | Self::Shell { .. } => "pre-tool",
@@ -58,12 +52,10 @@ impl HookEvent {
 #[derive(Debug, PartialEq, Eq)]
 pub enum HookVerdict {
     Allow,
-    /// Hold the stop or deny the tool call, for this reason.
+    /// Deny the tool call, for this reason.
     Block(String),
     /// Let the event through and tell the agent this.
     Advise(String),
-    /// Let a stop through, and say why: the next step is the user's.
-    Release(String),
 }
 
 /// The decision for `event`: the run's own enforcement first, then, where
@@ -124,11 +116,10 @@ fn decide(
     }
     if let HookEvent::UserTurn(text) = event {
         super::rulings::capture(store, repositories, clock, cwd, text)?;
-        if let Some(session) = observer.session
-            && let Err(error) = super::follow::turn(store, clock, session, text)
-        {
-            eprintln!("haydn hook: could not record the run the user named: {error}");
-        }
+        return Ok(HookVerdict::Allow);
+    }
+    // A stop is never held: it is allowed once the hook is known to have run.
+    if matches!(event, HookEvent::Stop) {
         return Ok(HookVerdict::Allow);
     }
     // No secret leaves through a path the hook sees; each send is recorded.
@@ -141,11 +132,6 @@ fn decide(
         && store.exists()
     {
         observe::shell_activity(store, repositories, clock, cwd, observer, command)?;
-    }
-    if let (HookEvent::Observe(Observed::Edited(paths)), Some(session)) = (event, observer.session)
-        && let Err(error) = super::follow::edited(store, repositories, clock, session, paths)
-    {
-        eprintln!("haydn hook: could not record where the session works: {error}");
     }
     if let HookEvent::Observe(observed) = event {
         return observe::observe(store, repositories, clock, cwd, observed, observer);
@@ -160,37 +146,6 @@ fn decide(
         event,
     )?;
     match (event, verdict) {
-        (
-            HookEvent::Stop {
-                active,
-                delegated,
-                reply,
-            },
-            HookVerdict::Allow,
-        ) if store.exists() => {
-            let held = stop_hold(
-                store,
-                repositories,
-                runner,
-                observer,
-                store_path,
-                cwd,
-                (*active, *delegated),
-            )?;
-            observe::observe(
-                store,
-                repositories,
-                clock,
-                cwd,
-                &Observed::Stopped {
-                    reply: reply.clone(),
-                    hold: held.as_ref().map(|(hold, _)| Box::new(hold.clone())),
-                    followed: held.and_then(|(_, followed)| followed),
-                    delegated: *delegated,
-                },
-                observer,
-            )
-        }
         (
             HookEvent::SessionStart {
                 brief_cap,
@@ -261,7 +216,7 @@ fn decide(
     }
 }
 
-/// hook-rule: policy-edit, worktree, scope-edit, undelivered-commit, destructive-command, stop-hold
+/// hook-rule: policy-edit, worktree, scope-edit, undelivered-commit, destructive-command
 fn enforce(
     store: &dyn RunStore,
     repositories: &dyn RepositoryProvider,
@@ -360,8 +315,6 @@ fn enforce(
         }
     }
     Ok(match event {
-        // What holds a stop is judged by the detectors, so it speaks once.
-        HookEvent::Stop { .. } => HookVerdict::Allow,
         HookEvent::Edit { paths } if run.hooks.scope_edits => {
             let outside: Vec<_> = paths
                 .iter()
@@ -389,255 +342,6 @@ fn enforce(
         }
         _ => HookVerdict::Allow,
     })
-}
-
-/// What a hold is about: the next action and each unmet requirement with the
-/// reason it is unmet. A reason that changed is new information, so it is a
-/// new hold.
-pub(super) fn hold_key<'a>(next: &str, unmet: impl Iterator<Item = (&'a str, &'a str)>) -> String {
-    let unmet: Vec<String> = unmet
-        .map(|(requirement, reason)| format!("{requirement}:{reason}"))
-        .collect();
-    format!("{next}|{}", unmet.join(","))
-}
-
-/// What holds a stop in `cwd`, as the facts the detector judges, and the
-/// checkout of the followed run it is judged in. The session's own stop is
-/// held for the delivery gates of the run that its agent can act on, naming
-/// the next action: the run bound to `cwd`, else the run the session follows
-/// (it works one that `cwd` does not hold). A delegated agent's stop is a
-/// report to its caller: only the nodes and slots whose lease it holds can
-/// hold it, never the parent's gates.
-fn stop_hold(
-    store: &dyn RunStore,
-    repositories: &dyn RepositoryProvider,
-    runner: &dyn RunnerOptions,
-    observer: &Observer<'_>,
-    store_path: Option<&Path>,
-    cwd: &Path,
-    (active, delegated): (bool, bool),
-) -> Result<Option<(crate::detect::Hold, Option<PathBuf>)>> {
-    let records = store.read()?;
-    let (run, followed) = match active_run(records.as_ref(), repositories, cwd)? {
-        Some(run) => (run, None),
-        None => match super::follow::followed(records.as_ref(), repositories, observer.session)? {
-            Some(run) => {
-                let at = run.checkout.as_ref().map(|bound| bound.path.clone());
-                (run, at)
-            }
-            None => return Ok(None),
-        },
-    };
-    Ok(held_run(
-        records.as_ref(),
-        runner,
-        observer,
-        store_path,
-        run,
-        (active, delegated),
-    )?
-    .map(|hold| (hold, followed)))
-}
-
-/// What holds a stop for `run`.
-fn held_run(
-    records: &dyn Records,
-    runner: &dyn RunnerOptions,
-    observer: &Observer<'_>,
-    store_path: Option<&Path>,
-    run: Run,
-    (active, delegated): (bool, bool),
-) -> Result<Option<crate::detect::Hold>> {
-    use crate::detect::{Acts, Hold};
-    // A stop a hook already held in this turn is not held again.
-    if active || !run.hooks.enabled || !run.hooks.stop {
-        return Ok(None);
-    }
-    // A waiver that ends is judged now, as delivery and the report judge it.
-    run.as_of_ms.set(Some(observer.clock.now_ms()));
-    let id = run.id.clone();
-    if delegated {
-        let Some(agent) = observer.agent else {
-            return Ok(None);
-        };
-        let held = super::graph::held_by(&run, agent);
-        if held.is_empty() {
-            return Ok(None);
-        }
-        let steps: Vec<String> = held
-            .iter()
-            .map(|subject| match subject.split_once(':') {
-                Some(("slot", target)) => format!("`haydn graph slot release {target} --agent {agent}`"),
-                Some((_, node)) => format!("`haydn graph done {node} --agent {agent}` (it names the receipts it lacks) or `haydn graph fail {node} REASON --agent {agent}`"),
-                None => subject.clone(),
-            })
-            .collect();
-        return Ok(Some(Hold {
-            told: "A helper agent stopped before finishing the part of the work it took on."
-                .to_owned(),
-            summary: format!("{} held by {agent}", held.join(", ")),
-            step: steps.join("; "),
-            reason: format!(
-                "haydn run {id}: you hold {} and have not finished with it. Settle each before you report: {}; or say in your report why it stays held.",
-                held.join(", "),
-                steps.join("; "),
-            ),
-            next: format!("{agent}:{}", held.join(",")),
-            run: id,
-            acts: Acts::Agent,
-            guidance: Vec::new(),
-        }));
-    }
-    let holding = unmet::holding(&run);
-    if holding.is_empty() {
-        return Ok(None);
-    }
-    let ownership = Ownership::from_records(&records.transfers(&id)?);
-    let next = next_action(records, &run, &ownership, runner, store_path)?;
-    let commands = next.commands();
-    if commands.is_empty() {
-        return Ok(None);
-    }
-    let mut issues = holding
-        .iter()
-        .take(3)
-        .map(|unmet| {
-            let name = unmet.requirement.strip_prefix("criterion:").unwrap_or(&unmet.requirement);
-            match unmet.reason.as_str() {
-                "receipt_missing" => format!("`{name}` has not run on this candidate"),
-                "criterion_unverified" => format!("`{name}` has no passing verification on this candidate"),
-                "environment_cause" => format!("`{name}` could not be verified because of the runner environment"),
-                "bugfix_not_red_to_green" => "the bugfix still needs a failing check on the baseline and a passing check on the candidate".to_owned(),
-                reason => format!("`{name}`: {}", reason.replace('_', " ")),
-            }
-        })
-        .collect::<Vec<_>>();
-    if holding.len() > issues.len() {
-        issues.push(format!("{} more", holding.len() - issues.len()));
-    }
-    let summary = format!("unmet delivery gates: {}", issues.join("; "));
-    let told = told(holding.iter().map(|unmet| unmet.reason.as_str()));
-    let key = hold_key(
-        &super::autonomy::describe(&next),
-        holding
-            .iter()
-            .map(|unmet| (unmet.requirement.as_str(), unmet.reason.as_str())),
-    );
-    let Some(command) = commands
-        .iter()
-        .find(|command| matches!(command.actor, Actor::Agent))
-    else {
-        // No command an agent can run: nothing for a hold to name.
-        return Ok(None);
-    };
-    let step = match &next {
-        NextAction::SelectVerifier { verifiers, .. } => match verifiers.as_slice() {
-            [verifier] => format!("run `haydn check {verifier}`"),
-            [] => match super::criteria::verifiers(&run).first() {
-                // The criteria name a verifier no policy declares.
-                Some(named) => super::criteria::undeclared(&run, named, true)
-                    .unwrap_or_else(|| format!("run `haydn check {named}`")),
-                None => {
-                    "identify or bind the verifier that can prove the pending criterion".to_owned()
-                }
-            },
-            _ => "use the run status to select the verifier for the pending criterion".to_owned(),
-        },
-        NextAction::InterpretReceipt { attempt_id, .. } => {
-            let verifier = run
-                .attempts
-                .iter()
-                .find(|attempt| attempt.id == *attempt_id)
-                .map(|attempt| format!(" for `{}`", attempt.binding.id))
-                .unwrap_or_default();
-            format!(
-                "read the failed receipt{verifier}. Resolve the runner or prerequisite failure before retrying; change the candidate only when the receipt points to it"
-            )
-        }
-        _ => {
-            let stdin = if command.stdin.is_some() {
-                " with its request on stdin"
-            } else {
-                ""
-            };
-            format!("`{}`{stdin}", command.argv.join(" "))
-        }
-    };
-    let acts = if super::continuation::repeated_now(records, &run)? {
-        Acts::Waits
-    } else {
-        Acts::Agent
-    };
-    // A run that declares a launch deadline shows the agent its clock: the
-    // real elapsed time against the limit, which still enforces itself.
-    let clock =
-        run.limits
-            .clock(observer.clock.now_ms())
-            .map_or_else(String::new, |(elapsed, limit)| {
-                if elapsed >= limit {
-                    format!(" Time: elapsed {elapsed}s of {limit}s; new checks no longer launch.")
-                } else {
-                    format!(
-                        " Time: elapsed {elapsed}s / {limit}s before new checks stop launching."
-                    )
-                }
-            });
-    Ok(Some(Hold {
-        reason: format!(
-            "haydn run {id} has {summary}. Next action: {step}; `haydn status --run {id}` shows it in full.{clock}"
-        ),
-        guidance: super::guidance::due_at_stop(records, &run)?,
-        run: id,
-        next: key,
-        summary,
-        step,
-        told,
-        acts,
-    }))
-}
-
-/// What holds delivery, in the person's words: how many checks have not
-/// passed, and why, with no identifier, command or internal name.
-fn told<'a>(reasons: impl Iterator<Item = &'a str>) -> String {
-    let (mut unpassed, mut environment, mut bugfix, mut other) = (0, 0, false, 0);
-    for reason in reasons {
-        match reason {
-            "receipt_missing" | "criterion_unverified" => unpassed += 1,
-            "environment_cause" => environment += 1,
-            "bugfix_not_red_to_green" => bugfix = true,
-            _ => other += 1,
-        }
-    }
-    let count = |n: usize, one: &str, many: &str| {
-        if n == 1 {
-            format!("1 {one}")
-        } else {
-            format!("{n} {many}")
-        }
-    };
-    let mut parts = Vec::new();
-    if unpassed > 0 {
-        parts.push(format!(
-            "{} not passed on the latest version",
-            count(unpassed, "check has", "checks have")
-        ));
-    }
-    if environment > 0 {
-        parts.push(format!(
-            "{} not run because the test environment failed",
-            count(environment, "check could", "checks could")
-        ));
-    }
-    if bugfix {
-        parts.push("the fix is not yet shown to fail before it and pass after it".to_owned());
-    }
-    if other > 0 {
-        parts.push(format!(
-            "{} not met",
-            count(other, "other requirement is", "other requirements are")
-        ));
-    }
-    format!("The work is not ready to deliver: {}.", parts.join("; "))
 }
 
 /// The parse error of the open run's `[hooks]` policy for `cwd`, if it has
